@@ -9,6 +9,7 @@
  * pas un LLM généraliste et pas un modèle audio génératif.
  */
 import { SEED_TASTE_PROFILE } from './spotify';
+import { currentDeviceBudgetProfile, deviceBudgetProfile } from '../../integration/device-budgets';
 import { auditGoodMusic, blueprintForBrief, generateWorldCandidate, type WorldCandidate } from './worldMusic';
 import {
   buildExternalEvidence, chordRootFingerprint, chordRootsFromNames,
@@ -16,18 +17,32 @@ import {
 } from './externalEvidence';
 import type { ModuleCollection, WorkspaceState } from './types';
 
-export const PERFORMANCE_BUDGETS = {
-  ramMbTarget: 150,
-  cpuMsPerInteractiveTask: 50,
-  cpuMsPerBackgroundTask: 250,
-  indexBuildMsPer1000Docs: 120,
-  embeddingDim: 64,
-  maxCachedAnswers: 500,
-  maxGenerationCandidates: 32,
-  maxIndexedDocsInMemory: 20000,
-  battery: 'pas de tâche lourde si batterie <20% sans charge, thermique chaud = report',
-  externalModelsRequired: false,
-} as const;
+/**
+ * Budgets de performance par appareil (vague 5, device-budgets) :
+ * téléphone puissant, téléphone standard, PC faible et PC standard
+ * n'ont plus les mêmes plafonds. PERFORMANCE_BUDGETS = profil de
+ * l'appareil courant (historique prudent si indétectable).
+ */
+export function performanceBudgets(caps?: import('../../integration/device-budgets').DeviceCaps) {
+  const profile = caps
+    ? deviceBudgetProfile(caps)
+    : currentDeviceBudgetProfile();
+  return {
+    profile: profile.id,
+    profileLabel: profile.label,
+    ramMbTarget: profile.ramMbTarget,
+    cpuMsPerInteractiveTask: profile.cpuMsPerInteractiveTask,
+    cpuMsPerBackgroundTask: profile.cpuMsPerBackgroundTask,
+    indexBuildMsPer1000Docs: 120,
+    embeddingDim: profile.embeddingDim,
+    maxCachedAnswers: profile.maxCachedAnswers,
+    maxGenerationCandidates: profile.maxGenerationCandidates,
+    maxIndexedDocsInMemory: profile.maxIndexedDocsInMemory,
+    battery: 'pas de tâche lourde si batterie <20% sans charge, thermique chaud = report',
+    externalModelsRequired: false,
+  } as const;
+}
+export const PERFORMANCE_BUDGETS = performanceBudgets();
 
 export const INTELLIGENCE_LEVEL = {
   version: 2,
