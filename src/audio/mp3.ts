@@ -57,7 +57,7 @@ export function id3Tag(tags: Mp3Tags): Uint8Array {
 function toInt16(x: Float32Array, from: number, to: number): Int16Array {
   const out = new Int16Array(to - from);
   for (let i = from; i < to; i++) {
-    const v = Math.max(-1, Math.min(1, x[i]));
+    const v = Math.max(-1, Math.min(1, Number.isFinite(x[i]) ? x[i] : 0));
     out[i - from] = v < 0 ? v * 32768 : v * 32767;
   }
   return out;
@@ -68,6 +68,11 @@ function toInt16(x: Float32Array, from: number, to: number): Int16Array {
  * `onProgress` gets the share done, 0..1.
  */
 export async function encodeMp3(audio: AudioData, kbps = 320, tags?: Mp3Tags, onProgress?: (done: number) => void): Promise<Uint8Array> {
+  if (!audio.channels.length || !audio.channels[0].length) throw new Error('Export MP3 impossible : audio vide.');
+  if (![8000, 11025, 12000, 16000, 22050, 24000, 32000, 44100, 48000].includes(audio.sampleRate)) {
+    throw new Error(`Export MP3 impossible : fréquence ${audio.sampleRate} Hz non supportée par l’encodeur.`);
+  }
+  kbps = Math.max(32, Math.min(320, Math.round(kbps) || 320));
   const { Mp3Encoder } = await import('@breezystack/lamejs');
   const stereo = audio.channels.length > 1;
   const enc = new Mp3Encoder(stereo ? 2 : 1, audio.sampleRate, kbps);

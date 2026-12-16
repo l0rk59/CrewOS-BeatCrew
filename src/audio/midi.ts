@@ -114,6 +114,9 @@ export function timeSignatureForStepsPerBar(stepsPerBar: number): { numerator: n
 
 export function projectToMidi(project: Project, mode: PlayMode, patternId?: string): Uint8Array {
   const total = playLength(project, mode, patternId);
+  if (!Number.isFinite(total) || total > 2_000_000) {
+    throw new Error('Export MIDI impossible : morceau trop long (maximum 2 000 000 de pas).');
+  }
   const events = collectEvents(project, {
     mode,
     patternId,
@@ -123,7 +126,7 @@ export function projectToMidi(project: Project, mode: PlayMode, patternId?: stri
     flat: true,
   });
   const tracks: number[][] = [];
-  const tempo = Math.round(60000000 / project.bpm);
+  const tempo = Math.round(60000000 / Math.max(20, Math.min(400, Number.isFinite(project.bpm) ? project.bpm : 120)));
   // Signatures par section : un morceau peut enchaîner des cycles
   // différents (compás 3/4 puis aksak 7/8) ; chaque changement est émis
   // au tick de la section, avec un marqueur nommant le cycle. En mode

@@ -11,7 +11,7 @@
  * formules biquad RBJ standard du domaine public.
  */
 import type { InternalPluginInstance } from '../../core/types';
-import { approximateTruePeakDb, audioQc, translationAudit } from '../dsp/excellence';
+import { approximateTruePeakDb, audioQc, softClipCeiling, translationAudit } from '../dsp/excellence';
 
 export type PluginParams = Record<string, number>;
 const clamp = (v: number, lo: number, hi: number) => Math.max(lo, Math.min(hi, Number.isFinite(v) ? v : lo));
@@ -53,9 +53,9 @@ export class Biquad {
   set(type: 'lowpass' | 'highpass' | 'peaking' | 'notch', freq: number, q = 0.707, gainDb = 0): this {
     const f = clamp(freq, 10, this.sr * 0.49);
     const w = (2 * Math.PI * f) / this.sr;
-    const alpha = Math.sin(w) / (2 * Math.max(0.1, q));
+    const alpha = Math.sin(w) / (2 * Math.min(100, Math.max(0.1, Number.isFinite(q) ? q : 0.707)));
     const cos = Math.cos(w);
-    const A = Math.pow(10, gainDb / 40);
+    const A = Math.pow(10, (Number.isFinite(gainDb) ? Math.max(-48, Math.min(48, gainDb)) : 0) / 40);
     let b0: number, b1: number, b2: number, a0: number, a1: number, a2: number;
     if (type === 'lowpass') { b0 = (1 - cos) / 2; b1 = 1 - cos; b2 = (1 - cos) / 2; a0 = 1 + alpha; a1 = -2 * cos; a2 = 1 - alpha; }
     else if (type === 'highpass') { b0 = (1 + cos) / 2; b1 = -(1 + cos); b2 = (1 + cos) / 2; a0 = 1 + alpha; a1 = -2 * cos; a2 = 1 - alpha; }
@@ -65,8 +65,10 @@ export class Biquad {
     return this;
   }
   process(x: number): number {
-    const y = this.b0 * x + this.b1 * this.x1 + this.b2 * this.x2 - this.a1 * this.y1 - this.a2 * this.y2;
-    this.x2 = this.x1; this.x1 = x; this.y2 = this.y1; this.y1 = y;
+    const v = Number.isFinite(x) ? x : 0;
+    const y = this.b0 * v + this.b1 * this.x1 + this.b2 * this.x2 - this.a1 * this.y1 - this.a2 * this.y2;
+    if (!Number.isFinite(y)) { this.reset(); return 0; }
+    this.x2 = this.x1; this.x1 = v; this.y2 = this.y1; this.y1 = y;
     return y;
   }
   reset(): void { this.x1 = this.x2 = this.y1 = this.y2 = 0; }
@@ -296,8 +298,8 @@ export class PitchFormantProcessor extends Base {
     this.phase += (1 - ratio) / window;
     this.phase -= Math.floor(this.phase);
     let wet = 0;
-    for (const offset of [0, 0.5]) {
-      const ph = (this.phase + offset) % 1;
+    for (let g = 0; g < 2; g++) {
+      const ph = (this.phase + g * 0.5) % 1;
       const hann = Math.sin(Math.PI * ph) ** 2;
       wet += this.read(64 + ph * window) * hann;
     }
@@ -523,8 +525,8 @@ export function masterOffline(
   const aEnv = Math.exp(-1 / (sampleRate * 0.03));
   const rEnv = Math.exp(-1 / (sampleRate * 0.2));
   for (let i = 0; i < frames; i++) {
-    let l = channels[0]![i]!;
-    let r = stereo ? channels[1]![i]! : l;
+    let l = Number.isFinite(channels[0]![i]) ? channels[0]![i]! : 0;
+    let r = stereo ? (Number.isFinite(channels[1]![i]) ? channels[1]![i]! : 0) : l;
     if (stereo && width !== 1) {
       const mid = (l + r) / 2;
       const side = ((l - r) / 2) * width;
@@ -532,11 +534,14 @@ export function masterOffline(
     }
     const det = Math.max(Math.abs(l), Math.abs(r));
     env = det > env ? aEnv * env + (1 - aEnv) * det : rEnv * env + (1 - rEnv) * det;
+    if (!Number.isFinite(env)) env = 0;
     const gain = env > threshold ? Math.pow(threshold / env, 1 - 1 / ratio) : 1;
     const makeup = dbToGain(glue * 3);
     const ceiling = dbToGain(ceilingDb);
-    left[i] = Math.tanh((l * gain * makeup) / ceiling) * ceiling;
-    right[i] = Math.tanh((r * gain * makeup) / ceiling) * ceiling;
+    // genou transparent : identité sous 70 % du plafond (avant : tanh
+    // pleine bande, -0,85 dB et harmoniques -32 dB dès -6 dBFS, glue à 0)
+    left[i] = softClipCeiling(l * gain * makeup, ceiling);
+    right[i] = softClipCeiling(r * gain * makeup, ceiling);
   }
   const out = stereo ? [left, right] : [left];
   // trim true-peak approximatif : jamais au-dessus du ceiling annoncé

@@ -9,7 +9,7 @@
  * inviolables, noyaux DSP purs mesurables (anti-aliasing PolyBLEP,
  * oversampling ciblé saturation, convolution, dynamique lookahead bornée).
  */
-import { oscillatorSample, oversampledSaturation, audioQc, translationAudit } from '../dsp/excellence';
+import { oscillatorSample, oversampledSaturation, audioQc, softClipCeiling, translationAudit } from '../dsp/excellence';
 import { renderPluckedString, renderMembrane, convolveIr, syntheticImpulseResponse, midiToFreq } from '../dsp/realistic';
 import { WORLD_BLUEPRINTS_DEEP, type WorldBlueprint } from '../../crewos/core/worldMusic';
 import type { InternalPluginInstance } from '../../core/types';
@@ -151,6 +151,7 @@ export function setPluginParam(inst: PluginInstance, param: string, value: numbe
   const spec = p.params.find((x) => x.id === param);
   if (!spec) throw new Error(`Paramètre inconnu ${param} sur ${inst.pluginId}`);
   if (source === 'agent' && (inst.mode === 'manuel' || inst.locked.includes(param))) return inst; // verrou inviolable
+  if (!Number.isFinite(value)) return inst; // un NaN ne s'écrit jamais dans le projet
   const clamped = Math.min(spec.max, Math.max(spec.min, value));
   return {
     ...inst,
@@ -334,22 +335,40 @@ export function processEffect(id: string, input: Float32Array, params: Record<st
   // (même algorithme que l'AudioWorklet live/export).
   if (isInsertPlugin(id)) return processInsertOffline(id, input, params, { sidechain });
   const out = new Float32Array(input.length);
-  const mix = params.mix ?? 0.3;
+  // Entrée et paramètres assainis une fois : un NaN ne traverse aucun noyau.
+  const src = Float32Array.from(input, (x) => (Number.isFinite(x) ? x : 0));
+  const par = (name: string, fallback: number) => {
+    const v = params[name];
+    return typeof v === 'number' && Number.isFinite(v) ? v : fallback;
+  };
+  const mix = Math.max(0, Math.min(1, par('mix', 0.3)));
+  input = src;
   if (id === 'saturation') {
-    const wet = oversampledSaturation(input, params.drive ?? 0.3);
+    const wet = oversampledSaturation(input, Math.max(0, Math.min(1, par('drive', 0.3))));
     for (let i = 0; i < input.length; i++) out[i] = input[i]! * (1 - mix) + wet[i]! * mix;
     return out;
   }
   if (id === 'reverb') {
-    const ir = syntheticImpulseResponse(SR, (params.decay ?? 2.4) > 2.2 ? 'hall' : (params.decay ?? 2.4) > 1.2 ? 'room' : 'studio');
+    const ir = syntheticImpulseResponse(SR, par('decay', 2.4) > 2.2 ? 'hall' : par('decay', 2.4) > 1.2 ? 'room' : 'studio');
     return convolveIr(input, ir, mix);
   }
   if (id === 'delay') {
-    const delaySamples = Math.max(1, Math.round((params.division ?? 0.75) * SR * 0.5));
-    const fb = Math.min(0.92, params.feedback ?? 0.38);
+    const delaySamples = Math.max(1, Math.round(Math.max(0.01, par('division', 0.75)) * SR * 0.5));
+    // Feedback borné + amortissement passe-bas dans la boucle : avant,
+    // fb 0,92 sans tone résonnait à 2,46 pour une entrée de 0,5.
+    const fb = Math.max(0, Math.min(0.8, par('feedback', 0.38)));
+    let lp = 0;
+    // passe-haut ~140 Hz dans la boucle (comme le retour live) : sans lui,
+    // le grave résonne et s'accumule à chaque répétition
+    let hpY = 0;
+    let hpX = 0;
+    const hpA = Math.exp((-2 * Math.PI * 140) / SR);
     for (let i = 0; i < input.length; i++) {
       const echo = i >= delaySamples ? out[i - delaySamples]! : 0;
-      out[i] = input[i]! + echo * fb;
+      lp += 0.35 * (echo - lp);
+      hpY = hpA * (hpY + lp - hpX);
+      hpX = lp;
+      out[i] = input[i]! + hpY * fb;
     }
     for (let i = 0; i < input.length; i++) out[i] = input[i]! * (1 - mix) + out[i]! * mix;
     return out;
@@ -359,15 +378,16 @@ export function processEffect(id: string, input: Float32Array, params: Record<st
     const band = new Biquad(SR);
     let envv = 0;
     let lastGainDb = 999;
-    const thresholdDb = params.threshold ?? -24;
+    const thresholdDb = par('threshold', -24);
     for (let i = 0; i < input.length; i++) {
-      const det = Math.abs(sidechain?.[i] ?? input[i]!);
+      const detRaw = sidechain?.[i] ?? input[i]!;
+      const det = Math.abs(Number.isFinite(detRaw) ? detRaw : 0);
       envv = det > envv ? 0.9 * envv + 0.1 * det : 0.999 * envv + 0.001 * det;
       const envDb = 20 * Math.log10(Math.max(1e-9, envv));
       const amount = Math.max(0, Math.min(1, (envDb - thresholdDb) / 12));
-      const gainDb = (params.gain ?? -3) * amount;
+      const gainDb = par('gain', -3) * amount;
       if (Math.abs(gainDb - lastGainDb) > 0.1) {
-        band.set('peaking', params.freq ?? 300, params.q ?? 1.2, gainDb);
+        band.set('peaking', par('freq', 300), par('q', 1.2), gainDb);
         lastGainDb = gainDb;
       }
       out[i] = band.process(input[i]!);
@@ -375,26 +395,34 @@ export function processEffect(id: string, input: Float32Array, params: Record<st
     return out;
   }
   if (id === 'compressor' || id === 'sidechain') {
-    const threshold = Math.pow(10, (params.threshold ?? -16) / 20);
-    const ratio = params.ratio ?? 3;
+    const threshold = Math.pow(10, Math.max(-80, Math.min(0, par('threshold', -16))) / 20);
+    const ratio = Math.max(1, Math.min(20, par('ratio', 3)));
     let envv = 0;
-    const attack = Math.exp(-1 / (SR * ((params.attack ?? 18) / 1000)));
-    const release = Math.exp(-1 / (SR * ((params.release ?? 180) / 1000)));
+    const attack = Math.exp(-1 / (SR * (Math.max(0.05, par('attack', 18)) / 1000)));
+    const release = Math.exp(-1 / (SR * (Math.max(1, par('release', 180)) / 1000)));
     for (let i = 0; i < input.length; i++) {
-      const detector = Math.abs(sidechain?.[i] ?? input[i]!);
+      const detRaw2 = sidechain?.[i] ?? input[i]!;
+      const detector = Math.abs(Number.isFinite(detRaw2) ? detRaw2 : 0);
       envv = detector > envv ? attack * envv + (1 - attack) * detector : release * envv + (1 - release) * detector;
       let gain = 1;
       if (envv > threshold) gain = Math.pow(threshold / envv, 1 - 1 / ratio);
-      if (id === 'sidechain') gain = Math.min(1, gain * Math.pow(10, (params.amountDb ?? -5) / 20 * Math.min(1, envv / Math.max(threshold, 1e-6))));
+      if (id === 'sidechain') gain = Math.min(1, gain * Math.pow(10, (par('amountDb', -5)) / 20 * Math.min(1, envv / Math.max(threshold, 1e-6))));
       out[i] = input[i]! * gain;
     }
     return out;
   }
   if (id === 'modulation') {
-    const rate = params.rate ?? 0.3, depth = params.depth ?? 0.4;
+    const rate = Math.max(0, Math.min(8, par('rate', 0.3)));
+    const depth = Math.max(0, Math.min(1, par('depth', 0.4)));
     for (let i = 0; i < input.length; i++) {
-      const d = Math.round((0.012 + depth * 0.01 * Math.sin(2 * Math.PI * rate * i / SR)) * SR);
-      const wet = i >= d ? input[i - d]! : 0;
+      // délai fractionnaire interpolé : l'arrondi entier zippait
+      // (saut max 2x celui de l'entrée sur un sinus 1 kHz)
+      const d = Math.max(1, (0.012 + depth * 0.01 * Math.sin(2 * Math.PI * rate * i / SR)) * SR);
+      const i0 = Math.floor(d);
+      const frac = d - i0;
+      const a = i - i0 >= 0 ? input[i - i0]! : 0;
+      const b = i - i0 - 1 >= 0 ? input[i - i0 - 1]! : 0;
+      const wet = a * (1 - frac) + b * frac;
       out[i] = input[i]! * (1 - mix) + wet * mix;
     }
     return out;
@@ -404,14 +432,14 @@ export function processEffect(id: string, input: Float32Array, params: Record<st
     for (let i = 0; i < input.length; i++) {
       const x = Math.abs(input[i]!);
       fast += 0.08 * (x - fast); slow += 0.004 * (x - slow);
-      const gain = 1 + (params.attack ?? 0.25) * Math.max(0, fast - slow) * 4 + (params.sustain ?? -0.1) * slow;
+      const gain = 1 + par('attack', 0.25) * Math.max(0, fast - slow) * 4 + par('sustain', -0.1) * slow;
       out[i] = Math.max(-1, Math.min(1, input[i]! * gain));
     }
     return out;
   }
   if (id === 'mastering') {
-    const ceiling = Math.pow(10, (params.ceiling ?? -1) / 20);
-    for (let i = 0; i < input.length; i++) out[i] = Math.tanh(input[i]! / ceiling) * ceiling;
+    const ceiling = Math.pow(10, Math.max(-12, Math.min(0, par('ceiling', -1))) / 20);
+    for (let i = 0; i < input.length; i++) out[i] = softClipCeiling(input[i]!, ceiling);
     return out;
   }
   // exciter / spatial mono : harmoniques douces bornées
