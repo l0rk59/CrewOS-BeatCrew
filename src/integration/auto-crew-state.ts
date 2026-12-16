@@ -2,7 +2,7 @@
 // le store d'entrée n'a besoin que de l'état initial ; la logique de
 // décision (genres, goût, blueprints monde) vit dans auto-crew.ts,
 // chargé avec la session paresseuse. Ne rien importer ici.
-export type AutoCrewStatus = 'idle' | 'working' | 'ready' | 'current' | 'off' | 'error';
+export type AutoCrewStatus = 'idle' | 'working' | 'ready' | 'preview' | 'current' | 'off' | 'error';
 
 export interface AutoCrewState {
   status: AutoCrewStatus;
@@ -10,6 +10,8 @@ export interface AutoCrewState {
   message: string;
   proposalName?: string;
   proposalGenre?: string;
+  /** projet à restaurer après une écoute en aperçu (preview) */
+  previousName?: string;
   /** epoch ms de la dernière création automatique */
   at?: number;
 }

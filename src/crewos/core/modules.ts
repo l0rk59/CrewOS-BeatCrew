@@ -51,12 +51,42 @@ const PARTIAL: Partial<Record<AppId, string>> = {
 const PREVIEW: Partial<Record<AppId, string>> = {
   vinyllab: 'caractère vinyle approché en prévisualisation',
   listeningworlds: 'filtres d’écoute approchés (voiture/téléphone/club), étiquetés',
+  // Fiches/aperçus génériques : le dire, pas les vendre comme moteurs.
+  genreatlas: 'atlas de fiches styles ; la génération réelle vit dans Créer/Agents',
+  groovedna: 'fiche groove ; le pocket réel est appliqué par les agents batterie',
+  livepad: 'aperçu pads ; les pads jouables sont dans le Studio',
+  midiforge: 'fiche patterns ; import/export MIDI réels dans Projet/Studio',
+  jamroom: 'aperçu de session ; pas d’improvisation temps réel branchée ici',
+  transitionlab: 'fiche transitions ; risers/impacts générés par l’arrangeur',
+  patchvault: 'registre de presets ; les presets jouables sont dans le Studio',
+  promocliplab: 'fiche clips ; aucun rendu vidéo dans l’app',
+  coverforge: 'aperçu pochette ; la pochette du lecteur est générée du projet',
+  smartsearch: 'fiche recherche ; la recherche réelle est dans Bibliothèque/Hub',
+  visuallab: 'aperçu visuels ; aucun rendu vidéo exporté',
+  aibandmates: 'aperçu ; les agents jouent dans Créer, pas en jam temps réel ici',
+};
+// Réel = prouvé branché sur le projet/les données. Tout le reste est
+// partiel/aperçu par défaut : une étiquette se gagne, elle ne se suppose pas.
+const REAL: Partial<Record<AppId, string>> = {
+  mixcheck: 'mesure un rendu réel du projet et refuse d’inventer',
+  fieldrecorder: 'enregistrement micro réel, stocké localement',
+  rightsledger: 'splits et licences éditables, exportables',
+  timecapsule: 'snapshots et restauration réels du workspace',
+  drumlab: 'kits modifiés réellement dans le projet',
+  chordforge: 'progressions appliquées réellement au projet',
+  samplechoplab: 'découpe et timestretch réels des samples',
+  hearingguard: 'dose et pauses mesurées sur l’écoute réelle (non calibré médical)',
+  basslab: 'basses/808 modifiées réellement dans le projet',
+  arrangementmap: 'sections et énergie du projet réel',
+  backupmesh: 'sauvegarde chiffrée et restauration réelles',
+  melodylab: 'motifs appliqués réellement au projet',
+  resourcehunter: 'recherche Openverse/Wikimedia CC0/CC-BY, quarantaine puis approbation',
 };
 const d = (id: AppId, collection: ModuleCollection, emoji: string, family: string, tagline: string, phase: 2|3|4|5|6|7, agentId='production'): ModuleDef =>
   ({
     id, collection, emoji, family, tagline, phase, defaultStatus: 'en cours', agentId,
-    reality: PREVIEW[id] ? 'aperçu' : PARTIAL[id] ? 'partiel' : 'réel',
-    realityNote: PREVIEW[id] ?? PARTIAL[id] ?? 'moteur branché sur le projet et les données réels',
+    reality: PREVIEW[id] ? 'aperçu' : PARTIAL[id] ? 'partiel' : REAL[id] ? 'réel' : 'partiel',
+    realityNote: PREVIEW[id] ?? PARTIAL[id] ?? REAL[id] ?? 'partiellement branché : voir la note du module avant de compter dessus',
   });
 
 export const PHASE_MODULES: ModuleDef[] = [

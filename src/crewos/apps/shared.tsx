@@ -7,6 +7,8 @@ import { relationsFor } from '../core/workspace';
 import { resolveEntityApp } from '../core/connectivity';
 import type { AppId, EntityRef } from '../core/types';
 import { APP_LABELS, KIND_LABELS } from '../core/types';
+import { saveFile } from '../../platform';
+import { useStore as useBeatStore } from '../../state/store';
 
 export function formatBytes(n: number): string {
   if (!n) return '—';
@@ -137,13 +139,22 @@ export function EmptyState({ children }: { children: React.ReactNode }) {
 }
 
 export function downloadFile(filename: string, content: string | Blob, mime = 'application/json') {
-  const blob = typeof content === 'string' ? new Blob([content], { type: mime }) : content;
-  const url = URL.createObjectURL(blob);
-  const a = document.createElement('a');
-  a.href = url;
-  a.download = filename;
-  a.click();
-  window.setTimeout(() => URL.revokeObjectURL(url), 2000);
+  // Même chemin que les exports BeatCrew : bridge Electron, partage
+  // Android, téléchargement web. Avant, un <a download> nu ne
+  // produisait aucun fichier retrouvable sur le Xiaomi, en silence.
+  void (async () => {
+    try {
+      const blob = typeof content === 'string' ? new Blob([content], { type: mime }) : content;
+      const bytes = new Uint8Array(await blob.arrayBuffer());
+      const where = await saveFile(filename, bytes, mime);
+      if (where) useBeatStore.getState().toast(`Fichier ${filename} : ${where}.`);
+    } catch (e) {
+      useBeatStore.getState().toast(
+        `Export ${filename} impossible : ${e instanceof Error ? e.message : 'erreur inconnue'}`,
+        'error',
+      );
+    }
+  })();
 }
 
 /**

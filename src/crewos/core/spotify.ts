@@ -94,6 +94,8 @@ export function licenceAllowed(licence:string,monetized=true):LicenceVerdict{
   return{...base,ok:false,reason:'Licence variable par item : vérifier l’item précis, jamais approuver la source en bloc'};
  if(noDerivatives)return{...base,ok:false,reason:'ND (pas de dérivés) : sample transformé/beat dérivé bloqué, quarantaine'};
  if(nonCommercial)return{...base,ok:!monetized,reason:'Non-commercial séparé, bloqué pour release monétisée par défaut'};
+ if(has('mit')||has('apache')||l.includes(' bsd '))
+  return{...base,attributionRequired:true,ok:true,reason:'MIT/Apache/BSD : usage commercial libre, notice de licence à conserver'};
  if(has('cc0')||l.includes(' public domain ')||l.includes(' domaine public '))
   return{...base,attributionRequired:false,ok:true,reason:'CC0/domaine public : usage commercial libre, provenance conservée'};
  if(has('cc')&&(attributionRequired||shareAlike))
