@@ -83,6 +83,16 @@ export default function AiGateway() {
         </p>
       </header>
 
+      <section className="panel crew-proposal" aria-label="Réglages choisis par la crew">
+        <h2>🤖 Déjà réglé par la crew — zéro configuration requise</h2>
+        <p>
+          Politique hybride par défaut : local d’abord pour le personnel/sensible, cloud gratuit
+          seulement si tu connectes un fournisseur. <strong>Sans compte ni clé, tout le parcours
+          complet fonctionne en local</strong> (agents intégrés, règles, goût appris). Les réglages
+          ci-dessous sont optionnels : ils ne bloquent rien.
+        </p>
+      </section>
+
       <section className="panel" aria-label="Politique de routage">
         <h2>Politique de routage</h2>
         <label>Mode
