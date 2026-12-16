@@ -143,11 +143,31 @@ input[type='range']::-webkit-slider-thumb { -webkit-appearance: none; width: 18p
 input[type='range']::-moz-range-track { height: 5px; background: var(--panel3); border-radius: 5px; }
 input[type='range']::-moz-range-thumb { width: 14px; height: 14px; border-radius: 50%; background: var(--text); border: 3px solid var(--accent); }
 .slider { display: grid; grid-template-columns: 92px 1fr 52px; align-items: center; gap: 8px; font-size: 0.84rem; }
+/* Passe tactile (lot C) : au doigt, aucune cible principale sous 40px,
+   44px pour les actions courantes. Desktop souris inchangé. */
 @media (pointer: coarse) {
-  .btn.small { height: 36px; }
-  .btn.icon.small { width: 36px; }
-  .chip { min-height: 36px; }
-  .seg button { min-height: 32px; }
+  .btn { height: auto; min-height: 44px; }
+  .btn.small { height: auto; min-height: 40px; }
+  .btn.icon { width: 44px; min-height: 44px; }
+  .btn.icon.small { width: 40px; min-height: 40px; }
+  .chip { min-height: 40px; }
+  .seg button { min-height: 40px; padding: 5px 12px; }
+  .ms button { width: 36px; height: 36px; }
+  .toast .toast-close { width: 40px; height: 40px; }
+  .strip .nm { min-height: 40px; }
+  .track-head .name { min-height: 36px; }
+  .subnav button { min-height: 44px; }
+  .genre { min-height: 48px; }
+  .step, .melodic-cell { min-height: 44px; }
+  .input, select, textarea { min-height: 44px; }
+  button.link { min-height: 40px; display: inline-flex; align-items: center; }
+  summary { min-height: 44px; padding-top: 10px; padding-bottom: 10px; }
+  input[type='range'] { height: 44px; }
+  input[type='range']::-webkit-slider-thumb { width: 24px; height: 24px; margin-top: -9.5px; }
+  input[type='range']::-moz-range-thumb { width: 18px; height: 18px; }
+  .fader-wrap input[type='range'] { width: 38px; }
+  /* le hint clavier ne sert à rien au doigt et pousse les pads sous le pli */
+  .keyboard-hint { display: none; }
 }
 .slider .val { text-align: right; color: var(--muted); font-variant-numeric: tabular-nums; font-size: 0.8rem; }
 
@@ -236,18 +256,25 @@ input[type='range']::-moz-range-thumb { width: 14px; height: 14px; border-radius
 .playhead { position: absolute; top: 0; bottom: 0; width: calc(100% / 16); border-radius: 6px; background: rgba(255, 255, 255, 0.09); pointer-events: none; box-shadow: 0 0 0 1px rgba(255, 255, 255, 0.25) inset; }
 .pager { display: flex; gap: 6px; align-items: center; flex-wrap: wrap; }
 @media (max-width: 820px) {
-  /* narrow head: name on its own line above M/S, so it is readable */
-  .seq-row { grid-template-columns: 96px 1fr; gap: 6px; }
-  .track-head { display: grid; grid-template-columns: minmax(0, 1fr); align-content: center; row-gap: 3px; height: 44px; }
-  .track-head .name { font-size: 0.74rem; line-height: 1.2; min-height: 24px; }
+  /* 8 pas par page en mobile (pager SequencerView) : la grille tient sans
+     scroll horizontal, chaque pas ~35px de large x 48px de haut. Les cycles
+     monde plus longs que 8 pas scrollent, tête de piste collée à gauche. */
+  .seq-row { grid-template-columns: 84px 1fr; gap: 6px; }
+  .track-head { display: grid; grid-template-columns: minmax(0, 1fr); align-content: center; row-gap: 3px; padding: 4px; min-height: 80px; position: sticky; left: 0; z-index: 2; background: var(--panel2); box-shadow: 6px 0 8px -6px rgba(0, 0, 0, 0.6); }
+  .track-head .name { font-size: 0.82rem; line-height: 1.2; min-height: 36px; }
   .track-head .ms { grid-column: 1 / -1; gap: 4px; }
-  .track-head .ms button { width: 30px; height: 26px; }
-  .track-head { height: 64px; position: sticky; left: 0; z-index: 2; background: var(--panel2); }
+  .track-head .ms button { width: 36px; height: 36px; }
   .step, .melodic-cell { height: 48px; }
-  /* steps keep a finger's width: the grid scrolls sideways, the track names stay */
-  .steps { grid-template-columns: repeat(var(--cells, 16), minmax(30px, 1fr)) !important; }
+  .steps { grid-template-columns: repeat(var(--cells, 16), minmax(34px, 1fr)) !important; }
   .seq-scroll { overflow-x: auto; margin: 0 -12px; padding: 0 12px; }
   .seq { min-width: max-content; }
+  /* barres d'outils séquenceur/pads : une rangée, scroll horizontal,
+     le geste vertical reste à la page */
+  .seq-toolbar, .pads-controls { flex-wrap: nowrap; overflow-x: auto; padding-bottom: 2px; scrollbar-width: none; }
+  .seq-toolbar::-webkit-scrollbar, .pads-controls::-webkit-scrollbar { display: none; }
+  .seq-toolbar > *, .pads-controls > * { flex: none; }
+  .seq-toolbar .spacer, .pads-controls .spacer { flex: 0 0 4px; }
+  .seq-toolbar .input { width: 130px; }
 }
 
 /* ---------- piano roll ---------- */
@@ -304,7 +331,7 @@ input[type='range']::-moz-range-thumb { width: 14px; height: 14px; border-radius
 
 /* ---------- misc ---------- */
 .toasts { position: fixed; right: 16px; bottom: 16px; display: flex; flex-direction: column; gap: 8px; z-index: 50; max-width: min(420px, calc(100vw - 32px)); }
-@media (max-width: 820px) { .toasts { bottom: 76px; right: 10px; left: 10px; } }
+@media (max-width: 820px) { .toasts { bottom: calc(150px + env(safe-area-inset-bottom)); right: 10px; left: 10px; max-width: none; } }
 .toast { background: var(--panel3); border: 1px solid var(--line); border-radius: 11px; padding: 10px 13px; box-shadow: 0 8px 30px rgba(0, 0, 0, 0.45); font-size: 0.88rem; animation: fadein 0.2s ease; display: flex; align-items: flex-start; gap: 8px; }
 .toast .toast-text { flex: 1; min-width: 0; }
 .toast .toast-close { flex: none; width: 28px; height: 28px; margin: -4px -6px -4px 0; border: 0; border-radius: 7px; background: transparent; color: var(--muted); cursor: pointer; font-size: 1rem; line-height: 1; }
@@ -333,3 +360,75 @@ input[type='range']::-moz-range-thumb { width: 14px; height: 14px; border-radius
 /* third-party licences */
 .notices { max-height: 320px; overflow: auto; white-space: pre-wrap; font-size: 0.72rem; background: var(--panel2); border: 1px solid var(--line); border-radius: var(--radius-s); padding: 10px; }
 .bubble .report { margin-top: 4px; }
+
+/* ---------- lot C : scroll mobile, plancher typo, vues Studio ---------- */
+/* SCROLL (retour terrain Lorenzo, APK run #1) : body overflow:hidden +
+   .app height:100% imbriqué dans .unified-main à hauteur auto = aucun
+   scroller ne défile (le document est verrouillé, .main overflow:auto a
+   la hauteur de son contenu). En mobile, un seul scroller vertical :
+   celui de la coquille unified (lot A). Ici on déverrouille le document
+   et on supprime tous les scrollers internes verticaux ; les zones
+   horizontales laissent passer le geste vertical (pan-x pan-y). */
+@media (max-width: 820px) {
+  html, body, #root { height: auto; }
+  body { overflow: visible; overscroll-behavior: auto; }
+  .app { display: flex; flex-direction: column; height: auto; min-height: 0; }
+  .topbar { position: sticky; top: 0; z-index: 30; flex: none; }
+  .main { overflow: visible; flex: none; }
+  .view { min-height: 0; }
+  .view.fill { height: auto; }
+  .feed, .lib, .notices { max-height: none; overflow: visible; }
+  .seq-scroll, .mixer, .timeline, .subnav, .topbar, .genres,
+  .seq-toolbar, .pads-controls { touch-action: pan-x pan-y; overscroll-behavior-x: contain; }
+  .pads { touch-action: pan-y; }
+  .roll-wrap { min-height: 300px; }
+
+  /* plancher typo mobile (root 14px) : rien d'utile sous ~11px */
+  .tiny { font-size: 0.8rem; }
+  .small { font-size: 0.86rem; }
+  .field > label, .label { font-size: 0.78rem; }
+  .strip label { font-size: 0.78rem; }
+  .strip .db { font-size: 0.8rem; }
+  .slider .val { font-size: 0.82rem; }
+  .pad b { font-size: 0.88rem; }
+  .pad span { font-size: 0.8rem; }
+  .agent .who span { font-size: 0.8rem; }
+  .genre span { font-size: 0.8rem; }
+  .bubble .who { font-size: 0.8rem; }
+  .bubble summary { font-size: 0.8rem; }
+  .badge { font-size: 0.8rem; }
+  .nav button { font-size: 0.78rem; }
+  .bpm span { font-size: 0.78rem; }
+  .usage { font-size: 0.8rem; }
+  .notices { font-size: 0.8rem; }
+  .demo-banner { font-size: 0.86rem; }
+  .step .roll, .step .slide { font-size: 0.72rem; }
+
+  /* genres : une rangée horizontale scrollable au lieu d'une grille haute */
+  .genres { display: flex; overflow-x: auto; padding-bottom: 4px; scroll-snap-type: x proximity; scrollbar-width: none; }
+  .genres::-webkit-scrollbar { display: none; }
+  .genre { flex: 0 0 auto; min-width: 128px; min-height: 56px; scroll-snap-align: start; }
+
+  /* pads : grille pleine largeur juste sous la rangée de contrôles */
+  .pads { gap: 8px; max-width: none; }
+  .pad { padding: 8px; }
+
+  /* mixeur : strips plus larges, snap, sliders rack lisibles */
+  .mixer { scroll-snap-type: x proximity; margin: 0 -12px; padding: 0 12px 8px; }
+  .strip { width: 132px; scroll-snap-align: start; }
+  .slider { grid-template-columns: 78px 1fr 48px; font-size: 0.86rem; }
+
+  /* morceau : frise pleine largeur, sections proportionnelles aux pas
+     (flex-grow inline SongView), texte tronqué, cible >= 44px */
+  .timeline { overflow-x: auto; }
+  .sec { flex-basis: 0 !important; flex-shrink: 1 !important; width: auto !important; min-width: 44px; min-height: 56px; padding: 8px 6px; }
+  .sec b { font-size: 0.86rem; overflow: hidden; text-overflow: ellipsis; }
+  .sec span { font-size: 0.8rem; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+}
+/* replis TrackEditor (séquenceur) et familles du rack (mixeur) */
+.track-editor-fold > summary, .rack-family > summary {
+  cursor: pointer; font-weight: 650; padding: 8px 2px; list-style-position: inside;
+}
+.rack-family { border-top: 1px solid var(--line); padding-top: 4px; }
+.rack-family > summary { font-size: 0.92rem; }
+.pads-controls { flex-wrap: wrap; }

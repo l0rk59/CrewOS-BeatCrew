@@ -13,6 +13,12 @@ export function togglePlay(): void {
   else startPlayback(s.playMode, s.patternId);
 }
 
+/** Pattern/Morceau, relance immédiate si lecture en cours (transport mini mobile inclus). */
+export function switchPlayMode(m: 'pattern' | 'song'): void {
+  useStore.getState().setPlayMode(m);
+  if (engine.playing || engine.starting) startPlayback(m, useStore.getState().patternId);
+}
+
 export function Transport() {
   const playing = useStore((s) => s.playing);
   const bpm = useStore((s) => s.project.bpm);
@@ -58,10 +64,7 @@ export function Transport() {
     }
   };
 
-  const switchMode = (m: 'pattern' | 'song') => {
-    useStore.getState().setPlayMode(m);
-    if (engine.playing || engine.starting) startPlayback(m, useStore.getState().patternId);
-  };
+  const switchMode = switchPlayMode;
 
   const pickPattern = (id: string) => {
     useStore.getState().selectPattern(id);

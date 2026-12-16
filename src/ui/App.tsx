@@ -213,7 +213,7 @@ export function App({ embedded = false }: { embedded?: boolean } = {}) {
   lastScreen.set(group.id, view);
 
   return (
-    <div className="app">
+    <div className={`app${embedded ? ' embedded' : ''}`}>
       <a className="skip" href="#main">Aller au contenu</a>
       {!embedded && <div className="logo"><Logo /></div>}
       <header className="topbar">
