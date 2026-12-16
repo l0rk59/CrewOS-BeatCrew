@@ -8,7 +8,7 @@ import { engine } from '../audio/engine/engine';
 import { renderProject } from '../audio/engine/render';
 import { samples, SampleStore } from '../audio/samples';
 import { banks } from '../audio/banks';
-import { interpretPrompt, produceBeat, reviseBeat } from '../agents/producer';
+import { interpretPrompt, mixMasterMeasured, produceBeat, reviseBeat } from '../agents/producer';
 import { biasFor, crewTastePrompt, emptyTaste, feedbackFor, mergeTaste, normalizeTaste, recordCorrection, recordFeedback, recordManualLocks, verdictFor, type Taste } from '../agents/taste';
 import { abortable, type AgentContext, type Brief } from '../agents/types';
 import type { ClaudeCrew } from '../agents/claude/crew';
@@ -25,6 +25,14 @@ import { initSecureStore, secretStoreKind } from '../platform';
 import { describeReference } from '../audio/reference';
 import { applyAutoEffectsRack, EFFECTS_RACK_KEY, normalizeEffectsRackState, restoreLockedEffects, type EffectsRackState } from '../integration/effects-rack';
 import { chooseAutoBrief, decideAutoCrew } from '../integration/auto-crew';
+import { readAutonomyFlags, writeAutonomyFlags } from '../integration/autonomy-source';
+import { genreById } from '../agents/genres';
+import {
+  applyTasteBridge, isVirginTaste, mapLearningTaste, seedMappedTaste,
+  LEARNING_TASTE_KEY, TASTE_SEED_KEY,
+} from '../integration/taste-bridge';
+import { autoMaster } from '../agents/music/mixing';
+import { reviewProject } from '../agents/music/critic';
 import { quarantineRaw } from './quarantine';
 
 let saveTimer: ReturnType<typeof setTimeout> | null = null;
@@ -44,6 +52,50 @@ async function loadCrewModule(): Promise<typeof import('../agents/claude/crew')>
   return crewModule;
 }
 let crewProjectId = '';
+/** Variante Pareto-diverse du dernier tournoi (stade notes), pour A/B. */
+let paretoVariant: { project: Project; seed: string; global: number | null; strengths: string[] } | null = null;
+
+export function lastParetoVariant(): { seed: string; global: number | null; strengths: string[] } | null {
+  return paretoVariant
+    ? { seed: paretoVariant.seed, global: paretoVariant.global, strengths: paretoVariant.strengths }
+    : null;
+}
+
+/**
+ * A/B : échange le projet ouvert avec la variante Pareto du tournoi.
+ * La variante (stade notes) passe par le même pipeline mesuré
+ * (rack + verrous -> mix -> master) avant d'être livrée ; l'ancien
+ * projet devient la variante, l'échange est réversible.
+ */
+export async function swapParetoVariant(): Promise<boolean> {
+  if (!paretoVariant) return false;
+  const st = useStore.getState();
+  const current = st.project;
+  const variant = paretoVariant;
+  const genre = genreById(variant.project.genre);
+  const finished = await mixMasterMeasured(variant.project, genre, agentContext(undefined), {
+    patternId: variant.project.patterns[0]?.id,
+  });
+  const review = reviewProject(finished.project, {
+    lockExpected: ['808', 'dembow'].includes(genre.bass.style) && !finished.project.crew?.worldDeep,
+  });
+  const installed = {
+    ...finished.project,
+    crew: finished.project.crew
+      ? { ...finished.project.crew, review: review.scores }
+      : finished.project.crew,
+  };
+  paretoVariant = {
+    project: current, seed: 'prise-precedente',
+    global: current.crew?.tournament?.winnerGlobal ?? null, strengths: [],
+  };
+  st.replaceProject(installed);
+  st.pushLog({
+    agent: 'producer', kind: 'done',
+    text: `Variante A/B installée (global notes ${variant.global ?? '—'}/100${variant.strengths.length ? `, points forts : ${variant.strengths.join(' ; ')}` : ''}), mix/master remesurés. Ré-échange pour revenir à la prise gagnante.`,
+  });
+  return true;
+}
 /** saves run one at a time, in order: a slow save never lands after a newer one */
 const saveQueue = new SerialQueue();
 /** one visible warning per failure streak, not one per edit */
@@ -283,7 +335,7 @@ export async function boot(): Promise<void> {
   const bootProject = useStore.getState().project;
   engine.bind(() => useStore.getState().project);
   engine.subscribe(() => useStore.getState().setTransport(
-    engine.playing, engine.paused, engine.cue?.step ?? -1, engine.cue?.mode ?? null,
+    engine.playing, engine.paused, engine.cue?.step ?? -1, engine.cue?.mode ?? null, engine.starting,
   ));
   useStore.subscribe((s, prev) => {
     if (s.project !== prev.project) {
@@ -524,6 +576,12 @@ function agentContext(signal: AbortSignal | undefined, store: SampleStore = samp
     // un rendu d'écoute ne bloque plus l'annulation (audit R8) : l'attente
     // se termine dès l'arrêt demandé, le résultat tardif est ignoré
     render: (p, o) => abortable(renderProject(p, { ...o, samples: store }), signal),
+    // Rack de Lorenzo : le pipeline l'applique AVANT mix/master mesurés.
+    effectsRack: loadEffectsRack(),
+    // Variante Pareto du tournoi borné : conservée pour l'A/B.
+    onTournamentVariant: (variant, info) => {
+      paretoVariant = { project: variant, ...info };
+    },
     log: (agent, kind, text, detail, ai) => st.pushLog({ agent, kind, text, detail, ...(ai ? { ai } : {}) }),
   };
 }
@@ -717,26 +775,69 @@ const TASTE_KEY = 'beatcrew.taste';
 
 export function loadTaste(): Taste {
   let raw: string | null = null;
+  let taste: Taste;
   try {
     raw = localStorage.getItem(TASTE_KEY);
-    if (!raw) return emptyTaste();
-    const parsed = JSON.parse(raw) as unknown;
-    const taste = normalizeTaste(parsed);
-    // JSON valide mais forme méconnaissable alors qu'il y avait du contenu :
-    // quarantaine avant que la prochaine sauvegarde n'écrase l'original.
-    const hadGenres =
-      typeof parsed === 'object' && parsed !== null &&
-      typeof (parsed as { genres?: unknown }).genres === 'object' &&
-      (parsed as { genres?: object }).genres !== null &&
-      Object.keys((parsed as { genres: object }).genres).length > 0;
-    if (hadGenres && Object.keys(taste.genres).length === 0) {
-      quarantineRaw(TASTE_KEY, raw, 'Goût stocké illisible (forme inattendue), reparti à zéro.');
+    if (!raw) {
+      taste = emptyTaste();
+    } else {
+      const parsed = JSON.parse(raw) as unknown;
+      taste = normalizeTaste(parsed);
+      // JSON valide mais forme méconnaissable alors qu'il y avait du contenu :
+      // quarantaine avant que la prochaine sauvegarde n'écrase l'original.
+      const hadGenres =
+        typeof parsed === 'object' && parsed !== null &&
+        typeof (parsed as { genres?: unknown }).genres === 'object' &&
+        (parsed as { genres?: object }).genres !== null &&
+        Object.keys((parsed as { genres: object }).genres).length > 0;
+      if (hadGenres && Object.keys(taste.genres).length === 0) {
+        quarantineRaw(TASTE_KEY, raw, 'Goût stocké illisible (forme inattendue), reparti à zéro.');
+      }
     }
-    return taste;
   } catch {
     if (raw) quarantineRaw(TASTE_KEY, raw, 'Goût stocké illisible (JSON corrompu), reparti à zéro.');
-    return emptyTaste();
+    taste = emptyTaste();
   }
+  return syncTasteBridge(taste);
+}
+
+/**
+ * Pont goût effectif (vague 2) : learning.taste CrewOS (miroir
+ * localStorage du store) alimente les affinités du Taste unique ;
+ * au premier lancement (goût vierge, drapeau absent), le seed Spotify
+ * observé est appliqué une fois avec provenance. Les verdicts de
+ * Lorenzo ne sont jamais touchés ni fabriqués.
+ */
+function syncTasteBridge(taste: Taste): Taste {
+  try {
+    const mirror = localStorage.getItem(LEARNING_TASTE_KEY);
+    if (mirror) {
+      const tags = JSON.parse(mirror) as unknown;
+      if (typeof tags === 'object' && tags !== null && !Array.isArray(tags)) {
+        const mapped = mapLearningTaste(tags as Record<string, number>);
+        if (Object.keys(mapped.affinities).length || Object.keys(mapped.moodAffinities).length) {
+          const next = applyTasteBridge(taste, mapped, 'learning.taste CrewOS (Spotify/feedback)');
+          if (JSON.stringify(next.affinities) !== JSON.stringify(taste.affinities)
+            || JSON.stringify(next.moodAffinities) !== JSON.stringify(taste.moodAffinities)) {
+            saveTaste(next);
+          }
+          return next;
+        }
+      }
+    }
+    if (isVirginTaste(taste) && !localStorage.getItem(TASTE_SEED_KEY)) {
+      const seeded = applyTasteBridge(
+        taste, seedMappedTaste(),
+        'seed Spotify de premier lancement (métadonnées observées, corrigeable)',
+      );
+      localStorage.setItem(TASTE_SEED_KEY, new Date().toISOString());
+      saveTaste(seeded);
+      return seeded;
+    }
+  } catch {
+    // Stockage indisponible : le goût en mémoire reste utilisable.
+  }
+  return taste;
 }
 
 /** false = quota plein/indisponible : l'appelant doit le dire, pas l'avaler. */
@@ -806,6 +907,10 @@ export function learnManualLocks(): void {
 
 export function resetTaste(): void {
   saveTaste(emptyTaste());
+  try {
+    // Reset explicite : le seed de premier lancement ne revient pas.
+    localStorage.setItem(TASTE_SEED_KEY, new Date().toISOString());
+  } catch { /* stockage indisponible */ }
 }
 
 /**
@@ -903,7 +1008,10 @@ async function produceProposal(brief: Brief, ctx: AgentContext): Promise<{ proje
   activeStagedStores.add(staged);
   try {
     const produced = await produceBeat(brief, agentContext(ctx.signal, staged));
-    const project = applyAutoEffectsLogged({ ...produced, library: staged.list().map((m) => m.id) });
+    // Ordre vague 2 : le rack auto a été appliqué dans produceBeat, avant
+    // le mix mesuré et le mastering. Rien ne change après le master —
+    // seule la bibliothèque de samples stagée est attachée ici.
+    const project = { ...produced, library: staged.list().map((m) => m.id) };
     return { project, staged };
   } catch (e) {
     activeStagedStores.delete(staged);
@@ -924,10 +1032,9 @@ function loadEffectsRack(): EffectsRackState {
 }
 
 /**
- * Étape « effets/mix auto » du pipeline complet : reverb/delay/EQ/comp…
- * réglés par les agents sans geste, journalisés dans le fil. Mode manuel
- * = rien ne bouge, assisté = suggestions journalisées, verrous toujours
- * respectés. Le mastering mesuré n'est pas retouché.
+ * Rack auto hors génération (retouche Claude/gateway/locale) : mêmes
+ * règles que le pipeline — mode, verrous, journal. Retourne le projet
+ * résultant sans l'installer ; l'appelant remesure si ça a bougé.
  */
 function applyAutoEffectsLogged(project: Project): Project {
   const result = applyAutoEffectsRack(project, loadEffectsRack());
@@ -948,12 +1055,42 @@ function applyAutoEffectsLogged(project: Project): Project {
   return result.project;
 }
 
-/** Après une retouche agent : effets auto ré-appliqués, verrous restaurés. */
-function reapplyAutoEffects(beforeEffects: Project): void {
+/** Signature des paramètres audio (mixer + retours + master). */
+function audioParamsSignature(project: Project): string {
+  return JSON.stringify({
+    tracks: project.tracks.map((t) => [t.id, t.mixer]),
+    fx: project.fx,
+    master: project.master,
+  });
+}
+
+/**
+ * Après une retouche agent : rack auto ré-appliqué, verrous restaurés,
+ * puis — si un paramètre audio a bougé — mastering remesuré et review
+ * recalculée avant livraison. Zéro paramètre modifié après le master
+ * sans remesure (vague 2), y compris sur les chemins Claude/gateway.
+ */
+async function reapplyAutoEffects(beforeEffects: Project, ctx: AgentContext): Promise<void> {
   const st = useStore.getState();
-  const next = applyAutoEffectsLogged(st.project);
-  if (next !== st.project) st.replaceProject(next, { history: false });
-  restoreManualEffects(beforeEffects);
+  const current = st.project;
+  let next = restoreLockedEffects(beforeEffects, applyAutoEffectsLogged(current), loadEffectsRack());
+  if (audioParamsSignature(next) !== audioParamsSignature(current)) {
+    const genre = genreById(next.genre);
+    const mastered = await autoMaster(next, genre, agentContext(ctx.signal));
+    next = mastered.project;
+    const review = reviewProject(next, {
+      lockExpected: ['808', 'dembow'].includes(genre.bass.style) && !next.crew?.worldDeep,
+    });
+    next = { ...next, crew: next.crew ? { ...next.crew, review: review.scores } : next.crew };
+    st.pushLog({
+      agent: 'master', kind: 'done',
+      text: mastered.lufs !== undefined
+        ? `Master remesuré après les effets auto : ${mastered.lufs.toFixed(1)} LUFS. Le projet livré est exactement celui mesuré.`
+        : 'Master refait après les effets auto : le projet livré est exactement celui mesuré.',
+      detail: [...mastered.lines, ...review.lines].join('\n'),
+    });
+  }
+  if (next !== current) st.replaceProject(next, { history: false });
 }
 
 /** Makes a new beat from a brief, then (Claude mode) lets Maestro refine it. */
@@ -991,7 +1128,7 @@ export async function generateBeat(brief: Brief, autoplay = true, signal?: Abort
           (brief.reference ? `Morceau de référence mesuré sur l'appareil (« ${brief.reference.name} ») : ${describeReference(brief.reference)}. Vise sa couleur et son énergie sans rien copier.\n` : '') +
           'La première version a été faite par les moteurs locaux de l’équipe (ci-dessous). Fais-en un beat qui colle parfaitement au brief : réécris ce qui est faible (mélodie et batterie en priorité), délègue aux spécialistes quand il faut du savoir-faire, garde ce qui marche, vérifie le mix à l’écoute. Termine par un résumé court.',
         );
-        reapplyAutoEffects(beforeClaude);
+        await reapplyAutoEffects(beforeClaude, ctx);
       } catch (e) {
         if ((e as Error).name === 'AbortError') throw e;
         // Reprise après échec : la version locale est déjà là et jouable,
@@ -1038,7 +1175,7 @@ export async function askCrew(text: string, signal?: AbortSignal): Promise<void>
         } else {
           await askGatewayCrew(text, ctx);
         }
-        reapplyAutoEffects(beforeEffects);
+        await reapplyAutoEffects(beforeEffects, ctx);
         learnFromCorrection(useStore.getState().project.genre ?? '', text);
         return;
       } catch (e) {
@@ -1077,7 +1214,7 @@ export async function askCrew(text: string, signal?: AbortSignal): Promise<void>
       return;
     }
     st.replaceProject(r.project);
-    reapplyAutoEffects(beforeEffects);
+    await reapplyAutoEffects(beforeEffects, ctx);
     learnFromCorrection(r.project.genre ?? st.project.genre ?? '', text);
   }, signal);
 }
@@ -1099,7 +1236,7 @@ export async function quickAction(kind: 'drums' | 'bass' | 'melody' | 'harmony' 
     const beforeEffects = st.project;
     const r = await reviseBeat(st.project, phrases[kind], ctx);
     st.replaceProject(r.project);
-    reapplyAutoEffects(beforeEffects);
+    await reapplyAutoEffects(beforeEffects, ctx);
   }, signal);
 }
 
@@ -1163,9 +1300,12 @@ function setAutoCrewOff(message: string): void {
 export async function maybeAutoCreateOnBoot(untouchedDefault: boolean): Promise<void> {
   const st = useStore.getState();
   const record = loadAutoCrewRecord();
+  const flags = readAutonomyFlags();
   const decision = decideAutoCrew({
     enabled: st.settings.autoCrew,
     autonomyLevel: st.settings.autonomyLevel,
+    killSwitch: flags.killSwitch,
+    paused: flags.paused,
     demo: DEMO,
     hasPendingProposal: !!record.proposalId,
     lastRunAt: record.lastRunAt,
@@ -1173,7 +1313,7 @@ export async function maybeAutoCreateOnBoot(untouchedDefault: boolean): Promise<
     untouchedDefault,
   });
   if (decision.action === 'skip') {
-    if (!st.settings.autoCrew || st.settings.autonomyLevel < 2) setAutoCrewOff(decision.reason);
+    if (flags.killSwitch || flags.paused || !st.settings.autoCrew || st.settings.autonomyLevel < 2) setAutoCrewOff(decision.reason);
     else st.setAutoCrew({ status: 'idle', message: decision.reason });
     return;
   }
@@ -1299,6 +1439,11 @@ async function runAutoCreation(asCurrent: boolean): Promise<void> {
 /** Bouton « Demander un morceau à la crew » : création immédiate, hors rythme quotidien. */
 export async function requestAutoProposal(): Promise<void> {
   const st = useStore.getState();
+  if (readAutonomyFlags().killSwitch) {
+    st.toast('Kill switch actif : désactive-le (Réglages ou Studio OS) pour relancer la crew autonome.', 'error');
+    setAutoCrewOff('Kill switch actif : toute autonomie est arrêtée, y compris la crew à l’ouverture.');
+    return;
+  }
   if (st.busy) {
     st.toast('L’équipe travaille déjà : attends la fin ou arrête-la.');
     return;
@@ -1355,6 +1500,7 @@ export function discardAutoProposal(): void {
 /** Pause facile : plus aucune création automatique jusqu'à réactivation. */
 export function pauseAutoCrew(): void {
   const st = useStore.getState();
+  writeAutonomyFlags({ paused: true });
   st.setSettings({ autoCrew: false });
   if (st.busy && st.autoCrew.status === 'working') stopCrew();
   setAutoCrewOff('Crew autonome en pause : les agents attendent ta demande. Réactive-la quand tu veux.');
@@ -1363,6 +1509,9 @@ export function pauseAutoCrew(): void {
 /** Réactivation depuis la bannière ou les réglages. */
 export function resumeAutoCrew(): void {
   const st = useStore.getState();
+  // Réactiver depuis la bannière lève pause ET kill switch : un seul geste,
+  // une seule vérité (sinon la bannière promettrait ce que le kill bloque).
+  writeAutonomyFlags({ paused: false, killSwitch: false });
   st.setSettings({ autoCrew: true });
   if (st.settings.autonomyLevel < 2) st.setSettings({ autonomyLevel: 2 });
   st.setAutoCrew({
