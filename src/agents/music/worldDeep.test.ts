@@ -80,6 +80,28 @@ describe('musique du monde profonde propagée dans produceBeat', () => {
     expect(playLength(project, 'song')).toBe(expected);
   });
 
+  it('flamenco : humanisation jamais hors pattern (pas 0 non accentué, graines éval)', async () => {
+    // Régression vague 2 : le pas 0 n'est pas un accent du compás
+    // (4/10/14/18/22), l'humanisation le poussait à −0,033 (4 hard gates
+    // notes-valides en baseline éval). Toutes les notes livrées doivent
+    // rester dans [0, longueur du pattern), sur les graines de la suite.
+    for (const seed of [11, 2027, 31337]) {
+      const project = await produceBeat(brief('', {
+        genre: 'house', mood: '', structure: 'song', seed,
+        worldBlueprintId: 'flamenco-celtique-balkan',
+      }), ctx());
+      expect(project.crew?.worldDeep?.blueprintId).toBe('flamenco-celtique-balkan');
+      for (const pattern of project.patterns) {
+        for (const notes of Object.values(pattern.notes)) {
+          for (const n of notes) {
+            expect(n.step, `graine ${seed}`).toBeGreaterThanOrEqual(0);
+            expect(n.step, `graine ${seed}`).toBeLessThan(pattern.length);
+          }
+        }
+      }
+    }
+  });
+
   it('gamelan pelog : cents dans le système, gong de fin de cycle', async () => {
     const project = await produceBeat(brief('gamelan pelog cycle metallophones'), ctx());
     expect(project.crew?.worldDeep?.blueprintId).toBe('gamelan');
@@ -125,9 +147,19 @@ describe('critique adverse : veto borné branché dans produceBeat', () => {
   });
 
   it('produceBeat : arrangement figé mesuré → veto journalisé, une seule relance, prise finale livrée', async () => {
+    // Le tournoi borné corrige ce cas au stade notes, le veto ne se
+    // déclenche plus sur la prise par défaut. On teste donc le mécanisme
+    // veto sur la première prise (tournoi désactivé) — graine 27 : la
+    // génération vague 4 (choix scoré, macros, chaînes) a réparé
+    // l'ancienne graine 2024 (arrangement 85, plus de veto).
+    const repaired = await produceBeat(
+      { genre: 'boombap', mood: '', structure: 'loop', sampling: 'off', complexity: 0.5, energy: 0.5, seed: 27, prompt: '' },
+      ctx(),
+    );
+    expect(repaired.crew?.veto?.active).toBe(false);
     const logs: string[] = [];
     const project = await produceBeat(
-      { genre: 'boombap', mood: '', structure: 'loop', sampling: 'off', complexity: 0.5, energy: 0.5, seed: 2024, prompt: '' },
+      { genre: 'boombap', mood: '', structure: 'loop', sampling: 'off', complexity: 0.5, energy: 0.5, seed: 27, prompt: '', tournament: false },
       { log: (_agent: string, _kind: string, message: string) => { logs.push(message); }, samples: new SampleStore() } as never,
     );
     expect(logs.some((l) => /Veto critique borné/.test(l))).toBe(true);
@@ -173,7 +205,7 @@ describe('évidence externe + verdict veto persistés dans le projet', () => {
 
   it('verdict veto persisté dans crew, survit au round-trip, formes bornées à l’import', async () => {
     const project = await produceBeat(
-      { genre: 'boombap', mood: '', structure: 'loop', sampling: 'off', complexity: 0.5, energy: 0.5, seed: 2024, prompt: '' },
+      { genre: 'boombap', mood: '', structure: 'loop', sampling: 'off', complexity: 0.5, energy: 0.5, seed: 27, prompt: '', tournament: false },
       ctx(),
     );
     const veto = project.crew!.veto!;

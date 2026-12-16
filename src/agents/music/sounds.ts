@@ -4,7 +4,7 @@
 import type { DrumModel, DrumSound, DrumType, KeySignature, SynthPatch, Track, TrackRole } from '../../core/types';
 import { mod, scalePitchClasses } from '../../core/theory';
 import { Rng } from '../../core/random';
-import { SYNTH_PRESETS, drumSound } from '../../core/presets';
+import { SYNTH_PRESETS, applyMacros, drumSound } from '../../core/presets';
 import { makeBassTrack, makeDrumTrack, makeSamplerTrack, makeSynthTrack } from '../../core/project';
 import { renderDrum } from '../../audio/dsp/drums';
 import type { SampleStore } from '../../audio/samples';
@@ -38,7 +38,12 @@ const KIT_MACHINES: Record<GenreId, Array<[DrumModel, number]>> = {
 };
 
 /** Hand percussion has one way of being made. */
-const ACOUSTIC_ONLY = new Set<DrumType>(['bongo', 'tambourine', 'clave', 'triangle', 'shaker']);
+const ACOUSTIC_ONLY = new Set<DrumType>([
+  'bongo', 'tambourine', 'clave', 'triangle', 'shaker',
+  'darbuka-dum', 'darbuka-tek', 'darbuka-ka', 'tabla-dayan', 'tabla-bayan',
+  'djembe-bass', 'djembe-tone', 'djembe-slap', 'cajon-bass', 'cajon-slap',
+  'palmas', 'timbale', 'agogo', 'guiro', 'shekere', 'riq', 'conga-slap', 'conga-muted',
+]);
 
 export function buildKit(genre: GenreProfile, mood: string, rng: Rng, opts: { toms?: boolean } = {}): Track[] {
   const tracks: Track[] = [];
@@ -81,6 +86,11 @@ export function buildKit(genre: GenreProfile, mood: string, rng: Rng, opts: { to
     s.punch = Math.round(s.punch * 100) / 100;
     s.noise = Math.round(s.noise * 100) / 100;
     const t = makeDrumTrack(spec.type, { name: spec.name, role: spec.role, sound: s });
+    // macros famille posées par l'agent (verrouillables par Lorenzo)
+    applyMacros(t, {
+      brightness: s.tone, body: Math.min(1, s.decay / 2.2),
+      attack: s.punch, buzz: s.noise,
+    }, 'agent');
     tracks.push(t);
   }
   // real drummers' fills need toms
@@ -161,6 +171,81 @@ export function pickPreset(presets: string[], mood: string, rng: Rng): string {
   );
 }
 
+/** Famille sonore d'un preset : masquage et diversité raisonnent dessus. */
+export function presetFamily(preset: string): string {
+  const info = SYNTH_PRESETS[preset];
+  if (!info) return preset.startsWith('drum:') ? 'percussion' : 'synth';
+  const model = info.patch.model;
+  if (model) {
+    if (['piano', 'epiano', 'wurli'].includes(model)) return 'clavier';
+    if (['bell', 'celesta', 'musicbox', 'kalimba', 'marimba', 'vibraphone', 'steelpan',
+      'balafon', 'mbira', 'saron', 'gender', 'gong', 'handpan', 'xylophone',
+      'glockenspiel', 'tubular'].includes(model)) return 'lames';
+    return 'cordes-pincees';
+  }
+  if (info.patch.timbre) return info.patch.timbre.startsWith('choir') ? 'choeur' : 'soutenu';
+  return 'synth';
+}
+
+export interface PresetScore {
+  preset: string;
+  total: number;
+  register: number;
+  masking: number;
+  diversity: number;
+  taste: number;
+  mood: number;
+  reason: string;
+}
+
+/**
+ * Choix d'instrument SCORÉ (vague 4) : registre confortable vs rôle,
+ * masquage (même registre + même brillance que déjà choisi), diversité
+ * de famille, goût appris, ambiance. Journalisé par la direction.
+ */
+export function scorePresetChoices(
+  candidates: string[],
+  opts: {
+    role: TrackRole; mood: string; chosen?: string[];
+    tasteWeights?: Record<string, number>;
+  },
+): PresetScore[] {
+  const target = opts.role === 'melody' || opts.role === 'arp' ? 74
+    : opts.role === 'counter' ? 68 : opts.role === 'chords' || opts.role === 'pad' ? 62 : 66;
+  const moodTagSet = moodTags(opts.mood);
+  const chosen = (opts.chosen ?? []).filter((c) => SYNTH_PRESETS[c]);
+  const brightnessOf = (preset: string) => {
+    const info = SYNTH_PRESETS[preset];
+    if (!info) return 0.5;
+    const cut = info.patch.cutoff ?? 8000;
+    return Math.max(0, Math.min(1,
+      (Math.log2(Math.max(200, cut)) - Math.log2(200)) / (Math.log2(18000) - Math.log2(200))
+      + (info.tags.includes('bright') ? 0.15 : 0) - (info.tags.includes('dark') ? 0.15 : 0)));
+  };
+  return candidates.map((preset) => {
+    const info = SYNTH_PRESETS[preset];
+    const center = info ? (info.range[0] + info.range[1]) / 2 : target;
+    const width = info ? info.range[1] - info.range[0] : 24;
+    const register = Math.max(-1.2, 1 - Math.abs(center - target) / 22) + Math.min(0.25, width / 160);
+    let masking = 0;
+    for (const other of chosen) {
+      const o = SYNTH_PRESETS[other]!;
+      const overlap = Math.max(0, 1 - Math.abs(center - (o.range[0] + o.range[1]) / 2) / 18);
+      const brightClose = 1 - Math.abs(brightnessOf(preset) - brightnessOf(other));
+      masking -= overlap * brightClose * 0.85;
+    }
+    const family = presetFamily(preset);
+    const diversity = chosen.some((c) => presetFamily(c) === family) ? -0.55 : 0.35;
+    const taste = Math.log(Math.max(0.05, opts.tasteWeights?.[preset] ?? 1));
+    const mood = info ? info.tags.filter((t) => moodTagSet.includes(t)).length * 0.3 : 0;
+    const total = register + masking + diversity + taste + mood;
+    return {
+      preset, total, register, masking, diversity, taste, mood,
+      reason: `${preset} (${family}) registre ${register.toFixed(2)}, masquage ${masking.toFixed(2)}, diversité ${diversity.toFixed(2)}, goût ${taste.toFixed(2)}, ambiance ${mood.toFixed(2)}`,
+    };
+  }).sort((a, b) => b.total - a.total);
+}
+
 export function varySynth(patch: SynthPatch, mood: string, rng: Rng): SynthPatch {
   const p = { ...patch };
   // every beat plays its own version of the instrument: brightness, length,
@@ -197,6 +282,7 @@ const RECORDED_FIRST = new Set([
   'piano', 'epiano', 'wurli', 'harpsichord', 'clav', 'celesta', 'bells', 'musicbox', 'vibraphone', 'marimba',
   'organ', 'jazzorgan', 'accordion', 'harmonica', 'nylon', 'guitar', 'eguitar', 'cello', 'pizzicato', 'harp',
   'strings', 'choir', 'choiroo', 'brass', 'horns', 'sax', 'clarinet', 'flute', 'koto', 'kalimba', 'steelpan',
+  'oud', 'qanun', 'sitar', 'guzheng', 'balafon', 'xylophone', 'glockenspiel', 'tubular', 'organfull',
 ]);
 
 /** The General MIDI kits each style prefers, best first (0 Standard, 8 Room, 16 Power, 32 Jazz, 40 Brush). */
@@ -267,6 +353,17 @@ export function makeInstrument(role: TrackRole, preset: string, mood: string, rn
   const info = SYNTH_PRESETS[preset] ?? SYNTH_PRESETS.piano;
   const track = makeSynthTrack(role, SYNTH_PRESETS[preset] ? preset : 'piano', info.label);
   track.synth = varySynth(track.synth!, mood, rng);
+  // macros famille posées par l'agent selon l'ambiance (verrouillables)
+  const dark = mood === 'sombre' || mood === 'mélancolique';
+  const bright = mood === 'joyeux' || mood === 'énergique';
+  applyMacros(track, {
+    brightness: dark ? 0.42 : bright ? 0.72 : 0.58,
+    body: role === 'pad' || role === 'chords' ? 0.68 : 0.52,
+    attack: info.patch.attack !== undefined && info.patch.attack > 0.1 ? 0.25 : 0.78,
+    buzz: info.tags.includes('world') ? 0.45 : 0.28,
+  }, 'agent');
+  // le cutoff varié par varySynth reste la référence si macro neutre :
+  // applyMacros a posé un cutoff cohérent avec la brillance choisie.
   return { track, range: info.range };
 }
 
@@ -278,15 +375,16 @@ export function makeInstrument(role: TrackRole, preset: string, mood: string, rn
  * profile's own preset, the log drum.
  */
 const BASS_CHOICES: Partial<Record<GenreId, Array<[string, number]>>> = {
-  trap: [['808', 3], ['808deep', 2], ['808dist', 2], ['808punch', 1]],
+  trap: [['808', 3], ['808deep', 2], ['808dist', 2], ['808punch', 1], ['808par', 2]],
   drill: [['808', 3], ['808deep', 2], ['808dist', 1]],
   boombap: [['upright', 2], ['finger', 2], ['synthbass', 1], ['sub', 1], ['moog', 1]],
   lofi: [['upright', 3], ['finger', 2], ['sub', 1]],
   rnb: [['808', 2], ['finger', 2], ['808deep', 1], ['moog', 1], ['sub', 1]],
-  afrobeats: [['finger', 3], ['synthbass', 2], ['moog', 1], ['808', 1]],
+  afrobeats: [['finger', 3], ['pickbass', 2], ['mutedbass', 2], ['synthbass', 2], ['moog', 1], ['808', 1]],
+  amapiano: [['logdrum', 4], ['logfm', 2]],
   afrotrap: [['808', 2], ['808punch', 2], ['finger', 1]],
   reggaeton: [['808', 2], ['808punch', 2], ['sub', 1]],
-  house: [['synthbass', 2], ['moog', 2], ['finger', 1], ['acid', 1]],
+  house: [['synthbass', 2], ['moog', 2], ['finger', 1], ['mutedbass', 1], ['acid', 1]],
   ukg: [['reese', 2], ['synthbass', 2], ['moog', 1], ['sub', 1]],
   dnb: [['reese', 3], ['sub', 2], ['moog', 1]],
   jerseyclub: [['808', 2], ['808punch', 2]],
@@ -307,6 +405,10 @@ export function makeBass(genre: GenreProfile, mood: string, rng: Rng): Track {
     };
     if (mood === 'agressif') t.bass.drive = Math.min(1, t.bass.drive + 0.2);
     t.bass.drive = Math.max(t.bass.drive, genre.mix.bassDrive * 0.6);
+    applyMacros(t, {
+      brightness: t.bass.tone, body: Math.min(1, t.bass.decay / 2.4),
+      attack: t.bass.punch, buzz: t.bass.drive,
+    }, 'agent');
   }
   return t;
 }
