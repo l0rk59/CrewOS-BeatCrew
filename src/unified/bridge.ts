@@ -35,8 +35,8 @@ export function unifiedJourney(brief = 'rap FR mélancolique, piano, 808, sans s
   rack.lockedParams[firstTrack.id] = ['reverb'];
   const guard = effectLockGuard(['reverb'], ['reverb', 'delay']);
   const fx = applyEffectSuggestions(project, rack, [
-    { trackId: firstTrack.id, trackName: firstTrack.name, effect: 'reverb', params: { reverb: 0.9 }, reason: 'agent auto', confidence: 0.8, blockedByLock: true, mode: 'auto' },
-    { trackId: firstTrack.id, trackName: firstTrack.name, effect: 'delay', params: { delay: 0.25 }, reason: 'agent auto', confidence: 0.8, blockedByLock: false, mode: 'auto' },
+    { trackId: firstTrack.id, trackName: firstTrack.name, effect: 'reverb', params: { reverb: 0.9 }, reason: 'agent auto', blockedByLock: true, mode: 'auto' },
+    { trackId: firstTrack.id, trackName: firstTrack.name, effect: 'delay', params: { delay: 0.25 }, reason: 'agent auto', blockedByLock: false, mode: 'auto' },
   ]);
 
   const taste = buildTastePropagationState(workspace, {

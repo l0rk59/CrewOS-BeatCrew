@@ -70,3 +70,16 @@ export function routeFreeProvider(o: FreeProviderRouteInput): { allowed: boolean
   if (o.keyRef !== `keyref://${o.providerId}`) return { allowed: false, reason: `keyref refusée : elle doit désigner ce fournisseur (keyref://${o.providerId}), jamais la clé d’un autre`, fallback };
   return { allowed: true, reason: `${p.name} dans quota gratuit, budget 0 €, résultat distillé localement avec provenance`, fallback };
 }
+
+/**
+ * Quotas documentés amorçables automatiquement (zéro saisie) : seuls les
+ * fournisseurs dont la limite requêtes/période est publiée. Gemini
+ * (limites par projet) et Cloudflare (Neurons, pas des requêtes) n'ont
+ * pas d'amorçage deviné : synchronisation manuelle ou en-têtes.
+ */
+export const DOCUMENTED_FREE_QUOTAS: Record<string, { requests: number; period: 'jour' | 'mois'; source: string }> = {
+  groq: { requests: 1000, period: 'jour', source: 'console.groq.com/docs rate limits (1000 req/jour selon modèle)' },
+  'openrouter-free': { requests: 50, period: 'jour', source: 'openrouter.ai/docs (50 req/jour sans crédits)' },
+  sambanova: { requests: 20, period: 'jour', source: 'docs.sambanova.ai (20 req/jour par modèle)' },
+  'cohere-trial': { requests: 1000, period: 'mois', source: 'cohere.com pricing (clé trial ~1000 appels/mois)' },
+};

@@ -420,6 +420,7 @@ function Shell() {
           const active = JSON.stringify(sf.surface) === JSON.stringify(surface);
           return (
             <button key={sf.label} type="button" className={active ? 'on' : ''}
+              aria-label={`${sf.label} — ${sf.sub}`}
               aria-current={active ? 'page' : undefined} disabled={!sessionReady && sf.surface.kind === 'beatcrew'} onClick={() => go(sf.surface, dest.id)}>
               {sf.label}
             </button>

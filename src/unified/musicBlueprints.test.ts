@@ -33,7 +33,7 @@ describe('blueprints musicaux + visualiseur', () => {
     for (const t of PROJECT_TEMPLATES) {
       const brief = templatePendingBrief(t);
       expect(WORLD_BLUEPRINTS_DEEP.some((d) => d.id === brief.worldBlueprintId), t.id).toBe(true);
-      if (t.bpm > 0) expect(brief.bpm).toBe(t.bpm); else expect(brief.bpm).toBeUndefined();
+      expect(brief.bpm).toBe(t.bpm);
       expect(brief.prompt).toContain(t.name);
     }
   });
