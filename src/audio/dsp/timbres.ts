@@ -140,6 +140,24 @@ export const TIMBRES: Record<Timbre, TimbreSpec> = {
     floorDb: -8,
     maxHz: 8000,
   },
+  'choir-ee': {
+    label: 'Chœur « i »',
+    ratio: 1,
+    source: (n) => 1 / n,
+    formants: [{ f: 270, bw: 60, db: -6 }, { f: 2290, bw: 110, db: 0 }, { f: 3010, bw: 140, db: -8 }],
+    floorDb: -42,
+    maxHz: 6000,
+  },
+  'string-machine': {
+    // divide-down + ensemble : harmoniques pleines, formant de caisse
+    // d'orgue à cordes, le chorus d'ensemble vient de l'unison du preset
+    label: 'String machine',
+    ratio: 1,
+    source: (n) => Math.pow(n, -0.75),
+    formants: [{ f: 600, bw: 500, db: 3 }, { f: 2400, bw: 1000, db: 4 }],
+    floorDb: -8,
+    maxHz: 9000,
+  },
 };
 
 /** Gain in dB of a set of formants (resonances on a floor), at frequency f. */

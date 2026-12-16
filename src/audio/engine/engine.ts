@@ -4,7 +4,8 @@
 
 import type { AudioData, Project, Track } from '../../core/types';
 import { stepSeconds } from '../../core/project';
-import { collectEvents, playLength, type PlayMode } from '../../core/timeline';
+import { collectAudioSegments, collectEvents, playLength, type PlayMode } from '../../core/timeline';
+import { bpmAtStep, secondsToStep, stepToSeconds } from '../../core/tempo-map';
 import { BufferCache, toAudioBuffer, warmInstruments } from './buffers';
 import { MixGraph, peakLevel } from './graph';
 import { Scheduler } from './scheduler';
@@ -60,6 +61,10 @@ export class AudioEngine {
   private countInNodes: OscillatorNode[] = [];
   /** the next automation window is the first since playback started */
   private autoFresh = true;
+  /** premier tick après play/seek : les clips déjà commencés démarrent au milieu */
+  private clipFresh = true;
+  /** instantané tempo (BPM + carte) auquel l'ancre est attachée */
+  private tempoSnapshot: { bpm: number; tempoMap?: Project['tempoMap'] } = { bpm: 120 };
 
   bind(getProject: () => Project): void {
     this.getProject = getProject;
@@ -112,12 +117,17 @@ export class AudioEngine {
   sync(project: Project): void {
     if (!this.graph || !this.ctx) return;
     this.graph.sync(project);
-    if (this.playing && project.bpm !== this.bpm) {
+    const tempoChanged = project.bpm !== this.tempoSnapshot.bpm
+      || JSON.stringify(project.tempoMap ?? null) !== JSON.stringify(this.tempoSnapshot.tempoMap ?? null);
+    if (this.playing && tempoChanged) {
       // keep the beat where it is: re-anchor at the next unscheduled step
-      const oldStep = stepSeconds(this.bpm);
-      this.anchorTime = this.anchorTime + (this.nextStep - this.anchorStep) * oldStep;
+      // (carte tempo comprise : l'ancre suit la nouvelle grille)
+      this.anchorTime = this.stepTime(this.nextStep);
       this.anchorStep = this.nextStep;
       this.bpm = project.bpm;
+      this.tempoSnapshot = { bpm: project.bpm, tempoMap: project.tempoMap };
+    } else if (!this.playing) {
+      this.tempoSnapshot = { bpm: project.bpm, tempoMap: project.tempoMap };
     }
     if (this.playing) this.loopLen = playLength(project, this.mode, this.patternId);
   }
@@ -138,6 +148,7 @@ export class AudioEngine {
   async play(mode: PlayMode, patternId: string | undefined, fromStep = 0, countIn = 0): Promise<void> {
     const token = this.gate.begin();
     this.startingToken = token;
+    this.emit(); // starting visible (UI + harnais) dès le warm-up
     try {
       const ctx = await this.ensure();
       if (!this.gate.isCurrent(token)) return;
@@ -169,6 +180,8 @@ export class AudioEngine {
       this.mode = mode;
       this.patternId = patternId;
       this.bpm = project.bpm;
+      this.tempoSnapshot = { bpm: project.bpm, tempoMap: project.tempoMap };
+      this.clipFresh = true;
       this.loopLen = playLength(project, mode, patternId);
       const lead = countIn > 0 ? countIn * 16 * stepSeconds(project.bpm) : 0;
       if (lead > 0) this.countInClicks(ctx.currentTime + 0.06, countIn * 4, 4 * stepSeconds(project.bpm));
@@ -183,7 +196,10 @@ export class AudioEngine {
       this.timer = setInterval(() => this.tick(), TICK_MS);
       this.emit();
     } finally {
-      if (this.startingToken === token) this.startingToken = null;
+      if (this.startingToken === token) {
+        this.startingToken = null;
+        this.emit();
+      }
     }
   }
 
@@ -260,6 +276,8 @@ export class AudioEngine {
     }
     this.countInNodes = [];
     this.bpm = project.bpm;
+    this.tempoSnapshot = { bpm: project.bpm, tempoMap: project.tempoMap };
+    this.clipFresh = true;
     this.anchorTime = t + 0.03;
     this.anchorStep = target;
     this.nextStep = target;
@@ -325,7 +343,7 @@ export class AudioEngine {
     if (!this.playing) return this.cue ? this.cue.step : -1;
     if (!this.ctx) return -1;
     const latency = (this.ctx.baseLatency ?? 0) + ((this.ctx as AudioContext & { outputLatency?: number }).outputLatency ?? 0);
-    const step = this.anchorStep + (this.ctx.currentTime - latency - this.anchorTime) / stepSeconds(this.bpm);
+    const step = this.stepAtTime(this.ctx.currentTime - latency);
     if (step < 0) return 0;
     return step % this.loopLen;
   }
@@ -333,7 +351,24 @@ export class AudioEngine {
   /** Absolute step (not wrapped), for live recording. */
   absolutePosition(): number {
     if (!this.playing || !this.ctx) return -1;
-    return this.anchorStep + (this.ctx.currentTime - this.anchorTime) / stepSeconds(this.bpm);
+    return this.stepAtTime(this.ctx.currentTime);
+  }
+
+  /** Secondes absolues d'un pas (boucles comprises) sous la carte tempo. */
+  private absSeconds(step: number): number {
+    const L = Math.max(1, this.loopLen);
+    const loops = Math.floor(step / L);
+    const local = step - loops * L;
+    return loops * stepToSeconds(this.tempoSnapshot, L) + stepToSeconds(this.tempoSnapshot, local);
+  }
+
+  private stepAtTime(t: number): number {
+    const L = Math.max(1, this.loopLen);
+    const elapsed = t - this.anchorTime + this.absSeconds(this.anchorStep);
+    const loopSec = stepToSeconds(this.tempoSnapshot, L);
+    if (loopSec <= 0) return this.anchorStep;
+    const loops = Math.floor(elapsed / loopSec);
+    return loops * L + secondsToStep(this.tempoSnapshot, elapsed - loops * loopSec);
   }
 
   get loopLength(): number {
@@ -341,7 +376,7 @@ export class AudioEngine {
   }
 
   private stepTime(step: number): number {
-    return this.anchorTime + (step - this.anchorStep) * stepSeconds(this.bpm);
+    return this.anchorTime + (this.absSeconds(step) - this.absSeconds(this.anchorStep));
   }
 
   private tick(): void {
@@ -349,7 +384,7 @@ export class AudioEngine {
     if (!ctx || !this.scheduler || !this.playing) return;
     const project = this.getProject();
     if (project.bpm !== this.bpm) this.sync(project);
-    const stepSec = stepSeconds(this.bpm);
+    const stepSec = stepSeconds(bpmAtStep(this.tempoSnapshot, this.nextStep % Math.max(1, this.loopLen)));
     // back from the background, the timer may have been throttled for far
     // longer than the lookahead: skip the missed steps and resume on the
     // grid instead of clamping hundreds of past notes to "now"
@@ -366,7 +401,7 @@ export class AudioEngine {
       // the automation windows in between were never scheduled: start fresh
       this.autoFresh = true;
     }
-    const untilStep = this.anchorStep + (ctx.currentTime + LOOKAHEAD - this.anchorTime) / stepSec;
+    const untilStep = this.stepAtTime(ctx.currentTime + LOOKAHEAD);
     if (untilStep <= this.nextStep) return;
     const L = Math.max(1, this.loopLen);
     let a = this.nextStep;
@@ -379,6 +414,13 @@ export class AudioEngine {
       const events = collectEvents(project, { mode: this.mode, patternId: this.patternId, from: localFrom, to: localTo });
       const toTime = (s: number) => this.stepTime(loopStart + s);
       this.scheduler.schedule(project, events, toTime);
+      // clips audio/voix/gel : début dans la fenêtre, ou déjà commencé au
+      // premier tick (play/seek au milieu d'un clip)
+      const clipSegs = collectAudioSegments(project, { mode: this.mode, patternId: this.patternId, from: localFrom, to: localTo })
+        .filter((seg) => (seg.startStep >= localFrom && seg.startStep < localTo) || this.clipFresh)
+        .map((seg) => ({ ...seg, startStep: seg.startStep + loopStart }));
+      if (clipSegs.length) this.scheduler.scheduleClips(project, clipSegs, loopStart + localFrom, (s) => this.stepTime(s));
+      this.clipFresh = false;
       this.scheduler.scheduleSections(project, this.mode, localFrom, localTo, toTime);
       this.scheduler.scheduleAutomation(project, this.mode, this.patternId, localFrom, localTo, toTime, this.autoFresh);
       this.autoFresh = false;
