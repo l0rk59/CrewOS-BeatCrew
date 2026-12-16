@@ -676,11 +676,11 @@ export interface Revision {
 }
 
 /** Understands a change request in plain French (offline). */
-export async function reviseBeat(project: Project, instruction: string, ctx: AgentContext): Promise<Revision> {
+export async function reviseBeat(project: Project, instruction: string, ctx: AgentContext, seed?: number): Promise<Revision> {
   await ensureTrainedData();
   const t = instruction.toLowerCase();
   const genre = genreById(project.genre);
-  const rng = new Rng(Date.now());
+  const rng = new Rng(seed ?? Date.now());
   const done: string[] = [];
   let p = project;
   const log = ctx.log;
@@ -704,6 +704,7 @@ export async function reviseBeat(project: Project, instruction: string, ctx: Age
         complexity: p.crew?.complexity ?? 0.5,
         energy: p.crew?.energy ?? 0.5,
         prompt: instruction,
+        seed,
       },
     };
   }

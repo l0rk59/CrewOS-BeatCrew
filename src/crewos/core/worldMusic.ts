@@ -303,14 +303,14 @@ export const WORLD_BLUEPRINTS_DEEP: WorldBlueprint[] = [
 
 export const blueprintById = (id: string) => WORLD_BLUEPRINTS_DEEP.find((b) => b.id === id);
 const ALIASES: [RegExp, string][] = [
-  [/maqam|maghreb|levant|oud|darbuka|bayati|hijaz/, 'maghreb-levant'],
-  [/raga|tala|tabla|sitar|bansuri|inde|hindoustani/, 'inde'],
+  [/\bmaqam\b|maghreb|levant|\boud\b|darbuka|bayati|hijaz/, 'maghreb-levant'],
+  [/\braga\b|\btala\b|tabla|sitar|bansuri|\binde\b|hindoustani/, 'inde'],
   [/afrobeat|amapiano|afrique|log drum/, 'afrobeat'],
-  [/clave|salsa|latin|caraib|montuno|reggaeton|dembow|dancehall/, 'latin-caraibes'],
+  [/\bclave\b|salsa|\blatin\b|caraib|montuno|reggaeton|dembow|dancehall/, 'latin-caraibes'],
   [/flamenco|celtique|balkan|aksak|compas|reel/, 'flamenco-celtique-balkan'],
   [/gamelan|pelog|slendro|koto|guzheng|shakuhachi|erhu|asie/, 'asie-est'],
-  [/jazz|classique|cinematique|orchestral|swing|walking/, 'jazz-classique'],
   [/drill/, 'drill-sombre'],
+  [/jazz|classique|cinematique|orchestral|swing|walking/, 'jazz-classique'],
   [/guitare.*cloud|cloud.*guitare/, 'guitare-cloud'],
   [/electro|house|techno|rock|pop|r&b|rnb|club/, 'electro-rock-pop'],
   [/piano.*nuit|melancolique|rap fr|trap|cloud/, 'piano-nuit'],

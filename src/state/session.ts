@@ -59,6 +59,12 @@ let sampleSwapDepth = 0;
  */
 const activeStagedStores = new Set<SampleStore>();
 
+/** Flush immédiat de l'autosave (fermeture/masquage : ne pas perdre 1,2 s de travail). */
+export function flushSave(): void {
+  if (saveTimer) { clearTimeout(saveTimer); saveTimer = null; }
+  void saveNow();
+}
+
 function scheduleSave(): void {
   if (!db.available()) return;
   if (saveTimer) clearTimeout(saveTimer);
@@ -253,6 +259,12 @@ export async function boot(): Promise<void> {
     scheduleSave();
   });
   engine.metronome = useStore.getState().settings.metronome;
+  if (typeof window !== 'undefined') {
+    window.addEventListener('pagehide', flushSave);
+    document.addEventListener('visibilitychange', () => {
+      if (document.visibilityState === 'hidden') flushSave();
+    });
+  }
   // the list of imported sound banks (their files are read when a track plays them)
   void banks.init();
   // Restaurer le projet AVANT le coffre de clés : la fenêtre où le shell
@@ -261,7 +273,10 @@ export async function boot(): Promise<void> {
   const last = useStore.getState().settings.lastProjectId;
   try {
     if (db.available() && last) {
-      const p = await db.loadProject(last);
+      const p = await Promise.race([
+        db.loadProject(last),
+        new Promise<never>((_, reject) => setTimeout(() => reject(new Error('délai de restauration dépassé (8 s)')), 8000)),
+      ]);
       const current = useStore.getState().project;
       const untouched = current.id === bootProject.id && current.updatedAt === bootProject.updatedAt;
       if (p && untouched) await openProject(normalizeProject(p), { fromDb: true });
@@ -272,6 +287,8 @@ export async function boot(): Promise<void> {
     }
   } catch (e) {
     console.warn('could not reopen the last project', e);
+    // Bannière d'échec de session : jamais d'écran bloqué ni de perte silencieuse.
+    useStore.getState().toast('Ton dernier projet n’a pas pu être rouvert automatiquement. Il reste dans Projet → Mes projets ; rien n’a été écrasé.', 'error');
   } finally {
     useStore.getState().setSessionReady(true);
   }
