@@ -340,6 +340,7 @@ function AiGatewaySettings() {
         <button className="btn small ghost" onClick={() => useStore.getState().setView('studio')}>Ouvrir Studio OS</button>
       </div>
       <div className="field">
+        <p className="small"><strong>🤖 Zéro configuration requise :</strong> tout est déjà réglé par la crew (agents locaux, effets auto, autonomie supervisée, crew autonome à l’ouverture). Les réglages ci-dessous sont optionnels et ne bloquent aucun parcours ; sans compte ni clé, tout fonctionne en local.</p>
         <label htmlFor="autonomy-level-settings">Autonomie des agents</label>
         <select id="autonomy-level-settings" value={s.autonomyLevel} onChange={(e) => set({ autonomyLevel: Number(e.target.value) as 0 | 1 | 2 | 3 | 4 })}>
           <option value={0}>0 · Manuel</option>
@@ -350,6 +351,14 @@ function AiGatewaySettings() {
         </select>
         <p className="tiny muted">Publier, vendre, dépenser, contacter, supprimer, partager du sensible ou télécharger une licence ambiguë demandent toujours ton approbation.</p>
       </div>
+      <label className="row" style={{ gap: 8, alignItems: 'flex-start' }}>
+        <input type="checkbox" checked={s.autoCrew} onChange={(e) => set({ autoCrew: e.target.checked })} style={{ marginTop: 3 }} />
+        <span className="small">
+          <strong>Crew autonome à l’ouverture (activée par défaut)</strong> : à l’ouverture de l’app, les agents créent seuls un morceau complet
+          (composition, arrangement, effets auto, mix, mastering), au plus une fois par jour, app ouverte uniquement.
+          Si un projet est en cours, c’est une proposition séparée — jamais d’écrasement. Écoute, garde ou jette depuis la bannière de l’accueil.
+        </span>
+      </label>
       <label className="row" style={{ gap: 8, alignItems: 'flex-start' }}>
         <input type="checkbox" checked={s.localIntelligenceEnabled} onChange={(e) => set({ localIntelligenceEnabled: e.target.checked })} style={{ marginTop: 3 }} />
         <span className="small">Intelligence intégrée légère active (RAG, goût, cache/distillation, précalcul idle ; budgets CPU/RAM/batterie stricts).</span>
