@@ -7,7 +7,7 @@ import type { AgentEvent } from '../agents/types';
 import { emptyUsage, type Usage } from '../agents/claude/models';
 import { loadSettings, normalizeSettings, saveSettings, type Settings } from './settings';
 import { onFreeProviderKeyErased, shouldClearAiGatewayKey } from '../integration/free-provider-key-events';
-import { AUTO_CREW_IDLE, type AutoCrewState } from '../integration/auto-crew';
+import { AUTO_CREW_IDLE, type AutoCrewState } from '../integration/auto-crew-state';
 
 export type View = 'agents' | 'sequencer' | 'pianoroll' | 'pads' | 'sampler' | 'mixer' | 'song' | 'project' | 'crewos' | 'studio' | 'settings';
 
@@ -18,6 +18,11 @@ export interface PendingBrief {
   mood?: string;
   bpm?: number;
   key?: KeySignature;
+  /** Brief complet (templates) : énergie/complexité/structure/sampling déjà décidés. */
+  energy?: number;
+  complexity?: number;
+  structure?: 'song' | 'loop';
+  sampling?: 'auto' | 'on' | 'off';
   /** Blueprint musique du monde profond explicite (héros/templates accueil). */
   worldBlueprintId?: string;
 }
@@ -40,6 +45,8 @@ export interface AppState {
   playing: boolean;
   /** pause réelle (contexte gelé) : playing reste vrai, paused distingue */
   paused: boolean;
+  /** warm-up de lecture en cours (contexte/banques) : pas encore audible */
+  starting: boolean;
   /** point de départ posé à l'arrêt par le scrub, -1 = aucun */
   cueStep: number;
   cueMode: PlayMode | null;
@@ -64,7 +71,7 @@ export interface AppState {
   selectPattern(id: string): void;
   setPlayMode(m: PlayMode): void;
   setPage(p: number): void;
-  setTransport(playing: boolean, paused: boolean, cueStep: number, cueMode: PlayMode | null): void;
+  setTransport(playing: boolean, paused: boolean, cueStep: number, cueMode: PlayMode | null, starting?: boolean): void;
   /** replaces the project; history: push the old one on the undo stack */
   replaceProject(p: Project, opts?: { history?: boolean }): void;
   update(recipe: (draft: Draft<Project>) => void, opts?: { coalesce?: string }): void;
@@ -102,6 +109,7 @@ export const useStore = create<AppState>()((set, get) => {
     playMode: 'pattern',
     playing: false,
     paused: false,
+    starting: false,
     cueStep: -1,
     cueMode: null,
     page: 0,
@@ -123,7 +131,7 @@ export const useStore = create<AppState>()((set, get) => {
     selectPattern: (patternId) => set({ patternId, page: 0 }),
     setPlayMode: (playMode) => set({ playMode }),
     setPage: (page) => set({ page }),
-    setTransport: (playing, paused, cueStep, cueMode) => set({ playing, paused, cueStep, cueMode }),
+    setTransport: (playing, paused, cueStep, cueMode, starting = false) => set({ playing, paused, cueStep, cueMode, starting }),
 
     replaceProject: (p, opts) =>
       set((s) => {

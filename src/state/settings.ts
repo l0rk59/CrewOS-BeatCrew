@@ -1,8 +1,9 @@
 import { CLAUDE_MODELS, DEFAULT_MAX_COST_PER_REQUEST_USD, DEFAULT_MODEL, sanitizeMaxCostPerRequestUsd, type Effort } from '../agents/claude/models';
 import { secretGet, secretSet, secretStoreKind } from '../platform';
 import { planKeyStorage } from './secret-storage';
-import { DEFAULT_AI_GATEWAY, type AiPolicy, type AiProviderId } from '../integration/ai-gateway';
+import { DEFAULT_AI_GATEWAY, type AiPolicy, type AiProviderId } from '../integration/ai-gateway-config';
 import { quarantineRaw } from './quarantine';
+import { currentDeviceBudgetProfile } from '../integration/device-budgets';
 
 export type AgentMode = 'local' | 'claude' | 'gateway';
 
@@ -38,6 +39,8 @@ export interface Settings {
   /** clé du fournisseur cloud gratuit, même coffre/consentement que la clé Claude */
   aiApiKey: string;
   aiClearKeyConsent?: boolean;
+  /** Renfort cloud gratuit consenti (hybride par défaut, sensible = local). */
+  freeCloudReinforcement: boolean;
   /** Autonomous Studio Mode : 0 manuel … 4 studio autonome borné */
   autonomyLevel: 0 | 1 | 2 | 3 | 4;
   /**
@@ -73,7 +76,8 @@ export const DEFAULT_SETTINGS: Settings = {
   maxCostPerRequestUsd: DEFAULT_MAX_COST_PER_REQUEST_USD,
   agentMode: 'local',
   metronome: false,
-  frenchNotes: false,
+  frenchNotes: true,
+  freeCloudReinforcement: true,
   useBanks: true,
   aiGatewayEnabled: DEFAULT_AI_GATEWAY.enabled,
   aiPolicy: DEFAULT_AI_GATEWAY.policy,
@@ -107,6 +111,8 @@ const EFFORTS: readonly Effort[] = ['low', 'medium', 'high', 'xhigh', 'max'];
  * absent pour la migration douce de loadSettings ; présent mais illisible,
  * il vaut refus).
  */
+const deviceIntelligence = currentDeviceBudgetProfile().intelligence;
+
 export function normalizeSettings(raw: unknown): Settings {
   const p: Record<string, unknown> =
     typeof raw === 'object' && raw !== null && !Array.isArray(raw) ? (raw as Record<string, unknown>) : {};
@@ -130,7 +136,8 @@ export function normalizeSettings(raw: unknown): Settings {
     maxCostPerRequestUsd: sanitizeMaxCostPerRequestUsd(p.maxCostPerRequestUsd),
     agentMode: p.agentMode === 'claude' ? 'claude' : p.agentMode === 'gateway' ? 'gateway' : 'local',
     metronome: bool(p.metronome, DEFAULT_SETTINGS.metronome),
-    frenchNotes: bool(p.frenchNotes, DEFAULT_SETTINGS.frenchNotes),
+    frenchNotes: p.frenchNotes !== false, // Do Ré Mi par défaut ; seul un choix explicite repasse en C D E
+    freeCloudReinforcement: p.freeCloudReinforcement !== false,
     useBanks: bool(p.useBanks, DEFAULT_SETTINGS.useBanks),
     aiGatewayEnabled: bool(p.aiGatewayEnabled, DEFAULT_SETTINGS.aiGatewayEnabled),
     aiPolicy: (['hybrid', 'local', 'cloud', 'ask'] as const).includes(p.aiPolicy as AiPolicy)
@@ -151,11 +158,13 @@ export function normalizeSettings(raw: unknown): Settings {
     localIntelligenceEnabled: bool(p.localIntelligenceEnabled, DEFAULT_SETTINGS.localIntelligenceEnabled),
     spotifyClientId: typeof p.spotifyClientId === 'string' ? p.spotifyClientId.trim().slice(0, 128) : '',
     spotifyRedirectUri: typeof p.spotifyRedirectUri === 'string' ? p.spotifyRedirectUri.trim().slice(0, 512) : '',
-    intelligenceDeviceCapacityGb: num(p.intelligenceDeviceCapacityGb, 16, 4096, DEFAULT_SETTINGS.intelligenceDeviceCapacityGb),
-    intelligenceReserveFreeGb: num(p.intelligenceReserveFreeGb, 8, 2048, DEFAULT_SETTINGS.intelligenceReserveFreeGb),
-    intelligenceHotGb: num(p.intelligenceHotGb, 0.1, 1024, DEFAULT_SETTINGS.intelligenceHotGb),
-    intelligenceWarmGb: num(p.intelligenceWarmGb, 0.1, 2048, DEFAULT_SETTINGS.intelligenceWarmGb),
-    intelligenceColdGb: num(p.intelligenceColdGb, 0.1, 4096, DEFAULT_SETTINGS.intelligenceColdGb),
+    // Tiers absents (nouvelle installation / anciens réglages) : profil
+    // de CET appareil, pas les 1 To du Xiaomi imposés à un PC faible.
+    intelligenceDeviceCapacityGb: num(p.intelligenceDeviceCapacityGb, 16, 4096, deviceIntelligence.deviceCapacityGb),
+    intelligenceReserveFreeGb: num(p.intelligenceReserveFreeGb, 8, 2048, deviceIntelligence.reserveFreeGb),
+    intelligenceHotGb: num(p.intelligenceHotGb, 0.1, 1024, deviceIntelligence.hotGb),
+    intelligenceWarmGb: num(p.intelligenceWarmGb, 0.1, 2048, deviceIntelligence.warmGb),
+    intelligenceColdGb: num(p.intelligenceColdGb, 0.1, 4096, deviceIntelligence.coldGb),
   };
   if (p.clearKeyConsent !== undefined) settings.clearKeyConsent = p.clearKeyConsent === true;
   if (p.aiClearKeyConsent !== undefined) settings.aiClearKeyConsent = p.aiClearKeyConsent === true;

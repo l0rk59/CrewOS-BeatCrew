@@ -1,6 +1,6 @@
 import type { ReactNode } from 'react';
 import type { BankRef, DrumModel, DrumType, SamplerMode, Track } from '../core/types';
-import { BASS_PRESETS, DRUM_LABELS, SYNTH_PRESETS, bassPreset, drumSound, synthPreset } from '../core/presets';
+import { BASS_PRESETS, DEFAULT_MACROS, DRUM_LABELS, MACRO_IDS, MACRO_LABELS, SYNTH_PRESETS, applyMacros, bassPreset, drumSound, synthPreset } from '../core/presets';
 import { DRUM_MODEL_LABELS } from '../audio/dsp/drums';
 import { midiToName } from '../core/theory';
 import { engine } from '../audio/engine/engine';
@@ -266,6 +266,46 @@ export function TrackEditor({ track }: { track: Track }) {
             </div>
           </Section>
         )}
+
+        <Section title="Macros famille (agents + manuel)">
+          <p className="hint">
+            Posées par les agents selon le rôle et le style. Touche un curseur :
+            il se verrouille et les agents ne le retoucheront plus.
+          </p>
+          {MACRO_IDS.map((macroId) => {
+            const macros = track.macros ?? DEFAULT_MACROS;
+            const locked = (track.macroLocks ?? []).includes(macroId);
+            return (
+              <div className="row" key={macroId} style={{ alignItems: 'center', gap: 6 }}>
+                <div className="grow">
+                  <Slider
+                    label={MACRO_LABELS[macroId]}
+                    value={macros[macroId]}
+                    min={0} max={1} fmt={pct}
+                    onChange={(v) => {
+                      edit(id, `macro-${macroId}`, (t) => { applyMacros(t, { [macroId]: v }, 'manuel'); });
+                      previewLater(id);
+                    }}
+                  />
+                </div>
+                <button
+                  className={`chip ${locked ? 'on' : ''}`}
+                  aria-pressed={locked}
+                  aria-label={`${locked ? 'Déverrouiller' : 'Verrouiller'} la macro ${MACRO_LABELS[macroId]} de ${track.name}`}
+                  title={locked ? 'Verrouillée : les agents ne la touchent plus' : 'Automatique : les agents peuvent la régler'}
+                  onClick={() => edit(id, `macrolock-${macroId}`, (t) => {
+                    const locks = new Set(t.macroLocks ?? []);
+                    if (locks.has(macroId)) locks.delete(macroId); else locks.add(macroId);
+                    t.macroLocks = [...locks];
+                    if (!t.macros) t.macros = { ...DEFAULT_MACROS };
+                  })}
+                >
+                  {locked ? 'Verrouillé' : 'Auto'}
+                </button>
+              </div>
+            );
+          })}
+        </Section>
 
         <Section title="Mixage">
           <Slider label="Volume" value={m.volume} min={-40} max={6} step={0.5} fmt={(v) => `${v > 0 ? '+' : ''}${v.toFixed(1)} dB`} onChange={(v) => edit(id, 'vol', (t) => { t.mixer.volume = v; })} />
