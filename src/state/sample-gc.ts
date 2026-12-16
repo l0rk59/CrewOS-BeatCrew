@@ -40,6 +40,30 @@ export function referencedSampleIds(project: unknown): Set<string> | null {
       if (typeof track.sampleId !== 'string') return null;
       if (track.sampleId) ids.add(track.sampleId);
     }
+    // piste audio/voix : clips, takes (comping) et gel référencent des samples
+    const audio = track.audio;
+    if (audio !== undefined) {
+      if (!isRecord(audio)) return null;
+      for (const key of ['clips', 'takes'] as const) {
+        const list = audio[key];
+        if (list === undefined) continue;
+        if (!Array.isArray(list)) return null;
+        for (const item of list) {
+          if (!isRecord(item)) return null;
+          if (item.sampleId !== undefined) {
+            if (typeof item.sampleId !== 'string') return null;
+            if (item.sampleId) ids.add(item.sampleId);
+          }
+        }
+      }
+    }
+    if (track.frozen !== undefined) {
+      if (!isRecord(track.frozen)) return null;
+      if (track.frozen.sampleId !== undefined) {
+        if (typeof track.frozen.sampleId !== 'string') return null;
+        if (track.frozen.sampleId) ids.add(track.frozen.sampleId);
+      }
+    }
   }
   if (project.crew !== undefined) {
     if (!isRecord(project.crew)) return null;
