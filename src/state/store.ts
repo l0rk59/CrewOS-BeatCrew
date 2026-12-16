@@ -37,6 +37,11 @@ export interface AppState {
   patternId: string;
   playMode: PlayMode;
   playing: boolean;
+  /** pause réelle (contexte gelé) : playing reste vrai, paused distingue */
+  paused: boolean;
+  /** point de départ posé à l'arrêt par le scrub, -1 = aucun */
+  cueStep: number;
+  cueMode: PlayMode | null;
   page: number;
   log: AgentEvent[];
   busy: boolean;
@@ -56,7 +61,7 @@ export interface AppState {
   selectPattern(id: string): void;
   setPlayMode(m: PlayMode): void;
   setPage(p: number): void;
-  setPlaying(p: boolean): void;
+  setTransport(playing: boolean, paused: boolean, cueStep: number, cueMode: PlayMode | null): void;
   /** replaces the project; history: push the old one on the undo stack */
   replaceProject(p: Project, opts?: { history?: boolean }): void;
   update(recipe: (draft: Draft<Project>) => void, opts?: { coalesce?: string }): void;
@@ -92,6 +97,9 @@ export const useStore = create<AppState>()((set, get) => {
     patternId: project.patterns[0].id,
     playMode: 'pattern',
     playing: false,
+    paused: false,
+    cueStep: -1,
+    cueMode: null,
     page: 0,
     log: [],
     busy: false,
@@ -110,7 +118,7 @@ export const useStore = create<AppState>()((set, get) => {
     selectPattern: (patternId) => set({ patternId, page: 0 }),
     setPlayMode: (playMode) => set({ playMode }),
     setPage: (page) => set({ page }),
-    setPlaying: (playing) => set({ playing }),
+    setTransport: (playing, paused, cueStep, cueMode) => set({ playing, paused, cueStep, cueMode }),
 
     replaceProject: (p, opts) =>
       set((s) => {

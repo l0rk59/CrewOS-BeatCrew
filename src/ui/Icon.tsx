@@ -2,6 +2,7 @@
 
 const PATHS: Record<string, string> = {
   play: 'M7 4.5v15l12-7.5z',
+  pause: 'M7 5h3.5v14H7zM13.5 5H17v14h-3.5z',
   stop: 'M6.5 6.5h11v11h-11z',
   record: 'M12 7a5 5 0 1 0 0 10a5 5 0 0 0 0-10z',
   undo: 'M9 14L4 9l5-5M4 9h10.5a5.5 5.5 0 0 1 0 11H11',
@@ -45,7 +46,7 @@ const PATHS: Record<string, string> = {
 
 export function Icon({ name, size }: { name: keyof typeof PATHS | string; size?: number }) {
   const d = PATHS[name] ?? PATHS.info;
-  const filled = name === 'play' || name === 'stop' || name === 'record';
+  const filled = name === 'play' || name === 'pause' || name === 'stop' || name === 'record';
   return (
     <svg viewBox="0 0 24 24" width={size} height={size} fill={filled ? 'currentColor' : 'none'} stroke="currentColor" strokeWidth={filled ? 0 : 1.8} strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
       <path d={d} />

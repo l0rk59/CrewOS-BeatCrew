@@ -229,9 +229,14 @@ export function App({ embedded = false }: { embedded?: boolean } = {}) {
     <div className={`app${embedded ? ' embedded' : ''}`}>
       <a className="skip" href="#main">Aller au contenu</a>
       {!embedded && <div className="logo"><Logo /></div>}
-      <header className="topbar">
-        <Transport />
-      </header>
+      {/* Embarqué dans la coquille unifiée : UN seul transport, celui du
+          bas de la coquille (pattern, Tap, position, métronome y vivent).
+          La topbar interne ne sert qu'en BeatCrew autonome. */}
+      {!embedded && (
+        <header className="topbar">
+          <Transport />
+        </header>
+      )}
       {!embedded && (<nav className="nav" aria-label="Navigation principale">
         {GROUPS.map((g, i) => (
           <button key={g.id} className={group.id === g.id ? 'on' : ''} onClick={() => goGroup(g)} aria-current={group.id === g.id ? 'page' : undefined} title={`${g.label} (Alt+${i + 1})`}>
@@ -242,7 +247,10 @@ export function App({ embedded = false }: { embedded?: boolean } = {}) {
       </nav>)}
       <main className="main" ref={mainRef} id="main" tabIndex={-1}>
         <h1 className="sr-only">{screen.title}</h1>
-        {STUDIO_TABS.some((x) => x.id === view) ? (
+        {/* Embarqué : le rail PC / les chips mobile sont la seule
+            navigation (tous ces écrans y sont, Pont CrewOS compris).
+            Onglets internes seulement en BeatCrew autonome. */}
+        {!embedded && (STUDIO_TABS.some((x) => x.id === view) ? (
           <nav className="sb-tabs" aria-label="Studio">
             {STUDIO_TABS.map((x) => (
               <button key={x.id} className="sb-tab" aria-current={x.id === view ? 'page' : undefined} onClick={() => useStore.getState().setView(x.id)}>
@@ -260,7 +268,7 @@ export function App({ embedded = false }: { embedded?: boolean } = {}) {
               </button>
             ))}
           </nav>
-        )}
+        ))}
         {DEMO && (
           <div className="demo-banner">
             Démo web : les agents locaux, le séquenceur, le piano roll, les pads, le sampler (import de sons, digger) et le mixeur marchent ici. Exports, micro et agents Claude sont dans l’app Android et Windows.
@@ -281,7 +289,7 @@ export function App({ embedded = false }: { embedded?: boolean } = {}) {
       )}
       <div className="toasts" role="region" aria-label="Messages" aria-live="polite">
         {toasts.map((t) => (
-          <div key={t.id} className={`toast ${t.kind}`}>
+          <div key={t.id} className={`toast ${t.kind}`} role={t.kind === 'error' ? 'alert' : undefined}>
             <span className="toast-text">{t.text}</span>
             <button type="button" className="toast-close" aria-label="Fermer ce message" onClick={() => useStore.getState().dismissToast(t.id)}>×</button>
           </div>

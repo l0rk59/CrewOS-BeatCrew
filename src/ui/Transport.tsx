@@ -6,11 +6,42 @@ import { startPlayback } from '../state/session';
 import { fmtPos, usePlayhead } from './hooks';
 import { Icon } from './Icon';
 
+/**
+ * Lecture / pause / reprise, honnête sur l'état réel du moteur :
+ * en lecture -> pause réelle (reprise au même endroit), en pause ->
+ * reprise, à l'arrêt -> départ du cue posé par le scrub (ou du début).
+ * Un démarrage en warm-up s'annule ; pendant un enregistrement armé,
+ * l'appui arrête (jamais de pause au milieu d'une prise).
+ */
 export function togglePlay(): void {
   const s = useStore.getState();
-  // a start still warming up counts as playing: pressing again cancels it
-  if (engine.playing || engine.starting) engine.stop();
-  else startPlayback(s.playMode, s.patternId);
+  if (engine.starting || s.recording) engine.stop();
+  else if (engine.paused) engine.resume();
+  else if (engine.playing) engine.pause();
+  else startPlayback(s.playMode, s.patternId, engine.cueFor(s.playMode, s.patternId));
+}
+
+/** Arrêt complet : retour au début, cue effacé. */
+export function stopPlayback(): void {
+  engine.stop();
+}
+
+/**
+ * Seek dans le morceau entier. En lecture/pause morceau : seek synchrone
+ * du moteur, sans relance. À l'arrêt : `autoplay` lance depuis ce pas
+ * (clic de section), sinon pose un cue que Écouter consommera (scrub).
+ */
+export function seekSong(step: number, autoplay: boolean): void {
+  useStore.getState().setPlayMode('song');
+  if (engine.playing && engine.mode === 'song') engine.seek(step);
+  else if (autoplay) startPlayback('song', undefined, step);
+  else engine.setCue(step, 'song', undefined);
+}
+
+/** Choisir un pattern, relance immédiate si lecture Pattern en cours. */
+export function pickPattern(id: string): void {
+  useStore.getState().selectPattern(id);
+  if ((engine.playing || engine.starting) && useStore.getState().playMode === 'pattern') startPlayback('pattern', id);
 }
 
 /** Pattern/Morceau, relance immédiate si lecture en cours (transport mini mobile inclus). */
@@ -21,6 +52,7 @@ export function switchPlayMode(m: 'pattern' | 'song'): void {
 
 export function Transport() {
   const playing = useStore((s) => s.playing);
+  const paused = useStore((s) => s.paused);
   const bpm = useStore((s) => s.project.bpm);
   const swing = useStore((s) => s.project.swing);
   const key = useStore((s) => s.project.key);
@@ -66,15 +98,13 @@ export function Transport() {
 
   const switchMode = switchPlayMode;
 
-  const pickPattern = (id: string) => {
-    useStore.getState().selectPattern(id);
-    if ((engine.playing || engine.starting) && useStore.getState().playMode === 'pattern') startPlayback('pattern', id);
-  };
-
   return (
     <div className="transport grow">
-      <button className={`play ${playing ? 'on' : ''}`} onClick={() => void togglePlay()} title="Lecture / stop (espace)" aria-label={playing ? 'Stop' : 'Lecture'}>
-        <Icon name={playing ? 'stop' : 'play'} />
+      <button className={`play ${playing && !paused ? 'on' : ''}`} onClick={() => void togglePlay()} title="Lecture / pause (espace)" aria-label={paused ? 'Reprendre' : playing ? 'Pause' : 'Lecture'}>
+        <Icon name={playing && !paused ? 'pause' : 'play'} />
+      </button>
+      <button className="btn icon small" onClick={() => stopPlayback()} title="Arrêter et revenir au début" aria-label="Arrêter et revenir au début">
+        <Icon name="stop" />
       </button>
       <div className="seg" role="group" aria-label="Mode de lecture">
         <button className={playMode === 'pattern' ? 'on' : ''} aria-pressed={playMode === 'pattern'} onClick={() => switchMode('pattern')}>Pattern</button>
