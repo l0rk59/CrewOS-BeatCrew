@@ -2,7 +2,8 @@
 // Every function schedules a note at an exact context time and returns a
 // Voice, which the scheduler uses for choke groups and monophonic tracks.
 
-import type { BassPatch, SynthPatch, Timbre } from '../../core/types';
+import type { BassPatch, InternalPluginInstance, SynthPatch, Timbre } from '../../core/types';
+import { automationSegments, effectiveParamValue, INSTRUMENT_PLUGIN_FAMILIES } from '../plugins/realtime';
 import { TIMBRES, timbreHarmonics } from '../dsp/timbres';
 import { zoneRate, type SfZone } from '../soundfont';
 import { dbToGain, midiToFreq } from '../../core/theory';
@@ -665,6 +666,380 @@ export function playBass(ctx: BaseAudioContext, dest: AudioNode, patch: BassPatc
     },
     release(t: number) {
       voice.choke(t);
+    },
+  };
+  return voice;
+}
+
+/* ------------------------------------------------------------------ */
+/* Instruments internes jouables par le moteur                         */
+/* ------------------------------------------------------------------ */
+
+export interface PluginInstrumentOptions {
+  /** step de la note (automation évaluée à l'attaque, cutoff en rampe) */
+  step?: number;
+  endStep?: number;
+  stepToTime?: (step: number) => number;
+}
+
+const PLUGIN_PARAM_DEFAULTS: Record<string, number> = {
+  attack: 0.01, decay: 0.4, sustain: 0.6, release: 0.8, cutoff: 6000, resonance: 0.3,
+  wave: 2, detune: 6, ratio: 2, index: 3.2, feedback: 0.15, position: 0.35, unison: 3,
+  spread: 0.4, partials: 24, brightness: 0.55, inharmonicity: 0.08, grainMs: 90,
+  density: 24, spray: 0.35, freeze: 0, damping: 0.4, body: 0.45, breath: 0.25,
+  tune: 0, punch: 0.6, decay808: 1.4, glideMs: 40, sub: 0.7, drive: 0.25,
+  hammer: 0.55, pedal: 0.35, bow: 0.5, pick: 0.5, slide: 0.3, vibrato: 0.3,
+  growl: 0.1, skin: 0.55, room: 0.3, accent: 0.6, formant: 0, pitch: 0, emotion: 0.5,
+};
+
+/**
+ * Joue une note d'un instrument interne (registre plugins) avec des nœuds
+ * natifs : mêmes familles que le registre, paramètres/automation/verrous
+ * respectés, microtons via pitch fractionnaire, glide de chaîne.
+ * Renvoie null pour le sampler (pas de sample dans l'instance : le
+ * scheduler retombe sur la voix sampler de la piste, paramètres appliqués).
+ * Aucun son/preset externe : synthèse et modélisation originales.
+ */
+export function playPluginInstrument(
+  ctx: BaseAudioContext,
+  dest: AudioNode,
+  inst: InternalPluginInstance,
+  n: NotePlay,
+  noise: AudioBuffer,
+  opts: PluginInstrumentOptions = {},
+): Voice | null {
+  const family = INSTRUMENT_PLUGIN_FAMILIES[inst.pluginId];
+  if (!family || family === 'sampler' || inst.bypass) return null;
+  const step = opts.step ?? 0;
+  const param = (id: string) => {
+    const value = effectiveParamValue(inst, id, step);
+    return Number.isFinite(value) && (id in inst.params || inst.automation.some((a) => a.param === id))
+      ? value
+      : PLUGIN_PARAM_DEFAULTS[id] ?? value;
+  };
+  const f = midiToFreq(n.pitch + param('pitch') / (family === 'voice' ? 1 : 1000));
+  const when = n.when;
+  const end = Math.max(when + 0.01, n.end);
+  const nodes: AudioNode[] = [];
+  const sources: AudioScheduledSourceNode[] = [];
+  const oscs: Osc[] = [];
+
+  const out = ctx.createGain();
+  out.gain.value = 0.9;
+  out.connect(dest);
+  const env = ctx.createGain();
+  const filt = ctx.createBiquadFilter();
+  filt.type = 'lowpass';
+  filt.Q.value = 0.7 + Math.max(0, Math.min(0.95, param('resonance'))) * 8;
+  const cutoffBase = Math.max(60, Math.min(18000,
+    (inst.params.cutoff !== undefined ? param('cutoff') : family === 'bass' ? 900 : 9000)
+    * Math.pow(f / 261.6, 0.25) * (0.75 + 0.5 * n.vel)));
+  filt.frequency.value = cutoffBase;
+  // automation cutoff en rampe pendant la note (lane non verrouillée)
+  if (opts.stepToTime && opts.endStep !== undefined && !inst.locked.includes('cutoff')
+    && inst.automation.some((a) => a.param === 'cutoff' && a.points.length)) {
+    const factor = cutoffBase / Math.max(60, param('cutoff'));
+    const segments = automationSegments(inst, 'cutoff', step, opts.endStep);
+    filt.frequency.setValueAtTime(Math.max(60, Math.min(18000, segments[0]!.value * factor)), when);
+    for (const segment of segments.slice(1)) {
+      filt.frequency.exponentialRampToValueAtTime(
+        Math.max(60, Math.min(18000, segment.value * factor)),
+        Math.max(when, opts.stepToTime(segment.step)),
+      );
+    }
+  }
+  const mixer = ctx.createGain();
+  mixer.connect(filt).connect(env).connect(out);
+  nodes.push(mixer, filt, env, out);
+
+  const addOsc = (type: OscillatorType, mult: number, level: number, detuneCents = 0): OscillatorNode => {
+    const o = ctx.createOscillator();
+    o.type = type;
+    o.frequency.value = Math.max(10, f * mult);
+    o.detune.value = detuneCents;
+    const g = ctx.createGain();
+    g.gain.value = level;
+    o.connect(g).connect(mixer);
+    nodes.push(o, g);
+    oscs.push({ node: o, mult });
+    sources.push(o);
+    return o;
+  };
+  const addNoise = (level: number, filterType: BiquadFilterType, freq: number, q = 0.8): GainNode => {
+    const src = ctx.createBufferSource();
+    src.buffer = noise;
+    src.loop = true;
+    const bp = ctx.createBiquadFilter();
+    bp.type = filterType;
+    bp.frequency.value = freq;
+    bp.Q.value = q;
+    const g = ctx.createGain();
+    g.gain.value = level;
+    src.connect(bp).connect(g).connect(mixer);
+    nodes.push(src, bp, g);
+    sources.push(src);
+    return g;
+  };
+  const periodic = (amps: Float32Array): PeriodicWave =>
+    ctx.createPeriodicWave(new Float32Array(amps.length), amps);
+
+  let percussive = false;
+  let decaySec = Math.max(0.05, param('decay'));
+
+  switch (family) {
+    case 'synth-subtractive': {
+      const waves: OscillatorType[] = ['sine', 'triangle', 'sawtooth', 'square'];
+      const wave = waves[Math.max(0, Math.min(3, Math.round(param('wave'))))]!;
+      addOsc(wave, 1, 0.55);
+      addOsc(wave, 1, 0.35, param('detune'));
+      addOsc('sine', 0.5, 0.25);
+      break;
+    }
+    case 'synth-fm': {
+      const carrier = addOsc('sine', 1, 0.7);
+      const mod = ctx.createOscillator();
+      mod.type = 'sine';
+      mod.frequency.value = f * Math.max(0.5, param('ratio'));
+      const modGain = ctx.createGain();
+      const deviation = Math.max(0, param('index')) * f;
+      modGain.gain.setValueAtTime(deviation, when);
+      modGain.gain.setTargetAtTime(deviation * 0.15, when, Math.max(0.01, decaySec / 3));
+      mod.connect(modGain).connect(carrier.frequency);
+      nodes.push(mod, modGain);
+      oscs.push({ node: mod, mult: Math.max(0.5, param('ratio')) });
+      sources.push(mod);
+      if (param('feedback') > 0.02) addOsc('sine', 2, param('feedback') * 0.25);
+      break;
+    }
+    case 'synth-wavetable': {
+      const position = Math.max(0, Math.min(1, param('position')));
+      const soft = new Float32Array(32);
+      const bright = new Float32Array(32);
+      for (let k = 1; k < 32; k++) { soft[k] = 1 / (k * k); bright[k] = 1 / k; }
+      const unison = Math.max(1, Math.min(7, Math.round(param('unison'))));
+      for (let i = 0; i < unison; i++) {
+        const detune = unison > 1 ? (i / (unison - 1) - 0.5) * 2 * param('spread') * 25 : 0;
+        for (const [wave, level] of [[periodic(soft), 1 - position], [periodic(bright), position]] as const) {
+          if (level <= 0.01) continue;
+          const o = ctx.createOscillator();
+          o.setPeriodicWave(wave);
+          o.frequency.value = f;
+          o.detune.value = detune;
+          const g = ctx.createGain();
+          g.gain.value = (level * 0.6) / Math.sqrt(unison);
+          o.connect(g).connect(mixer);
+          nodes.push(o, g);
+          oscs.push({ node: o, mult: 1 });
+          sources.push(o);
+        }
+      }
+      break;
+    }
+    case 'synth-additive':
+    case 'keys-strings': {
+      const partials = Math.max(4, Math.min(64, Math.round(param('partials') || 24)));
+      const brightness = Math.max(0, Math.min(1, param('brightness')));
+      const inharmonicity = family === 'keys-strings' ? 0.04 : Math.max(0, Math.min(1, param('inharmonicity')));
+      if (inharmonicity > 0.2) {
+        for (let k = 1; k <= Math.min(12, partials); k++) {
+          const mult = k * Math.sqrt(1 + inharmonicity * 0.01 * k * k);
+          if (f * mult > ctx.sampleRate * 0.45) break;
+          addOsc('sine', mult, 0.5 / Math.pow(k, 1.7 - brightness));
+        }
+      } else {
+        const amps = new Float32Array(partials + 1);
+        for (let k = 1; k <= partials; k++) amps[k] = 1 / Math.pow(k, 1.7 - brightness);
+        const o = ctx.createOscillator();
+        o.setPeriodicWave(periodic(amps));
+        o.frequency.value = f;
+        const g = ctx.createGain();
+        g.gain.value = 0.55;
+        o.connect(g).connect(mixer);
+        nodes.push(o, g);
+        oscs.push({ node: o, mult: 1 });
+        sources.push(o);
+      }
+      if (family === 'keys-strings') {
+        const hammer = addNoise(param('hammer') * 0.18 * n.vel, 'bandpass', 2400, 1.2);
+        hammer.gain.setTargetAtTime(0, when, 0.012);
+        decaySec = Math.max(decaySec, 0.6 + param('pedal'));
+      }
+      break;
+    }
+    case 'synth-granular': {
+      // grains approchés par AM fenêtrée : densité = taux, spray = profondeur
+      addOsc('triangle', 1, 0.65);
+      // grains approchés : modulation d'amplitude de l'enveloppe au taux densité
+      const lfo = ctx.createOscillator();
+      lfo.type = 'sine';
+      lfo.frequency.value = Math.max(1, Math.min(80, param('density')));
+      const depth = ctx.createGain();
+      depth.gain.setValueAtTime(param('spray') * 0.2, when);
+      depth.gain.linearRampToValueAtTime(0, end);
+      lfo.connect(depth).connect(env.gain);
+      nodes.push(lfo, depth);
+      sources.push(lfo);
+      addNoise(param('spray') * 0.06, 'bandpass', Math.max(300, f * 2), 2);
+      if (param('freeze') > 0.5) decaySec = Math.max(decaySec, 2);
+      break;
+    }
+    case 'synth-physical':
+    case 'guitar': {
+      // Karplus-Strong : excitation bruit dans une boucle délai accordée
+      percussive = true;
+      decaySec = 0.8 + (1 - param('damping')) * 2.2;
+      const delay = ctx.createDelay(0.05);
+      delay.delayTime.value = Math.max(0.0002, Math.min(0.05, 1 / f));
+      const loopFilter = ctx.createBiquadFilter();
+      loopFilter.type = 'lowpass';
+      loopFilter.frequency.value = 800 + param('brightness') * 7000;
+      const feedback = ctx.createGain();
+      feedback.gain.value = Math.max(0.7, Math.min(0.995, 0.995 - param('damping') * 0.25));
+      const body = ctx.createBiquadFilter();
+      body.type = 'peaking';
+      body.frequency.value = 220;
+      body.Q.value = 1.1;
+      body.gain.value = param('body') * 6;
+      delay.connect(loopFilter).connect(feedback).connect(delay);
+      delay.connect(body).connect(mixer);
+      const burst = ctx.createBufferSource();
+      burst.buffer = noise;
+      burst.loop = true; // le gain d'excitation tombe à zéro : inaudible après l'attaque
+      const burstGain = ctx.createGain();
+      const pick = family === 'guitar' ? param('pick') : 0.6;
+      burstGain.gain.setValueAtTime(0.5 + pick * 0.5, when);
+      burstGain.gain.setTargetAtTime(0, when, Math.max(0.001, 1 / f));
+      const burstFilter = ctx.createBiquadFilter();
+      burstFilter.type = 'lowpass';
+      burstFilter.frequency.value = 1200 + pick * 6000;
+      burst.connect(burstFilter).connect(burstGain).connect(delay);
+      nodes.push(delay, loopFilter, feedback, body, burst, burstGain, burstFilter);
+      sources.push(burst);
+      break;
+    }
+    case 'bass': {
+      addOsc('sine', 1, param('sub'));
+      addOsc('sawtooth', 1, 0.4);
+      addOsc('square', 0.5, 0.2);
+      if (param('drive') > 0.02) {
+        const shaper = ctx.createWaveShaper();
+        shaper.curve = driveCurve(Math.min(1, param('drive')));
+        shaper.oversample = '2x';
+        mixer.disconnect();
+        mixer.connect(shaper).connect(filt);
+        nodes.push(shaper);
+      }
+      break;
+    }
+    case 'winds': {
+      addOsc('triangle', 1, 0.55);
+      addOsc('sine', 2, 0.18);
+      addNoise(param('breath') * 0.22, 'bandpass', Math.max(600, f * 3), 1.4);
+      if (param('growl') > 0.02) addOsc('sawtooth', 1, param('growl') * 0.2);
+      const vib = ctx.createOscillator();
+      vib.frequency.value = 5.2;
+      const vibDepth = ctx.createGain();
+      vibDepth.gain.setValueAtTime(0, when);
+      vibDepth.gain.linearRampToValueAtTime(param('vibrato') * 18, when + 0.35);
+      vib.connect(vibDepth);
+      for (const o of oscs) vibDepth.connect(o.node.detune);
+      nodes.push(vib, vibDepth);
+      sources.push(vib);
+      break;
+    }
+    case 'voice': {
+      // voix synthétique originale : source glottale + formants décalables,
+      // aucun clone ni sample de voix réelle.
+      const src = ctx.createOscillator();
+      src.type = 'sawtooth';
+      src.frequency.value = f;
+      const scale = Math.pow(2, Math.max(-12, Math.min(12, param('formant'))) / 12);
+      const formantA = ctx.createBiquadFilter();
+      formantA.type = 'peaking';
+      formantA.frequency.value = 730 * scale;
+      formantA.Q.value = 2.2;
+      formantA.gain.value = 9;
+      const formantB = ctx.createBiquadFilter();
+      formantB.type = 'peaking';
+      formantB.frequency.value = 1090 * scale;
+      formantB.Q.value = 3;
+      formantB.gain.value = 7;
+      const g = ctx.createGain();
+      g.gain.value = 0.4;
+      src.connect(formantA).connect(formantB).connect(g).connect(mixer);
+      nodes.push(src, formantA, formantB, g);
+      oscs.push({ node: src, mult: 1 });
+      sources.push(src);
+      addNoise(param('breath') * 0.1, 'bandpass', 3200, 1.2);
+      const vib = ctx.createOscillator();
+      vib.frequency.value = 4.8 + param('emotion') * 1.6;
+      const vibDepth = ctx.createGain();
+      vibDepth.gain.setValueAtTime(0, when);
+      vibDepth.gain.linearRampToValueAtTime(6 + param('emotion') * 14, when + 0.3);
+      vib.connect(vibDepth).connect(src.detune);
+      nodes.push(vib, vibDepth);
+      sources.push(vib);
+      break;
+    }
+    case 'drums':
+    case 'world-percussion': {
+      percussive = true;
+      const tune = Math.pow(2, (family === 'drums' ? param('tune') : 0) / 12);
+      const membrane = addOsc('sine', tune, 0.85);
+      membrane.frequency.setValueAtTime(f * tune * (1.6 + param('punch')), when);
+      membrane.frequency.setTargetAtTime(f * tune, when, 0.02 + param('glideMs') / 4000);
+      addOsc('triangle', tune * 1.5, 0.22);
+      const skinNoise = addNoise(
+        (family === 'world-percussion' ? 0.12 + param('skin') * 0.25 : 0.18) * n.vel,
+        'bandpass', 1800, 1,
+      );
+      skinNoise.gain.setTargetAtTime(0, when, 0.015);
+      decaySec = family === 'drums'
+        ? Math.max(0.08, param('decay808'))
+        : 0.25 + param('room') * 0.8 + param('accent') * 0.2;
+      break;
+    }
+    default:
+      addOsc('triangle', 1, 0.6);
+      break;
+  }
+
+  // enveloppe ADSR (percussif : decay vers zéro, sustain ignoré)
+  const peak = (0.25 + 0.75 * n.vel) * 0.62;
+  const attack = Math.max(0.001, Math.min(2, param('attack')));
+  const sustain = percussive ? 0 : Math.max(0, Math.min(1, param('sustain')));
+  const release = Math.max(0.02, Math.min(6, param('release')));
+  env.gain.setValueAtTime(0, when);
+  env.gain.linearRampToValueAtTime(peak, when + attack);
+  env.gain.setTargetAtTime(peak * sustain, when + attack, Math.max(0.01, decaySec / 3));
+  const relTau = Math.max(0.01, release / 3);
+  env.gain.setTargetAtTime(0, end, relTau);
+
+  const glideMs = inst.params.glideMs !== undefined ? param('glideMs') : family === 'bass' ? 40 : 30;
+  glideChain(oscs, n, Math.max(0.01, glideMs / 1000));
+
+  const stopAt = Math.max(end, when + decaySec) + release * 1.2 + 0.05;
+  for (const source of sources) {
+    source.start(when);
+    source.stop(stopAt);
+  }
+  disconnectWhenEnded(sources, nodes);
+  const voice: Voice = {
+    end: stopAt,
+    choke(t: number) {
+      if (t >= voice.end) return;
+      holdAt(env.gain, t);
+      env.gain.setTargetAtTime(0, t, 0.006);
+      for (const source of sources) safeStop(source, t + 0.05);
+      voice.end = t + 0.05;
+    },
+    release(t: number) {
+      if (t >= voice.end) return;
+      holdAt(env.gain, t);
+      env.gain.setTargetAtTime(0, t, relTau);
+      const stop = t + release * 1.2 + 0.05;
+      for (const source of sources) safeStop(source, stop);
+      voice.end = stop;
     },
   };
   return voice;

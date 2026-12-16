@@ -1,7 +1,8 @@
 // Plays timeline events on a context: picks the right voice per track,
 // handles choke groups, monophonic tracks, sidechain and section transitions.
 
-import type { Project, Track } from '../../core/types';
+import type { InternalPluginInstance, Project, Track } from '../../core/types';
+import { effectiveParamValue, INSTRUMENT_PLUGIN_FAMILIES } from '../plugins/realtime';
 import { drumSound } from '../../core/presets';
 import { stepSeconds } from '../../core/project';
 import { sectionSpans, type PlayMode, type TimelineEvent } from '../../core/timeline';
@@ -11,10 +12,15 @@ import { drumVariant, hitVariant } from '../dsp/drums';
 import { dbToGain } from '../../core/theory';
 import type { BufferCache } from './buffers';
 import type { MixGraph } from './graph';
-import { playBass, playBuffer, playModel, playSynth, playZone, type Voice, type ZoneTone } from './voices';
+import { playBass, playBuffer, playModel, playPluginInstrument, playSynth, playZone, type Voice, type ZoneTone } from './voices';
 import { banks } from '../banks';
 import { zonesFor } from '../soundfont';
 import { modelLayer, modelRoot } from '../dsp/instruments';
+
+/** Premier instrument interne non bypassé attaché à la piste, s'il existe. */
+export function pluginInstrumentFor(track: Track): InternalPluginInstance | undefined {
+  return track.plugins?.find((inst) => !inst.bypass && inst.pluginId in INSTRUMENT_PLUGIN_FAMILIES);
+}
 
 export class Scheduler {
   private mono = new Map<string, Voice>();
@@ -77,6 +83,21 @@ export class Scheduler {
     let voice: Voice | null = null;
 
     if (track.kind === 'drum') {
+      const drumPlugin = pluginInstrumentFor(track);
+      const drumFamily = drumPlugin ? INSTRUMENT_PLUGIN_FAMILIES[drumPlugin.pluginId] : undefined;
+      if (drumPlugin && (drumFamily === 'drums' || drumFamily === 'world-percussion')) {
+        if (track.chokeGroup) this.choke.get(track.chokeGroup)?.choke(when);
+        const pluginVoice = playPluginInstrument(
+          this.ctx, dest, drumPlugin,
+          { when, end, pitch: e.pitch + (e.cents ?? 0) / 100, vel: e.vel },
+          this.cache.noise(),
+          { step: e.step, endStep: e.end, stepToTime: toTime },
+        );
+        if (pluginVoice) {
+          if (track.chokeGroup) this.choke.set(track.chokeGroup, pluginVoice);
+          return pluginVoice;
+        }
+      }
       // every hit is a little different: round robin and strength
       const rr = variant ?? hitVariant(track.id, e.step);
       // a drum of a recorded kit (SoundFont): its velocity layers do the rest
@@ -102,6 +123,19 @@ export class Scheduler {
     if (track.kind === 'sampler') {
       const s = track.sampler;
       if (!s) return null;
+      // Crew Sampler Pro attaché : pitch/root/stretch/enveloppe pilotent la
+      // lecture du sample de la piste (stretch = taux approché, étiqueté).
+      const samplerPlugin = track.plugins?.find((inst) => !inst.bypass && inst.pluginId === 'sampler');
+      const sp = (id: string, fallback: number) => {
+        if (!samplerPlugin) return fallback;
+        const value = effectiveParamValue(samplerPlugin, id, e.step);
+        return Number.isFinite(value) ? value : fallback;
+      };
+      const pluginPitch = sp('pitch', 0);
+      const pluginStretch = Math.max(0.5, Math.min(2, sp('stretch', 1)));
+      const pluginRoot = samplerPlugin && 'root' in samplerPlugin.params ? sp('root', s.rootNote) : s.rootNote;
+      const pluginAttack = samplerPlugin && 'attack' in samplerPlugin.params ? Math.max(0.0008, sp('attack', s.attack)) : s.attack;
+      const pluginRelease = samplerPlugin && 'release' in samplerPlugin.params ? Math.max(0.01, sp('release', s.release)) : s.release;
       const buf = this.cache.sample(track.sampleId, s.reverse);
       if (!buf) return null;
       const dur = buf.duration;
@@ -113,18 +147,18 @@ export class Scheduler {
         if (idx < 0 || idx >= s.slices.length) return null;
         const start = s.slices[idx];
         const stop = sliceEnd(s.slices, idx, dur);
-        const rate = Math.pow(2, s.pitch / 12);
+        const rate = Math.pow(2, (s.pitch + pluginPitch) / 12) / pluginStretch;
         const offset = s.reverse ? dur - stop : start;
         const sliceTime = (stop - start) / rate;
         const endAt = Math.min(end, when + sliceTime - s.release);
         voice = playBuffer(this.ctx, dest, buf, {
-          when, rate, gain, offset, endAt: Math.max(when + 0.005, endAt), attack: s.attack, release: s.release,
+          when, rate, gain, offset, endAt: Math.max(when + 0.005, endAt), attack: pluginAttack, release: pluginRelease,
         });
       } else {
         const regionStart = (s.reverse ? 1 - s.end : s.start) * dur;
         const regionEnd = (s.reverse ? 1 - s.start : s.end) * dur;
-        const semis = (s.mode === 'chromatic' ? e.pitch - s.rootNote + s.pitch : e.pitch - 60 + s.pitch) + (e.cents ?? 0) / 100;
-        const rate = Math.pow(2, semis / 12) * tempoRate;
+        const semis = (s.mode === 'chromatic' ? e.pitch - pluginRoot + s.pitch + pluginPitch : e.pitch - 60 + s.pitch + pluginPitch) + (e.cents ?? 0) / 100;
+        const rate = (Math.pow(2, semis / 12) * tempoRate) / pluginStretch;
         const regionTime = (regionEnd - regionStart) / rate;
         let endAt: number;
         if (s.loop) endAt = end;
@@ -133,7 +167,7 @@ export class Scheduler {
         voice = playBuffer(this.ctx, dest, buf, {
           when, rate, gain, offset: regionStart,
           endAt: Math.max(when + 0.005, endAt),
-          attack: s.attack, release: s.release,
+          attack: pluginAttack, release: pluginRelease,
           loop: s.loop, loopStart: regionStart, loopEnd: regionEnd,
         });
       }
@@ -143,6 +177,25 @@ export class Scheduler {
 
     const chain = e.chain?.map((c) => ({ when: Math.max(when, toTime(c.step)), end: toTime(c.end), pitch: c.pitch + (c.cents ?? 0) / 100, vel: c.vel }));
     const tunedPitch = e.pitch + (e.cents ?? 0) / 100;
+    // Instrument interne attaché à la piste : il devient la voix de la piste
+    // (synth/bass), paramètres/automation/verrous/microtons/glide respectés.
+    // Sampler/drums/world-perc sont traités dans leurs branches ci-dessus.
+    const instrument = pluginInstrumentFor(track);
+    const instrumentFamily = instrument ? INSTRUMENT_PLUGIN_FAMILIES[instrument.pluginId] : undefined;
+    if (instrument && instrumentFamily && !['sampler', 'drums', 'world-percussion'].includes(instrumentFamily)) {
+      const mono = track.kind === 'bass' || instrumentFamily === 'bass' || track.synth?.mono;
+      if (mono) this.mono.get(track.id)?.choke(when);
+      const pluginVoice = playPluginInstrument(
+        this.ctx, dest, instrument,
+        { when, end, pitch: tunedPitch, vel: e.vel, chain },
+        this.cache.noise(),
+        { step: e.step, endStep: e.end, stepToTime: toTime },
+      );
+      if (pluginVoice) {
+        if (mono) this.mono.set(track.id, pluginVoice);
+        return pluginVoice;
+      }
+    }
     // a preset of an imported bank: every zone of the note (layers, stereo pairs);
     // if the bank is not on this device, the track's own sound plays instead
     if (track.kind === 'synth' && track.synth?.bank) {
@@ -229,15 +282,17 @@ export class Scheduler {
       if (t) this.graph.strip(t).resetAutomation(Math.max(this.ctx.currentTime, toTime(from)));
     }
     this.automated = now;
-    // Automation des plugins internes : évaluée au début de chaque fenêtre
-    // (live : fenêtres fréquentes ; offline : valeur de fenêtre, documenté).
+    // Automation des plugins internes : rampes AudioParam exactes sur la
+    // fenêtre [from, to] (points de rupture interpolés aux bornes), même
+    // code live et offline — l'export suit la courbe, pas un échantillon
+    // par fenêtre. Paramètres verrouillés : gelés (voir realtime.ts).
     for (const track of project.tracks) {
-      if (track.plugins?.some((pl) => pl.automation.length)) {
-        this.graph.strip(track).applyPlugins(track.plugins, from);
+      if (track.plugins?.length) {
+        this.graph.strip(track).schedulePluginAutomation(track.plugins, from, to, toTime);
       }
     }
-    if (project.masterPlugins?.some((pl) => pl.automation.length)) {
-      this.graph.master.applyPlugins(project.masterPlugins, from);
+    if (project.masterPlugins?.length) {
+      this.graph.master.schedulePluginAutomation(project.masterPlugins, from, to, toTime);
     }
     if (!now.size) return;
     let spans: Array<{ pattern: Project['patterns'][number] | undefined; start: number; end: number }>;

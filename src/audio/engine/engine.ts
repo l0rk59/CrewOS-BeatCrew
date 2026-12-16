@@ -64,6 +64,9 @@ export class AudioEngine {
       this.scheduler = new Scheduler(this.ctx, this.graph, this.cache);
       this.graph.sync(this.getProject(), { immediate: true });
     }
+    // inserts gate/de-esser/restauration/pitch-formant prêts avant le premier
+    // son (rapide si déjà chargé ou si le projet n'en utilise pas)
+    await this.graph!.preparePlugins(this.getProject());
     if (this.ctx.state !== 'running') await this.ctx.resume();
     return this.ctx;
   }
@@ -116,7 +119,9 @@ export class AudioEngine {
       // the samples of the SoundFont banks decoded
       warmInstruments(project);
       await banks.warm(project);
+      await this.graph!.preparePlugins(project);
       if (!this.gate.isCurrent(token)) return;
+      this.graph!.sync(project, { immediate: true });
       // no await past this point: the swap below cannot be interleaved
       this.teardown();
       this.mode = mode;

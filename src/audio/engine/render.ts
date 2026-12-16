@@ -47,6 +47,9 @@ export async function renderProject(project: Project, opts: RenderOptions): Prom
   const length = Math.ceil(seconds * sr);
   const ctx = new OfflineAudioContext({ numberOfChannels: 2, length, sampleRate: sr });
   const graph = new MixGraph(ctx);
+  // inserts AudioWorklet chargés avant le rendu : l'export entend la même
+  // chaîne que le live (repli sec documenté si le navigateur refuse)
+  await graph.preparePlugins(project);
   graph.sync(project, { immediate: true, audible: opts.tracks, neutralMaster: opts.neutralMaster, onlyAudible: true });
   // modelled instruments: every note rendered before the clock starts; bank samples decoded
   warmInstruments(project);

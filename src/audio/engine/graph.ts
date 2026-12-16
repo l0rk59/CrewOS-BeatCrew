@@ -12,6 +12,13 @@ import { vinylize } from '../dsp/vinyl';
 import { toAudioBuffer } from './buffers';
 import { disconnectWhenEnded } from './disconnect';
 import { planSync, type SyncSnapshot } from './sync-diff';
+import {
+  automationSegments, effectiveParamValue, isInsertPlugin, type InsertPluginId,
+} from '../plugins/realtime';
+import {
+  INSERT_PARAM_DEFAULTS, INSERT_WORKLET_PARAMS, createInsertNode,
+  ensureInsertWorklet, insertWorkletReady,
+} from '../plugins/worklet';
 
 /** Poids mémoire d'un AudioData, en octets (échantillons float32). */
 function audioBytes(data: AudioData): number {
@@ -154,17 +161,112 @@ function impulse(sampleRate: number, size: number, tone: number): AudioData {
 
 /** Valeur d'un paramètre de plugin à un step (automation linéaire). */
 export function pluginParamAt(inst: InternalPluginInstance, param: string, step = 0): number {
-  const lane = inst.automation.find((a) => a.param === param);
-  if (!lane?.points.length) return inst.params[param] ?? 0;
-  const pts = [...lane.points].sort((a, b) => a.step - b.step);
-  if (step <= pts[0]!.step) return pts[0]!.value;
-  for (let i = 1; i < pts.length; i++) {
-    if (step <= pts[i]!.step) {
-      const a = pts[i - 1]!, b = pts[i]!;
-      return a.value + (b.value - a.value) * ((step - a.step) / Math.max(1, b.step - a.step));
+  // Verrou manuel inviolable : l'automation d'un paramètre verrouillé est gelée.
+  return effectiveParamValue(inst, param, step);
+}
+
+/** Liaison paramètre plugin -> AudioParam, pour l'automation en rampes. */
+export interface PluginBinding {
+  inst: InternalPluginInstance;
+  param: string;
+  audioParam: AudioParam;
+  transform: (value: number) => number;
+  exponential?: boolean;
+}
+
+/**
+ * Planifie l'automation plugin sur [from, to] en rampes AudioParam exactes
+ * (points de rupture interpolés aux bornes). Même code live et offline :
+ * l'export suit la courbe dessinée, pas un échantillon par fenêtre.
+ * Les lanes de paramètres verrouillés sont ignorées (gel manuel).
+ */
+export function schedulePluginBindings(
+  ctx: BaseAudioContext,
+  bindings: PluginBinding[],
+  from: number,
+  to: number,
+  toTime: (step: number) => number,
+): void {
+  for (const binding of bindings) {
+    const { inst, param, audioParam, transform } = binding;
+    if (inst.bypass || inst.locked.includes(param)) continue;
+    if (!inst.automation.some((a) => a.param === param && a.points.length)) continue;
+    const segments = automationSegments(inst, param, from, to);
+    const t0 = Math.max(ctx.currentTime, toTime(from));
+    holdAt(audioParam, t0);
+    audioParam.setValueAtTime(transform(segments[0]!.value), t0);
+    for (const segment of segments.slice(1)) {
+      const t = Math.max(t0, toTime(segment.step));
+      const value = transform(segment.value);
+      if (binding.exponential && value > 0.01) audioParam.exponentialRampToValueAtTime(value, t);
+      else audioParam.linearRampToValueAtTime(value, t);
     }
   }
-  return pts[pts.length - 1]!.value;
+}
+
+/** Chaîne d'inserts AudioWorklet (gate/de-esser/restauration/pitch-formant). */
+export class InsertChain {
+  readonly input: GainNode;
+  readonly output: GainNode;
+  private nodes: AudioWorkletNode[] = [];
+  private keys: string[] = [];
+  constructor(private ctx: BaseAudioContext) {
+    this.input = ctx.createGain();
+    this.output = ctx.createGain();
+    this.input.connect(this.output);
+  }
+  /**
+   * Aligne les nœuds sur les instances demandées. Sans worklet prêt, la
+   * chaîne reste sèche (jamais silencieuse) et renvoie une map vide ;
+   * MixGraph re-synchronise quand le module est chargé.
+   */
+  sync(instances: InternalPluginInstance[]): Map<InternalPluginInstance, AudioWorkletNode> {
+    const desired = instances.filter((inst) => !inst.bypass && isInsertPlugin(inst.pluginId));
+    const byInstance = new Map<InternalPluginInstance, AudioWorkletNode>();
+    if (!desired.length || !insertWorkletReady(this.ctx)) {
+      if (this.keys.length) this.rebuild([]);
+      return byInstance;
+    }
+    const keys = desired.map((inst, i) => `${i}:${inst.pluginId}`);
+    if (keys.join('|') !== this.keys.join('|')) this.rebuild(desired.map((inst) => inst.pluginId as InsertPluginId), keys);
+    desired.forEach((inst, i) => byInstance.set(inst, this.nodes[i]!));
+    return byInstance;
+  }
+  private rebuild(pluginIds: InsertPluginId[], keys: string[] = []): void {
+    this.input.disconnect();
+    for (const node of this.nodes) node.disconnect();
+    this.nodes = pluginIds.map((id) => createInsertNode(this.ctx, id));
+    this.keys = keys;
+    let node: AudioNode = this.input;
+    for (const insert of this.nodes) { node.connect(insert); node = insert; }
+    node.connect(this.output);
+  }
+  dispose(): void {
+    this.input.disconnect();
+    for (const node of this.nodes) node.disconnect();
+    this.output.disconnect();
+    this.nodes = [];
+    this.keys = [];
+  }
+}
+
+/** Lie les paramètres d'un insert worklet (défauts registre si absents). */
+export function bindInsertParams(
+  bindings: PluginBinding[],
+  inst: InternalPluginInstance,
+  node: AudioWorkletNode,
+): void {
+  const pluginId = inst.pluginId as InsertPluginId;
+  for (const param of INSERT_WORKLET_PARAMS[pluginId]) {
+    const audioParam = node.parameters.get(param);
+    if (!audioParam) continue;
+    const fallback = INSERT_PARAM_DEFAULTS[pluginId][param] ?? 0;
+    bindings.push({
+      inst, param, audioParam,
+      transform: (value) => (Number.isFinite(value) ? value : fallback),
+      exponential: param === 'freq',
+    });
+  }
 }
 const clamp = (v: number, lo: number, hi: number) => Math.max(lo, Math.min(hi, v));
 
@@ -177,6 +279,12 @@ export class ChannelStrip {
   private mid: BiquadFilterNode;
   private high: BiquadFilterNode;
   private shaper: WaveShaperNode;
+  /** pré-gain automatisable devant le shaper (drive plugin en rampe) */
+  private satIn: GainNode;
+  private inserts: InsertChain;
+  private pluginBindings: PluginBinding[] = [];
+  private lastSettings: ChannelSettings | null = null;
+  private lastAudible = true;
   private comp: DynamicsCompressorNode;
   private makeup: GainNode;
   private lp: BiquadFilterNode;
@@ -226,6 +334,8 @@ export class ChannelStrip {
     this.high.type = 'highshelf';
     this.high.frequency.value = 7000;
     this.shaper = c.createWaveShaper();
+    this.satIn = c.createGain();
+    this.inserts = new InsertChain(c);
     this.comp = c.createDynamicsCompressor();
     this.comp.attack.value = 0.006;
     this.comp.release.value = 0.14;
@@ -251,6 +361,7 @@ export class ChannelStrip {
     this.sendRev = c.createGain();
     this.sendDel = c.createGain();
 
+    this.inserts.output.connect(this.duck);
     this.duck.connect(this.pan);
     this.pan.connect(this.fader);
     // the curves act after the fader, so the sends follow a fade like the dry sound
@@ -289,16 +400,16 @@ export class ChannelStrip {
 
   private rewire(drive: boolean, comp: boolean, crush: boolean): void {
     if (this.wired && drive === this.wiredDrive && comp === this.wiredComp && crush === this.wiredCrush) return;
-    for (const n of [this.input, this.hp, this.low, this.mid, this.high, this.shaper, this.comp, this.makeup, this.lp]) n.disconnect();
+    for (const n of [this.input, this.hp, this.low, this.mid, this.high, this.satIn, this.shaper, this.comp, this.makeup, this.lp]) n.disconnect();
     this.crusher?.disconnect();
     const chain: AudioNode[] = [this.input, this.hp, this.low, this.mid, this.high];
-    if (drive) chain.push(this.shaper);
+    if (drive) chain.push(this.satIn, this.shaper);
     if (crush) {
       if (!this.crusher) this.crusher = this.ctx.createWaveShaper();
       chain.push(this.crusher);
     }
     if (comp) chain.push(this.comp);
-    chain.push(this.makeup, this.lp, this.duck);
+    chain.push(this.makeup, this.lp, this.inserts.input);
     for (let i = 0; i < chain.length - 1; i++) chain[i].connect(chain[i + 1]);
     this.wired = true;
     this.wiredDrive = drive;
@@ -414,6 +525,8 @@ export class ChannelStrip {
   }
 
   apply(s: ChannelSettings, audible: boolean, immediate = false): void {
+    this.lastSettings = s;
+    this.lastAudible = audible;
     const c = this.ctx;
     const bypass = s.fxBypass === true;
     const crush = bypass ? 0 : s.crush ?? 0;
@@ -428,6 +541,7 @@ export class ChannelStrip {
     setSmooth(this.mid.gain, bypass ? 0 : s.eqMid, c, immediate);
     setSmooth(this.high.gain, bypass ? 0 : s.eqHigh, c, immediate);
     if (Math.abs(s.drive - this.lastDrive) > 0.001) {
+      this.satIn.gain.value = 1;
       this.shaper.curve = s.drive > 0.001 ? driveCurve(s.drive * 0.65) : null;
       this.shaper.oversample = s.drive > 0.001 ? '2x' : 'none';
       this.lastDrive = s.drive;
@@ -455,68 +569,150 @@ export class ChannelStrip {
 
   /**
    * Branche les effets internes de la piste sur les nœuds temps réel du strip
-   * (même graphe live/offline). Bypass = aucun effet. Les familles sans nœud
-   * dédié (gate/de-esser/restauration/pitch-formant) agissent via leurs
-   * noyaux purs hors-ligne et restent partielles en temps réel (documenté).
+   * (même graphe live/offline). Gate/de-esser/restauration/pitch-formant
+   * passent par l'AudioWorklet (insert entre le low-pass et le duck) ;
+   * les autres familles pilotent les nœuds natifs du strip. Chaque paramètre
+   * automatisable devient une PluginBinding : schedulePluginAutomation en
+   * fait des rampes exactes. Bypass = aucun effet ; détacher un plugin
+   * restaure les réglages du mixer. Verrous : valeur manuelle gelée.
    */
-  applyPlugins(instances: InternalPluginInstance[] | undefined, step = 0): void {
-    if (!instances?.length) return;
+  applyPlugins(
+    instances: InternalPluginInstance[] | undefined,
+    step = 0,
+    opts: { skipAutomated?: boolean } = {},
+  ): void {
     const c = this.ctx;
-    for (const inst of instances) {
-      if (inst.bypass) continue;
+    const list = (instances ?? []).filter((inst) => !inst.bypass);
+    const has = (id: string) => list.some((inst) => inst.pluginId === id);
+    const insertNodes = this.inserts.sync(list);
+    const bindings: PluginBinding[] = [];
+    const bind = (
+      inst: InternalPluginInstance, param: string, audioParam: AudioParam,
+      transform: (value: number) => number, fallback: number, exponential = false,
+    ) => {
+      bindings.push({ inst, param, audioParam, transform, exponential });
+      const automated = !inst.locked.includes(param)
+        && inst.automation.some((a) => a.param === param && a.points.length);
+      if (!(opts.skipAutomated && automated)) {
+        const value = pluginParamAt(inst, param, step);
+        setSmooth(audioParam, transform(Number.isFinite(value) ? value : fallback), c, false);
+      }
+    };
+    for (const inst of list) {
       const v = (param: string, fallback: number) => {
         const value = pluginParamAt(inst, param, step);
         return Number.isFinite(value) ? value : fallback;
       };
+      const insertNode = insertNodes.get(inst);
+      if (insertNode) {
+        const before = bindings.length;
+        bindInsertParams(bindings, inst, insertNode);
+        // applique les valeurs courantes (sauf lanes planifiées par le scheduler)
+        for (const binding of bindings.slice(before)) {
+          const automated = !inst.locked.includes(binding.param)
+            && inst.automation.some((a) => a.param === binding.param && a.points.length);
+          if (!(opts.skipAutomated && automated)) {
+            const fallback = INSERT_PARAM_DEFAULTS[inst.pluginId as InsertPluginId][binding.param] ?? 0;
+            setSmooth(binding.audioParam, binding.transform(v(binding.param, fallback)), c, false);
+          }
+        }
+        continue;
+      }
       switch (inst.pluginId) {
         case 'dynamic-eq':
-          setSmooth(this.mid.frequency, clamp(v('freq', 300), 40, 16000), c, false);
-          setSmooth(this.mid.Q, clamp(v('q', 1.2), 0.3, 12), c, false);
-          setSmooth(this.mid.gain, clamp(v('gain', -3), -18, 18), c, false);
+          bind(inst, 'freq', this.mid.frequency, (x) => clamp(x, 40, 16000), 300, true);
+          bind(inst, 'q', this.mid.Q, (x) => clamp(x, 0.3, 12), 1.2);
+          bind(inst, 'gain', this.mid.gain, (x) => clamp(x, -18, 18), -3);
           break;
         case 'compressor':
           this.rewire(this.wiredDrive, true, this.wiredCrush);
-          setSmooth(this.comp.threshold, clamp(v('threshold', -16), -60, 0), c, false);
-          setSmooth(this.comp.ratio, clamp(v('ratio', 3), 1, 20), c, false);
-          setSmooth(this.comp.attack, clamp(v('attack', 18) / 1000, 0.0001, 0.5), c, false);
-          setSmooth(this.comp.release, clamp(v('release', 180) / 1000, 0.01, 1), c, false);
-          setSmooth(this.makeup.gain, dbToGain(clamp(v('makeup', 2), 0, 24)), c, false);
+          bind(inst, 'threshold', this.comp.threshold, (x) => clamp(x, -60, 0), -16);
+          bind(inst, 'ratio', this.comp.ratio, (x) => clamp(x, 1, 20), 3);
+          bind(inst, 'attack', this.comp.attack, (x) => clamp(x / 1000, 0.0001, 0.5), 18);
+          bind(inst, 'release', this.comp.release, (x) => clamp(x / 1000, 0.01, 1), 180);
+          bind(inst, 'makeup', this.makeup.gain, (x) => dbToGain(clamp(x, 0, 24)), 2);
           break;
         case 'saturation': {
-          const drive = clamp(v('drive', 0.3), 0, 1) * clamp(v('mix', 0.3), 0, 1) * 2;
-          this.rewire(drive > 0.001, this.wiredComp, this.wiredCrush);
-          this.shaper.curve = drive > 0.001 ? driveCurve(Math.min(1, drive) * 0.8) : null;
-          this.shaper.oversample = drive > 0.001 ? '4x' : 'none';
+          const mix = clamp(v('mix', 0.3), 0, 1);
+          const drive = clamp(v('drive', 0.3), 0, 1);
+          this.rewire(true, this.wiredComp, this.wiredCrush);
+          this.shaper.curve = driveCurve(0.55);
+          this.shaper.oversample = '4x';
+          this.lastDrive = -1; // le mixer reprendra la main au détachement
+          bind(inst, 'drive', this.satIn.gain, (x) => 0.25 + clamp(x, 0, 1) * mix * 2.2, 0.3);
+          bind(inst, 'mix', this.satIn.gain, (x) => 0.25 + drive * clamp(x, 0, 1) * 2.2, 0.3);
           break;
         }
         case 'exciter':
-          setSmooth(this.high.frequency, clamp(v('freq', 8000), 2000, 16000), c, false);
-          setSmooth(this.high.gain, clamp(v('amount', 0.25), 0, 1) * 6, c, false);
+          bind(inst, 'freq', this.high.frequency, (x) => clamp(x, 2000, 16000), 8000, true);
+          bind(inst, 'amount', this.high.gain, (x) => clamp(x, 0, 1) * 6, 0.25);
           break;
         case 'modulation':
-          setSmooth(this.ensureChorus().gain, clamp(v('mix', 0.3), 0, 1) * 0.8, c, false);
-          if (this.chorusLfo) setSmooth(this.chorusLfo.frequency, clamp(v('rate', 0.3), 0.01, 8), c, false);
+          bind(inst, 'mix', this.ensureChorus().gain, (x) => clamp(x, 0, 1) * 0.8, 0.3);
+          if (this.chorusLfo) bind(inst, 'rate', this.chorusLfo.frequency, (x) => clamp(x, 0.01, 8), 0.3, true);
           break;
         case 'spatial':
-          setSmooth(this.ensureSide().gain, clamp((v('width', 1) - 0.5), 0, 1.5) * 0.6, c, false);
+          bind(inst, 'width', this.ensureSide().gain, (x) => clamp(x - 0.5, 0, 1.5) * 0.6, 1);
           break;
         case 'transient':
-          setSmooth(this.comp.attack, clamp(0.006 - v('attack', 0.25) * 0.004, 0.0005, 0.05), c, false);
+          bind(inst, 'attack', this.comp.attack, (x) => clamp(0.006 - x * 0.004, 0.0005, 0.05), 0.25);
           break;
         case 'sidechain':
           this.sidechain = clamp(Math.abs(v('amountDb', -5)) / 24, 0, 1);
           break;
         case 'reverb':
-          setSmooth(this.sendRev.gain, clamp(v('mix', 0.3), 0, 1), c, false);
+          bind(inst, 'mix', this.sendRev.gain, (x) => clamp(x, 0, 1), 0.3);
           this.reverbSend = clamp(v('mix', 0.3), 0, 1);
           break;
         case 'delay':
-          setSmooth(this.sendDel.gain, clamp(v('mix', 0.3), 0, 1), c, false);
+          bind(inst, 'mix', this.sendDel.gain, (x) => clamp(x, 0, 1), 0.3);
           break;
         default:
-          break; // instruments + familles noyau pur : pas de nœud strip dédié
+          break; // instruments : joués par le scheduler (voices.ts), pas d'insert
       }
     }
+    // Détachement : sans le plugin, le mixer reprend exactement ses valeurs.
+    const s = this.lastSettings;
+    if (s) {
+      if (!has('dynamic-eq')) {
+        setSmooth(this.mid.frequency, 1100, c, false);
+        setSmooth(this.mid.Q, 0.8, c, false);
+        setSmooth(this.mid.gain, s.fxBypass ? 0 : s.eqMid, c, false);
+      }
+      if (!has('exciter')) {
+        setSmooth(this.high.frequency, 7000, c, false);
+        setSmooth(this.high.gain, s.fxBypass ? 0 : s.eqHigh, c, false);
+      }
+      if (!has('compressor') && !has('transient')) {
+        setSmooth(this.comp.threshold, -s.comp * 32, c, false);
+        setSmooth(this.comp.ratio, 1 + s.comp * 7, c, false);
+        setSmooth(this.comp.attack, Math.max(0.001, 0.006 - (s.transient ?? 0) * 0.004), c, false);
+        setSmooth(this.comp.release, 0.14, c, false);
+        setSmooth(this.makeup.gain, dbToGain(s.comp * 9 - s.drive * 3 + (s.transient ?? 0) * 1.5), c, false);
+      }
+      if (!has('saturation')) this.satIn.gain.value = 1;
+      if (!has('reverb')) {
+        setSmooth(this.sendRev.gain, s.fxBypass ? 0 : s.reverb, c, false);
+        this.reverbSend = this.lastAudible && !s.fxBypass ? s.reverb : 0;
+      }
+      if (!has('delay')) setSmooth(this.sendDel.gain, s.fxBypass ? 0 : s.delay, c, false);
+      if (!has('sidechain')) this.sidechain = s.fxBypass ? 0 : s.sidechain;
+      if (!has('spatial') && this.side) setSmooth(this.side.gain, (s.fxBypass ? 0 : s.width ?? 0) * 0.7, c, false);
+      if (!has('modulation') && this.chorusWet) setSmooth(this.chorusWet.gain, s.fxBypass ? 0 : s.chorus * 0.55, c, false);
+    }
+    this.pluginBindings = bindings;
+  }
+
+  /** Automation plugin en rampes exactes sur [from, to] (live + offline). */
+  schedulePluginAutomation(
+    instances: InternalPluginInstance[] | undefined,
+    from: number,
+    to: number,
+    toTime: (step: number) => number,
+  ): void {
+    if (!instances?.length) return;
+    this.applyPlugins(instances, from, { skipAutomated: true });
+    schedulePluginBindings(this.ctx, this.pluginBindings, from, to, toTime);
   }
 
   /** Ducks the channel at time t (sidechain from the kick). */
@@ -547,6 +743,7 @@ export class ChannelStrip {
         /* already stopped */
       }
     }
+    this.inserts.dispose();
     this.muteGain.disconnect();
     this.input.disconnect();
   }
@@ -579,6 +776,9 @@ export class MasterBus {
   private vinylSource: AudioBufferSourceNode | null = null;
   private lastSat = -1;
   private lastCeiling = 99;
+  private inserts: InsertChain;
+  private pluginBindings: PluginBinding[] = [];
+  private lastMaster: MasterSettings | null = null;
   private lofi = 0;
 
   constructor(private ctx: BaseAudioContext, destination: AudioNode) {
@@ -647,12 +847,16 @@ export class MasterBus {
     this.widthLR.connect(merge, 0, 1);
     merge.connect(this.pre);
     this.vinylGain.connect(this.pre);
-    this.pre.connect(this.limiter).connect(this.clipIn).connect(this.clip).connect(this.output);
+    this.inserts = new InsertChain(c);
+    this.pre.connect(this.inserts.input);
+    this.inserts.output.connect(this.limiter);
+    this.limiter.connect(this.clipIn).connect(this.clip).connect(this.output);
     if (!(ctx instanceof OfflineAudioContext)) this.output.connect(this.analyser);
     this.output.connect(destination);
   }
 
   apply(m: MasterSettings, immediate = false): void {
+    this.lastMaster = m;
     const c = this.ctx;
     setSmooth(this.glue.threshold, -m.glue * 22, c, immediate);
     setSmooth(this.glue.ratio, 1 + m.glue * 2.5, c, immediate);
@@ -684,40 +888,133 @@ export class MasterBus {
     this.lofi = m.lofi;
   }
 
-  /** Chaîne mastering interne sur le bus master (glue, largeur, ceiling). */
-  applyPlugins(instances: InternalPluginInstance[] | undefined, step = 0): void {
-    if (!instances?.length) return;
+  /**
+   * Chaîne mastering interne sur le bus master : mastering (glue/largeur/
+   * ceiling), saturation, compresseur, dynamic-EQ, exciter en nœuds natifs ;
+   * gate/de-esser/restauration/pitch-formant en insert AudioWorklet avant
+   * le limiteur. Bindings automatisables en rampes, verrous gelés,
+   * détachement = retour exact aux réglages master du projet.
+   */
+  applyPlugins(
+    instances: InternalPluginInstance[] | undefined,
+    step = 0,
+    opts: { skipAutomated?: boolean } = {},
+  ): void {
     const c = this.ctx;
-    for (const inst of instances) {
-      if (inst.bypass) continue;
+    const list = (instances ?? []).filter((inst) => !inst.bypass);
+    const has = (id: string) => list.some((inst) => inst.pluginId === id);
+    const insertNodes = this.inserts.sync(list);
+    const bindings: PluginBinding[] = [];
+    const bind = (
+      inst: InternalPluginInstance, param: string, audioParam: AudioParam,
+      transform: (value: number) => number, fallback: number, exponential = false,
+    ) => {
+      bindings.push({ inst, param, audioParam, transform, exponential });
+      const automated = !inst.locked.includes(param)
+        && inst.automation.some((a) => a.param === param && a.points.length);
+      if (!(opts.skipAutomated && automated)) {
+        const value = pluginParamAt(inst, param, step);
+        setSmooth(audioParam, transform(Number.isFinite(value) ? value : fallback), c, false);
+      }
+    };
+    for (const inst of list) {
       const v = (param: string, fallback: number) => {
         const value = pluginParamAt(inst, param, step);
         return Number.isFinite(value) ? value : fallback;
       };
-      if (inst.pluginId === 'mastering') {
-        const glue = clamp(v('glue', 0.4), 0, 1);
-        setSmooth(this.glue.threshold, -glue * 22, c, false);
-        setSmooth(this.glue.ratio, 1 + glue * 2.5, c, false);
-        const w = clamp(v('width', 0.95), 0, 1.5);
+      const insertNode = insertNodes.get(inst);
+      if (insertNode) {
+        const before = bindings.length;
+        bindInsertParams(bindings, inst, insertNode);
+        for (const binding of bindings.slice(before)) {
+          const automated = !inst.locked.includes(binding.param)
+            && inst.automation.some((a) => a.param === binding.param && a.points.length);
+          if (!(opts.skipAutomated && automated)) {
+            const fallback = INSERT_PARAM_DEFAULTS[inst.pluginId as InsertPluginId][binding.param] ?? 0;
+            setSmooth(binding.audioParam, binding.transform(v(binding.param, fallback)), c, false);
+          }
+        }
+        continue;
+      }
+      switch (inst.pluginId) {
+        case 'mastering': {
+          bind(inst, 'glue', this.glue.threshold, (x) => -clamp(x, 0, 1) * 22, 0.4);
+          bind(inst, 'glue', this.glue.ratio, (x) => 1 + clamp(x, 0, 1) * 2.5, 0.4);
+          bind(inst, 'width', this.widthLL.gain, (x) => (1 + clamp(x, 0, 1.5)) / 2, 0.95);
+          bind(inst, 'width', this.widthRR.gain, (x) => (1 + clamp(x, 0, 1.5)) / 2, 0.95);
+          bind(inst, 'width', this.widthLR.gain, (x) => (1 - clamp(x, 0, 1.5)) / 2, 0.95);
+          bind(inst, 'width', this.widthRL.gain, (x) => (1 - clamp(x, 0, 1.5)) / 2, 0.95);
+          bind(inst, 'ceiling', this.limiter.threshold, (x) => clamp(x, -6, 0) - 2, -1);
+          const ceiling = clamp(v('ceiling', -1), -6, 0);
+          this.clip.curve = clipCurve(dbToGain(ceiling));
+          this.lastCeiling = ceiling;
+          break;
+        }
+        case 'saturation':
+          this.sat.curve = tapeCurve(0.5);
+          this.sat.oversample = '4x';
+          this.lastSat = -1;
+          bind(inst, 'drive', this.satIn.gain, (x) => 0.15 + clamp(x, 0, 1) * 0.85, 0.3);
+          break;
+        case 'compressor':
+          bind(inst, 'threshold', this.glue.threshold, (x) => clamp(x, -60, 0), -16);
+          bind(inst, 'ratio', this.glue.ratio, (x) => clamp(x, 1, 20), 3);
+          break;
+        case 'dynamic-eq':
+          bind(inst, 'freq', this.presence.frequency, (x) => clamp(x, 40, 16000), 3000, true);
+          bind(inst, 'q', this.presence.Q, (x) => clamp(x, 0.3, 12), 0.8);
+          bind(inst, 'gain', this.presence.gain, (x) => clamp(x, -18, 18), 0);
+          break;
+        case 'exciter':
+          bind(inst, 'freq', this.high.frequency, (x) => clamp(x, 2000, 16000), 9000, true);
+          bind(inst, 'amount', this.high.gain, (x) => clamp(x, 0, 1) * 6, 0.25);
+          break;
+        default:
+          break;
+      }
+    }
+    const m = this.lastMaster;
+    if (m) {
+      if (!has('mastering') && !has('compressor')) {
+        setSmooth(this.glue.threshold, -m.glue * 22, c, false);
+        setSmooth(this.glue.ratio, 1 + m.glue * 2.5, c, false);
+      }
+      if (!has('mastering')) {
+        const w = Math.max(0, Math.min(2, m.width));
         setSmooth(this.widthLL.gain, (1 + w) / 2, c, false);
         setSmooth(this.widthRR.gain, (1 + w) / 2, c, false);
         setSmooth(this.widthLR.gain, (1 - w) / 2, c, false);
         setSmooth(this.widthRL.gain, (1 - w) / 2, c, false);
-        const ceiling = clamp(v('ceiling', -1), -6, 0);
+        const ceiling = Math.max(-12, Math.min(0, m.ceiling));
         setSmooth(this.limiter.threshold, ceiling - 2, c, false);
-        this.clip.curve = clipCurve(dbToGain(ceiling));
-        this.lastCeiling = ceiling;
-      } else if (inst.pluginId === 'saturation') {
-        const amount = clamp(v('drive', 0.3), 0, 1);
-        this.sat.curve = amount > 0.001 ? tapeCurve(amount) : null;
-        this.sat.oversample = amount > 0.001 ? '4x' : 'none';
-        this.satIn.gain.value = amount > 0.001 ? 0.5 : 1;
-        this.lastSat = amount;
-      } else if (inst.pluginId === 'compressor') {
-        setSmooth(this.glue.threshold, clamp(v('threshold', -16), -60, 0), c, false);
-        setSmooth(this.glue.ratio, clamp(v('ratio', 3), 1, 20), c, false);
+        if (ceiling !== this.lastCeiling) {
+          this.clip.curve = clipCurve(dbToGain(ceiling));
+          this.lastCeiling = ceiling;
+        }
+      }
+      if (!has('dynamic-eq')) {
+        setSmooth(this.presence.frequency, 3000, c, false);
+        setSmooth(this.presence.Q, 0.8, c, false);
+        setSmooth(this.presence.gain, m.eqPresence ?? 0, c, false);
+      }
+      if (!has('exciter')) {
+        setSmooth(this.high.frequency, 9000, c, false);
+        setSmooth(this.high.gain, m.eqHigh, c, false);
       }
     }
+    this.pluginBindings = bindings;
+  }
+
+  /** Automation master en rampes exactes sur [from, to] (live + offline). */
+  schedulePluginAutomation(
+    instances: InternalPluginInstance[] | undefined,
+    from: number,
+    to: number,
+    toTime: (step: number) => number,
+  ): void {
+    if (!instances?.length) return;
+    this.applyPlugins(instances, from, { skipAutomated: true });
+    schedulePluginBindings(this.ctx, this.pluginBindings, from, to, toTime);
   }
 
   /** Starts the vinyl crackle loop (only heard when lofi > 0). */
@@ -826,6 +1123,10 @@ export class FxBuses {
 
 /** All the mixing for one context: a strip per track, FX returns, master. */
 export class MixGraph {
+  /** État du worklet d'inserts : 'unavailable' = inserts secs, jamais silencieux. */
+  pluginWorkletStatus: 'not-needed' | 'pending' | 'ready' | 'unavailable' = 'not-needed';
+  private workletPending = false;
+  private lastProject: Project | null = null;
   readonly master: MasterBus;
   readonly fx: FxBuses;
   readonly strips = new Map<string, ChannelStrip>();
@@ -840,6 +1141,32 @@ export class MixGraph {
     this.fxInput = ctx.createGain();
     this.fxInput.gain.value = 0.7;
     this.fxInput.connect(this.master.input);
+  }
+
+  private static needsInserts(project: Project): boolean {
+    const needs = (list?: InternalPluginInstance[]) =>
+      !!list?.some((inst) => !inst.bypass && isInsertPlugin(inst.pluginId));
+    return needs(project.masterPlugins) || project.tracks.some((t) => needs(t.plugins));
+  }
+
+  /**
+   * Charge l'AudioWorklet d'inserts si le projet en utilise. À attendre
+   * avant lecture/export pour que gate/de-esser/restauration/pitch-formant
+   * soient audibles dès la première note ; false = repli sec documenté.
+   */
+  async preparePlugins(project: Project): Promise<boolean> {
+    if (!MixGraph.needsInserts(project)) {
+      this.pluginWorkletStatus = 'not-needed';
+      return true;
+    }
+    if (insertWorkletReady(this.ctx)) {
+      this.pluginWorkletStatus = 'ready';
+      return true;
+    }
+    this.pluginWorkletStatus = 'pending';
+    const ok = await ensureInsertWorklet(this.ctx);
+    this.pluginWorkletStatus = ok ? 'ready' : 'unavailable';
+    return ok;
   }
 
   strip(track: Track): ChannelStrip {
@@ -857,6 +1184,20 @@ export class MixGraph {
    * (stems); `onlyAudible` skips strips of silent tracks (offline renders).
    */
   sync(project: Project, opts: { immediate?: boolean; audible?: Set<string>; neutralMaster?: boolean; onlyAudible?: boolean } = {}): void {
+    this.lastProject = project;
+    // Insert ajouté en cours de session : charge le worklet puis re-synchronise
+    // (live seulement ; l'offline attend preparePlugins avant de rendre).
+    if (
+      MixGraph.needsInserts(project) && !insertWorkletReady(this.ctx) && !this.workletPending
+      && this.pluginWorkletStatus !== 'unavailable'
+      && !(typeof OfflineAudioContext !== 'undefined' && this.ctx instanceof OfflineAudioContext)
+    ) {
+      this.workletPending = true;
+      void this.preparePlugins(project).then((ok) => {
+        this.workletPending = false;
+        if (ok && this.lastProject) this.sync(this.lastProject);
+      });
+    }
     const heard = opts.audible ?? audibleTracks(project);
     const ids = new Set(project.tracks.map((t) => t.id));
     for (const [id, strip] of this.strips) {

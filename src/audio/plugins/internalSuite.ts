@@ -13,6 +13,13 @@ import { oscillatorSample, oversampledSaturation, audioQc, translationAudit } fr
 import { renderPluckedString, renderMembrane, convolveIr, syntheticImpulseResponse, midiToFreq } from '../dsp/realistic';
 import { WORLD_BLUEPRINTS_DEEP, type WorldBlueprint } from '../../crewos/core/worldMusic';
 import type { InternalPluginInstance } from '../../core/types';
+import {
+  Biquad, benchmarkInsert, effectiveParamValue, isInsertPlugin, processInsertOffline,
+} from './realtime';
+export {
+  abLevelMatched, agentApplyParams, automationSegments, benchmarkInsert,
+  effectiveParamValue, masterOffline, processInsertOffline,
+} from './realtime';
 
 export type PluginKind = 'instrument' | 'effect' | 'mastering';
 export type PluginFamily =
@@ -58,8 +65,8 @@ export const INTERNAL_PLUGINS: InternalPlugin[] = [
   PL('voice', 'Crew Voice', 'instrument', 'voice', 'Voix synthétiques originales, formants, tags, consentement requis pour clone', [P('formant', 'Formant', -12, 12, 0, 'st'), P('pitch', 'Pitch', -12, 12, 0, 'st'), P('breath', 'Souffle', 0, 1, 0.25), P('emotion', 'Émotion', 0, 1, 0.5)], 2.8, 512, 1, ['tag', 'intro', 'dialogue fictif', 'chœur synthétique']),
   PL('dynamic-eq', 'Crew Dynamic EQ', 'effect', 'dynamic-eq', 'EQ dynamique par bande, sidechain interne/externe', [P('freq', 'Fréquence', 20, 20000, 300, 'Hz', 'log'), P('gain', 'Gain', -18, 18, -3, 'dB'), P('threshold', 'Seuil', -60, 0, -24, 'dB'), P('q', 'Q', 0.3, 12, 1.2)], 1.5, 128, 2),
   PL('compressor', 'Crew Compressor', 'effect', 'compressor', 'VCA/opto/FET, lookahead borné, sidechain filtré', [P('threshold', 'Seuil', -60, 0, -16, 'dB'), P('ratio', 'Ratio', 1, 20, 3), P('attack', 'Attaque', 0.1, 200, 18, 'ms', 'log'), P('release', 'Release', 10, 1000, 180, 'ms', 'log'), P('makeup', 'Makeup', 0, 24, 2, 'dB')], 1.2, 256, 2),
-  PL('gate', 'Crew Gate/Expander', 'effect', 'gate', 'Gate, expander, ducking rythmique', [P('threshold', 'Seuil', -80, 0, -42, 'dB'), P('range', 'Range', 0, 60, 24, 'dB'), P('hold', 'Hold', 0, 500, 40, 'ms')], 0.7, 128, 1),
-  PL('deesser', 'Crew De-esser', 'effect', 'deesser', 'Sibilance bande large/étroite, écoute delta', [P('freq', 'Fréquence', 3000, 12000, 6500, 'Hz', 'log'), P('threshold', 'Seuil', -60, 0, -22, 'dB'), P('range', 'Réduction max', 0, 18, 6, 'dB')], 0.9, 128, 2),
+  PL('gate', 'Crew Gate/Expander', 'effect', 'gate', 'Gate lookahead temps réel (AudioWorklet + noyau pur), hystérésis, hold', [P('threshold', 'Seuil', -80, 0, -42, 'dB'), P('range', 'Range', 0, 60, 24, 'dB'), P('hold', 'Hold', 0, 500, 40, 'ms'), P('attack', 'Attaque', 0.05, 100, 1, 'ms', 'log'), P('release', 'Release', 5, 2000, 120, 'ms', 'log')], 0.7, 128, 1),
+  PL('deesser', 'Crew De-esser', 'effect', 'deesser', 'De-esser split-band temps réel : seule la bande aiguë est réduite', [P('freq', 'Fréquence', 3000, 12000, 6500, 'Hz', 'log'), P('threshold', 'Seuil', -60, 0, -22, 'dB'), P('range', 'Réduction max', 0, 18, 6, 'dB'), P('attack', 'Attaque', 0.05, 50, 1, 'ms', 'log'), P('release', 'Release', 5, 1000, 60, 'ms', 'log')], 0.9, 0, 2),
   PL('saturation', 'Crew Saturation', 'effect', 'saturation', 'Tape/tube/transistor, oversampling 2x/4x anti-aliasing', [P('drive', 'Drive', 0, 1, 0.3), P('tone', 'Tone', 0, 1, 0.5), ...mixP], 2.4, 64, 4),
   PL('exciter', 'Crew Exciter', 'effect', 'exciter', 'Harmoniques aiguës contrôlées, air', [P('amount', 'Quantité', 0, 1, 0.25), P('freq', 'Fréquence', 2000, 16000, 8000, 'Hz', 'log'), ...mixP], 1.4, 64, 2),
   PL('modulation', 'Crew Chorus/Phaser/Flanger', 'effect', 'modulation', 'Chorus, phaser, flanger synchronisables tempo', [P('rate', 'Vitesse', 0.01, 8, 0.3, 'Hz', 'log'), P('depth', 'Profondeur', 0, 1, 0.4), P('feedback', 'Feedback', 0, 0.9, 0.25), ...mixP], 1.1, 0, 1),
@@ -68,8 +75,8 @@ export const INTERNAL_PLUGINS: InternalPlugin[] = [
   PL('spatial', 'Crew Spatial/Width', 'effect', 'spatial', 'Largeur, mono grave, binaural léger, corrélation', [P('width', 'Largeur', 0, 2, 1), P('monoBelow', 'Mono sous', 40, 500, 130, 'Hz', 'log'), P('rotation', 'Rotation', -45, 45, 0, '°')], 0.8, 64, 1),
   PL('transient', 'Crew Transient', 'effect', 'transient', 'Attaque/sustain indépendants du niveau', [P('attack', 'Attaque', -1, 1, 0.25), P('sustain', 'Sustain', -1, 1, -0.1), P('sensitivity', 'Sensibilité', 0, 1, 0.55)], 1.0, 256, 1),
   PL('sidechain', 'Crew Sidechain', 'effect', 'sidechain', 'Ducking kick→basse/pad, courbe et filtre', [P('amountDb', 'Ducking', -24, 0, -5, 'dB'), P('attack', 'Attaque', 0.1, 100, 4, 'ms', 'log'), P('release', 'Release', 10, 800, 160, 'ms', 'log')], 0.7, 128, 1),
-  PL('pitch-formant', 'Crew Pitch/Formant', 'effect', 'pitch-formant', 'Pitch, formant, harmonies, microtons cents', [P('semitones', 'Demi-tons', -24, 24, 0, 'st'), P('cents', 'Cents', -100, 100, 0, 'cents'), P('formant', 'Formant', -12, 12, 0, 'st'), ...mixP], 3.6, 1024, 1),
-  PL('restoration', 'Crew Restoration', 'effect', 'restoration', 'De-click, de-noise spectral doux, de-hum, réparation', [P('declick', 'De-click', 0, 1, 0.5), P('denoise', 'De-noise', 0, 1, 0.35), P('dehum', 'De-hum', 0, 1, 0.4)], 3.0, 2048, 1),
+  PL('pitch-formant', 'Crew Pitch/Formant', 'effect', 'pitch-formant', 'Pitch granulaire OLA temps réel, formant approché, microtons cents', [P('semitones', 'Demi-tons', -24, 24, 0, 'st'), P('cents', 'Cents', -100, 100, 0, 'cents'), P('formant', 'Formant', -12, 12, 0, 'st'), ...mixP], 3.6, 1024, 1),
+  PL('restoration', 'Crew Restoration', 'effect', 'restoration', 'De-click médian, de-hum notch 50/60 Hz, de-noise expander aigu — temps réel', [P('declick', 'De-click', 0, 1, 0.5), P('denoise', 'De-noise', 0, 1, 0.35), P('dehum', 'De-hum', 0, 1, 0.4), P('humFreq', 'Ronflement', 50, 60, 50, 'Hz')], 3.0, 2, 1),
   PL('mastering', 'Crew Mastering/QC', 'mastering', 'mastering', 'EQ, glue, exciter, limiteur true-peak approx., LUFS approx., traduction', [P('ceiling', 'Ceiling', -6, 0, -1, 'dBTP approx.'), P('loudness', 'Cible loudness', -23, -8, -14, 'LUFS approx.'), P('glue', 'Glue', 0, 1, 0.4), P('width', 'Largeur', 0, 1.5, 0.95)], 2.6, 512, 4),
 ];
 
@@ -99,17 +106,8 @@ export function setPluginParam(inst: PluginInstance, param: string, value: numbe
   };
 }
 export function automationValue(inst: PluginInstance, param: string, step: number): number {
-  const lane = inst.automation.find((a) => a.param === param);
-  if (!lane?.points.length) return inst.params[param] ?? 0;
-  const pts = [...lane.points].sort((a, b) => a.step - b.step);
-  if (step <= pts[0]!.step) return pts[0]!.value;
-  for (let i = 1; i < pts.length; i++) {
-    if (step <= pts[i]!.step) {
-      const a = pts[i - 1]!, b = pts[i]!;
-      return a.value + (b.value - a.value) * ((step - a.step) / Math.max(1, b.step - a.step));
-    }
-  }
-  return pts[pts.length - 1]!.value;
+  // Verrou manuel inviolable : lane gelée sur la valeur manuelle.
+  return effectiveParamValue(inst, param, step);
 }
 export function midiLearnValue(inst: PluginInstance, cc: number, value127: number): PluginInstance {
   const param = Object.entries(inst.midiLearn).find(([, c]) => c === cc)?.[0];
@@ -196,6 +194,9 @@ export function renderSynthNote(family: PluginFamily, midi: number, seconds = 0.
 }
 
 export function processEffect(id: string, input: Float32Array, params: Record<string, number> = {}, sidechain?: Float32Array): Float32Array {
+  // Gate/de-esser/restauration/pitch-formant : noyaux temps réel de référence
+  // (même algorithme que l'AudioWorklet live/export).
+  if (isInsertPlugin(id)) return processInsertOffline(id, input, params, { sidechain });
   const out = new Float32Array(input.length);
   const mix = params.mix ?? 0.3;
   if (id === 'saturation') {
@@ -217,9 +218,29 @@ export function processEffect(id: string, input: Float32Array, params: Record<st
     for (let i = 0; i < input.length; i++) out[i] = input[i]! * (1 - mix) + out[i]! * mix;
     return out;
   }
-  if (id === 'compressor' || id === 'gate' || id === 'sidechain' || id === 'deesser' || id === 'dynamic-eq') {
+  if (id === 'dynamic-eq') {
+    // EQ dynamique pur : gain de bande proportionnel au dépassement de seuil
+    const band = new Biquad(SR);
+    let envv = 0;
+    let lastGainDb = 999;
+    const thresholdDb = params.threshold ?? -24;
+    for (let i = 0; i < input.length; i++) {
+      const det = Math.abs(sidechain?.[i] ?? input[i]!);
+      envv = det > envv ? 0.9 * envv + 0.1 * det : 0.999 * envv + 0.001 * det;
+      const envDb = 20 * Math.log10(Math.max(1e-9, envv));
+      const amount = Math.max(0, Math.min(1, (envDb - thresholdDb) / 12));
+      const gainDb = (params.gain ?? -3) * amount;
+      if (Math.abs(gainDb - lastGainDb) > 0.1) {
+        band.set('peaking', params.freq ?? 300, params.q ?? 1.2, gainDb);
+        lastGainDb = gainDb;
+      }
+      out[i] = band.process(input[i]!);
+    }
+    return out;
+  }
+  if (id === 'compressor' || id === 'sidechain') {
     const threshold = Math.pow(10, (params.threshold ?? -16) / 20);
-    const ratio = id === 'gate' ? 8 : (params.ratio ?? 3);
+    const ratio = params.ratio ?? 3;
     let envv = 0;
     const attack = Math.exp(-1 / (SR * ((params.attack ?? 18) / 1000)));
     const release = Math.exp(-1 / (SR * ((params.release ?? 180) / 1000)));
@@ -227,8 +248,7 @@ export function processEffect(id: string, input: Float32Array, params: Record<st
       const detector = Math.abs(sidechain?.[i] ?? input[i]!);
       envv = detector > envv ? attack * envv + (1 - attack) * detector : release * envv + (1 - release) * detector;
       let gain = 1;
-      if (id === 'gate') gain = envv < threshold ? Math.pow(10, -(params.range ?? 24) / 20) : 1;
-      else if (envv > threshold) gain = Math.pow(threshold / envv, 1 - 1 / ratio);
+      if (envv > threshold) gain = Math.pow(threshold / envv, 1 - 1 / ratio);
       if (id === 'sidechain') gain = Math.min(1, gain * Math.pow(10, (params.amountDb ?? -5) / 20 * Math.min(1, envv / Math.max(threshold, 1e-6))));
       out[i] = input[i]! * gain;
     }
@@ -253,20 +273,12 @@ export function processEffect(id: string, input: Float32Array, params: Record<st
     }
     return out;
   }
-  if (id === 'restoration') {
-    for (let i = 0; i < input.length; i++) {
-      const prev = input[Math.max(0, i - 1)]!, next = input[Math.min(input.length - 1, i + 1)]!;
-      const median = [prev, input[i]!, next].sort((a, b) => a - b)[1]!;
-      out[i] = Math.abs(input[i]! - median) > 0.35 ? median : input[i]! * (1 - (params.denoise ?? 0.35) * 0.15);
-    }
-    return out;
-  }
   if (id === 'mastering') {
     const ceiling = Math.pow(10, (params.ceiling ?? -1) / 20);
     for (let i = 0; i < input.length; i++) out[i] = Math.tanh(input[i]! / ceiling) * ceiling;
     return out;
   }
-  // exciter / spatial mono / pitch-formant approx : harmoniques douces bornées
+  // exciter / spatial mono : harmoniques douces bornées
   const wet = oversampledSaturation(input, 0.18);
   for (let i = 0; i < input.length; i++) out[i] = input[i]! * (1 - mix * 0.5) + wet[i]! * mix * 0.5;
   return out;
@@ -285,10 +297,14 @@ export function measurePluginQuality(id: string) {
   const translation = translationAudit({ sampleRate: SR, channels: [note, note] });
   let zeroCross = 0;
   for (let i = 1; i < note.length; i++) if ((note[i - 1]! < 0) !== (note[i]! < 0)) zeroCross++;
+  const measured = isInsertPlugin(id) ? benchmarkInsert(id, SR, 0.25, 3) : null;
   return {
     id, samples: note.length, renderMs: Math.round(ms * 100) / 100,
-    cpuPercentEstimate: p.cpuPercentEstimate, latencySamples: p.latencySamples,
-    latencyMs: Math.round(p.latencySamples / SR * 1000 * 100) / 100,
+    cpuPercentEstimate: p.cpuPercentEstimate,
+    cpuPercentMeasured: measured?.cpuPercentMeasured ?? null,
+    cpuLabel: measured ? measured.label : 'Estimation catalogue (non mesurée sur cette machine).',
+    latencySamples: measured?.latencySamples ?? p.latencySamples,
+    latencyMs: Math.round((measured?.latencySamples ?? p.latencySamples) / SR * 1000 * 100) / 100,
     oversampling: p.oversampling, peakDb: qc.peakDb, crestDb: qc.crestDb,
     clipped: qc.clippedSamples, zeroCrossings: zeroCross, translation: translation.profiles.map((x) => x.id),
     verdict: qc.clippedSamples === 0 && qc.peakDb <= 0.1 ? 'propre (proxy)' : 'à corriger',
@@ -303,6 +319,8 @@ export function suiteReport() {
     mastering: INTERNAL_PLUGINS.filter((p) => p.kind === 'mastering').length,
     families: [...new Set(INTERNAL_PLUGINS.map((p) => p.family))],
     blueprintPresets: Object.keys(ALL_BLUEPRINT_PRESETS).length,
+    realtimeInserts: ['gate', 'deesser', 'restoration', 'pitch-formant'],
+    instrumentsPlayable: 'voix natives du scheduler (synth/bass/drums/sampler), automation+verrous',
     externalVst: 'extension future seulement, non prioritaire',
   };
 }
