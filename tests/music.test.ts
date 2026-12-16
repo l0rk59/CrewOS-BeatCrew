@@ -299,5 +299,7 @@ describe('robustness', () => {
     expect(bad).toBe(0);
     expect(minHarmony).toBeGreaterThanOrEqual(85);
     expect(minArrangement).toBeGreaterThanOrEqual(50);
-  }, 30000);
+    // 120 beats avec tournoi borné au stade notes (vague 3) : le
+    // balayage prend ~30 s, le délai suit sans relâcher les seuils.
+  }, 90000);
 });

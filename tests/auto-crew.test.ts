@@ -2,7 +2,7 @@
 // « les agents devraient créer seuls », « tout automatique une fois
 // lancé », « les effets/mix devraient se régler seuls »).
 import { describe, expect, it } from 'vitest';
-import { chooseAutoBrief, decideAutoCrew, favouriteGenre, AUTO_CREW_MIN_INTERVAL_MS } from '../src/integration/auto-crew';
+import { autoCrewRotation, chooseAutoBrief, decideAutoCrew, favouriteGenre, tasteChoiceGenre, AUTO_CREW_MIN_INTERVAL_MS } from '../src/integration/auto-crew';
 import { applyAutoEffectsRack, defaultEffectsRackState } from '../src/integration/effects-rack';
 import { DEFAULT_SETTINGS, normalizeSettings } from '../src/state/settings';
 import { emptyTaste } from '../src/agents/taste';
@@ -51,17 +51,55 @@ describe('crew autonome : activée par défaut, décision honnête', () => {
     expect(decideAutoCrew({ ...base, demo: true }).action).toBe('skip');
   });
 
-  it('brief zéro-geste : morceau complet, rotation musique du monde, goût respecté', () => {
+  it('brief zéro-geste : morceau complet, rotation 15 genres + 16 blueprints', () => {
     const { brief } = chooseAutoBrief(emptyTaste(), base.now);
     expect(brief.structure).toBe('song');
     expect(brief.sampling).toBe('auto');
     expect(brief.genre).toBeTruthy();
+    const rotation = autoCrewRotation();
+    expect(rotation).toHaveLength(31);
+    expect(new Set(rotation.filter((x) => x.kind === 'genre').map((x) => x.genre)).size).toBe(15);
+    expect(new Set(rotation.filter((x) => x.kind === 'blueprint').map((x) => x.worldBlueprintId)).size).toBe(16);
+    // Sur 31 jours sans goût : chaque genre et chaque blueprint passe.
+    const day0 = Math.floor(base.now / 86400000) * 86400000;
+    const briefs = Array.from({ length: 31 }, (_, i) => chooseAutoBrief(emptyTaste(), day0 + i * 86400000).brief);
+    expect(new Set(briefs.filter((b) => !b.worldBlueprintId).map((b) => b.genre)).size).toBe(15);
+    expect(new Set(briefs.map((b) => b.worldBlueprintId).filter(Boolean)).size).toBe(16);
+    // Énergie/complexité tournantes, pas figées.
+    expect(new Set(briefs.map((b) => b.energy)).size).toBeGreaterThan(3);
+    expect(new Set(briefs.map((b) => b.complexity)).size).toBeGreaterThan(3);
+    // Ambiances variées, jamais que mélancolique.
+    expect(new Set(briefs.map((b) => b.mood)).size).toBeGreaterThan(3);
+  });
+
+  it('goût : emplacement dédié, ambiance apprise pas imposée mélancolique', () => {
     const taste = emptyTaste();
-    taste.genres.drill = { likes: 4, dislikes: 0, lanes: {}, presets: {}, bpm: 145 };
+    taste.genres.drill = { likes: 4, dislikes: 0, lanes: {}, presets: {}, bpm: 145, moods: { joyeux: 3 } };
     expect(favouriteGenre(taste)).toBe('drill');
-    // jour pair : retour au style préféré
-    const evenDay = Math.floor(base.now / 86400000) % 2 === 0 ? base.now : base.now + 86400000;
-    expect(chooseAutoBrief(taste, evenDay).brief.genre).toBe('drill');
+    expect(tasteChoiceGenre(taste)?.genre).toBe('drill');
+    const day0 = Math.floor(base.now / 86400000) * 86400000;
+    const briefs = Array.from({ length: 32 }, (_, i) => chooseAutoBrief(taste, day0 + i * 86400000));
+    const tasteDays = briefs.filter((b) => b.label.includes('style préféré'));
+    expect(tasteDays).toHaveLength(1);
+    expect(tasteDays[0].brief.genre).toBe('drill');
+    // Ambiance apprise des beats aimés (joyeux), pas mélancolique imposée.
+    expect(tasteDays[0].brief.mood).toBe('joyeux');
+    // La rotation monde reste complète malgré l'emplacement goût.
+    expect(new Set(briefs.map((b) => b.brief.worldBlueprintId).filter(Boolean)).size).toBe(16);
+  });
+
+  it('pont goût : affinité Spotify/CrewOS choisit le style sans verdict fabriqué', () => {
+    const taste = emptyTaste();
+    taste.affinities = { trap: 7.8, drill: 6.2, rnb: 4 };
+    taste.moodAffinities = { 'mélancolique': 8 };
+    taste.affinitySource = 'seed Spotify de premier lancement';
+    expect(tasteChoiceGenre(taste)?.genre).toBe('trap');
+    const day0 = Math.floor(base.now / 86400000) * 86400000;
+    const briefs = Array.from({ length: 32 }, (_, i) => chooseAutoBrief(taste, day0 + i * 86400000));
+    const tasteDays = briefs.filter((b) => b.label.includes('goût Spotify'));
+    expect(tasteDays).toHaveLength(1);
+    expect(tasteDays[0].brief.genre).toBe('trap');
+    expect(tasteDays[0].brief.mood).toBe('mélancolique'); // affinité d'ambiance du pont
   });
 });
 

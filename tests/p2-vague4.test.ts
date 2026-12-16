@@ -55,11 +55,22 @@ describe('paramètres plugins branchés ou étiquetés', () => {
     }
   });
 
-  it('reverb/delay : seul le mix est par piste, le retour partagé est étiqueté', () => {
-    expect(unwiredPluginParams('reverb').map((x) => x.id)).toContain('decay');
-    expect(unwiredPluginParams('delay').map((x) => x.id)).toContain('division');
+  it('vague 4 banque/plugins : retours partagés, dynamic-EQ, monoBelow, loudness, RR branchés', () => {
+    // decay/division/etc. pilotent le retour partagé (priorité journalisée)
+    expect(unwiredPluginParams('reverb')).toEqual([]);
+    expect(unwiredPluginParams('delay')).toEqual([]);
     expect(isPluginParamWired('reverb', 'mix')).toBe(true);
-    expect(isPluginParamWired('mastering', 'loudness')).toBe(false);
+    expect(isPluginParamWired('mastering', 'loudness')).toBe(true);
+    expect(isPluginParamWired('dynamic-eq', 'threshold')).toBe(true);
+    expect(isPluginParamWired('spatial', 'monoBelow')).toBe(true);
+    expect(isPluginParamWired('spatial', 'rotation')).toBe(true);
+    expect(isPluginParamWired('sampler', 'rr')).toBe(true);
+    expect(isPluginParamWired('exciter', 'mix')).toBe(true);
+    expect(isPluginParamWired('modulation', 'feedback')).toBe(true);
+    // plus aucun paramètre muet dans toute la suite
+    for (const plugin of INTERNAL_PLUGINS) {
+      expect(unwiredPluginParams(plugin.id), plugin.id).toEqual([]);
+    }
   });
 
   it('latence des inserts actifs additionnée pour la compensation', () => {
