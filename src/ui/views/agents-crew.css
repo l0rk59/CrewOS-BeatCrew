@@ -110,7 +110,7 @@
   height: 100%;
   width: 38%;
   border-radius: 999px;
-  background: linear-gradient(90deg, var(--accent), var(--accent-2));
+  background: var(--accent-2);
   animation: cp-slide 1.3s ease-in-out infinite alternate;
 }
 @keyframes cp-slide { from { transform: translateX(-30%); } to { transform: translateX(190%); } }
@@ -127,7 +127,7 @@
   overflow: hidden;
 }
 
-.cp-grid { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; }
+.cp-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px; }
 .cp-card {
   display: flex;
   flex-direction: column;
@@ -136,9 +136,9 @@
   gap: 6px;
   min-height: 118px;
   padding: 12px 6px 10px;
-  border-radius: 14px;
+  border-radius: 16px;
   border: 1px solid var(--line);
-  background: var(--panel2);
+  background: var(--panel);
   color: var(--text);
   cursor: pointer;
   min-width: 0;
@@ -165,24 +165,27 @@
 
 /* cartes horizontales dès qu'il y a la place (tablette, PC) */
 @media (min-width: 641px) {
-  .cp-grid { grid-template-columns: repeat(2, 1fr); }
-  .cp-card { flex-direction: row; align-items: center; text-align: left; min-height: 84px; padding: 10px 12px; gap: 11px; }
+  .cp-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .cp-card { flex-direction: row; align-items: flex-start; text-align: left; min-height: 96px; padding: 14px; gap: 12px; }
   .cp-card-main { align-items: stretch; }
   .cp-card-top { flex-direction: row; align-items: center; justify-content: space-between; gap: 8px; }
-  .cp-card-role { -webkit-line-clamp: 1; }
+  .cp-card-role { -webkit-line-clamp: 2; }
   .cp-card-last {
     display: -webkit-box;
     font-size: 0.8rem;
     color: var(--muted);
     line-height: 1.3;
-    -webkit-line-clamp: 2;
+    -webkit-line-clamp: 3;
     -webkit-box-orient: vertical;
     overflow: hidden;
   }
 }
-@media (min-width: 821px) and (max-width: 1099px) { .cp-grid { grid-template-columns: repeat(3, 1fr); } }
-@media (min-width: 1100px) and (max-width: 1399px) { .cp-grid { grid-template-columns: repeat(3, 1fr); } }
-@media (min-width: 1750px) { .cp-grid { grid-template-columns: repeat(3, 1fr); } }
+/* Colonnes crew selon la largeur réelle de la colonne (rail PC 236px
+   déduit) : cartes jamais écrasées, texte non tronqué en bouillie.
+   1280: crew ~638px/2col · 1440: ~758/3 · 1536: ~834/3 ·
+   1680 (3 colonnes écran): crew ~574/2 · 1920: ~774/3. */
+@media (min-width: 1400px) and (max-width: 1679px) { .cp-grid { grid-template-columns: repeat(3, minmax(0, 1fr)); } }
+@media (min-width: 1840px) { .cp-grid { grid-template-columns: repeat(3, minmax(0, 1fr)); } }
 
 /* ---- détail agent (bottom sheet / dialogue) ---- */
 .cp-sheet-bg {
@@ -244,18 +247,26 @@
 .cv-activity { grid-area: activity; }
 .cv-layout { grid-template-areas: 'brief' 'crew' 'activity'; }
 
-/* PC : brief | équipe permanente | fil latéral. Pas un mobile étiré :
-   densité pro, personnalisation ouverte, fil qui défile dans sa colonne. */
-@media (min-width: 1100px) {
+/* PC : brief | équipe, fil+lecteur sous l'équipe (remplit le vide sous
+   les cartes, lecteur en pièce large) ; 3 colonnes seulement quand la
+   largeur le permet vraiment. Largeurs vérifiées (rail 236 + padding
+   vue 32 déduits) : 1280→brief 360/crew 638 · 1366→380/704 ·
+   1440→400/758 · 1536→420/834 · 1680→380/574/lecteur 430 ·
+   1920→420/774/430. minmax(0,1fr) partout : aucun débordement. */
+@media (min-width: 1240px) {
   .cv-layout {
-    grid-template-columns: minmax(370px, 440px) minmax(0, 1fr);
+    grid-template-columns: minmax(340px, 400px) minmax(0, 1fr);
     grid-template-areas: 'brief crew' 'brief activity';
+    gap: 16px;
   }
-  .cv-crew { position: sticky; top: 12px; }
+  .cv-crew { position: sticky; top: 12px; min-width: 0; }
 }
-@media (min-width: 1400px) {
+@media (min-width: 1440px) {
+  .cv-layout { grid-template-columns: minmax(380px, 420px) minmax(0, 1fr); }
+}
+@media (min-width: 1680px) {
   .cv-layout {
-    grid-template-columns: 440px minmax(0, 1fr) 410px;
+    grid-template-columns: minmax(360px, 400px) minmax(0, 1fr) minmax(400px, 440px);
     grid-template-areas: 'brief crew activity';
   }
   .cv-activity {
@@ -263,14 +274,19 @@
     top: 12px;
     display: flex;
     flex-direction: column;
-    max-height: calc(100dvh - 150px);
+    max-height: calc(100dvh - 170px);
+    min-width: 0;
   }
-  .cv-activity .cv-feed { flex: 1; min-height: 160px; max-height: none; }
+  .cv-activity .cv-feed { flex: 1; min-height: 140px; max-height: none; overflow-y: auto; }
 }
-@media (min-width: 1750px) {
-  .cv-layout { grid-template-columns: 560px minmax(0, 1fr) 440px; }
-  .cv-groups { display: grid; grid-template-columns: 1fr 1fr; column-gap: 18px; align-items: start; }
+@media (min-width: 1920px) {
+  .cv-layout { grid-template-columns: 420px minmax(0, 1fr) 440px; }
 }
+.cv-layout > * { min-width: 0; max-width: 100%; }
+.cv-brief { background: var(--panel); }
+.cv-activity { background: #0f1219; }
+.cv-brief-head h2 { font-size: 1.45rem; letter-spacing: -0.01em; }
+.cv-activity-head h3 { font-size: 1.15rem; }
 
 .cv-brief, .cv-activity { display: flex; flex-direction: column; gap: 12px; min-width: 0; }
 .cv-brief-head { display: flex; align-items: baseline; gap: 10px; flex-wrap: wrap; }
@@ -279,7 +295,7 @@
 
 /* bandeau crew dans le brief : mobile seulement (sur PC la grille est là) */
 .cv-strip-wrap { margin: 0 -4px; }
-@media (min-width: 1100px) { .cv-strip-wrap { display: none; } }
+@media (min-width: 1024px) { .cv-strip-wrap { display: none; } }
 
 .cv-label { font-size: 0.78rem; color: var(--muted); text-transform: uppercase; letter-spacing: 0.05em; font-weight: 700; }
 .cv-prompt { width: 100%; min-height: 76px; font-size: 1rem; border-radius: 14px; padding: 12px 14px; background: var(--panel2); }
@@ -399,8 +415,8 @@
 .cv-activity-head { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
 .cv-activity-head h3 { flex: 1; min-width: 90px; }
 .cv-feed { display: flex; flex-direction: column; gap: 10px; min-width: 0; }
-@media (min-width: 1100px) {
-  .cv-feed { max-height: 56dvh; overflow-y: auto; padding-right: 4px; scroll-behavior: smooth; }
+@media (min-width: 1240px) and (max-width: 1679px) {
+  .cv-feed { max-height: 52dvh; overflow-y: auto; padding-right: 4px; scroll-behavior: smooth; }
 }
 .cv .bubble { border-radius: 5px 14px 14px 14px; padding: 9px 12px; }
 .cv .bubble .who { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; font-size: 0.8rem; }
