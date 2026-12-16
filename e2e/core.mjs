@@ -56,7 +56,7 @@ for (const [label, opts] of [['desktop', { viewport: { width: 1440, height: 900 
   await goUnified(page, 'Accueil', 'Projet BeatCrew');
   const [download] = await Promise.all([
     page.waitForEvent('download', { timeout: 120000 }),
-    page.click('button:has-text("WAV de la boucle")'),
+    page.click('button:has-text("WAV du morceau")'),
   ]);
   const path = join(shots, `core-${label}-export.wav`);
   const fname = download.suggestedFilename();
