@@ -1,27 +1,56 @@
-/* Lecteur musical direction B — fonds pleins mesurables (axe), aucun
-   dégradé sous du texte, contrastes >= 4,5:1 sur --panel. */
-.pb-player{display:flex;gap:18px;background:#141824;border:1px solid var(--line);border-radius:20px;padding:18px;margin:14px 16px 4px}
-.pb-cover{flex:none;width:150px;min-height:150px;border-radius:14px;background:#0b0d12;display:flex;align-items:flex-end;gap:3px;padding:12px;overflow:hidden}
-.pb-cover i{flex:1;border-radius:3px 3px 0 0;min-height:12%}
-.pb-main{flex:1;min-width:0;display:flex;flex-direction:column;gap:8px}
-.pb-eyebrow{font-size:.72rem;font-weight:700;letter-spacing:.12em;text-transform:uppercase;color:var(--accent-2,#2ee6b6)}
-.pb-title{font-size:1.7rem;line-height:1.1;margin:0;color:var(--text);overflow-wrap:anywhere}
-.pb-meta{margin:0;color:var(--muted);font-size:.92rem}
-.pb-progress{display:flex;gap:4px;margin-top:6px}
-.pb-seg{position:relative;flex-basis:0;min-width:44px;min-height:44px;border:1px solid var(--line);border-radius:8px;background:#0b0d12;color:var(--muted);cursor:pointer;overflow:hidden;padding:0 4px}
-.pb-seg i{position:absolute;inset:0 auto 0 0;background:#251f45}
+/* Lecteur musical direction B — pièce premium, jamais coupée.
+   Retour terrain PC : largeur min implicite ~700px (pochette 150 +
+   8 segments min 44 + boutons nowrap) dans une colonne de 410px =
+   titre, Play et exports hors écran. Ici tout est fluide :
+   minmax/min-width:0, segments qui rétrécissent (libellé tronqué,
+   aria-label complet, hauteur 44), actions qui passent à la ligne,
+   pochette proportionnelle. Fonds pleins mesurables, contrastes
+   >= 4,5:1 (muted sur #171233 = 8,71:1, blanc sur #5b4bdb = 6,04:1). */
+.pb-player{display:flex;gap:18px;background:#171233;border:1px solid #3a3170;border-radius:20px;
+  padding:18px;margin:14px 16px 4px;min-width:0;max-width:100%;box-sizing:border-box}
+.pb-cover{flex:0 1 150px;width:150px;min-width:84px;min-height:150px;border-radius:14px;background:#0a0c11;
+  display:flex;align-items:flex-end;gap:3px;padding:12px;overflow:hidden;box-sizing:border-box}
+.pb-cover i{flex:1 1 0;min-width:0;border-radius:3px 3px 0 0;min-height:12%}
+.pb-main{flex:1 1 0;min-width:0;display:flex;flex-direction:column;gap:8px}
+.pb-eyebrow{font-size:.72rem;font-weight:700;letter-spacing:.12em;text-transform:uppercase;color:#2dd4bf}
+.pb-title{font-size:clamp(1.35rem,2.2vw,1.7rem);line-height:1.12;margin:0;color:var(--text);overflow-wrap:anywhere}
+.pb-meta{margin:0;color:var(--muted);font-size:.92rem;line-height:1.45}
+.pb-progress{display:flex;gap:4px;margin-top:6px;min-width:0}
+.pb-seg{position:relative;flex-basis:0;min-width:0;min-height:44px;border:1px solid var(--line);border-radius:8px;
+  background:#0a0c11;color:var(--muted);cursor:pointer;overflow:hidden;padding:0 4px}
+.pb-seg i{position:absolute;inset:0 auto 0 0;background:#3a3170}
 .pb-seg span{position:relative;font-size:.72rem;font-weight:650;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;display:block}
-.pb-seg.on{color:var(--text);border-color:var(--accent)}
-.pb-times{display:flex;justify-content:space-between;color:var(--muted);font-size:.85rem;font-variant-numeric:tabular-nums}
+.pb-seg.on{color:var(--text);border-color:#2dd4bf}
+.pb-scrub{width:100%;min-width:0;height:44px;margin:0;appearance:none;-webkit-appearance:none;border:1px solid var(--line);
+  border-radius:999px;cursor:pointer;touch-action:pan-y}
+.pb-scrub::-webkit-slider-thumb{-webkit-appearance:none;width:28px;height:28px;border-radius:50%;
+  background:#ffffff;border:3px solid #5b4bdb;cursor:grab}
+.pb-scrub::-moz-range-thumb{width:22px;height:22px;border-radius:50%;background:#ffffff;border:3px solid #5b4bdb;cursor:grab}
+.pb-scrub:focus-visible{outline:3px solid #2dd4bf;outline-offset:2px}
+.pb-times{display:flex;justify-content:space-between;gap:8px;color:var(--muted);font-size:.85rem;font-variant-numeric:tabular-nums}
+.pb-times span:nth-child(2){min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .pb-controls{display:flex;align-items:center;justify-content:center;gap:18px;margin:2px 0}
-.pb-play{display:flex;flex-direction:column;align-items:center;gap:2px;width:92px;height:92px;border-radius:50%;border:none;background:#5b4bdb;color:#fff;font-weight:750;cursor:pointer;justify-content:center}
+.pb-play{display:flex;flex-direction:column;align-items:center;gap:2px;width:88px;height:88px;flex:none;border-radius:50%;
+  border:none;background:#5b4bdb;color:#fff;font-weight:750;cursor:pointer;justify-content:center}
+.pb-play:hover{background:#4a3bc4}
 .pb-play span{font-size:.78rem}
-.pb-play.on{background:#8b2e4a}
-.pb-skip{width:52px;height:52px;border-radius:50%;border:1px solid var(--line);background:#0b0d12;color:var(--text);cursor:pointer;display:grid;place-items:center}
-.pb-row{display:flex;flex-wrap:wrap;gap:14px;align-items:center;justify-content:space-between}
-.pb-vol{display:flex;align-items:center;gap:8px;color:var(--muted);font-size:.88rem;min-height:44px}
-.pb-vol input{width:130px;min-height:44px}
+.pb-play.on{background:#0f766e}
+.pb-skip{width:52px;height:52px;flex:none;border-radius:50%;border:1px solid var(--line);background:#0a0c11;color:var(--text);cursor:pointer;display:grid;place-items:center}
+.pb-row{display:flex;flex-wrap:wrap;gap:12px;align-items:center;justify-content:space-between;min-width:0}
+.pb-vol{display:flex;align-items:center;gap:8px;color:var(--muted);font-size:.88rem;min-height:44px;flex:1 1 200px;min-width:0}
+.pb-vol input{flex:1 1 80px;min-width:64px;min-height:44px}
 .pb-actions{display:flex;flex-wrap:wrap;gap:8px}
-.pb-actions .btn{min-height:48px}
-.pb-compact{margin:0}
-@media(max-width:640px){.pb-player{flex-direction:column;gap:12px;margin:10px 12px 2px}.pb-cover{width:100%;min-height:110px}.pb-title{font-size:1.45rem}.pb-vol input{width:110px}}
+.pb-actions .btn{min-height:48px;flex:1 1 150px}
+/* Compact (colonne activité Agents, post-génération) : pochette en
+   bandeau horizontal, lecteur pleine largeur de sa colonne. */
+.pb-compact{margin:0;flex-direction:column;gap:12px;padding:16px}
+.pb-compact .pb-cover{flex:none;width:100%;min-height:92px}
+@media(max-width:640px){
+  .pb-player{flex-direction:column;gap:12px;margin:10px 12px 2px;padding:14px}
+  .pb-cover{flex:none;width:100%;min-height:104px}
+  .pb-actions .btn{flex:1 1 140px}
+}
+@media (prefers-reduced-motion:no-preference){
+  .pb-play{transition:transform .12s ease,background .12s ease}
+  .pb-play:active{transform:scale(.96)}
+}
