@@ -550,14 +550,22 @@ export function buildResourceApprovalState(
 ): { ok: boolean; reason: string; state: WorkspaceState } {
   const hunt = (state.resourceHunts ?? []).find((r) => r.id === huntId);
   if (!hunt) return { ok: false, reason: 'Ressource introuvable', state };
-  const data = hunt.data as { name?: string; licence?: string; source?: string; sizeBytes?: number; quarantine?: { ok?: boolean } };
+  const data = hunt.data as {
+    name?: string; licence?: string; source?: string; sizeBytes?: number;
+    quarantine?: { ok?: boolean }; blobKey?: string; mime?: string;
+    durationSec?: number; peaks?: number[]; attribution?: string;
+    creator?: string; landingUrl?: string; sha256?: string; provenance?: string;
+  };
   const name = data.name ?? hunt.title;
   const licence = data.licence ?? 'ambiguë';
   const check = quarantineCheck({ name, sizeBytes: data.sizeBytes ?? 1024, licence, source: data.source ?? 'source libre' });
   const allowed = licenceAllowed(licence, true);
   if (!check.ok || !allowed.ok) return { ok: false, reason: allowed.reason, state };
   const rights = moduleRecord('rights', `Licence ressource : ${name}`, allowed.reason, [hunt.id], {
-    licence, source: data.source ?? '', attribution: 'conserver selon licence', clearance: 'vérifiée avant import',
+    licence, source: data.source ?? '',
+    attribution: data.attribution ?? 'conserver selon licence',
+    creator: data.creator ?? '', landingUrl: data.landingUrl ?? '',
+    sha256: data.sha256 ?? '', clearance: 'vérifiée avant import (quarantaine)',
   });
   let next = appendRecords(state, [rights]);
   if (target === 'patch') {
@@ -568,7 +576,17 @@ export function buildResourceApprovalState(
     const sampleId = newId('sample');
     next = {
       ...next,
-      samples: [{ id: sampleId, name, kind: 'file', sizeBytes: data.sizeBytes ?? 0, durationSec: 0, peaks: [], type: 'autre', tags: ['ressource-libre', licence], favorite: false, sourceApp: 'resourcehunter', createdAt: Date.now(), updatedAt: Date.now() }, ...next.samples],
+      samples: [{
+        id: sampleId, name, kind: 'file',
+        ...(data.blobKey ? { blobKey: data.blobKey } : {}),
+        ...(data.mime ? { mime: data.mime } : {}),
+        sizeBytes: data.sizeBytes ?? 0,
+        durationSec: typeof data.durationSec === 'number' ? data.durationSec : 0,
+        peaks: Array.isArray(data.peaks) ? data.peaks.slice(0, 512) : [],
+        type: 'autre',
+        tags: ['ressource-libre', licence, ...(data.source ? [data.source] : [])],
+        favorite: false, sourceApp: 'resourcehunter', createdAt: Date.now(), updatedAt: Date.now(),
+      }, ...next.samples],
       relations: [{ id: newId('rel'), from: { kind: 'module', id: hunt.id, label: hunt.title }, to: { kind: 'sample', id: sampleId, label: name }, label: 'approuvée vers SampleVault', createdAt: Date.now() }, ...next.relations],
     };
   }

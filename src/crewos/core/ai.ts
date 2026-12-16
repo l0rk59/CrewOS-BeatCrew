@@ -594,7 +594,11 @@ async function runAttempt(
   // CrewOSView, usage déclaré partagé si les réglages CrewOS sont au
   // défaut prototype (un purpose plus strict déclaré ailleurs prime).
   const ledger = input.freeQuotaLedger ?? ledgerModule.loadFreeQuotaLedger();
-  const quota = ledgerModule.checkFreeQuota(ledger, freeId);
+  // Zéro saisie : quota documenté amorcé automatiquement (registre
+  // partagé ; un registre injecté par les tests reste inchangé).
+  const quota = input.freeQuotaLedger
+    ? ledgerModule.checkFreeQuota(ledger, freeId)
+    : ledgerModule.ensureDocumentedQuota(freeId);
   if (!quota.allowed) throw new AiError(quota.reason, 'http');
   const sharedPurpose = ledgerModule.loadFreeProviderPurpose();
   const purpose = input.settings.freeProviderPurpose !== 'prototype'
@@ -633,6 +637,11 @@ async function runAttempt(
         const reservation = await ledgerModule.reserveSharedFreeQuota(providerId);
         quotaNote = reservation.reason;
         return reservation.allowed;
+      },
+      onRateLimit: (providerId, info) => {
+        if (!input.freeQuotaLedger) {
+          quotaNote = `${quotaNote} · ${ledgerModule.syncSharedQuotaFromHeaders(providerId, info)}`;
+        }
       },
     });
     input.onFreeQuotaConsumed?.(quotaNote);

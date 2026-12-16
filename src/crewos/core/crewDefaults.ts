@@ -9,6 +9,7 @@
 // automatique : les propositions sont des brouillons locaux.
 
 import type { ModuleDef } from './modules';
+import { crewLabel } from '../../crew-roster';
 import type { WorkspaceState } from './types';
 
 export interface CrewProposal {
@@ -33,19 +34,6 @@ const WORLD_ROTATION = [
   { style: 'boom bap mélancolique', bpm: 90, key: 'Do mineur', mood: 'mélancolique' },
 ] as const;
 
-const AGENT_LABELS: Record<string, string> = {
-  production: 'Maestro (production)',
-  mix: 'Mixo (mix)',
-  batterie: 'Kicko (batterie)',
-  sampling: 'Crate (sampling)',
-  direction: 'Visio (direction artistique)',
-  critique: 'Critik (critique)',
-  harmonie: 'Harmo (harmonie)',
-  sounddesign: 'Sona (sound design)',
-  arrangement: 'Archi (arrangement)',
-  basse: 'Subby (basse/808)',
-  melodie: 'Mélo (mélodie)',
-};
 
 /** Idée la plus avancée du workspace, pour ancrer les propositions. */
 function focusIdea(state: WorkspaceState) {
@@ -78,7 +66,7 @@ export function crewProposalForModule(
   const anchor = idea ? `« ${idea.title} »` : 'ton prochain morceau';
   const bpm = idea?.bpm ?? world.bpm;
   const tags = [...new Set([world.style.split(' ')[0]!, world.mood, ...tasteTags(state)])].slice(0, 5);
-  const agentLabel = AGENT_LABELS[def.agentId] ?? 'La crew';
+  const agentLabel = crewLabel(def.agentId);
   const base = {
     tags,
     agentLabel,
@@ -86,7 +74,35 @@ export function crewProposalForModule(
       ? `Ancré sur ton idée ${anchor}, style ${world.style} (${bpm} BPM) choisi par la crew selon ton goût et la rotation musique du monde.`
       : `Style ${world.style} (${bpm} BPM, ${world.key}) choisi par la crew selon ton goût et la rotation musique du monde. Rien à paramétrer : garde, jette ou demande autre chose.`,
   };
+  // Données spécifiques au module (vague 5) : la proposition porte
+  // l'action réelle de l'exécuteur et ses paramètres décidés, pas
+  // seulement un style/bpm générique de famille.
+  const specific: Record<string, Record<string, unknown>> = {
+    drumlab: { action: 'generate-drums', executor: 'Kicko programme le kit du genre dans le pattern ouvert' },
+    basslab: { action: 'generate-bass', executor: 'Subby suit kick et accords du projet' },
+    melodylab: { action: 'generate-melody', executor: 'Mélo compose sur la grille du projet' },
+    chordforge: { action: 'generate-chords', executor: 'Harmo écrit grille et voicings du projet' },
+    arrangementmap: { action: 'apply-arrangement', executor: 'Archi pose les sections du genre, énergies mesurées' },
+    mixcheck: { action: 'analyse-project-render', checks: ['LUFS rendu', 'true-peak', 'balance spectrale', 'basse/kick', 'pistes vides'] },
+    rightsledger: { action: 'edit-splits', splits: [{ name: 'Lorenzo', role: 'auteur-compositeur / producteur', percent: 100 }] },
+    hearingguard: { action: 'hearing-session', plan: 'minuteur réel + niveau déclaré, dose cumulée journalisée' },
+    samplechoplab: { action: 'chop-audio', slices: 16, timestretch: 'WSOLA vers BPM du projet', pitchSemitones: 0, reverse: false },
+    resourcehunter: { action: 'search-free-resources', sources: ['Openverse', 'Wikimedia Commons'], licences: ['CC0', 'CC-BY'], query: `${world.style} loop` },
+    signaturelab: { action: 'signature-from-project' },
+    originalityguard: { action: 'originality-local', scope: 'catalogue local uniquement' },
+    aibandmates: { action: 'counter-melody', executor: 'contre-chant dans les silences de la mélodie' },
+    listeningworlds: { action: 'listening-preview', approximation: true },
+    audiencelab: { action: 'import-audience-csv' },
+    careeros: { action: 'career-counters', scope: 'workspace local' },
+    visuallab: { action: 'visual-from-sections' },
+    distributedrender: { action: 'render-plan', mode: 'local, cluster seulement si appairé' },
+    legacyvault: { action: 'legacy-archive', format: 'JSON ouvert sans secrets' },
+    xiaomicontrol: { action: 'device-capabilities', scope: 'cet appareil' },
+    controllerlab: { action: 'midi-learn', requires: 'Web MIDI' },
+    opencrew: { action: 'module-manifest', scope: 'aucun envoi automatique' },
+  };
   const data = {
+    ...(specific[def.id] ?? { action: `module-${def.id}` }),
     crewProposal: true,
     decidedBy: agentLabel,
     style: world.style,

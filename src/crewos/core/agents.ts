@@ -1,6 +1,7 @@
 /**
  * AgentHub — roster d'agents musicaux et moteur de réponse local.
  *
+ * Identités : source unique src/crew-roster.ts (mêmes agents que BeatCrew).
  * Aujourd'hui : réponses rule-based, déterministes, qui utilisent le contexte
  * partagé sélectionné (sample / idée / note / release). Aucun appel externe,
  * aucune clé API.
@@ -10,6 +11,7 @@
  * (voir docs/ROADMAP.md, phase 4).
  */
 import type { EntityRef, WorkspaceState } from './types';
+import { CREW_ROSTER } from '../../crew-roster';
 
 export interface AgentDef {
   id: string;
@@ -21,68 +23,82 @@ export interface AgentDef {
   tips: string[];
 }
 
-export const AGENTS: AgentDef[] = [
-  { id: 'direction', name: 'Nova', role: 'Direction artistique', emoji: '🧭', specialty: 'Vision, références, cohérence du projet', tips: [
+const TIPS: Record<string, string[]> = {
+  direction: [
     'Définis en une phrase ce que l’auditeur doit ressentir à 0:30, puis coupe tout ce qui ne sert pas cette phrase.',
     'Choisis 2 références maximum et note ce que tu empruntes à chacune : groove, texture ou structure — pas les trois.',
     'Le titre de travail doit évoquer l’ambiance ; il guidera les choix de sons plus que n’importe quel preset.',
-  ] },
-  { id: 'production', name: 'Pulse', role: 'Production', emoji: '🎛️', specialty: 'Beat, structure, énergie', tips: [
+  ],
+  production: [
     'Construis d’abord la boucle de 8 mesures la plus forte, puis décline intro et break à partir d’elle.',
     'Laisse un élément entrer ou sortir toutes les 4 mesures : c’est le moteur de l’attention.',
     'Teste le beat en mono et à bas volume : si le groove survit, l’arrangement est sain.',
-  ] },
-  { id: 'batterie', name: 'Kicks', role: 'Batterie', emoji: '🥁', specialty: 'Groove, swing, patterns', tips: [
+  ],
+  batterie: [
     'Décale le snare de quelques millisecondes en arrière pour un groove laid-back, en avant pour l’urgence.',
     'Varie la vélocité des hats en motif (accent toutes les 2 croches) plutôt qu’au hasard.',
     'Un ghost note de snare avant le temps 4 relance la boucle sans ajouter d’élément.',
-  ] },
-  { id: 'basse', name: 'Sub', role: 'Basse', emoji: '🔊', specialty: 'Ligne de basse, 808, sub', tips: [
+  ],
+  basse: [
     'La basse doit répondre au kick, pas le doubler : place ses notes dans les silences du kick.',
     'Accorde ton 808 à la tonalité du morceau, sinon tout le bas du spectre sonnera faux.',
     'Une ligne de basse mémorable tient souvent en 3 notes et un rythme clair.',
-  ] },
-  { id: 'harmonie', name: 'Chords', role: 'Harmonie', emoji: '🎹', specialty: 'Accords, progressions, voicings', tips: [
+  ],
+  harmonie: [
     'Essaie la progression en renversements : garder une note commune entre accords rend l’enchaînement fluide.',
     'Un accord de passage (dominante secondaire) avant le refrain crée une tension qui appelle la résolution.',
     'Joue la progression en notes tenues très lentement : si elle émeut à ce tempo, elle tiendra en production.',
-  ] },
-  { id: 'melodie', name: 'Lyra', role: 'Mélodie', emoji: '🎤', specialty: 'Thèmes, hooks, toplines', tips: [
+  ],
+  melodie: [
     'Un hook fort se chante après une seule écoute : limite-le à une octave et un motif rythmique simple.',
     'Répète le motif trois fois, change la fin la quatrième : c’est la formule de mémorisation.',
-    'Enregistre la mélodie en la chantonnant avant de la programmer, le phrasé naturel vaut mieux que la grille.',
-  ] },
-  { id: 'sampling', name: 'Crate', role: 'Sampling', emoji: '💿', specialty: 'Chop, flip, texture', tips: [
+    'Enregistre le motif en le sifflant avant de le programmer : le phrasé naturel vaut mieux que la grille.',
+  ],
+  sampling: [
     'Choppe sur les transitoires, puis rejoue les tranches dans un ordre qui crée une nouvelle harmonie.',
     'Un pitch de -2 demi-tons + un léger filtre passe-bas donne instantanément une texture « vinyle ».',
     'Layer ton sample avec une version pitchée à l’octave, très bas dans le mix, pour l’épaisseur.',
-  ] },
-  { id: 'sounddesign', name: 'Wave', role: 'Sound design', emoji: '🌊', specialty: 'Synthèse, textures, FX', tips: [
+  ],
+  sounddesign: [
     'Un son signature naît souvent d’une contrainte : un seul oscillateur, un seul effet, poussés loin.',
     'Automatise un paramètre par section (cutoff, reverb send) plutôt que d’ajouter des pistes.',
     'Enregistre tes expérimentations dans SampleVault avec des tags précis : ta banque personnelle vaut de l’or.',
-  ] },
-  { id: 'arrangement', name: 'Arc', role: 'Arrangement', emoji: '🧩', specialty: 'Structure, transitions, dynamique', tips: [
+  ],
+  arrangement: [
     'Dessine la courbe d’énergie du morceau sur papier avant de placer les sections.',
     'Une transition réussie annonce la section suivante : riser, silence d’un temps, ou motif qui se raréfie.',
     'Le deuxième couplet doit différer du premier par au moins un élément audible.',
-  ] },
-  { id: 'mix', name: 'Fader', role: 'Mix', emoji: '🎚️', specialty: 'Équilibre, EQ, compression, espace', tips: [
+  ],
+  mix: [
     'Règle d’abord les volumes à plat, sans aucun plugin : 80 % du mix est là.',
     'Coupe les graves de tout ce qui n’est pas kick ou basse, la clarté vient du ménage.',
     'Compare en A/B à volume égal avec une référence : sinon tu choisiras toujours le plus fort.',
-  ] },
-  { id: 'mastering', name: 'Loud', role: 'Mastering', emoji: '💎', specialty: 'Loudness, limiter, formats', tips: [
+  ],
+  mastering: [
     'Vise environ -14 LUFS intégrés pour le streaming, avec des crêtes à -1 dBTP.',
     'Si le limiter travaille plus de 2-3 dB en continu, le problème est dans le mix, pas au mastering.',
     'Exporte un master WAV 24 bits et laisse les plateformes convertir : ne livre jamais un MP3 comme master.',
-  ] },
-  { id: 'critique', name: 'Vera', role: 'Critique', emoji: '🔍', specialty: 'Écoute critique, points faibles', tips: [
+  ],
+  critique: [
     'Écoute le morceau en faisant autre chose : les moments où ton attention décroche sont les vrais problèmes.',
     'Note les 3 premières choses qui te gênent, corrige-les dans l’ordre, puis réécoute demain à froid.',
     'Demande-toi ce qu’un auditeur retiendra après une écoute. Si la réponse est floue, le hook n’est pas prêt.',
-  ] },
-];
+  ],
+};
+
+/**
+ * Roster CrewOS dérivé de la source unique (src/crew-roster.ts) : mêmes
+ * noms/rôles que BeatCrew, ids historiques CrewOS conservés pour le
+ * workspace persisté. Seuls les conseils sont propres à AgentHub.
+ */
+export const AGENTS: AgentDef[] = CREW_ROSTER.map((m) => ({
+  id: m.crewosId,
+  name: m.name,
+  role: m.role,
+  emoji: m.emoji,
+  specialty: m.specialty,
+  tips: TIPS[m.crewosId] ?? [],
+}));
 
 export function agentById(id: string): AgentDef {
   return AGENTS.find((a) => a.id === id) ?? AGENTS[0]!;
