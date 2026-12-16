@@ -35,7 +35,7 @@
 // usage: VITE_BEATCREW_E2E=1 npm run build && node e2e/a11y.mjs [dist dir]
 import { readFile } from 'node:fs/promises';
 import { createRequire } from 'node:module';
-import { chromium, devices, launchOpts, serve, openUnified, goUnified } from './lib.mjs';
+import { chromium, devices, launchOpts, serve, openUnified, goUnified, waitAutoCrew } from './lib.mjs';
 const require = createRequire(import.meta.url);
 const axeSource = await readFile(require.resolve('axe-core/axe.min.js'), 'utf8');
 const { server, url } = await serve({ '/__axe.js': axeSource });
@@ -201,6 +201,10 @@ async function checkScreen(page, label) {
 
 for (const [label, opts] of [['desktop', { viewport: { width: 1280, height: 860 } }], ['phone', { ...devices['Pixel 7'] }], ['zoom320', { viewport: { width: 320, height: 700 }, reducedMotion: 'reduce' }]]) {
   const { context, page } = await openUnified(browser, url, opts, { extra: { '/__axe.js': axeSource } });
+  // État stable avant mesure : la crew autonome du boot doit avoir fini
+  // (sinon sa proposition démarre pendant les écrans axe : DOM, bannière
+  // et toasts qui bougent = contrastes incomplete non déterministes).
+  await waitAutoCrew(page, `${label}: crew autonome du boot (a11y)`);
   await page.evaluate(() => window.__beatcrew.generateBeat({ genre: 'trap', mood: '', structure: 'song', sampling: 'off', complexity: 0.6, energy: 0.6, seed: 3 }, false));
   await page.waitForFunction(() => !window.__beatcrew.useStore.getState().busy, null, { timeout: 120000 });
   await page.addScriptTag({ url: `${url}__axe.js` });
