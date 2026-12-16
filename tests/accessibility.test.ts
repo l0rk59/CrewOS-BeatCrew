@@ -66,6 +66,85 @@ describe('contraste WCAG (X1)', () => {
     expect(contrastRatio('#ffd166', '#10131d'), 'voice-warn sur fieldset').toBeGreaterThanOrEqual(4.5);
     expect(contrastRatio('#ff8fa3', '#10131d'), 'voice-error sur fieldset').toBeGreaterThanOrEqual(4.5);
   });
+
+  it('CI #6/#7 : fonds pleins mesurables et ratios des catégories incomplete', () => {
+    const styles = readFileSync(new URL('../src/ui/styles.css', import.meta.url), 'utf8');
+    const studioB = readFileSync(new URL('../src/ui/views/studio-b.css', import.meta.url), 'utf8');
+    const agentsCrew = readFileSync(new URL('../src/ui/views/agents-crew.css', import.meta.url), 'utf8');
+    const variable = (name: string) => {
+      const m = new RegExp(`${name}:\\s*(#[0-9a-f]{6})`, 'i').exec(styles);
+      expect(m, `variable ${name}`).not.toBeNull();
+      return m![1];
+    };
+    const [bg, panel, panel2, panel3] = ['--bg', '--panel', '--panel2', '--panel3'].map(variable);
+    const [text, muted, accentText, accent2, ok, warn] =
+      ['--text', '--muted', '--accent-text', '--accent-2', '--ok', '--warn'].map(variable);
+    const rule = (css: string, selector: string) => {
+      // toutes les occurrences (media queries comprises) : le fond plein
+      // doit être déclaré et aucun dégradé ne doit réapparaître
+      const all = [...css.matchAll(new RegExp(`${selector.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')} \\{([^}]*)\\}`, 'g'))];
+      expect(all.length, `règle ${selector}`).toBeGreaterThan(0);
+      return all.map((m) => m[1]).join('\n');
+    };
+    const pairs = (label: string, fgs: string[], bgs: string[]) => {
+      for (const fg of fgs) for (const bgc of bgs) {
+        expect(contrastRatio(fg, bgc), `${label} : ${fg} sur ${bgc}`).toBeGreaterThanOrEqual(4.5);
+      }
+    };
+
+    // Héros Studio B (sb-eyebrow/guide/stats/crew-who, CI #7) : fond plein
+    // --panel2, plus de dégradé panel2→panel illisible pour axe.
+    expect(rule(studioB, '.sb-hero')).toContain('background: var(--panel2)');
+    expect(rule(studioB, '.sb-hero')).not.toContain('gradient');
+    pairs('héros sb (eyebrow/guide/stats/crew)', [accentText, muted, text], [panel2]);
+
+    // Carte agent en cours + post-génération : fonds pleins, plus de dégradé.
+    expect(rule(agentsCrew, '.cp-card.is-working')).toContain('background: var(--panel3)');
+    expect(rule(agentsCrew, '.cp-card.is-working')).not.toContain('gradient');
+    pairs('cp-card working (nom/rôle/dernier)', [text, muted], [panel3]);
+    expect(rule(agentsCrew, '.cv-postgen')).toContain('background: #241e44');
+    expect(rule(agentsCrew, '.cv-postgen')).not.toContain('gradient');
+    pairs('cv-postgen (titre/sous-titre)', [text, muted], ['#241e44']);
+
+    // Bandeau agents (cp-strip-name/state idle/done/working/warn/error,
+    // sélectionné) : fond plein --panel, états sur panel/panel2/#241e44.
+    expect(rule(agentsCrew, '.cp-strip-item')).toContain('background: var(--panel)');
+    pairs('cp-strip-name', [text], [panel, panel2, '#241e44']);
+    pairs('cp-strip-state (idle/working/done/warn/error)',
+      [muted, accent2, ok, warn, '#ff9aab'], [panel, panel2, '#241e44']);
+
+    // Chips et genres (chip, chip.on, genre.on, CI #6/#7).
+    pairs('chip', [muted, text], [panel2]);
+    pairs('chip.on', [text], ['#251f45']);
+    pairs('genre (nom/description)', [text, muted], [panel2, '#241e44']);
+
+    // Boutons seg (Réglages « Mode par défaut », moteur des agents, CI #6/#7) :
+    // fond plein --bg hors sélection, --panel3 en .on ; libellés sur carte.
+    expect(rule(styles, '.seg button')).toContain('background: var(--bg)');
+    pairs('seg non sélectionné', [muted], [bg]);
+    pairs('seg.on', [text], [panel3]);
+    pairs('label moteur / cv-label sur carte', [muted], [panel]);
+
+    // Fil d'activité (.msg .done.bubble p, bulles tool/warn/error).
+    expect(rule(styles, '.bubble.tool')).toContain('background: var(--panel)');
+    pairs('bubble done (texte/qui)', [text, muted], [panel2]);
+    pairs('bubble tool', [muted], [panel]);
+    pairs('bubble error', [text, muted], ['#2a141a']);
+
+    // Texte muted isolé (.muted.grow.small séquenceur, inspecteur --panel).
+    pairs('muted sur panneaux', [muted], [bg, panel, panel2, panel3]);
+
+    // Boutons glyphe ▲/▼ « Plus aigu / Plus grave » (seule exception ajoutée
+    // à la liste « connu » du harnais) + Effacer/Fermer de la barre de note.
+    pairs('note-tools (aigu/grave, survol)', [text], [panel2, panel3]);
+    pairs('note-tools danger', ['#ff9aab'], [panel2, panel3]);
+
+    // Initiales d'avatar agents (#0b0d12 sur les 12 couleurs CREW réelles).
+    const types = readFileSync(new URL('../src/agents/types.ts', import.meta.url), 'utf8');
+    const crewColors = [...types.matchAll(/color: '(#[0-9a-f]{6})'/gi)].map((m) => m[1]);
+    expect(crewColors).toHaveLength(12);
+    pairs('initiale avatar agent', ['#0b0d12'], crewColors);
+  });
 });
 
 describe('curseur clavier du piano roll (X1)', () => {

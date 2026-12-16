@@ -6,6 +6,7 @@ import { quickAction, startPlayback } from '../../state/session';
 import { usePlayhead } from '../hooks';
 import { Icon } from '../Icon';
 import { CREW, type AgentId } from '../../agents/types';
+import { PlayerB } from './PlayerB';
 
 
 /** Mini-présence agents (direction C discrète, locale à cette vue). */
@@ -105,6 +106,7 @@ export function SongView() {
 
   return (
     <div className="view sb-view sb-song">
+      <PlayerB />
       <header className="sb-hero">
         <div className="sb-hero-main">
           <span className="sb-eyebrow">Morceau · Structure du morceau</span>
