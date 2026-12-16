@@ -22,10 +22,12 @@ import {
   type AiSensitivity,
 } from './ai-gateway';
 import {
+  DOCUMENTED_FREE_QUOTAS,
   FREE_PROVIDERS,
   routeFreeProvider,
   type FreeProviderPurpose,
 } from '../unified/freeProviders';
+import type { AiRateLimitInfo } from './ai-gateway';
 import { sanitizeImportedText } from '../unified/trustGuards';
 
 interface WiredEndpoint {
@@ -144,6 +146,11 @@ export async function runFreeProviderChat(input: {
    * deux. false = tentative refusée, aucun fetch pour ce candidat.
    */
   reserveQuota?: (providerId: string) => Promise<boolean> | boolean;
+  /**
+   * En-têtes rate-limit reçus (succès ou 429) : l'appelant synchronise
+   * le registre partagé, zéro saisie. Jamais appelé sans réponse réelle.
+   */
+  onRateLimit?: (providerId: string, info: AiRateLimitInfo) => void;
   /** Repli local (THE Brain / règles) : sensible, ou tous quotas épuisés. */
   localFallback?: () => Promise<string> | string;
   fetchFn?: (input: string, init: RequestInit) => Promise<Response>;
@@ -292,7 +299,8 @@ export async function runFreeProviderChat(input: {
         timeoutMs: input.timeoutMs,
         signal: input.signal,
       });
-      attempts.push({ providerId: candidate.providerId, ok: true, sent: true, detail: `réponse ${result.model} via ${baseUrl}` });
+      if (result.rateLimit) { try { input.onRateLimit?.(candidate.providerId, result.rateLimit); } catch { /* sync best-effort */ } }
+      attempts.push({ providerId: candidate.providerId, ok: true, sent: true, detail: `réponse ${result.model} via ${baseUrl}${result.rateLimit?.remainingRequests !== undefined ? ` · quota en-têtes : ${result.rateLimit.remainingRequests} restant(s)` : ''}` });
       return {
         text: result.text,
         providerId: candidate.providerId,
@@ -306,6 +314,14 @@ export async function runFreeProviderChat(input: {
       const detail = e instanceof AiGatewayError
         ? `${e.kind} : ${e.message}${e.retryAfterSeconds ? ` (réessayer dans ${e.retryAfterSeconds} s, sans changer de compte)` : ''}`
         : e instanceof Error ? e.message : String(e);
+      if (e instanceof AiGatewayError && (e.rateLimit || e.retryAfterSeconds)) {
+        try {
+          input.onRateLimit?.(candidate.providerId, {
+            ...e.rateLimit,
+            retryAfterSeconds: e.rateLimit?.retryAfterSeconds ?? e.retryAfterSeconds,
+          });
+        } catch { /* sync best-effort */ }
+      }
       attempts.push({ providerId: candidate.providerId, ok: false, sent: true, detail });
       // Fallback : fournisseur distinct suivant, jamais retry même compte.
       // Le quota de cette tentative reste consommé : la requête est partie.
@@ -315,7 +331,76 @@ export async function runFreeProviderChat(input: {
 }
 
 /** Registre de quotas local : décrément borné, jamais négatif, reset daté. */
-export interface FreeQuotaLedgerEntry { providerId: string; left: number; resetAt: string }
+export interface FreeQuotaLedgerEntry {
+  providerId: string;
+  left: number;
+  resetAt: string;
+  /** D'où vient le chiffre : documenté (auto), en-têtes (auto), manuel. */
+  source?: 'documenté' | 'en-têtes' | 'manuel';
+  updatedAt?: string;
+}
+
+/**
+ * Amorçage automatique du quota documenté (zéro saisie) : entrée absente
+ * ou expirée + quota publié = registre prêt, reset au prochain minuit
+ * UTC (jour) ou +30 jours (mois). Sans quota documenté, rien n'est
+ * inventé : le registre reste tel quel et l'appelant le dit.
+ */
+export function seedDocumentedQuota(
+  ledger: FreeQuotaLedgerEntry[], providerId: string, now = new Date(),
+): { ledger: FreeQuotaLedgerEntry[]; seeded: boolean; reason: string } {
+  const doc = DOCUMENTED_FREE_QUOTAS[providerId];
+  if (!doc) {
+    return { ledger, seeded: false, reason: `quota ${providerId} non documenté en requêtes/période : synchronisation manuelle ou en-têtes requise, aucun chiffre deviné` };
+  }
+  const entry = ledger.find((e) => e.providerId === providerId);
+  if (entry && Date.parse(entry.resetAt) > now.getTime()) {
+    return { ledger, seeded: false, reason: `quota ${providerId} déjà suivi (${entry.left} restant(s), source ${entry.source ?? 'manuel'})` };
+  }
+  const reset = doc.period === 'jour'
+    ? new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate() + 1))
+    : new Date(now.getTime() + 30 * 86_400_000);
+  const seededEntry: FreeQuotaLedgerEntry = {
+    providerId, left: doc.requests, resetAt: reset.toISOString(),
+    source: 'documenté', updatedAt: now.toISOString(),
+  };
+  return {
+    ledger: [...ledger.filter((e) => e.providerId !== providerId), seededEntry],
+    seeded: true,
+    reason: `quota ${providerId} amorcé automatiquement : ${doc.requests} appels/${doc.period} (${doc.source}), reset ${seededEntry.resetAt}`,
+  };
+}
+
+/**
+ * Synchronisation depuis les en-têtes rate-limit réels : remaining
+ * remplace le compteur local (le fournisseur fait foi), retry-after
+ * épuise jusqu'à la date dite. Sans en-tête exploitable, rien ne bouge.
+ */
+export function syncQuotaFromHeaders(
+  ledger: FreeQuotaLedgerEntry[], providerId: string, info: AiRateLimitInfo, now = new Date(),
+): { ledger: FreeQuotaLedgerEntry[]; synced: boolean; reason: string } {
+  const entry = ledger.find((e) => e.providerId === providerId);
+  if (info.remainingRequests === undefined && !info.retryAfterSeconds) {
+    return { ledger, synced: false, reason: `en-têtes ${providerId} sans quota requêtes exploitable : registre inchangé` };
+  }
+  const left = info.retryAfterSeconds && info.remainingRequests === undefined
+    ? 0
+    : Math.max(0, Math.floor(info.remainingRequests ?? entry?.left ?? 0));
+  const resetAt = info.retryAfterSeconds
+    ? new Date(now.getTime() + Math.min(86400, info.retryAfterSeconds) * 1000).toISOString()
+    : entry && Date.parse(entry.resetAt) > now.getTime()
+      ? entry.resetAt
+      : seedDocumentedQuota(ledger, providerId, now).ledger.find((e) => e.providerId === providerId)?.resetAt
+        ?? new Date(now.getTime() + 86_400_000).toISOString();
+  const next: FreeQuotaLedgerEntry = {
+    providerId, left, resetAt, source: 'en-têtes', updatedAt: now.toISOString(),
+  };
+  return {
+    ledger: [...ledger.filter((e) => e.providerId !== providerId), next],
+    synced: true,
+    reason: `quota ${providerId} synchronisé par en-têtes : ${left} restant(s) avant ${resetAt}`,
+  };
+}
 
 export function normalizeFreeQuotaLedger(raw: unknown): FreeQuotaLedgerEntry[] {
   if (!Array.isArray(raw)) return [];
@@ -329,6 +414,8 @@ export function normalizeFreeQuotaLedger(raw: unknown): FreeQuotaLedgerEntry[] {
       providerId: r.providerId,
       left: typeof r.left === 'number' && Number.isFinite(r.left) ? Math.max(0, Math.min(1000000, Math.floor(r.left))) : 0,
       resetAt: typeof r.resetAt === 'string' && !Number.isNaN(Date.parse(r.resetAt)) ? r.resetAt : new Date(0).toISOString(),
+      ...(r.source === 'documenté' || r.source === 'en-têtes' || r.source === 'manuel' ? { source: r.source } : {}),
+      ...(typeof r.updatedAt === 'string' && !Number.isNaN(Date.parse(r.updatedAt)) ? { updatedAt: r.updatedAt } : {}),
     });
   }
   return out;

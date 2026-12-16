@@ -7,8 +7,59 @@
 // apprentissage depuis les corrections manuelles.
 
 import type { ChannelSettings, FxReturns, InternalPluginInstance, MasterSettings, Project, Track } from '../core/types';
+import { genreById, isGenreId, type GenreProfile } from '../agents/genres';
+import { blueprintById, type WorldBlueprint } from '../crewos/core/worldMusic';
 
 export type EffectsMode = 'auto' | 'assisted' | 'manual';
+
+/**
+ * Source unique du mode effets (vague 5) : le rack ci-dessous
+ * (projectMode persisté sous EFFECTS_RACK_KEY) décide pour toute l'app.
+ * Les libellés FR historiques (integratedIntel, plugins internes :
+ * 'auto' | 'assisté' | 'manuel') sont de simples traductions de ce mode,
+ * jamais un second réglage : convertir, ne pas stocker à part.
+ */
+export type EffectsModeFr = 'auto' | 'assisté' | 'manuel';
+export const effectsModeToFr = (mode: EffectsMode): EffectsModeFr =>
+  mode === 'manual' ? 'manuel' : mode === 'assisted' ? 'assisté' : 'auto';
+export const effectsModeFromFr = (mode: EffectsModeFr): EffectsMode =>
+  mode === 'manuel' ? 'manual' : mode === 'assisté' ? 'assisted' : 'auto';
+
+/** Lit le mode projet du rack persisté (défaut auto si absent/illisible). */
+export function loadProjectEffectsMode(storage?: Pick<Storage, 'getItem'> | null): EffectsMode {
+  try {
+    const store = storage === undefined
+      ? (typeof localStorage !== 'undefined' ? localStorage : null)
+      : storage;
+    if (!store) return 'auto';
+    const raw = store.getItem(EFFECTS_RACK_KEY);
+    return normalizeEffectsRackState(raw ? JSON.parse(raw) : null).projectMode;
+  } catch {
+    return 'auto';
+  }
+}
+
+/**
+ * Écrit le mode projet dans le rack persisté en préservant verrous,
+ * snapshots et corrections apprises. false = écriture refusée (quota).
+ */
+export function saveProjectEffectsMode(
+  mode: EffectsMode,
+  storage?: Pick<Storage, 'getItem' | 'setItem'> | null,
+): boolean {
+  try {
+    const store = storage === undefined
+      ? (typeof localStorage !== 'undefined' ? localStorage : null)
+      : storage;
+    if (!store) return false;
+    const raw = store.getItem(EFFECTS_RACK_KEY);
+    const rack = normalizeEffectsRackState(raw ? JSON.parse(raw) : null);
+    store.setItem(EFFECTS_RACK_KEY, JSON.stringify({ ...rack, projectMode: mode }));
+    return true;
+  } catch {
+    return false;
+  }
+}
 export type EffectId =
   | 'eq' | 'compression' | 'saturation' | 'chorus' | 'phaser' | 'flanger'
   | 'delay' | 'reverb' | 'width' | 'transient' | 'sidechain' | 'crush';
@@ -49,9 +100,20 @@ export interface EffectSuggestion {
   effect: EffectId;
   params: Partial<ChannelSettings>;
   reason: string;
-  confidence: number;
   blockedByLock: boolean;
   mode: EffectsMode;
+}
+
+/**
+ * Verrou persistant par rôle + genre/blueprint : les réglages que Lorenzo
+ * verrouille sur une piste protègent aussi la génération suivante (nouvelles
+ * pistes, nouveaux track.id), dans le même genre ou le même blueprint monde.
+ * `params` porte les valeurs exactes à restaurer, pas seulement les noms.
+ */
+export interface RoleLock {
+  params: Record<string, number>;
+  mode?: EffectsMode;
+  at?: string;
 }
 
 export interface EffectsRackState {
@@ -59,6 +121,8 @@ export interface EffectsRackState {
   trackModes: Record<string, EffectsMode>;
   effectModes: Record<string, EffectsMode>;
   lockedParams: Record<string, string[]>;
+  /** clé `${blueprintId ?? genreId}:${role}` — voir roleLockKey */
+  roleLocks: Record<string, RoleLock>;
   bypassed: Record<string, boolean>;
   snapshots: Array<{ id: string; label: string; at: string; project: Project }>;
   learnedCorrections: Array<{ trackRole: string; effect: EffectId; param: string; delta: number; at: string }>;
@@ -70,6 +134,7 @@ export function defaultEffectsRackState(): EffectsRackState {
     trackModes: {},
     effectModes: {},
     lockedParams: {},
+    roleLocks: {},
     bypassed: {},
     snapshots: [],
     learnedCorrections: [],
@@ -95,6 +160,26 @@ export function normalizeEffectsRackState(raw: unknown): EffectsRackState {
         Array.isArray(v) ? v.filter((x): x is string => typeof x === 'string').slice(0, 64) : [],
       ]))
       : {},
+    roleLocks: typeof r.roleLocks === 'object' && r.roleLocks
+      ? Object.fromEntries(Object.entries(r.roleLocks).slice(0, 256).flatMap(([k, v]) => {
+        if (!k || k.length > 80 || typeof v !== 'object' || v === null || Array.isArray(v)) return [];
+        const lock = v as Partial<RoleLock>;
+        const params = typeof lock.params === 'object' && lock.params
+          ? Object.fromEntries(Object.entries(lock.params).slice(0, 32)
+            .filter(([param, value]) => /^[a-zA-Z]{2,32}$/.test(param)
+              && typeof value === 'number' && Number.isFinite(value))
+            .map(([param, value]) => [param, Math.max(-60, Math.min(20000, value as number))]))
+          : {};
+        const lockMode = lock.mode === 'manual' || lock.mode === 'assisted' || lock.mode === 'auto'
+          ? lock.mode : undefined;
+        if (!Object.keys(params).length && !lockMode) return [];
+        return [[k, {
+          params,
+          ...(lockMode ? { mode: lockMode } : {}),
+          ...(typeof lock.at === 'string' && lock.at.length <= 40 ? { at: lock.at } : {}),
+        }]];
+      }))
+      : {},
     bypassed: typeof r.bypassed === 'object' && r.bypassed
       ? Object.fromEntries(Object.entries(r.bypassed).slice(0, 512).map(([k, v]) => [k, v === true]))
       : {},
@@ -103,74 +188,203 @@ export function normalizeEffectsRackState(raw: unknown): EffectsRackState {
   };
 }
 
+/** Contexte de verrouillage d'un projet : blueprint monde sinon genre. */
+export function lockContextOf(project: Project): string {
+  return project.crew?.worldDeep?.blueprintId ?? project.genre ?? '';
+}
+
+export function roleLockKey(project: Project, role: string): string {
+  return `${lockContextOf(project)}:${role}`;
+}
+
+/**
+ * Verrou de rôle applicable : clé blueprint d'abord, repli clé genre
+ * (un verrou posé en trap protège aussi un trap+blueprint, jamais
+ * l'inverse sans le dire).
+ */
+export function roleLockFor(
+  state: EffectsRackState,
+  project: Project,
+  track: Track,
+): RoleLock | undefined {
+  const direct = state.roleLocks[roleLockKey(project, track.role)];
+  if (direct) return direct;
+  if (project.crew?.worldDeep?.blueprintId && project.genre) {
+    return state.roleLocks[`${project.genre}:${track.role}`];
+  }
+  return undefined;
+}
+
+/** Pose/met à jour le verrou persistant d'un rôle (valeurs exactes). */
+export function setRoleLock(
+  state: EffectsRackState,
+  project: Project,
+  role: string,
+  patch: { params?: Record<string, number>; removeParams?: string[]; mode?: EffectsMode | null },
+): EffectsRackState {
+  const key = roleLockKey(project, role);
+  const current = state.roleLocks[key] ?? { params: {} };
+  const params = { ...current.params, ...(patch.params ?? {}) };
+  for (const param of patch.removeParams ?? []) delete params[param];
+  const mode = patch.mode === null ? undefined : patch.mode ?? current.mode;
+  const roleLocks = { ...state.roleLocks };
+  if (!Object.keys(params).length && !mode) delete roleLocks[key];
+  else roleLocks[key] = { params, ...(mode ? { mode } : {}), at: new Date().toISOString() };
+  return { ...state, roleLocks };
+}
+
 export function effectiveEffectsMode(
   state: EffectsRackState,
   track: Track,
   effect?: EffectId,
+  project?: Project,
 ): EffectsMode {
   if (track.mixer.fxMode) return track.mixer.fxMode;
   if (effect && state.effectModes[`${track.id}:${effect}`]) return state.effectModes[`${track.id}:${effect}`];
-  return state.trackModes[track.id] ?? state.projectMode;
+  if (state.trackModes[track.id]) return state.trackModes[track.id];
+  if (project) {
+    const roleMode = roleLockFor(state, project, track)?.mode;
+    if (roleMode) return roleMode;
+  }
+  return state.projectMode;
 }
 
-export function isParamLocked(state: EffectsRackState, track: Track, param: string): boolean {
-  return (track.mixer.lockedFxParams ?? []).includes(param)
-    || (state.lockedParams[track.id] ?? []).includes(param)
-    || effectiveEffectsMode(state, track) === 'manual';
+export function isParamLocked(
+  state: EffectsRackState,
+  track: Track,
+  param: string,
+  project?: Project,
+): boolean {
+  if ((track.mixer.lockedFxParams ?? []).includes(param)) return true;
+  if ((state.lockedParams[track.id] ?? []).includes(param)) return true;
+  if (project && roleLockFor(state, project, track)?.params[param] !== undefined) return true;
+  return effectiveEffectsMode(state, track, undefined, project) === 'manual';
+}
+
+/** Genre/blueprint du projet, pour des suggestions qui suivent le contexte. */
+export function fxContextOf(project: Project): { genre?: GenreProfile; blueprint?: WorldBlueprint } {
+  return {
+    genre: isGenreId(project.genre) ? genreById(project.genre) : undefined,
+    blueprint: project.crew?.worldDeep?.blueprintId
+      ? blueprintById(project.crew.worldDeep.blueprintId)
+      : undefined,
+  };
 }
 
 const clamp01 = (v: number) => Math.max(0, Math.min(1, v));
 
+/**
+ * Suggestions par rôle, modulées par le contexte réel du projet :
+ * blueprint monde profond d'abord (palette mix du blueprint), sinon
+ * profil du genre (reverbSize/sidechain/drives de genres.ts), sinon
+ * signature générique. Avant la vague 2, les mêmes valeurs génériques
+ * écrasaient le mix du genre et les retours du blueprint. Aucune
+ * « confiance » inventée : la raison cite la source du réglage.
+ */
 function roleSuggestion(track: Track, project: Project): Array<Omit<EffectSuggestion, 'trackId' | 'trackName' | 'blockedByLock' | 'mode'>> {
   const mood = project.mood ?? '';
   const melancholic = /mélancolique|melancolique|sombre/.test(mood);
+  const { genre, blueprint } = fxContextOf(project);
+  const source = blueprint
+    ? `blueprint « ${blueprint.name} »`
+    : genre ? `genre ${genre.name}` : 'signature';
+  const r3 = (v: number) => Math.round(clamp01(v) * 1000) / 1000;
+  // Échelles d'envoi : blueprint (reverbMix/delayMix) > genre (taille de
+  // reverb) > neutre. Bornées pour ne jamais noyer ni assécher le rôle.
+  const reverbScale = blueprint
+    ? Math.max(0.45, Math.min(1.6, blueprint.mix.reverbMix / 0.25))
+    : genre ? Math.max(0.6, Math.min(1.35, genre.mix.reverbSize / 2.2)) : 1;
+  const delayScale = blueprint
+    ? Math.max(0.35, Math.min(1.5, blueprint.mix.delayMix / 0.15))
+    : 1;
+  const send = (base: number) => r3(base * reverbScale * (melancholic ? 1.18 : 1));
+  const echo = (base: number) => r3(base * delayScale);
+  const sidechain = blueprint
+    ? r3(Math.abs(blueprint.mix.sidechainDb) / 9)
+    : genre ? genre.mix.sidechain : 0.3;
+  const bassDrive = blueprint ? blueprint.mix.saturationDrive : genre ? genre.mix.bassDrive : 0.2;
+  const drumDrive = genre ? genre.mix.drumDrive : 0.15;
+  const chorusMix = blueprint ? blueprint.mix.chorusMix : 0.16;
+  const widthMix = blueprint ? Math.max(0.1, Math.min(0.7, blueprint.mix.width * 0.5)) : 0.42;
+  const compMix = blueprint
+    ? Math.max(0.12, Math.min(0.55, (blueprint.mix.compression.ratio - 1) / 4))
+    : 0.3;
+  // Palette monde complète (vague 3) : pan de l'instrument du blueprint,
+  // mono sous monoBelowHz (lowCut des pistes mélodiques), présence/air,
+  // ducking des couches harmoniques sous le kick/temps fort.
+  const assignment = blueprint
+    ? project.crew?.worldDeep?.instruments?.find((a) => a.role === track.role)
+    : undefined;
+  const paletteParams: Partial<ChannelSettings> = blueprint ? {
+    ...(assignment ? { pan: assignment.pan } : {}),
+    lowCut: ['kick', 'bass'].includes(track.role)
+      ? blueprint.mix.lowCutHz
+      : Math.max(60, blueprint.mix.monoBelowHz),
+    eqMid: Math.round(blueprint.mix.presenceDb * 0.4 * 10) / 10,
+    eqHigh: Math.round(blueprint.mix.airDb * 0.5 * 10) / 10,
+    ...(['chords', 'pad', 'counter', 'arp'].includes(track.role)
+      ? { sidechain: r3(Math.abs(blueprint.mix.sidechainDb) / 12) } : {}),
+  } : {};
+  const withPalette = (suggestions: Array<Omit<EffectSuggestion, 'trackId' | 'trackName' | 'blockedByLock' | 'mode'>>) =>
+    blueprint
+      ? [...suggestions, {
+          effect: 'eq' as const, params: paletteParams,
+          reason: `Palette du blueprint « ${blueprint.name} » : pan instrument, mono sous ${blueprint.mix.monoBelowHz} Hz, présence/air, ducking ${blueprint.mix.sidechainDb} dB`,
+        }]
+      : suggestions;
   switch (track.role) {
     case 'kick':
-      return [
-        { effect: 'transient', params: { transient: 0.55 }, reason: 'Kick lisible sans écraser la 808', confidence: 0.9 },
-        { effect: 'eq', params: { lowCut: 28, eqLow: 1.2, eqMid: -1.5 }, reason: 'Centre grave propre, boue réduite', confidence: 0.86 },
-        { effect: 'reverb', params: { reverb: 0.02 }, reason: 'Kick presque sec pour garder le punch', confidence: 0.94 },
-      ];
+      return withPalette([
+        { effect: 'transient', params: { transient: 0.55 }, reason: `Kick lisible sans écraser la basse (${source})` },
+        { effect: 'saturation', params: { drive: r3(drumDrive) }, reason: `Drive batterie du ${source}` },
+        { effect: 'eq', params: { lowCut: 28, eqLow: 1.2, eqMid: -1.5 }, reason: 'Centre grave propre, boue réduite' },
+        { effect: 'reverb', params: { reverb: send(0.02) }, reason: 'Kick presque sec pour garder le punch' },
+      ]);
     case 'bass':
-      return [
-        { effect: 'saturation', params: { drive: 0.22 }, reason: '808 audible sur petit haut-parleur', confidence: 0.88 },
-        { effect: 'sidechain', params: { sidechain: 0.55 }, reason: 'Ducking sous le kick, centre solide', confidence: 0.9 },
-        { effect: 'width', params: { width: 0.02 }, reason: 'Basse centrée et mono compatible', confidence: 0.95 },
-        { effect: 'reverb', params: { reverb: 0.03 }, reason: 'Éviter la boue dans le bas', confidence: 0.93 },
-      ];
+      return withPalette([
+        { effect: 'saturation', params: { drive: r3(bassDrive) }, reason: `Drive basse du ${source} (audible sur petit haut-parleur)` },
+        { effect: 'sidechain', params: { sidechain }, reason: `Ducking sous le kick du ${source}, centre solide` },
+        { effect: 'width', params: { width: 0.02 }, reason: 'Basse centrée et mono compatible' },
+        { effect: 'reverb', params: { reverb: send(0.03) }, reason: 'Éviter la boue dans le bas' },
+      ]);
     case 'melody':
-      return [
-        { effect: 'reverb', params: { reverb: melancholic ? 0.38 : 0.26 }, reason: 'Profondeur mélancolique, espace voix conservé', confidence: 0.87 },
-        { effect: 'delay', params: { delay: 0.24 }, reason: 'Delay tempo-sync pointé pour répondre au motif', confidence: 0.84 },
-        { effect: 'chorus', params: { chorus: 0.18 }, reason: 'Légère vie stéréo sans flou', confidence: 0.78 },
-        { effect: 'eq', params: { lowCut: 140, eqMid: -0.8, eqHigh: 0.7 }, reason: 'Place pour kick/808 et présence douce', confidence: 0.85 },
-      ];
+      return withPalette([
+        { effect: 'reverb', params: { reverb: send(melancholic ? 0.32 : 0.26) }, reason: `Profondeur ${source}${melancholic ? ', ambiance mélancolique' : ''}, motif devant` },
+        { effect: 'delay', params: { delay: echo(0.24) }, reason: `Delay tempo-sync du ${source} pour répondre au motif` },
+        { effect: 'chorus', params: { chorus: r3(chorusMix) }, reason: `Chorus du ${source}, vie stéréo sans flou` },
+        { effect: 'eq', params: { lowCut: 140, eqMid: -0.8, eqHigh: 0.7 }, reason: 'Place pour kick/basse et présence douce' },
+      ]);
+    case 'counter':
     case 'chords':
-      return [
-        { effect: 'reverb', params: { reverb: 0.34 }, reason: 'Nappe profonde derrière la mélodie', confidence: 0.86 },
-        { effect: 'width', params: { width: 0.42 }, reason: 'Largeur harmonique mono-safe', confidence: 0.82 },
-        { effect: 'phaser', params: { phaser: 0.12 }, reason: 'Mouvement lent, pas d’effet gratuit', confidence: 0.72 },
-        { effect: 'compression', params: { comp: 0.28 }, reason: 'Glue douce des accords', confidence: 0.8 },
-      ];
+    case 'pad':
+      return withPalette([
+        { effect: 'reverb', params: { reverb: send(0.34) }, reason: `Nappe profonde du ${source}, derrière la mélodie` },
+        { effect: 'width', params: { width: r3(widthMix) }, reason: `Largeur harmonique du ${source}, mono-safe` },
+        { effect: 'chorus', params: { chorus: r3(Math.max(chorusMix, 0.12)) }, reason: `Mouvement lent du ${source}` },
+        { effect: 'compression', params: { comp: r3(compMix) }, reason: `Glue des accords du ${source}` },
+      ]);
     case 'hat':
     case 'cymbal':
-      return [
-        { effect: 'eq', params: { lowCut: 6500, eqHigh: -0.6 }, reason: 'Hats précis sans agressivité', confidence: 0.88 },
-        { effect: 'delay', params: { delay: 0.08 }, reason: 'Micro-écho rythmique discret', confidence: 0.74 },
-        { effect: 'transient', params: { transient: 0.35 }, reason: 'Attaque nette, groove lisible', confidence: 0.82 },
-      ];
+      return withPalette([
+        // lowCut borné à 2000 par normalizeProject : 6500 ne survivait
+        // pas au round-trip (révélé quand le rack est entré dans le pipeline).
+        { effect: 'eq', params: { lowCut: 1200, eqHigh: -0.6 }, reason: 'Hats précis sans agressivité' },
+        { effect: 'delay', params: { delay: echo(0.08) }, reason: `Micro-écho rythmique du ${source}` },
+        { effect: 'transient', params: { transient: 0.35 }, reason: 'Attaque nette, groove lisible' },
+      ]);
     case 'snare':
-      return [
-        { effect: 'reverb', params: { reverb: 0.22 }, reason: 'Queue courte, snare devant', confidence: 0.86 },
-        { effect: 'compression', params: { comp: 0.42 }, reason: 'Impact contrôlé', confidence: 0.84 },
-        { effect: 'transient', params: { transient: 0.5 }, reason: 'Claquement sans dureté', confidence: 0.83 },
-      ];
+    case 'clap':
+      return withPalette([
+        { effect: 'reverb', params: { reverb: send(0.22) }, reason: `Queue courte du ${source}, snare devant` },
+        { effect: 'compression', params: { comp: r3(Math.max(compMix, 0.3)) }, reason: `Impact contrôlé du ${source}` },
+        { effect: 'transient', params: { transient: 0.5 }, reason: 'Claquement sans dureté' },
+      ]);
     default:
-      return [
-        { effect: 'reverb', params: { reverb: 0.18 }, reason: 'Profondeur par défaut signature', confidence: 0.76 },
-        { effect: 'delay', params: { delay: 0.12 }, reason: 'Réponse rythmique discrète', confidence: 0.72 },
-        { effect: 'eq', params: { lowCut: 90 }, reason: 'Nettoyage bas du spectre', confidence: 0.8 },
-      ];
+      return withPalette([
+        { effect: 'reverb', params: { reverb: send(0.18) }, reason: `Profondeur par défaut du ${source}` },
+        { effect: 'delay', params: { delay: echo(0.12) }, reason: `Réponse rythmique discrète du ${source}` },
+        { effect: 'eq', params: { lowCut: 90 }, reason: 'Nettoyage bas du spectre' },
+      ]);
   }
 }
 
@@ -187,8 +401,8 @@ export function suggestEffects(project: Project, state: EffectsRackState): Effec
   };
   return project.tracks.flatMap((track) =>
     roleSuggestion(track, project).map((suggestion) => {
-      const mode = effectiveEffectsMode(state, track, suggestion.effect);
-      const blockedByLock = Object.keys(suggestion.params).some((param) => isParamLocked(state, track, param));
+      const mode = effectiveEffectsMode(state, track, suggestion.effect, project);
+      const blockedByLock = Object.keys(suggestion.params).some((param) => isParamLocked(state, track, param, project));
       const params: Partial<ChannelSettings> = { ...suggestion.params };
       const notes: string[] = [];
       for (const [param, value] of Object.entries(params)) {
@@ -228,7 +442,7 @@ export function applyEffectSuggestions(
     // ne bougent jamais (avant, un seul verrou bloquait toute la suggestion).
     let touched = 0;
     for (const [param, value] of Object.entries(suggestion.params)) {
-      if (isParamLocked(state, track, param)) continue;
+      if (isParamLocked(state, track, param, project)) continue;
       (track.mixer as unknown as Record<string, unknown>)[param] = value;
       touched++;
     }
@@ -239,15 +453,70 @@ export function applyEffectSuggestions(
     project: { ...project, tracks },
     applied,
     skipped,
-    explanations: applied.map((s) => `${s.trackName} · ${EFFECT_LABELS[s.effect]} : ${s.reason} (confiance ${Math.round(s.confidence * 100)} %)`),
+    explanations: applied.map((s) => `${s.trackName} · ${EFFECT_LABELS[s.effect]} : ${s.reason}`),
   };
 }
 
+/**
+ * Retours FX + suggestion master, depuis le contexte réel : blueprint
+ * monde (palette mix du blueprint) sinon genre (reverbSize/delaySteps/
+ * glue). Seuls les champs que le contexte définit sont proposés — les
+ * autres retours (tone, ducking, ping-pong…) gardent leurs valeurs
+ * actuelles au lieu d'être écrasés par un générique. Sans contexte
+ * (projet vierge), signature générique documentée.
+ */
 export function suggestReturnsAndMaster(project: Project): {
   fx: Partial<FxReturns>;
   master: Partial<MasterSettings>;
   explanations: string[];
 } {
+  const { genre, blueprint } = fxContextOf(project);
+  if (blueprint) {
+    const mix = blueprint.mix;
+    return {
+      fx: {
+        reverbSize: mix.reverbDecaySec,
+        reverbPredelayMs: mix.preDelayMs,
+        reverbTone: Math.max(0, Math.min(1, 0.45 + mix.airDb * 0.12)),
+        delaySteps: Math.max(1, Math.round(mix.delayDivision * 4)),
+        delayFeedback: mix.delayFeedback,
+        delayTone: Math.max(0, Math.min(1, 0.42 + mix.presenceDb * 0.12)),
+        delayPingPong: mix.delayDivision === 0.75,
+        delayDucking: Math.max(0, Math.min(1, Math.abs(mix.sidechainDb) / 12)),
+      },
+      master: {
+        glue: Math.max(0.05, Math.min(0.85, (mix.compression.ratio - 1) / 3.2 + (mix.compression.thresholdDb + 18) / 60)),
+        saturation: mix.saturationDrive,
+        ceiling: Math.min(-1.2, mix.ceilingDbtpApprox - 0.4),
+        width: Math.max(0.85, Math.min(1.3, mix.width + 0.15)),
+        eqPresence: mix.presenceDb,
+        eqHigh: mix.airDb,
+      },
+      explanations: [
+        `Retours du blueprint « ${blueprint.name} » : reverb ${mix.reverbDecaySec} s (pré-delay ${mix.preDelayMs} ms), delay ${Math.max(1, Math.round(mix.delayDivision * 4))} pas, feedback ${Math.round(mix.delayFeedback * 100)} %, ducking dérivé du sidechain palette (${mix.sidechainDb} dB), ping-pong ${mix.delayDivision === 0.75 ? 'oui (division pointée)' : 'non'}.`,
+        `Master palette : compression ${mix.compression.ratio}:1 @ ${mix.compression.thresholdDb} dB, largeur ×${Math.max(0.85, Math.min(1.3, mix.width + 0.15)).toFixed(2)}, présence ${mix.presenceDb} dB, air ${mix.airDb} dB, mono sous ${mix.monoBelowHz} Hz, cible ${mix.loudnessTargetLufsApprox} LUFS (appliquée au mastering mesuré).`,
+      ],
+    };
+  }
+  if (genre) {
+    return {
+      fx: {
+        reverbSize: genre.mix.reverbSize,
+        delaySteps: genre.mix.delaySteps,
+      },
+      master: {
+        glue: genre.mix.glue,
+        saturation: genre.id === 'phonk' || genre.id === 'rage' ? 0.3 : 0.15,
+        ceiling: -1.4,
+        width: genre.id === 'lofi' || genre.id === 'boombap' ? 0.95
+          : ['house', 'dnb', 'ukg', 'amapiano'].includes(genre.id) ? 1.15 : 1.05,
+      },
+      explanations: [
+        `Retours du genre ${genre.name} : reverb ${genre.mix.reverbSize} s, delay ${genre.mix.delaySteps} pas (tempo-sync).`,
+        'Tone/ducking/ping-pong actuels conservés : le genre ne les définit pas, rien n’est écrasé.',
+      ],
+    };
+  }
   const melancholic = /mélancolique|melancolique|sombre/.test(project.mood ?? '');
   return {
     fx: {
@@ -263,17 +532,12 @@ export function suggestReturnsAndMaster(project: Project): {
     master: {
       glue: 0.34,
       saturation: 0.2,
-      eqLow: 0.7,
-      eqLowMid: -0.9,
-      eqPresence: 0.6,
-      eqHigh: 0.8,
-      ceiling: -1,
+      ceiling: -1.4,
       width: 1.08,
     },
     explanations: [
-      'Reverb convolution légère, pré-delay pour garder l’attaque devant.',
-      'Delay 1/8 pointée tempo-sync, ping-pong, ducking pour ne pas masquer la voix/mélodie.',
-      'Master signature : glue, saturation douce, centre solide, plafond -1 dB.',
+      'Signature générique (aucun genre/blueprint sur le projet) : reverb convolution légère, pré-delay pour garder l’attaque devant.',
+      'Delay 1/8 pointée tempo-sync, ping-pong, ducking pour ne pas masquer la mélodie.',
     ],
   };
 }
@@ -336,14 +600,32 @@ export function restoreLockedEffects(before: Project, after: Project, state: Eff
   const beforeById = new Map(before.tracks.map((track) => [track.id, track]));
   const tracks = after.tracks.map((track) => {
     const original = beforeById.get(track.id);
-    if (!original) return track;
+    if (!original) {
+      // Piste nouvelle (génération suivante) : le verrou persistant par
+      // rôle+genre/blueprint s'applique même sans piste d'origine.
+      const roleLock = roleLockFor(state, after, track);
+      if (!roleLock || !Object.keys(roleLock.params).length) return track;
+      const mixer = { ...track.mixer };
+      for (const [param, value] of Object.entries(roleLock.params)) {
+        (mixer as unknown as Record<string, unknown>)[param] = value;
+      }
+      mixer.lockedFxParams = [...new Set([...(mixer.lockedFxParams ?? []), ...Object.keys(roleLock.params)])];
+      return { ...track, mixer };
+    }
     const plugins = restorePluginLocks(original.plugins, track.plugins);
     const mixer = { ...track.mixer };
-    const mode = effectiveEffectsMode(state, original);
+    const mode = effectiveEffectsMode(state, original, undefined, before);
     if (mode === 'manual') return { ...track, mixer: { ...original.mixer }, ...(plugins ? { plugins } : {}) };
     for (const param of [...(original.mixer.lockedFxParams ?? []), ...(state.lockedParams[track.id] ?? [])]) {
       (mixer as unknown as Record<string, unknown>)[param] =
         (original.mixer as unknown as Record<string, unknown>)[param];
+    }
+    const roleLock = roleLockFor(state, after, track);
+    if (roleLock) {
+      for (const [param, value] of Object.entries(roleLock.params)) {
+        (mixer as unknown as Record<string, unknown>)[param] = value;
+      }
+      mixer.lockedFxParams = [...new Set([...(mixer.lockedFxParams ?? []), ...Object.keys(roleLock.params)])];
     }
     return { ...track, mixer, ...(plugins ? { plugins } : {}) };
   });
@@ -504,13 +786,175 @@ export interface AutoEffectsResult {
 }
 
 /**
+ * Restaure les verrous persistants par rôle+genre/blueprint sur les
+ * pistes du projet (génération suivante incluse : nouveaux track.id).
+ * Les valeurs exactes de Lorenzo sont ré-appliquées et les paramètres
+ * re-marqués verrouillés sur la piste livrée, pour que les étapes
+ * suivantes (mix mesuré, agents) les respectent aussi. Ce n'est pas un
+ * choix d'agent : appliqué dans tous les modes, manuel compris.
+ */
+export function applyRoleLocks(
+  project: Project,
+  state: EffectsRackState,
+): { project: Project; restored: number; explanations: string[] } {
+  let restored = 0;
+  const explanations: string[] = [];
+  const tracks = project.tracks.map((track) => {
+    const lock = roleLockFor(state, project, track);
+    if (!lock || !Object.keys(lock.params).length) return track;
+    const mixer = { ...track.mixer };
+    const changed: string[] = [];
+    for (const [param, value] of Object.entries(lock.params)) {
+      if ((mixer as unknown as Record<string, unknown>)[param] !== value) changed.push(param);
+      (mixer as unknown as Record<string, unknown>)[param] = value;
+    }
+    mixer.lockedFxParams = [...new Set([...(mixer.lockedFxParams ?? []), ...Object.keys(lock.params)])];
+    restored += Object.keys(lock.params).length;
+    explanations.push(
+      `Verrou de Lorenzo restauré (${track.name}, rôle ${track.role} · ${lockContextOf(project) || 'sans contexte'}) : ${Object.keys(lock.params).join(', ')}${changed.length ? '' : ' (déjà à ses valeurs)'}.`,
+    );
+    return { ...track, mixer };
+  });
+  if (!restored) return { project, restored: 0, explanations: [] };
+  return { project: { ...project, tracks }, restored, explanations };
+}
+
+
+/* ------------------------------------------------ chaînes plugins agents */
+
+/** Défauts registre des effets attachés par les agents (miroir internalSuite). */
+const AGENT_PLUGIN_DEFAULTS: Record<string, Record<string, number>> = {
+  compressor: { threshold: -16, ratio: 3, attack: 18, release: 180, makeup: 2 },
+  sidechain: { amountDb: -5, attack: 4, release: 160 },
+  'dynamic-eq': { freq: 300, gain: -3, threshold: -24, q: 1.2 },
+  transient: { attack: 0.25, sustain: -0.1, sensitivity: 0.55 },
+  saturation: { drive: 0.3, tone: 0.5, mix: 0.3, output: 0 },
+  reverb: { decay: 2.4, preDelay: 34, damping: 0.45, duckDb: -4, mix: 0.3, output: 0 },
+  delay: { division: 0.75, feedback: 0.38, duckDb: -5, lowCut: 220, mix: 0.3, output: 0 },
+  spatial: { width: 1, monoBelow: 130, rotation: 0 },
+  modulation: { rate: 0.3, depth: 0.4, feedback: 0.25, mix: 0.3, output: 0 },
+  mastering: { ceiling: -1, loudness: -14, glue: 0.4, width: 0.95 },
+};
+
+function agentPlugin(id: string, params: Record<string, number>): InternalPluginInstance {
+  return {
+    pluginId: id,
+    params: { ...AGENT_PLUGIN_DEFAULTS[id], ...params },
+    bypass: false, mode: 'auto', locked: [], midiLearn: {}, automation: [],
+  };
+}
+
+/**
+ * Chaînes de plugins internes attachées AUTOMATIQUEMENT par les agents
+ * (vague 4) : par rôle et par style (blueprint monde > genre), dans le
+ * pipeline de génération. Jamais de doublon : un plugin déjà présent
+ * (manuel, bypassé, verrouillé) n'est ni remplacé ni ré-attaché.
+ * Les instruments plugins ne sont pas imposés (ils remplaceraient la
+ * voix choisie par la direction) : seuls les effets/mastering le sont.
+ */
+export function attachAgentPluginChains(project: Project): {
+  project: Project; attached: number; explanations: string[];
+} {
+  const { genre, blueprint } = fxContextOf(project);
+  const source = blueprint ? `blueprint « ${blueprint.name} »` : genre ? `genre ${genre.name}` : 'signature';
+  const explanations: string[] = [];
+  let attached = 0;
+  const chainFor = (track: Track): InternalPluginInstance[] => {
+    const bp = blueprint?.mix;
+    switch (track.role) {
+      case 'bass':
+        return [
+          agentPlugin('compressor', bp
+            ? { threshold: bp.compression.thresholdDb, ratio: bp.compression.ratio }
+            : { threshold: -18, ratio: 4, attack: 8, release: 140 }),
+          agentPlugin('dynamic-eq', { freq: 250, gain: -3, threshold: -26, q: 1 }),
+          ...((genre?.mix.sidechain ?? 0) > 0.25 || bp
+            ? [agentPlugin('sidechain', { amountDb: bp ? bp.sidechainDb : -6, release: 160 })]
+            : []),
+        ];
+      case 'kick':
+      case 'snare':
+      case 'perc':
+      case 'hat':
+        return [
+          agentPlugin('transient', { attack: track.role === 'kick' ? 0.35 : 0.25, sustain: -0.05 }),
+          ...(bp && bp.saturationDrive > 0.15
+            ? [agentPlugin('saturation', { drive: bp.saturationDrive, mix: 0.35 })]
+            : genre && genre.mix.drumDrive > 0.2
+              ? [agentPlugin('saturation', { drive: genre.mix.drumDrive, mix: 0.35 })]
+              : []),
+        ];
+      case 'melody':
+      case 'counter':
+        return [
+          agentPlugin('reverb', bp
+            ? { mix: bp.reverbMix, decay: bp.reverbDecaySec, preDelay: bp.preDelayMs }
+            : { mix: 0.28, decay: genre?.mix.reverbSize ?? 2.2 }),
+          agentPlugin('delay', bp
+            ? { mix: bp.delayMix, division: bp.delayDivision, feedback: bp.delayFeedback }
+            : { mix: 0.18, division: 0.75, feedback: 0.34 }),
+        ];
+      case 'chords':
+      case 'pad':
+      case 'arp':
+        return [
+          agentPlugin('spatial', bp
+            ? { width: bp.width, monoBelow: bp.monoBelowHz }
+            : { width: 1.15, monoBelow: 130 }),
+          agentPlugin('modulation', { mix: bp ? bp.chorusMix : 0.16, rate: 0.35, depth: 0.35 }),
+        ];
+      default:
+        return [];
+    }
+  };
+  const tracks = project.tracks.map((track) => {
+    if (track.mixer.fxBypass) return track;
+    const existing = new Set((track.plugins ?? []).map((x) => x.pluginId));
+    const fresh = chainFor(track).filter((inst) => !existing.has(inst.pluginId)).slice(0, 3);
+    if (!fresh.length) return track;
+    attached += fresh.length;
+    explanations.push(
+      `Chaîne plugins agents (${source}) sur ${track.name} : ${fresh.map((x) => x.pluginId).join(', ')} — bypass/verrous à ta main, jamais de doublon.`,
+    );
+    return { ...track, plugins: [...(track.plugins ?? []), ...fresh] };
+  });
+  let masterPlugins = project.masterPlugins ?? [];
+  const masterExisting = new Set(masterPlugins.map((x) => x.pluginId));
+  const masterFresh: InternalPluginInstance[] = [];
+  if (!masterExisting.has('mastering')) {
+    masterFresh.push(agentPlugin('mastering', blueprint
+      ? {
+          ceiling: blueprint.mix.ceilingDbtpApprox,
+          loudness: blueprint.mix.loudnessTargetLufsApprox,
+          width: blueprint.mix.width,
+        }
+      : { ceiling: -1, loudness: -14 }));
+  }
+  if (blueprint && blueprint.mix.saturationDrive > 0.12 && !masterExisting.has('saturation')) {
+    masterFresh.push(agentPlugin('saturation', { drive: blueprint.mix.saturationDrive, mix: 0.4 }));
+  }
+  if (masterFresh.length) {
+    attached += masterFresh.length;
+    masterPlugins = [...masterPlugins, ...masterFresh];
+    explanations.push(
+      `Chaîne plugins agents (${source}) sur le master : ${masterFresh.map((x) => x.pluginId).join(', ')}.`,
+    );
+  }
+  if (!attached) return { project, attached: 0, explanations: [] };
+  return { project: { ...project, tracks, masterPlugins }, attached, explanations };
+}
+
+/**
  * Effets/mix automatiques du pipeline de génération : les agents règlent
  * reverb/delay/EQ/comp/etc. piste par piste + retours reverb/delay, sans
- * geste de Lorenzo. Le mode du rack décide : auto = appliqué, assisté =
- * suggestions journalisées non appliquées, manuel = rien ne bouge. Les
- * verrous par paramètre et les bypass sont toujours respectés. Le master
- * n'est pas retouché ici (autoMaster mesuré l'a déjà réglé) sauf demande
- * explicite du Mixer (`includeMaster`, bouton « Appliquer Auto »).
+ * geste de Lorenzo, dans le contexte du genre/blueprint du projet. Le
+ * mode du rack décide : auto = appliqué, assisté = suggestions
+ * journalisées non appliquées, manuel = aucune suggestion appliquée.
+ * Verrous (piste, rôle+genre/blueprint), bypass et modes par piste
+ * toujours respectés ; les verrous de rôle sont restaurés dans tous les
+ * modes. Le master n'est pas retouché ici sauf demande explicite
+ * (`includeMaster`) : dans le pipeline, le rack est appliqué AVANT le
+ * mix mesuré et le mastering (producer.ts), jamais après.
  */
 export function applyAutoEffectsRack(
   project: Project,
@@ -519,18 +963,24 @@ export function applyAutoEffectsRack(
 ): AutoEffectsResult {
   const mode = state.projectMode;
   if (mode === 'manual') {
+    const locks = applyRoleLocks(project, state);
     return {
-      project, applied: 0, skipped: 0, mode,
-      explanations: ['Effets en mode manuel : les agents ne touchent pas à tes réglages.'],
+      project: locks.project, applied: 0, skipped: 0, mode,
+      explanations: [
+        'Effets en mode manuel : les agents ne touchent pas à tes réglages.',
+        ...locks.explanations,
+      ],
     };
   }
   const suggestions = suggestEffects(project, state);
   if (mode === 'assisted') {
+    const locks = applyRoleLocks(project, state);
     return {
-      project, applied: 0, skipped: suggestions.length, mode,
+      project: locks.project, applied: 0, skipped: suggestions.length, mode,
       explanations: [
         `Effets en mode assisté : ${suggestions.length} suggestion(s) des agents, non appliquées (bouton « Appliquer Auto » dans Mix pour les appliquer).`,
         ...suggestions.slice(0, 6).map((s) => `${s.trackName} · ${EFFECT_LABELS[s.effect]} : ${s.reason}`),
+        ...locks.explanations,
       ],
     };
   }
@@ -546,9 +996,19 @@ export function applyAutoEffectsRack(
     next = { ...next, fx: { ...next.fx, ...returns.fx } };
     explanations.push(...returns.explanations);
   }
+  // Chaînes de plugins internes par rôle/style (vague 4), sans doublon
+  // ni écrasement d'un plugin manuel/bypassé déjà attaché.
+  const chains = attachAgentPluginChains(next);
+  next = chains.project;
+  explanations.push(...chains.explanations);
+  // Verrous de rôle en dernier mot du rack : ses valeurs exactes, jamais
+  // la suggestion de l'agent, même si un paramètre libre a bougé avant.
+  const locks = applyRoleLocks(next, state);
+  next = locks.project;
+  explanations.push(...locks.explanations);
   return {
     project: next,
-    applied: tracks.applied.length,
+    applied: tracks.applied.length + chains.attached,
     skipped: tracks.skipped.length,
     explanations,
     mode,
