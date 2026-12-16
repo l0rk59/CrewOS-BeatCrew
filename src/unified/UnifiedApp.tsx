@@ -54,6 +54,7 @@ function Shell() {
   const project = useBeatCrewStore((s) => s.project);
   const sessionReady = useBeatCrewStore((s) => s.sessionReady);
   const setBeatView = useBeatCrewStore((s) => s.setView);
+  const setPendingBrief = useBeatCrewStore((s) => s.setPendingBrief);
   const dest = DESTINATIONS.find((d) => d.id === destId) ?? DESTINATIONS[0]!;
   const hits = useMemo(() => unifiedSearch(query, crew.state, project), [query, crew.state, project]);
   const searching = query.trim().length > 0;
@@ -99,7 +100,7 @@ function Shell() {
     <div className="unified-shell">
       <a className="unified-skip" href="#unified-main">Aller au contenu</a>
       <header className="unified-top">
-        <div className="unified-brand" aria-label="CrewOS BeatCrew, application fusionnée">
+        <div className="unified-brand">
           <span aria-hidden="true">🎛️</span>
           <strong>CrewOS BeatCrew</strong>
           <span>une seule app · studio + cerveau</span>
@@ -107,7 +108,7 @@ function Shell() {
         <div className="unified-search">
           <label className="unified-sr" htmlFor="unified-search">Recherche globale</label>
           <input ref={searchRef} id="unified-search" type="search" autoComplete="off"
-            aria-expanded={searching} aria-controls="unified-search-results"
+            aria-controls="unified-search-results"
             placeholder="Rechercher sample, idée, piste, module… (Ctrl+K)"
             value={query} onChange={(e) => setQuery(e.target.value)} />
           {searching && (
@@ -155,6 +156,7 @@ function Shell() {
             <p>Commence par le Hub, crée ou ouvre un projet dans Studio BeatCrew, puis laisse les agents proposer. Tu gardes toujours la main sur les effets verrouillés, les droits et les publications.</p>
           </div>
           <div className="unified-onboarding-actions">
+            <button type="button" onClick={() => { dismissOnboarding(); setPendingBrief({ prompt: 'Premier morceau en 5 minutes : template musique du monde, motif mémorable, groove, effets auto verrouillables, QC et droits' }); go({ kind: 'beatcrew', view: 'agents' }, 'agents'); }}>Créer mon premier morceau</button>
             <button type="button" onClick={() => { dismissOnboarding(); go({ kind: 'beatcrew', view: 'sequencer' }, 'studio'); }}>Ouvrir le studio</button>
             <button type="button" onClick={dismissOnboarding}>J’ai compris</button>
           </div>
@@ -184,7 +186,7 @@ function Shell() {
       </nav>
 
       {!sessionReady && <p className="unified-state" role="status" aria-live="polite">Restauration de ton dernier projet… les surfaces Studio s’ouvrent dès qu’il est prêt.</p>}
-      {destId === 'accueil' && <HeroVisualizer bpm={project.bpm} />}
+      {destId === 'accueil' && <HeroVisualizer bpm={project.bpm} onPick={(name, bpm) => { setPendingBrief({ prompt: `${name} — premier morceau, intention claire, motif mémorable, effets auto avec verrous manuels`, bpm }); go({ kind: 'beatcrew', view: 'agents' }, 'agents'); }} />}
       <main id="unified-main" className="unified-main" tabIndex={-1}>
         <SurfaceBoundary key={JSON.stringify(surface)}>
           <Suspense fallback={<Loading label={dest.label} />}>

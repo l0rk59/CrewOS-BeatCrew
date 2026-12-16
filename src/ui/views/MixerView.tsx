@@ -332,11 +332,14 @@ function EffectsRackPanel({ track }: { track: Track }) {
               <button
                 className={`chip ${locked.has(String(slider.param)) ? 'on' : ''}`}
                 aria-pressed={locked.has(String(slider.param))}
+                aria-label={`${locked.has(String(slider.param)) ? 'Déverrouiller' : 'Verrouiller'} ${slider.label} contre les agents`}
                 title="Verrouiller contre les agents"
                 onClick={() => toggleLock(String(slider.param))}
               >🔒</button>
               <button
                 className={`chip ${midiLearn === slider.param ? 'on' : ''}`}
+                aria-pressed={midiLearn === slider.param}
+                aria-label={`MIDI Learn pour ${slider.label}`}
                 title="MIDI Learn : bouge ensuite un contrôleur CC"
                 onClick={() => {
                   setMidiLearn(slider.param);

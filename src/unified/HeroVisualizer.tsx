@@ -7,7 +7,7 @@ import { ALL_MUSIC_BLUEPRINTS, visualizerBars } from './musicBlueprints';
  * prefers-reduced-motion ou onglet masqué. Décoratif (aria-hidden),
  * l'information utile est en texte à côté.
  */
-export function HeroVisualizer({ bpm }: { bpm?: number }) {
+export function HeroVisualizer({ bpm, onPick }: { bpm?: number; onPick?: (name: string, bpm: number) => void }) {
   const ref = useRef<HTMLCanvasElement>(null);
   useEffect(() => {
     const canvas = ref.current;
@@ -44,8 +44,8 @@ export function HeroVisualizer({ bpm }: { bpm?: number }) {
         <p>BeatCrew compose, CrewOS se souvient, THE Brain propose — tu décides.
           Local-first sur Xiaomi et PC, cluster même réseau, cloud gratuit seulement en renfort consenti.</p>
         <ul className="unified-hero-tags" aria-label="Gabarits musique du monde et rap FR">
-          {ALL_MUSIC_BLUEPRINTS.slice(0, 6).map((b) => (
-            <li key={b.id}>{b.name} · {b.bpm[0]}–{b.bpm[1]} BPM</li>
+          {ALL_MUSIC_BLUEPRINTS.map((b) => (
+            <li key={b.id}><button type="button" onClick={() => onPick?.(b.name, Math.round((b.bpm[0] + b.bpm[1]) / 2))}>{b.name} · {b.bpm[0]}–{b.bpm[1]} BPM</button></li>
           ))}
         </ul>
         {bpm ? <p className="unified-hero-bpm">Projet actuel : {bpm} BPM</p> : null}

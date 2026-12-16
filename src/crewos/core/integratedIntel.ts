@@ -9,6 +9,7 @@
  * pas un LLM généraliste et pas un modèle audio génératif.
  */
 import { SEED_TASTE_PROFILE } from './spotify';
+import { auditGoodMusic, blueprintForBrief, generateWorldCandidate } from './worldMusic';
 import type { ModuleCollection, WorkspaceState } from './types';
 
 export const PERFORMANCE_BUDGETS = {
@@ -135,6 +136,14 @@ const GENRE_RULES: { genre: string; aliases: string[]; bpm: [number, number]; en
   { genre: 'phonk', aliases: ['phonk', 'memphis'], bpm: [130, 150], energy: 0.82 },
   { genre: 'r&b', aliases: ['r&b', 'rnb', 'soul moderne'], bpm: [75, 105], energy: 0.45 },
   { genre: 'cinématique', aliases: ['cinematique', 'cinema', 'orchestral', 'film'], bpm: [70, 120], energy: 0.55 },
+  { genre: 'maqâm', aliases: ['maqam', 'maghreb', 'levant', 'oud', 'darbuka', 'bayati', 'hijaz'], bpm: [80, 120], energy: 0.55 },
+  { genre: 'raga', aliases: ['raga', 'tala', 'tabla', 'sitar', 'bansuri', 'hindoustani'], bpm: [70, 130], energy: 0.55 },
+  { genre: 'afrobeat', aliases: ['afrobeat', 'amapiano', 'log drum'], bpm: [102, 116], energy: 0.75 },
+  { genre: 'latin', aliases: ['clave', 'salsa', 'latin', 'montuno', 'reggaeton', 'dembow', 'dancehall'], bpm: [84, 110], energy: 0.75 },
+  { genre: 'flamenco', aliases: ['flamenco', 'celtique', 'balkan', 'aksak', 'compas'], bpm: [90, 150], energy: 0.72 },
+  { genre: 'gamelan', aliases: ['gamelan', 'pelog', 'slendro', 'koto', 'guzheng', 'shakuhachi', 'erhu'], bpm: [70, 110], energy: 0.45 },
+  { genre: 'jazz', aliases: ['jazz', 'swing', 'walking bass', 'classique'], bpm: [60, 180], energy: 0.6 },
+  { genre: 'pop mondiale', aliases: ['electro', 'house', 'techno', 'rock', 'pop mondiale'], bpm: [90, 140], energy: 0.75 },
 ];
 
 const MOOD_RULES: { mood: string; aliases: string[]; energy: number }[] = [
@@ -148,7 +157,7 @@ const MOOD_RULES: { mood: string; aliases: string[]; energy: number }[] = [
   { mood: 'brut', aliases: ['brut', 'sale', 'raw', 'rugueux'], energy: 0.76 },
 ];
 
-const INSTRUMENTS = ['piano', 'guitare', 'pad', 'nappe', 'arpège', 'pluck', 'cordes', 'cuivres', 'flûte', 'cloche', 'choeur', 'voix', 'sample', 'vinyle', '808', 'basse', 'kick', 'snare', 'hats', 'percussions', 'synthé', 'orgue', 'rhodes'];
+const INSTRUMENTS = ['oud', 'qanun', 'ney', 'sitar', 'tabla', 'bansuri', 'tanpura', 'koto', 'guzheng', 'shakuhachi', 'erhu', 'congas', 'clave', 'cuivres', 'piano', 'guitare', 'pad', 'nappe', 'arpège', 'pluck', 'cordes', 'cuivres', 'flûte', 'cloche', 'choeur', 'voix', 'sample', 'vinyle', '808', 'basse', 'kick', 'snare', 'hats', 'percussions', 'synthé', 'orgue', 'rhodes'];
 const ARTIST_TRAITS: Record<string, string[]> = {
   'so la lune': ['mélodique', 'mélancolique', 'espace', 'émotion'],
   bouss: ['rap FR', 'énergie', 'direct'],
@@ -511,7 +520,9 @@ export interface GeneratedCandidate {
   chords: string[];
   chordMidi: number[][];
   voicings: string[];
-  melody: { step: number; midi: number; length: number; velocity: number }[];
+  melody: { step: number; midi: number; length: number; velocity: number; centsDetune?: number; ornament?: string }[];
+  blueprintId?: string;
+  goodMusicScore?: number;
   bass: { step: number; midi: number; glide: boolean; length: number }[];
   drums: Record<'kick' | 'snare' | 'hat' | 'perc', { step: number; velocity: number; probability: number }[]>;
   groove: { swing: number; humanizeMs: number; density: number };
@@ -575,6 +586,47 @@ export function generateMusicCandidates(
   const brief = parseBrief(briefText);
   const preference = learnPreferenceModel(state);
   const count = Math.min(PERFORMANCE_BUDGETS.maxGenerationCandidates, Math.max(4, options.count ?? 16));
+  // Moteur musique du monde profond : blueprints paramétrés (échelle cents,
+  // cycle, voicings, motif, basse, couches, tension, mix numérique) branchés
+  // dans la génération THE Brain, pas de simples fiches.
+  {
+    const bp = blueprintForBrief(briefText);
+    const tasteWeights = preference.weights;
+    const candidates: GeneratedCandidate[] = Array.from({ length: count }, (_, index) => {
+      const w = generateWorldCandidate(bp, {
+        seed: `${options.seed ?? briefText}|${index}`,
+        bpm: brief.bpm, energy: brief.energy, tasteWeights,
+        mutation: 0.12 + (index % 5) * 0.14,
+      });
+      const effects = planEffects(brief, w.bpm, preference);
+      const byName = Object.fromEntries(effects.effects.map((e) => [e.name, e]));
+      if (byName.reverb) byName.reverb.params = { ...byName.reverb.params, mix: w.mix.reverbMix, decaySec: w.mix.reverbDecaySec, preDelayMs: w.mix.preDelayMs };
+      if (byName.delay) byName.delay.params = { ...byName.delay.params, mix: w.mix.delayMix, feedback: w.mix.delayFeedback, timeMs: Math.round(60000 / w.bpm * w.mix.delayDivision) };
+      if (byName.saturation) byName.saturation.params = { ...byName.saturation.params, drive: w.mix.saturationDrive };
+      if (byName.compression) byName.compression.params = { ...byName.compression.params, ...w.mix.compression };
+      if (byName.stereoWidth) byName.stereoWidth.params = { ...byName.stereoWidth.params, width: w.mix.width, monoBelowHz: w.mix.monoBelowHz };
+      const audit = auditGoodMusic(w, { intention: briefText, feedbackCount: state.learning.feedback.length });
+      const merge = (...roles: string[]) => roles.flatMap((r) => (w.drums[r] ?? []).map((h) => ({ step: h.step, velocity: h.velocity, probability: h.probability })));
+      return {
+        id: `candidate-${index + 1}`, bpm: w.bpm,
+        musicalKey: brief.musicalKey ?? `${NOTE_NAMES[((w.rootMidi % 12) + 12) % 12]} ${brief.mode ?? 'mineur'}`,
+        mode: brief.mode ?? 'mineur',
+        chords: w.chords.map((c) => `${NOTE_NAMES[((c.notes[0]! % 12) + 12) % 12]}${c.quality === 'maj' || c.quality === 'drone' ? '' : c.quality}`),
+        chordMidi: w.chords.map((c) => c.notes),
+        voicings: w.chords.map((c) => c.notes.map((n) => NOTE_NAMES[((n % 12) + 12) % 12]).join('-')),
+        melody: w.melody, bass: w.bass,
+        drums: { kick: merge('kick', 'bassDrum'), snare: merge('snare'), hat: merge('hat'), perc: merge('perc', 'clave', 'shaker') },
+        groove: { swing: bp.rhythm.swing, humanizeMs: bp.rhythm.humanizeMs, density: round2(w.melody.length / Math.max(1, bp.rhythm.cycleSteps * 4)) },
+        arrangement: w.arrangement.map((s) => ({ section: s.name, bars: s.bars, energy: s.tension, elements: s.elements })),
+        transitions: w.arrangement.map((s) => s.transitionIn),
+        effects, features: [...brief.genres, ...brief.moods, ...w.features],
+        scores: { coherence: w.scores.coherence, novelty: w.scores.novelty, taste: w.scores.taste, signature: audit.score, originality: w.scores.originality, total: round2(w.scores.total * 0.75 + audit.score * 0.25) },
+        explanations: [...w.explanations, `bonne musique ${audit.score} — faibles : ${audit.weak.slice(0, 3).map((d) => d.label).join(', ') || 'aucun'}`],
+        risks: w.risks, blueprintId: bp.id, goodMusicScore: audit.score,
+      };
+    }).sort((a, b) => b.scores.total - a.scores.total);
+    return { brief, candidates, preference };
+  }
   const genreKey = brief.subgenres.find((g) => CHORD_TEMPLATES[g]) ?? 'default';
   const templates = CHORD_TEMPLATES[genreKey] ?? CHORD_TEMPLATES.default!;
   const historyText = [

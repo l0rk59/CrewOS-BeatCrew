@@ -249,3 +249,33 @@ export const SIGNATURE_MASTER_PRESETS: Record<SignaturePresetId, { label: string
     notes: 'Chaleur et grain dosés, dynamique préservée, haut du spectre adouci.',
   },
 };
+
+/** Traduction casque/enceinte/téléphone/voiture + masquage approximatif. */
+export function translationAudit(audio: AudioData) {
+  const qc = audioQc(audio);
+  const frames = audio.channels[0]?.length ?? 0;
+  let low = 0, mid = 0, high = 0, prev = 0, lp = 0;
+  const sr = audio.sampleRate || 44100;
+  const aLow = Math.exp(-2 * Math.PI * 160 / sr);
+  for (let i = 0; i < frames; i++) {
+    const x = audio.channels.reduce((a, ch) => a + finite(ch[i]), 0) / Math.max(1, audio.channels.length);
+    lp = aLow * lp + (1 - aLow) * x;
+    const hp = x - prev; prev = x;
+    low += lp * lp; high += hp * hp; mid += Math.max(0, x * x - lp * lp);
+  }
+  const total = Math.max(1e-12, low + mid + high);
+  const bands = { low: low / total, mid: mid / total, high: high / total };
+  const profiles = [
+    { id: 'casque', ok: (qc.stereoCorrelation ?? 1) > 0.2 && bands.high < 0.55, advice: 'largeur et aigus contrôlés' },
+    { id: 'enceintes', ok: bands.low < 0.72 && qc.monoLossDb === null || (qc.monoLossDb ?? 0) > -6, advice: 'centre et basse de pièce' },
+    { id: 'telephone', ok: bands.mid > 0.22, advice: 'hook/basse harmoniques dans les médiums' },
+    { id: 'voiture', ok: bands.mid > 0.18 && qc.crestDb > 5, advice: 'médiums devant, dynamique survivant au bruit de route' },
+  ];
+  return {
+    bands: { low: Math.round(bands.low * 100) / 100, mid: Math.round(bands.mid * 100) / 100, high: Math.round(bands.high * 100) / 100 },
+    maskingRisk: bands.low > 0.72 ? 'graves dominants : masquage kick/basse/voix probable'
+      : bands.high > 0.55 ? 'aigus dominants : fatigue probable' : 'équilibre fréquentiel plausible (proxy)',
+    phase: qc.stereoCorrelation, monoLossDb: qc.monoLossDb, profiles,
+    label: 'Audit de traduction approximatif, à confirmer en écoute réelle niveau égal.',
+  };
+}

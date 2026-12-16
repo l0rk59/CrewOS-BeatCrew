@@ -4,24 +4,24 @@
  */
 export interface ProjectTemplate {
   id: string; name: string; world: string; bpm: number; keyHint: string;
-  tracks: string[]; firstSteps: string[];
+  tracks: string[]; firstSteps: string[]; blueprintId: string;
 }
 export const PROJECT_TEMPLATES: ProjectTemplate[] = [
-  { id:'rap-fr-nuit', name:'Rap FR nuit', world:'France', bpm:80, keyHint:'La mineur',
+  { id:'rap-fr-nuit', blueprintId:'piano-nuit', name:'Rap FR nuit', world:'France', bpm:80, keyHint:'La mineur',
     tracks:['Piano','808','Kick/Snare','Hats','Pad','Tag voix'], firstSteps:['Choisir 4 accords','Poser kick/snare','808 accordée','Tag TTS original'] },
-  { id:'afrobeat-live', name:'Afrobeat collectif', world:'Afrique de l’Ouest', bpm:108, keyHint:'Fa majeur',
+  { id:'afrobeat-live', blueprintId:'afrobeat', name:'Afrobeat collectif', world:'Afrique de l’Ouest', bpm:108, keyHint:'Fa majeur',
     tracks:['Percussions','Guitares','Cuivres','Basse','Shaker'], firstSteps:['Polyrhythmie 3+2','Guitare réponse','Cuivres courts'] },
-  { id:'maqam-oud', name:'Maqâm contemplatif', world:'Maghreb/Levant', bpm:90, keyHint:'Maqâm hijaz (microtons)',
+  { id:'maqam-oud', blueprintId:'maghreb-levant', name:'Maqâm contemplatif', world:'Maghreb/Levant', bpm:90, keyHint:'Maqâm hijaz (microtons)',
     tracks:['Oud','Qanun','Darbuka','Bourdon'], firstSteps:['Bourdon','Motif modal','Variation ornementée'] },
-  { id:'raga-tala', name:'Raga / tala', world:'Inde', bpm:100, keyHint:'Raga du soir, tanpura',
+  { id:'raga-tala', blueprintId:'inde', name:'Raga / tala', world:'Inde', bpm:100, keyHint:'Raga du soir, tanpura',
     tracks:['Tanpura','Sitar','Tabla','Bansuri'], firstSteps:['Bourdon','Cycle tala','Motif aroha/avaroha'] },
-  { id:'latin-clave', name:'Latin clave', world:'Caraïbes', bpm:96, keyHint:'Do majeur',
+  { id:'latin-clave', blueprintId:'latin-caraibes', name:'Latin clave', world:'Caraïbes', bpm:96, keyHint:'Do majeur',
     tracks:['Clave','Piano montuno','Congas','Cuivres','Basse'], firstSteps:['Clave 3-2','Montuno','Basse syncopée'] },
-  { id:'film-foley', name:'Film / Foley / jeu', world:'Image', bpm:72, keyHint:'Libre, timecode',
+  { id:'film-foley', blueprintId:'jazz-classique', name:'Film / Foley / jeu', world:'Image', bpm:72, keyHint:'Libre, timecode',
     tracks:['Ambiance','Foley','Thème','Impacts','Dialogue tag'], firstSteps:['Marqueurs timecode','Ambiance','Impacts synchrones'] },
-  { id:'podcast', name:'Podcast / voix', world:'Voix', bpm:0, keyHint:'—',
+  { id:'podcast', blueprintId:'electro-rock-pop', name:'Podcast / voix', world:'Voix', bpm:0, keyHint:'—',
     tracks:['Voix','Jingle','Ambiance','Chapitres'], firstSteps:['Niveau -16 LUFS approx.','Chapitres','Export + métadonnées'] },
-  { id:'dj-live', name:'DJ / live set', world:'Scène', bpm:124, keyHint:'Camelot',
+  { id:'dj-live', blueprintId:'electro-rock-pop', name:'DJ / live set', world:'Scène', bpm:124, keyHint:'Camelot',
     tracks:['Deck A','Deck B','Pads','Effets','Setlist'], firstSteps:['Grille BPM','Points cue','Transition testée'] },
 ];
 export const FIRST_TRACK_5_MIN = [
