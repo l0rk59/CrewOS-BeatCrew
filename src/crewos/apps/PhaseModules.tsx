@@ -11,6 +11,7 @@ import {
 } from '../core/phase';
 import { useStore } from '../core/store';
 import type { AppId, DemoRecipe, ModuleRecord } from '../core/types';
+import { APP_LABELS } from '../core/types';
 import { newId, validateInternalWorkspaceState } from '../core/workspace';
 import { createEncryptedFullBackup, decryptBackupForRestore, restoreFullBackup } from '../core/persistence';
 import { AGENT_TOOLS, proactiveSuggestions, routeAgentTask, sharedMemory, tasteProfile, type AgentProfile } from '../core/agentos';
@@ -77,6 +78,7 @@ export default function PhaseModule({appId}:{appId:AppId}){
   const def=moduleById(appId)!;const {state,dispatch,route,navigate}=useStore();
   const records=state[def.collection]??[];
   const [title,setTitle]=useState('');const [notes,setNotes]=useState('');const [tags,setTags]=useState('');const [query,setQuery]=useState('');const [linkId,setLinkId]=useState('');
+  const [editingId,setEditingId]=useState('');const [editingTitle,setEditingTitle]=useState('');const [notice,setNotice]=useState('');
   const create=(data:Record<string,unknown>={},t?:string,noteText?:string)=>{
     const r:ModuleRecord={id:newId(def.collection),collection:def.collection,title:t||title.trim()||`${def.id} ${records.length+1}`,
       status:def.defaultStatus,notes:noteText??notes,tags:tags.split(',').map(x=>x.trim()).filter(Boolean),linkedIds:linkId?[linkId]:[],data,
@@ -86,8 +88,10 @@ export default function PhaseModule({appId}:{appId:AppId}){
   const update=(r:ModuleRecord,patch:Partial<ModuleRecord>)=>dispatch({type:'module/update',collection:def.collection,id:r.id,patch});
   const filtered=records.filter(r=>`${r.title} ${r.status} ${r.notes} ${r.tags.join(' ')}`.toLowerCase().includes(query.toLowerCase()));
   return <div className="page">
-    <header className="page-head"><h1>{def.emoji} {def.id==='drumlab'?'DrumLab / KitBuilder':def.id}</h1>
-      <p className="subtitle">{def.tagline} · Phase {def.phase} · {def.family}. Connecté au Hub, aux agents, à MindCrew, SyncBridge et BeatCrew.</p></header>
+    <header className="page-head"><p className="ux-eyebrow">{def.family}</p>
+      <h1>{def.emoji} {APP_LABELS[def.id]}</h1>
+      <p className="subtitle">{def.tagline}. Connecté à la vue d’ensemble, aux agents, aux notes, à la synchro et à BeatCrew.</p></header>
+    {notice&&<p role="status" className="sent-note">{notice}</p>}
     <ToolPanel def={def} records={records} create={create} update={update}/>
     <section className="panel"><h2>Nouvel élément</h2><div className="form-row">
       <label>Titre<input value={title} onChange={e=>setTitle(e.target.value)} placeholder={def.tagline}/></label>
@@ -106,18 +110,29 @@ export default function PhaseModule({appId}:{appId:AppId}){
     <ul className="cards">{filtered.map(r=><li key={r.id} className={`card${route.focusId===r.id?' focused':''}`}>
       <div className="card-head"><div className="card-title"><strong>{r.title}</strong>
       <span className="muted">{r.status} · {formatDate(r.updatedAt)}</span></div>
-      <select aria-label="Statut" value={r.status} onChange={e=>update(r,{status:e.target.value})}>
-        {['brute','en cours','prêt','validé','publié','archivé'].map(s=><option key={s}>{s}</option>)}</select></div>
+      <label className="status-select">Statut
+        <select value={r.status} onChange={e=>update(r,{status:e.target.value})}>
+          {['brute','en cours','prêt','validé','publié','archivé'].map(s=><option key={s}>{s}</option>)}</select>
+      </label></div>
       {r.notes&&<p>{r.notes}</p>}<TagList tags={r.tags}/>
       <details><summary>Données de l’outil</summary><pre className="data-pre">{JSON.stringify(r.data,null,2).slice(0,4000)}</pre></details>
       <RelationsList kind="module" id={r.id}/>
       <div className="card-actions">
-        <button className="btn small" onClick={()=>{const t=prompt('Titre',r.title);if(t)update(r,{title:t});}}>Renommer</button>
+        {editingId===r.id?(
+          <form className="inline" onSubmit={e=>{e.preventDefault();const t=editingTitle.trim();if(t)update(r,{title:t});setEditingId('');}}>
+            <label className="sr-only" htmlFor={`rename-${r.id}`}>Nouveau titre</label>
+            <input id={`rename-${r.id}`} value={editingTitle} onChange={e=>setEditingTitle(e.target.value)} autoFocus/>
+            <button type="submit" className="btn small primary">Valider</button>
+            <button type="button" className="btn small ghost" onClick={()=>setEditingId('')}>Annuler</button>
+          </form>
+        ):(
+          <button type="button" className="btn small" onClick={()=>{setEditingId(r.id);setEditingTitle(r.title);}}>Renommer</button>
+        )}
         <button className="btn small" onClick={()=>dispatch({type:'cross/sendToAgent',agentId:def.agentId,prompt:`Analyse « ${r.title} » dans ${def.id} et propose la prochaine action.`,context:[{kind:'module',id:r.id,label:r.title}],fromApp:def.id})}>Agent spécialisé</button>
-        <button className="btn small" onClick={()=>navigate('agenthub')}>Voir AgentHub</button>
+        <button type="button" className="btn small" onClick={()=>navigate('agenthub')}>Voir les agents</button>
         <SendToBeatCrew refObj={{kind:'module',id:r.id,label:r.title}}/>
-        {def.id==='resourcehunter'&&<><button className="btn small" onClick={()=>{const out=buildResourceApprovalState(state,r.id,'sample');alert(out.reason);if(out.ok)dispatch({type:'workspace/replace',state:out.state,message:out.reason});}}>Approuver vers SampleVault</button>
-        <button className="btn small" onClick={()=>{const out=buildResourceApprovalState(state,r.id,'patch');alert(out.reason);if(out.ok)dispatch({type:'workspace/replace',state:out.state,message:out.reason});}}>Approuver vers PatchVault</button></>}
+        {def.id==='resourcehunter'&&<><button type="button" className="btn small" onClick={()=>{const out=buildResourceApprovalState(state,r.id,'sample');setNotice(out.reason);if(out.ok)dispatch({type:'workspace/replace',state:out.state,message:out.reason});}}>Approuver vers les Samples</button>
+        <button type="button" className="btn small" onClick={()=>{const out=buildResourceApprovalState(state,r.id,'patch');setNotice(out.reason);if(out.ok)dispatch({type:'workspace/replace',state:out.state,message:out.reason});}}>Approuver vers les Presets</button></>}
         <button className="btn small danger" onClick={()=>{if(confirmAction(`Supprimer « ${r.title} » ?`))dispatch({type:'module/delete',collection:def.collection,id:r.id});}}>Supprimer</button>
       </div>
       <CrossActions refObj={{kind:'module',id:r.id,label:r.title}} fromApp={def.id}/>
@@ -215,7 +230,7 @@ function ToolPanel({def,records,create,update:_update}:{def:ModuleDef;records:Mo
           setMsg(`Backup restauré : ${out.summary}`);}else setMsg(out.error);}}/></label></div>
       <p className="muted">Le backup chiffré embarque workspace + audio (comme SyncBridge). Les anciens exports chiffrés métadonnées-seules restent lisibles mais sont signalés « sans audio » avant restauration. Le snapshot ci-dessus, lui, ne contient que l’état (pas les fichiers audio).</p>
       {latest&&<button className="btn" onClick={async ()=>{const snap=latest.data.state as Record<string,unknown>|undefined;if(!snap){setMsg('Snapshot sans état embarqué : restauration impossible.');return;}
-        alert(`Diff compteurs : ${JSON.stringify(snapshotDiff(snap,state as unknown as Record<string,unknown>))}`);
+        setMsg(`Diff compteurs : ${JSON.stringify(snapshotDiff(snap,state as unknown as Record<string,unknown>))}`);
         if(!confirmAction('Restaurer ce snapshot ? Un snapshot de l’état actuel sera conservé avant (slot pré-restauration, restaurable depuis SyncBridge).'))return;
         // Validation INTERNE (plafond large) : un snapshot d'état complet
         // dépasse vite les 5 Mo d'import externe, il ne doit pas « bricker ».
@@ -378,7 +393,7 @@ function ToolPanel({def,records,create,update:_update}:{def:ModuleDef;records:Mo
       <button className="btn" onClick={()=>{
         const next=buildTastePropagationState(state,{artists:SEED_TASTE_PROFILE.artists,genres:SEED_TASTE_PROFILE.genres},'seed Spotify rap FR');
         dispatch({type:'workspace/replace',state:next,message:'Goût Spotify propagé vers GenreAtlas, Signature et agents.'});
-        setMsg('Goût propagé vers GenreAtlas, Signature et profil agents ✓');}}>Appliquer seed goût aux agents</button>
+        setMsg('Seed de goût Spotify (rap FR) propagé comme une référence parmi d’autres, corrigeable : GenreAtlas, Signature et profil agents. Ce n’est pas un import OAuth.');}}>Appliquer seed goût Spotify (référence)</button>
       <button className="btn" disabled={DEMO} onClick={async()=>{
         const clientId=sessionStorage.getItem('spotify-client-id')||query.trim();
         const verifier=sessionStorage.getItem('spotify-verifier')||'';
@@ -408,8 +423,8 @@ function ToolPanel({def,records,create,update:_update}:{def:ModuleDef;records:Mo
         <li key={x.name}><div className="feed-item static"><strong>{x.name}</strong><span>{x.access} · {x.licence} · commercial : {x.commercial}</span>
         <small>Attribution : {x.attribution} · Limites : {x.limits} · {licenceAllowed(x.licence).reason}</small></div></li>)}</ul>
       <button className="btn" onClick={()=>{const q=quarantineCheck({name:'kick.wav',sizeBytes:1000,licence:'CC0',source:'Freesound'});
-        saveData({quarantine:q,provenance:'à compléter avant import',rights:'RightsLedger'},'Proposition ressource en quarantaine');}}>Proposer ressource en quarantaine</button>
-      <p className="muted">Téléchargement seulement licence claire + approbation, respect ToS/robots/rate limits, aucun bypass.</p></>;break;
+        saveData({quarantine:q,exemple:true,provenance:'EXEMPLE de démonstration (kick.wav CC0 fictif) : aucun fichier réel, provenance à compléter avant tout import réel',rights:'RightsLedger'},'Exemple de quarantaine (démonstration)');}}>Tester la quarantaine (exemple kick.wav CC0)</button>
+      <p className="muted">Exemple étiqueté : aucun fichier n’est téléchargé ni importé ici. Import réel seulement avec licence claire par item + provenance consignée + approbation, respect ToS/robots/rate limits, aucun bypass.</p></>;break;
 
     case 'signaturelab': case 'originalityguard': case 'xiaomicontrol': case 'careeros': case 'audiencelab':
     case 'visuallab': case 'distributedrender': case 'aibandmates': case 'listeningworlds': case 'legacyvault':
@@ -430,7 +445,7 @@ function ToolPanel({def,records,create,update:_update}:{def:ModuleDef;records:Mo
     default:
       tool=<p className="muted">Outil interconnecté prêt.</p>;
   }
-  return <section className="panel tool-panel"><h2>Outil {def.id}</h2>{tool}{msg&&<p role="status" className="sent-note">{msg}</p>}</section>;
+  return <section className="panel tool-panel"><h2>Outil · {APP_LABELS[def.id]}</h2>{tool}{msg&&<p role="status" className="sent-note">{msg}</p>}</section>;
 }
 
 function AutonomousPanel(){

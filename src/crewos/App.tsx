@@ -18,6 +18,7 @@ import { useEffect, useState } from 'react';
 import { INTENTIONS, runAutonomousStudio, type AutonomyLevel } from './core/connectivity';
 import { altDestinationIndex, foldSearchText, isTypingTarget } from '../unified/shortcuts';
 import { loadLocalJson, loadLocalText, persistLocal, persistLocalJson } from '../state/storage-alerts';
+import { CrewMini } from '../unified/CrewMini';
 
 const AUTONOMY_LEVELS: AutonomyLevel[] = ['manuel', 'assisté', 'autonome créatif', 'autonome studio'];
 
@@ -94,13 +95,13 @@ export default function App({ embeddedRoute, hideSidebar = false }: { embeddedRo
         <label className="check"><input type="checkbox" checked={Boolean(a11y.large)} onChange={(e) => setA11y({ ...a11y, large: e.target.checked })} /> Texte agrandi</label>
         <label className="check"><input type="checkbox" checked={Boolean(a11y.motion)} onChange={(e) => setA11y({ ...a11y, motion: e.target.checked })} /> Réduire animations</label>
         <label className="check"><input type="checkbox" checked={Boolean(a11y.contrast)} onChange={(e) => setA11y({ ...a11y, contrast: e.target.checked })} /> Contraste renforcé</label>
-        <label>Autonomous Studio
+        <label>Autonomie du studio
           <select value={autonomy} onChange={(e) => setAutonomy(e.target.value as AutonomyLevel)}>
             <option value="manuel">Manuel</option><option value="assisté">Assisté</option>
             <option value="autonome créatif">Autonome créatif</option><option value="autonome studio">Autonome studio</option>
           </select>
         </label>
-        <label className="check"><input type="checkbox" checked={killSwitch} onChange={(e) => setKillSwitch(e.target.checked)} /> Kill switch autonomie{killSwitch ? ' (actif : autonomie coupée)' : ''}</label>
+        <label className="check"><input type="checkbox" checked={killSwitch} onChange={(e) => setKillSwitch(e.target.checked)} /> Coupe-circuit autonomie{killSwitch ? ' (actif : autonomie coupée)' : ''}</label>
         <p className="muted small">Arrière-plan web : minuteur au premier plan seulement. Android/Windows natifs à valider sur appareils. {hideSidebar ? 'Raccourci CrewOS : Ctrl+Z (annuler). Recherche et sections : Ctrl+K, Alt+1…9/0.' : 'Raccourcis Ctrl+K, Ctrl+Z, Alt+1/2/3.'}</p>
       </details>
       <button type="button" className="btn small ghost" disabled={!canUndo} onClick={undo}
@@ -165,7 +166,8 @@ export default function App({ embeddedRoute, hideSidebar = false }: { embeddedRo
         <div className="embedded-bar" role="region" aria-label="Contrôles CrewOS">
           <strong className="embedded-title">{APP_LABELS[route.app]}</strong>
           {unread > 0 && <span className="badge" aria-label={`${unread} messages non lus`}>{unread} non lu{unread > 1 ? 's' : ''}</span>}
-          {killSwitch && <span className="badge" role="status">Kill switch actif</span>}
+          {killSwitch && <span className="badge" role="status">Coupe-circuit actif</span>}
+          <CrewMini onOpen={() => navigate('agenthub')} />
           {controls}
         </div>
       )}

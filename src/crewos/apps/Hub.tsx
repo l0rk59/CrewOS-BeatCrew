@@ -1,5 +1,6 @@
 /** Hub — vue d'ensemble de l'écosystème, inbox, activité. La recherche
  * globale vit dans la coquille unifiée (pas de doublon ici, lot C). */
+import { useState } from 'react';
 import { useStore } from '../core/store';
 import type { AppId } from '../core/types';
 import { APP_LABELS } from '../core/types';
@@ -25,8 +26,12 @@ export const APP_REGISTRY: { id: AppId; emoji: string; tagline: string }[] = [
   ...PHASE_MODULES.map((m) => ({ id: m.id, emoji: m.emoji, tagline: m.tagline })),
 ];
 
+const CORE_IDS = new Set(['samplevault', 'ideacatcher', 'mindcrew', 'agenthub', 'releasedeck', 'earlab', 'syncbridge', 'aigateway']);
+const fold = (t: string) => t.normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase();
+
 export default function Hub() {
   const { state, dispatch, navigate } = useStore();
+  const [filter, setFilter] = useState('');
   const unread = state.inbox.filter((m) => !m.read).length;
   const insights = dashboardInsights(state);
   const audit = auditConnectivity(state);
@@ -50,26 +55,14 @@ export default function Hub() {
   return (
     <div className="page">
       <header className="page-head">
-        <h1>🎛️ CrewOS</h1>
+        <h1>Vue d’ensemble</h1>
         <p className="subtitle">
-          Ton écosystème musical interconnecté — samples, idées, second cerveau et agents
-          partagent le même workspace, en local-first.
+          Ton écosystème musical interconnecté — samples, idées, notes et agents
+          partagent le même espace de travail, en local d’abord. Hub CrewOS.
         </p>
       </header>
 
-      <section aria-label="Applications de l’écosystème">
-        <div className="app-grid">
-          {APP_REGISTRY.map((app) => (
-            <button key={app.id} type="button" className="app-card" onClick={() => navigate(app.id)}>
-              <span className="app-emoji" aria-hidden="true">{app.emoji}</span>
-              <strong>{APP_LABELS[app.id]}</strong>
-              <span>{app.tagline}</span>
-            </button>
-          ))}
-        </div>
-      </section>
-
-      <section aria-label="Chiffres du workspace" className="stats-row">
+      <section aria-label="Chiffres de l’espace de travail" className="stats-row">
         {stats.map((s) => (
           <button key={s.label} type="button" className="stat" onClick={() => navigate(s.app)}>
             <strong>{s.value}</strong>
@@ -78,10 +71,47 @@ export default function Hub() {
         ))}
       </section>
 
+      <section aria-label="Modules de l’écosystème">
+        <div className="panel-head">
+          <h2>Modules</h2>
+          <label className="hub-filter">
+            <span className="sr-only">Filtrer les modules</span>
+            <input type="search" value={filter} onChange={(e) => setFilter(e.target.value)}
+              placeholder="Filtrer (samples, droits, mix…)" />
+          </label>
+        </div>
+        {(() => {
+          const q = fold(filter.trim());
+          const visible = APP_REGISTRY.filter((app) =>
+            !q || fold(`${APP_LABELS[app.id]} ${app.tagline}`).includes(q));
+          if (visible.length === 0) {
+            return <EmptyState>Aucun module pour « {filter.trim()} ». Essaie « samples », « droits » ou « mix ».</EmptyState>;
+          }
+          const families = [...new Set(visible.map((app) =>
+            CORE_IDS.has(app.id) ? 'Essentiels' : PHASE_MODULES.find((m) => m.id === app.id)?.family ?? 'Autres'))];
+          return families.map((family) => (
+            <div key={family} className="hub-family">
+              <h3>{family}</h3>
+              <div className="app-grid">
+                {visible
+                  .filter((app) => (CORE_IDS.has(app.id) ? 'Essentiels' : PHASE_MODULES.find((m) => m.id === app.id)?.family ?? 'Autres') === family)
+                  .map((app) => (
+                    <button key={app.id} type="button" className="app-card" onClick={() => navigate(app.id)}>
+                      <span className="app-emoji" aria-hidden="true">{app.emoji}</span>
+                      <strong>{APP_LABELS[app.id]}</strong>
+                      <span>{app.tagline}</span>
+                    </button>
+                  ))}
+              </div>
+            </div>
+          ));
+        })()}
+      </section>
+
       <div className="two-col">
         <section className="panel" aria-label="Boîte de réception cross-app">
           <div className="panel-head">
-            <h2>📥 Inbox {unread > 0 && <span className="badge">{unread}</span>}</h2>
+            <h2>Boîte de réception {unread > 0 && <span className="badge">{unread}</span>}</h2>
             {unread > 0 && (
               <button type="button" className="btn small ghost" onClick={() => dispatch({ type: 'inbox/markAllRead' })}>
                 Tout marquer lu
@@ -166,8 +196,8 @@ export default function Hub() {
           <button type="button" className="btn small" onClick={() => downloadFile('crewos-open-formats.json', JSON.stringify(openFormatsManifest(state), null, 2))}>Formats ouverts</button>
           <button type="button" className="btn small" onClick={() => downloadFile('crewos-droits.csv', rightsCsv(state), 'text/csv')}>Droits CSV</button>
           <button type="button" className="btn small" onClick={() => downloadFile('crewos-melodie.musicxml', musicXmlForNotes('CrewOS'), 'application/vnd.recordare.musicxml+xml')}>MusicXML</button>
-          <button type="button" className="btn small" onClick={() => navigate('agentos')}>Autonomous Studio</button>
-          <button type="button" className="btn small" onClick={() => navigate('modellab')}>Local Intelligence Max</button>
+          <button type="button" className="btn small" onClick={() => navigate('agentos')}>Studio autonome</button>
+          <button type="button" className="btn small" onClick={() => navigate('modellab')}>Intelligence locale</button>
         </div>
         <h3>Stockage intelligence Xiaomi 1 To</h3>
         <p>Budgets configurables par défaut : chaud {DEFAULT_STORAGE_BUDGET.hotGb} Go, tiède {DEFAULT_STORAGE_BUDGET.warmGb} Go, froid {DEFAULT_STORAGE_BUDGET.coldGb} Go, garde libre {DEFAULT_STORAGE_BUDGET.safetyFreeGb} Go. {storage.note}</p>
