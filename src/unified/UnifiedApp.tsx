@@ -3,6 +3,7 @@ import { useStore as useBeatCrewStore } from '../state/store';
 import { StoreProvider, useStore as useCrewStore } from '../crewos/core/store';
 import { AiProvider } from '../crewos/core/aiStore';
 import { DESTINATIONS, unifiedSearch, type Surface } from './navigation';
+import { HeroVisualizer } from './HeroVisualizer';
 import '../crewos/styles.css';
 import './unified.css';
 
@@ -48,6 +49,7 @@ function Shell() {
     try { return localStorage.getItem(ONBOARDING_KEY) === 'done'; } catch { return true; }
   });
   const searchRef = useRef<HTMLInputElement>(null);
+  const goRef = useRef<(s: Surface, d?: string) => void>(() => {});
   const crew = useCrewStore();
   const project = useBeatCrewStore((s) => s.project);
   const setBeatView = useBeatCrewStore((s) => s.setView);
@@ -63,6 +65,10 @@ function Shell() {
         searchRef.current?.select();
       }
       if (e.key === 'Escape') { setQuery(''); setShowHelp(false); }
+      if (e.altKey && /^[1-9]$/.test(e.key)) {
+        const d = DESTINATIONS[Number(e.key) - 1];
+        if (d) { e.preventDefault(); goRef.current(d.surfaces[0]!.surface, d.id); }
+      }
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
@@ -81,6 +87,7 @@ function Shell() {
     document.getElementById('unified-main')?.focus({ preventScroll: true });
   };
 
+  goRef.current = go;
   const dismissOnboarding = () => {
     setOnboarded(true);
     try { localStorage.setItem(ONBOARDING_KEY, 'done'); } catch { /* stockage indisponible */ }
@@ -128,7 +135,7 @@ function Shell() {
         <section className="unified-help" aria-label="Aide rapide">
           <h2>Aide rapide</h2>
           <ul>
-            <li><strong>Ctrl+K</strong> : recherche globale. <strong>Échap</strong> : fermer recherche/aide.</li>
+            <li><strong>Ctrl+K</strong> : recherche globale. <strong>Alt+1…9</strong> : changer de section. <strong>Échap</strong> : fermer recherche/aide.</li>
             <li><strong>Studio BeatCrew</strong> : composer, séquenceur, piano roll, pads, sampler.</li>
             <li><strong>Agents / THE Brain</strong> : missions autonomes, explications et garde-fous.</li>
             <li><strong>Mix / Effets</strong> : auto, assisté ou manuel ; tes verrous ne sont jamais écrasés.</li>
@@ -174,6 +181,7 @@ function Shell() {
         })}
       </nav>
 
+      {destId === 'accueil' && <HeroVisualizer bpm={project.bpm} />}
       <main id="unified-main" className="unified-main" tabIndex={-1}>
         <SurfaceBoundary key={JSON.stringify(surface)}>
           <Suspense fallback={<Loading label={dest.label} />}>

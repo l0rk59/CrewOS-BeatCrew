@@ -1,0 +1,86 @@
+/**
+ * Blueprints musicaux monde + rap FR mélancolique (sans copie d'artiste, sans cliché culturel) :
+ * gabarits de départ pour THE Brain / agents — tempo, mode, groove,
+ * arrangement tension-release, palette et QC. Données pures et testées.
+ */
+export interface MusicBlueprint {
+  id: string; name: string; bpm: [number, number]; mode: string;
+  groove: string; harmony: string; palette: string[];
+  arrangement: string[]; mixNotes: string[]; avoid: string[];
+}
+export const RAP_FR_MELANCHOLIC_BLUEPRINTS: MusicBlueprint[] = [
+  {
+    id: 'piano-nuit', name: 'Piano de nuit mélancolique', bpm: [72, 86], mode: 'mineur naturel / dorien doux',
+    groove: 'kick espacé, snare sec, hats swing 54-58 %, ghost notes discrètes',
+    harmony: 'i–VI–III–VII ou i–iv–VI–V, voicings ouverts, pédale de tonique',
+    palette: ['piano feutré', '808 ronde longue', 'cordes lointaines', 'texture pluie/vinyle légère'],
+    arrangement: ['intro piano seul', 'couplet dépouillé', 'montée cordes', 'drop sobre', 'pont silence', 'outro piano'],
+    mixNotes: ['reverb longue mais sidechainée', '808 mono sous 120 Hz', 'ceiling -1 dBTP approx.'],
+    avoid: ['copie de mélodie connue', '808 qui masque le kick', 'reverb qui noie la voix'],
+  },
+  {
+    id: 'guitare-cloud', name: 'Guitare cloud introspective', bpm: [80, 96], mode: 'mineur harmonique léger',
+    groove: 'arpèges guitare, batterie aérée, percussions organiques',
+    harmony: 'i–VII–VI–VII, extensions 9/11, basse mélodique',
+    palette: ['guitare nylon/électrique clean', 'pad brumeux', 'basse sub douce', 'shaker'],
+    arrangement: ['arpège intro', 'batterie progressive', 'refrain élargi', 'break guitare', 'final'],
+    mixNotes: ['delay ping-pong discret', 'chorus léger guitare', 'largeur contrôlée en mono'],
+    avoid: ['arpège trop quantifié', 'delay sur les temps forts', 'stéréo excessive basse'],
+  },
+  {
+    id: 'drill-sombre', name: 'Drill sombre cinématique', bpm: [138, 146], mode: 'mineur phrygien occasionnel',
+    groove: 'kick syncopé, snare décalé, hats roulants, 808 glissante',
+    harmony: 'pédale mineure, cloches/cordes tendues, silences dramatiques',
+    palette: ['cordes staccato', 'cloche sombre', '808 glissante', 'drums secs'],
+    arrangement: ['tension intro', 'drop', 'couplet', 'coupure', 'drop varié', 'outro'],
+    mixNotes: ['transitoires nets', '808 accordée à la tonalité', 'limiteur transparent'],
+    avoid: ['808 hors tonalité', 'hats fatigants aigus', 'densité sans respiration'],
+  },
+];
+export const WORLD_MUSIC_BLUEPRINTS: MusicBlueprint[] = [
+  { id:'afrobeat', name:'Afrobeat / amapiano', bpm:[102,116], mode:'majeur/mixolydien, log drum amapiano',
+    groove:'polyrhythmie 3+2, shakers, kick souple', harmony:'boucles I–IV–V ou ii–V–I enrichies',
+    palette:['guitares rythmiques','cuivres','percussions','log drum'], arrangement:['groupe rythmique','cuivres réponse','break percussions','final collectif'],
+    mixNotes:['percussions larges mais centre clair','basse ronde'], avoid:['clichés “tribaux”','samples sacrés sans contexte'] },
+  { id:'maghreb-levant', name:'Maghreb / Levant (maqâm)', bpm:[80,120], mode:'maqâm hijaz/bayati, quarts de ton optionnels',
+    groove:'wahda/maqsum selon contexte, darbuka/riq licenciés', harmony:'mélodie modale, bourdon, modulations maqâm',
+    palette:['oud','qanun','ney','cordes'], arrangement:['taqsim inspiré','thème','variations','final'],
+    mixNotes:['microtonalité respectée, pas de quantification 12-TET forcée'], avoid:['appropriation sacrée','exotisme décoratif'] },
+  { id:'inde', name:'Inde (raga/tala)', bpm:[70,130], mode:'raga (aroha/avaroha), shruti',
+    groove:'tala cyclique (teental/keherwa), tabla', harmony:'bourdon tanpura, mélodie ornementée',
+    palette:['sitar/sarod','bansuri','tabla','tanpura'], arrangement:['alap','jor','gat','jhala'],
+    mixNotes:['ornements préservés','bourdon stable'], avoid:['raga réduit à une “gamme exotique”'] },
+  { id:'asie-est', name:'Asie de l’Est', bpm:[70,110], mode:'pentatonique/modes locaux, micro-intervalles selon tradition',
+    groove:'respiration libre ou pulse discret', harmony:'hétérophonie, silences expressifs',
+    palette:['koto/guzheng','shakuhachi','erhu','percussions douces'], arrangement:['espace','motif','variation','retour'],
+    mixNotes:['réverbération naturelle','dynamique préservée'], avoid:['cliché pentatonique générique'] },
+  { id:'latin-caraibes', name:'Latin / Caraïbes', bpm:[84,110], mode:'majeur/mineur dansant',
+    groove:'clave 3-2/2-3, montuno, reggaeton/dembow ou dancehall selon choix', harmony:'ii–V–I, cuivres en réponses',
+    palette:['piano montuno','cuivres','congas','basse syncopée'], arrangement:['intro clave','montuno','mambo','break','final'],
+    mixNotes:['clave lisible','basse et kick complémentaires'], avoid:['mélanger les claves au hasard'] },
+  { id:'flamenco-celtique-balkan', name:'Flamenco, celtique, balkan', bpm:[90,150], mode:'phrygien flamenco, dorien celtique, mesures asymétriques balkan',
+    groove:'compás 12 temps, reel 6/8, aksak 7/8-9/8', harmony:'cadence andalouse, bourdon, cuivres balkan',
+    palette:['guitare flamenca','palmas','fiddle','accordéon','cuivres'], arrangement:['thème','variations virtuoses','break','final'],
+    mixNotes:['attaques naturelles','espace de salle'], avoid:['réduire une tradition à un preset'] },
+  { id:'jazz-classique', name:'Jazz / classique / cinématique', bpm:[60,180], mode:'modes, harmonie fonctionnelle, contrepoint',
+    groove:'swing, rubato, ostinato', harmony:'ii–V–I, substitutions, modulations, voicings ouverts',
+    palette:['piano','contrebasse','cordes','bois','cuivres'], arrangement:['thème','développement','climax','coda'],
+    mixNotes:['dynamique large','image orchestrale cohérente'], avoid:['compression qui écrase la dynamique'] },
+  { id:'electro-rock-pop', name:'Électronique, rock, pop, R&B mondial', bpm:[90,140], mode:'majeur/mineur, hooks mémorisables',
+    groove:'four-on-floor, breakbeat, half-time ou groove R&B', harmony:'boucles I–V–vi–IV et variantes',
+    palette:['synthés','guitares','basse','batterie','voix tags'], arrangement:['intro','couplet','pré-refrain','refrain','pont','final'],
+    mixNotes:['sidechain mesuré','hook devant'], avoid:['copie de production identifiable'] },
+];
+export const ALL_MUSIC_BLUEPRINTS = [...RAP_FR_MELANCHOLIC_BLUEPRINTS, ...WORLD_MUSIC_BLUEPRINTS];
+export function blueprintForBpm(bpm: number): MusicBlueprint {
+  return RAP_FR_MELANCHOLIC_BLUEPRINTS.find((b) => bpm >= b.bpm[0] && bpm <= b.bpm[1])
+    ?? RAP_FR_MELANCHOLIC_BLUEPRINTS[0]!;
+}
+/** Barres du visualiseur : déterministe, borné, sans allocation lourde. */
+export function visualizerBars(t: number, count: number, energy: number): number[] {
+  const e = Math.min(1, Math.max(0, energy));
+  return Array.from({ length: count }, (_, i) => {
+    const v = 0.35 + 0.3 * Math.sin(t * 2.1 + i * 0.55) + 0.2 * Math.sin(t * 3.7 + i * 1.3);
+    return Math.min(1, Math.max(0.05, v * (0.35 + e)));
+  });
+}
