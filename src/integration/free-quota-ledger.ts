@@ -10,8 +10,10 @@
 // endroit pour tous.
 
 import {
-  consumeFreeQuota, normalizeFreeQuotaLedger, type FreeQuotaLedgerEntry,
+  consumeFreeQuota, normalizeFreeQuotaLedger, seedDocumentedQuota,
+  syncQuotaFromHeaders, type FreeQuotaLedgerEntry,
 } from './free-provider-gateway';
+import type { AiRateLimitInfo } from './ai-gateway';
 import type { FreeProviderPurpose } from '../unified/freeProviders';
 import { loadLocalJson, loadLocalText, persistLocal, persistLocalJson } from '../state/storage-alerts';
 
@@ -128,4 +130,24 @@ export function loadFreeProviderPurpose(): FreeProviderPurpose {
 
 export function saveFreeProviderPurpose(purpose: FreeProviderPurpose): boolean {
   return persistLocal(FREE_PURPOSE_KEY, purpose, 'l’usage déclaré des fournisseurs gratuits');
+}
+
+
+/**
+ * Zéro saisie : amorce le quota documenté dans le registre partagé si
+ * absent/expiré, puis contrôle. Sans quota documenté, le refus honnête
+ * de checkFreeQuota s'applique (synchronisation manuelle/en-têtes).
+ */
+export function ensureDocumentedQuota(providerId: string, now = new Date()): FreeQuotaCheck {
+  const seeded = seedDocumentedQuota(loadFreeQuotaLedger(), providerId, now);
+  if (seeded.seeded) saveFreeQuotaLedger(seeded.ledger);
+  const check = checkFreeQuota(seeded.ledger, providerId, now);
+  return seeded.seeded ? { ...check, reason: `${seeded.reason} · ${check.reason}` } : check;
+}
+
+/** Synchronise le registre partagé depuis les en-têtes rate-limit réels. */
+export function syncSharedQuotaFromHeaders(providerId: string, info: AiRateLimitInfo, now = new Date()): string {
+  const synced = syncQuotaFromHeaders(loadFreeQuotaLedger(), providerId, info, now);
+  if (synced.synced) saveFreeQuotaLedger(synced.ledger);
+  return synced.reason;
 }
