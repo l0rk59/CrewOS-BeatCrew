@@ -9,24 +9,12 @@
 // d'autorisation de la requête qu'elle sert (jamais un bundle CrewLink,
 // jamais un log, jamais un message d'erreur).
 
-export type AiPolicy = 'hybrid' | 'local' | 'cloud' | 'ask';
-export type AiProviderId = 'ollama' | 'lmstudio' | 'groq' | 'openrouter' | 'custom';
+import type { AiGatewayConfig, AiPolicy, AiProviderId } from './ai-gateway-config';
+export {
+  DEFAULT_AI_GATEWAY, type AiGatewayConfig, type AiPolicy, type AiProviderId,
+} from './ai-gateway-config';
 export type AiSensitivity = 'public' | 'personal' | 'private-notes' | 'raw-audio';
 export type AiTarget = 'local' | 'cloud' | 'rules' | 'ask';
-
-export interface AiGatewayConfig {
-  enabled: boolean;
-  policy: AiPolicy;
-  provider: AiProviderId;
-  baseUrl: string;
-  model: string;
-  /**
-   * Hôte exact auquel la clé est épinglée quand le fournisseur nommé est
-   * transporté en 'custom' (Gemini, Cloudflare côté CrewOS) : la clé ne
-   * part jamais vers un autre hôte, même si l'URL a été modifiée.
-   */
-  pinnedHost?: string;
-}
 
 /** Hôtes exacts des fournisseurs nommés à clé : pinning non négociable. */
 export const AI_PROVIDER_PINNED_HOSTS: Partial<Record<AiProviderId, string>> = {
@@ -50,14 +38,6 @@ export const AI_PROVIDER_PRESETS: AiProviderPreset[] = [
   { id: 'openrouter', label: 'OpenRouter (modèles :free, ta clé)', baseUrl: 'https://openrouter.ai/api/v1', local: false, hint: 'Choisis un modèle dont l’identifiant se termine par :free.' },
   { id: 'custom', label: 'Endpoint OpenAI-compatible personnalisé', baseUrl: '', local: false, hint: 'Tout serveur qui parle /chat/completions.' },
 ];
-
-export const DEFAULT_AI_GATEWAY: AiGatewayConfig = {
-  enabled: true,
-  policy: 'hybrid',
-  provider: 'ollama',
-  baseUrl: 'http://localhost:11434/v1',
-  model: '',
-};
 
 export function aiPreset(id: AiProviderId): AiProviderPreset {
   return AI_PROVIDER_PRESETS.find((p) => p.id === id) ?? AI_PROVIDER_PRESETS[0];
@@ -203,6 +183,33 @@ export interface AiChatResult {
   /** provenance affichable : où la réponse a été produite */
   provenance: 'local' | 'cloud';
   baseUrl: string;
+  /** En-têtes rate-limit du fournisseur, si présents (quota auto). */
+  rateLimit?: AiRateLimitInfo;
+}
+
+/** Quota lu dans les en-têtes de réponse (x-ratelimit-*, retry-after). */
+export interface AiRateLimitInfo {
+  remainingRequests?: number;
+  remainingTokens?: number;
+  retryAfterSeconds?: number;
+}
+
+/** Parse les en-têtes rate-limit usuels (Groq/OpenRouter/OpenAI). */
+export function parseRateLimitHeaders(headers: { get(name: string): string | null } | undefined | null): AiRateLimitInfo | undefined {
+  if (!headers?.get) return undefined;
+  const num = (name: string): number | undefined => {
+    const raw = headers.get(name);
+    if (raw === null || raw.trim() === '') return undefined;
+    const v = Number(raw);
+    return Number.isFinite(v) && v >= 0 ? Math.floor(v) : undefined;
+  };
+  const info: AiRateLimitInfo = {
+    remainingRequests: num('x-ratelimit-remaining-requests') ?? num('x-ratelimit-remaining'),
+    remainingTokens: num('x-ratelimit-remaining-tokens'),
+    retryAfterSeconds: num('retry-after'),
+  };
+  return info.remainingRequests !== undefined || info.remainingTokens !== undefined
+    || info.retryAfterSeconds !== undefined ? info : undefined;
 }
 
 /** Définition d'outil au format OpenAI-compatible (function calling). */
@@ -236,11 +243,13 @@ export interface AiToolChatResult extends AiChatResult {
 export class AiGatewayError extends Error {
   readonly kind: 'config' | 'auth' | 'rate-limit' | 'provider' | 'network' | 'timeout' | 'aborted' | 'shape';
   readonly retryAfterSeconds?: number;
-  constructor(kind: AiGatewayError['kind'], message: string, retryAfterSeconds?: number) {
+  readonly rateLimit?: AiRateLimitInfo;
+  constructor(kind: AiGatewayError['kind'], message: string, retryAfterSeconds?: number, rateLimit?: AiRateLimitInfo) {
     super(message);
     this.name = 'AiGatewayError';
     this.kind = kind;
     this.retryAfterSeconds = retryAfterSeconds;
+    this.rateLimit = rateLimit;
   }
 }
 
@@ -355,6 +364,7 @@ async function callJson(
   fetchFn: FetchLike,
   timeoutMs: number,
   externalSignal?: AbortSignal,
+  out?: { rateLimit?: AiRateLimitInfo },
 ): Promise<unknown> {
   const controller = new AbortController();
   let timedOut = false;
@@ -396,6 +406,8 @@ async function callJson(
       response = null;
     }
     if (!response) throw new AiGatewayError('provider', 'Redirection du fournisseur IA refusée.');
+    const rateLimit = parseRateLimitHeaders(response.headers);
+    if (out && rateLimit) out.rateLimit = rateLimit;
     if (response.status === 401 || response.status === 403) {
       try { await response.body?.cancel(); } catch { /* déjà fermé */ }
       throw new AiGatewayError('auth', 'Clé IA refusée par le fournisseur. Vérifie-la dans les réglages.');
@@ -407,6 +419,7 @@ async function callJson(
         'rate-limit',
         'Quota gratuit du fournisseur atteint pour le moment. Réessaie plus tard ou bascule en local.',
         Number.isFinite(retry) && retry > 0 ? Math.min(86400, Math.round(retry)) : undefined,
+        rateLimit,
       );
     }
     if (!response.ok) {
@@ -452,6 +465,7 @@ export async function aiChat(
     .slice(-12)
     .map((m) => ({ role: m.role, content: m.content.slice(0, MAX_PROMPT_CHARS) }));
   if (!cleanMessages.length) throw new AiGatewayError('config', 'Rien à demander à l’IA.');
+  const meta: { rateLimit?: AiRateLimitInfo } = {};
   const data = await callJson(
     `${baseUrl}/chat/completions`,
     {
@@ -467,6 +481,7 @@ export async function aiChat(
     opts.fetchFn ?? ((input, init) => fetch(input, init)),
     opts.timeoutMs ?? 60000,
     opts.signal,
+    meta,
   );
   const root = (typeof data === 'object' && data !== null ? data : {}) as Record<string, unknown>;
   const choices = Array.isArray(root.choices) ? root.choices : [];
@@ -489,6 +504,7 @@ export async function aiChat(
     model: typeof root.model === 'string' && root.model ? root.model.slice(0, 200) : model,
     provenance: isLocalAiEndpoint(baseUrl) ? 'local' : 'cloud',
     baseUrl,
+    ...(meta.rateLimit ? { rateLimit: meta.rateLimit } : {}),
   };
 }
 
@@ -539,6 +555,7 @@ export async function aiChatWithTools(
     return { role: m.role, content: m.content.slice(0, MAX_PROMPT_CHARS) };
   });
   if (!cleanMessages.length) throw new AiGatewayError('config', 'Rien à demander à l’IA.');
+  const meta: { rateLimit?: AiRateLimitInfo } = {};
   const data = await callJson(
     `${baseUrl}/chat/completions`,
     {
@@ -555,6 +572,7 @@ export async function aiChatWithTools(
     opts.fetchFn ?? ((input, init) => fetch(input, init)),
     opts.timeoutMs ?? 60000,
     opts.signal,
+    meta,
   );
   const root = (typeof data === 'object' && data !== null ? data : {}) as Record<string, unknown>;
   const choices = Array.isArray(root.choices) ? root.choices : [];

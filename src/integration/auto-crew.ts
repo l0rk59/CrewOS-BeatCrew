@@ -9,25 +9,11 @@
 // locaux, effets auto, mix, mastering) vit dans state/session.ts.
 
 import type { Brief } from '../agents/types';
-import type { Taste } from '../agents/taste';
+import { favouriteMood, topAffinityGenre, type Taste } from '../agents/taste';
+import { GENRES, GENRE_IDS } from '../agents/genres';
+import { WORLD_BLUEPRINTS_DEEP } from '../crewos/core/worldMusic';
 
-/** État visible de la crew autonome (bannière accueil / Agents). */
-export type AutoCrewStatus = 'idle' | 'working' | 'ready' | 'current' | 'off' | 'error';
-
-export interface AutoCrewState {
-  status: AutoCrewStatus;
-  /** phrase claire affichée à Lorenzo */
-  message: string;
-  proposalName?: string;
-  proposalGenre?: string;
-  /** epoch ms de la dernière création automatique */
-  at?: number;
-}
-
-export const AUTO_CREW_IDLE: AutoCrewState = {
-  status: 'idle',
-  message: 'Crew autonome active : à l’ouverture, les agents créent un morceau complet tout seuls. Tu n’as qu’à écouter.',
-};
+export { AUTO_CREW_IDLE, type AutoCrewState, type AutoCrewStatus } from './auto-crew-state';
 
 /** Une création automatique par jour maximum (batterie, pas de spam). */
 export const AUTO_CREW_MIN_INTERVAL_MS = 20 * 60 * 60 * 1000;
@@ -54,9 +40,15 @@ export interface AutoCrewContext {
   untouchedDefault: boolean;
   /** demande explicite de Lorenzo (bouton), ignore le rythme quotidien */
   manualRequest?: boolean;
+  /** kill switch (source unique autonomy-source) : arrête tout, boot compris */
+  killSwitch?: boolean;
+  /** pause autonome (source unique autonomy-source) */
+  paused?: boolean;
 }
 
 export function decideAutoCrew(ctx: AutoCrewContext): AutoCrewDecision {
+  if (ctx.killSwitch) return { action: 'skip', reason: 'Kill switch actif : toute autonomie est arrêtée, y compris la crew à l’ouverture.' };
+  if (ctx.paused) return { action: 'skip', reason: 'Autonomie en pause : les agents attendent ta demande.' };
   if (!ctx.enabled) return { action: 'skip', reason: 'Crew autonome en pause (réglage).' };
   if (ctx.autonomyLevel < 2) {
     return { action: 'skip', reason: 'Niveau d’autonomie Manuel/Suggestions : les agents attendent ta demande.' };
@@ -74,22 +66,42 @@ export function decideAutoCrew(ctx: AutoCrewContext): AutoCrewDecision {
 }
 
 /**
- * Rotation musique du monde pour les propositions autonomes : la crew ne
- * refait pas toujours le même style. Si Lorenzo a aimé un style plusieurs
- * fois, elle revient vers son goût un jour sur deux.
+ * Rotation musique du monde des propositions autonomes (vague 2) :
+ * les 15 genres ET les 16 blueprints profonds alternent jour après
+ * jour (31 emplacements), plus un emplacement « ton goût » quand un
+ * style préféré ou une affinité du pont Spotify/CrewOS existe (32).
+ * Avant : 10 genres seulement, aucun blueprint, énergie/complexité
+ * figées, ambiance « mélancolique » imposée les jours de favori.
  */
-export const AUTO_CREW_WORLD_ROTATION: Array<{ genre: string; mood: string; label: string }> = [
-  { genre: 'afrobeats', mood: 'joyeux', label: 'Afrobeats solaire' },
-  { genre: 'amapiano', mood: 'planant', label: 'Amapiano profond' },
-  { genre: 'boombap', mood: 'mélancolique', label: 'Boom bap nocturne' },
-  { genre: 'reggaeton', mood: 'énergique', label: 'Reggaeton / dembow' },
-  { genre: 'house', mood: 'énergique', label: 'House dansante' },
-  { genre: 'lofi', mood: 'chill', label: 'Lo-fi poussiéreux' },
-  { genre: 'drill', mood: 'sombre', label: 'Drill sombre' },
-  { genre: 'rnb', mood: 'romantique', label: 'R&B velours' },
-  { genre: 'ukg', mood: 'énergique', label: 'UK garage' },
-  { genre: 'trap', mood: 'sombre', label: 'Trap cinématique' },
-];
+export interface AutoCrewSlot {
+  kind: 'genre' | 'blueprint' | 'taste';
+  genre: string;
+  worldBlueprintId?: string;
+  label: string;
+}
+
+const genreName = (id: string): string => GENRES.find((g) => g.id === id)?.name ?? id;
+
+/** Emplacements de rotation hors goût : genre, blueprint, genre… (31). */
+export function autoCrewRotation(): AutoCrewSlot[] {
+  const slots: AutoCrewSlot[] = [];
+  for (let i = 0; i < Math.max(GENRE_IDS.length, WORLD_BLUEPRINTS_DEEP.length); i++) {
+    if (i < GENRE_IDS.length) {
+      const genre = GENRE_IDS[i]!;
+      slots.push({ kind: 'genre', genre, label: genreName(genre) });
+    }
+    if (i < WORLD_BLUEPRINTS_DEEP.length) {
+      const bp = WORLD_BLUEPRINTS_DEEP[i]!;
+      // Genre de base tournant (pas toujours le hip-hop sous le monde).
+      const genre = GENRE_IDS[(i * 7 + 3) % GENRE_IDS.length]!;
+      slots.push({
+        kind: 'blueprint', genre, worldBlueprintId: bp.id,
+        label: `${bp.name} (${bp.culture})`,
+      });
+    }
+  }
+  return slots;
+}
 
 /** Style le plus aimé par Lorenzo (≥ 2 « J’aime »), sinon null. */
 export function favouriteGenre(taste: Taste): string | null {
@@ -106,27 +118,64 @@ export function favouriteGenre(taste: Taste): string | null {
 }
 
 /**
+ * Choix « ton goût » : verdicts d'abord (style aimé), sinon affinité
+ * maximale du pont Spotify/CrewOS (learning.taste / seed). Un seul
+ * système effectif, provenance lisible dans le label.
+ */
+export function tasteChoiceGenre(taste: Taste): { genre: string; source: string } | null {
+  const favourite = favouriteGenre(taste);
+  if (favourite) return { genre: favourite, source: 'ton style préféré (tes « J’aime »)' };
+  const affinity = topAffinityGenre(taste, GENRE_IDS);
+  if (affinity) {
+    return { genre: affinity, source: `ton goût Spotify/CrewOS (${taste.affinitySource ?? 'pont goût'})` };
+  }
+  return null;
+}
+
+/** Énergie/complexité tournantes, déterministes par jour. */
+const ENERGY_ROTATION = [0.45, 0.65, 0.8, 0.55, 0.7, 0.4, 0.75, 0.6];
+const COMPLEXITY_ROTATION = [0.4, 0.55, 0.7, 0.85, 0.5, 0.65, 0.35, 0.75];
+
+/**
  * Brief zéro-geste de la proposition autonome : morceau complet, sample
  * auto, aucun brief à écrire. Déterministe par jour (même proposition si
- * l'app rouvre le même jour avant création), goût appris respecté.
+ * l'app rouvre le même jour avant création). Ambiance apprise du style
+ * quand elle existe, sinon rotation des ambiances du genre — jamais
+ * « mélancolique » imposée. Énergie bornée à la plage du blueprint.
  */
 export function chooseAutoBrief(taste: Taste, now: number): { brief: Brief; label: string } {
   const day = Math.floor(now / 86400000);
-  const favourite = favouriteGenre(taste);
-  const rotation = AUTO_CREW_WORLD_ROTATION[day % AUTO_CREW_WORLD_ROTATION.length]!;
-  const useFavourite = favourite !== null && day % 2 === 0;
-  const genre = useFavourite ? favourite : rotation.genre;
-  const mood = useFavourite ? 'mélancolique' : rotation.mood;
+  const rotation = autoCrewRotation();
+  const choice = tasteChoiceGenre(taste);
+  const period = rotation.length + (choice ? 1 : 0);
+  const slotIndex = ((day % period) + period) % period;
+  const slot: AutoCrewSlot = choice && slotIndex === rotation.length
+    ? { kind: 'taste', genre: choice.genre, label: `${genreName(choice.genre)} — ${choice.source}` }
+    : rotation[slotIndex]!;
+  const profile = GENRES.find((g) => g.id === slot.genre);
+  const moods = profile?.moods ?? ['sombre'];
+  const mood = favouriteMood(taste, slot.genre) ?? moods[((day % moods.length) + moods.length) % moods.length]!;
+  let energy = ENERGY_ROTATION[((day % ENERGY_ROTATION.length) + ENERGY_ROTATION.length) % ENERGY_ROTATION.length]!;
+  const complexity = COMPLEXITY_ROTATION[(((day * 3) % COMPLEXITY_ROTATION.length) + COMPLEXITY_ROTATION.length) % COMPLEXITY_ROTATION.length]!;
+  const blueprint = slot.worldBlueprintId
+    ? WORLD_BLUEPRINTS_DEEP.find((b) => b.id === slot.worldBlueprintId)
+    : undefined;
+  if (blueprint) {
+    energy = Math.round(Math.max(blueprint.energy[0], Math.min(blueprint.energy[1], energy)) * 100) / 100;
+  }
   return {
-    label: useFavourite ? 'dans ton style préféré' : rotation.label,
+    label: slot.label,
     brief: {
-      genre,
+      genre: slot.genre,
       mood,
       structure: 'song',
       sampling: 'auto',
-      energy: 0.65,
-      complexity: 0.55,
+      energy,
+      complexity,
       seed: day * 7919 + 17,
+      ...(slot.worldBlueprintId
+        ? { worldBlueprintId: slot.worldBlueprintId, worldDeep: true }
+        : {}),
     },
   };
 }
