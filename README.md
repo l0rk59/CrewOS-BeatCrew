@@ -45,6 +45,18 @@ Les dossiers du projet :
 
 ## Ce que fait l'app
 
+**Zéro geste par défaut.** La crew autonome est activée dès l'installation : à l'ouverture de
+l'app, les 12 agents créent seuls un morceau complet (composition, arrangement, effets auto
+reverb/delay/EQ, mix, mastering/QC), au plus une fois par jour, app ouverte uniquement. Si un
+projet est en cours, c'est une proposition séparée — jamais d'écrasement. Lorenzo n'a qu'à
+**ouvrir → écouter → garder / retoucher / jeter** (bannière 🤖 sur l'accueil et dans Agents,
+pause à tout moment). Même principe dans tous les modules : chaque écran montre d'abord la
+proposition déjà paramétrée de la crew (garder en 1 tap, autre proposition, jeter), les
+formulaires sont relégués en « Personnaliser (optionnel) » et les réglages ne bloquent rien —
+sans compte ni clé, tout le parcours fonctionne en local. Rien n'est jamais publié, vendu,
+dépensé, supprimé ou partagé sans validation ; le manuel et les verrous restent toujours
+possibles et ne sont jamais écrasés.
+
 L'app a cinq destinations, dans la barre du bas sur téléphone et dans le rail de gauche sur PC (Alt+1 à Alt+5) :
 **Créer** (les agents), **Studio** (sous-menus : séquenceur, piano roll, pads, sampler), **Morceau**, **Mix**,
 **Projet** (sous-menus : projet, CrewOS, réglages).
