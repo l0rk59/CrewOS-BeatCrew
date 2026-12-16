@@ -196,7 +196,23 @@ export function projectToMusicXml(project: Project): string {
       const pc = ((Math.round(note.pitch) % 12) + 12) % 12;
       const octave = Math.floor(Math.round(note.pitch) / 12) - 1;
       const duration = Math.max(1, Math.round(note.len));
-      return `<note><pitch><step>${names[pc]}</step>${alters[pc] ? `<alter>${alters[pc]}</alter>` : ''}<octave>${octave}</octave></pitch><duration>${duration}</duration><type>${duration >= 16 ? 'whole' : duration >= 8 ? 'half' : duration >= 4 ? 'quarter' : duration >= 2 ? 'eighth' : '16th'}</type></note>`;
+      // Microtons : alter fractionnaire MusicXML (quart de ton = 0.5),
+      // cents bornés ±100 comme dans le modèle de note.
+      const cents = Math.max(-100, Math.min(100, note.cents ?? 0));
+      const alter = alters[pc]! + cents / 100;
+      const alterXml = alter !== 0 ? `<alter>${Number(alter.toFixed(2))}</alter>` : '';
+      // Ornements : notation MusicXML quand elle existe, sinon mot
+      // technique explicite (jamais perdu en silence).
+      const ornament = (note.ornament ?? '').toLowerCase();
+      const notation = /mordent/.test(ornament) ? '<mordent/>'
+        : /trille|trill/.test(ornament) ? '<trill-mark/>'
+        : /appoggiature/.test(ornament) ? '<turn/>'
+        : '';
+      const words = note.ornament && !notation
+        ? `<direction><direction-type><words>ornement: ${xml(note.ornament)}</words></direction-type></direction>`
+        : '';
+      const notations = notation ? `<notations><ornaments>${notation}</ornaments></notations>` : '';
+      return `${words}<note><pitch><step>${names[pc]}</step>${alterXml}<octave>${octave}</octave></pitch><duration>${duration}</duration><type>${duration >= 16 ? 'whole' : duration >= 8 ? 'half' : duration >= 4 ? 'quarter' : duration >= 2 ? 'eighth' : '16th'}</type>${notations}</note>`;
     }).join('');
     return `<part id="P${i + 1}"><measure number="1"><attributes><divisions>4</divisions><time><beats>4</beats><beat-type>4</beat-type></time></attributes>${noteXml || '<note><rest/><duration>16</duration></note>'}</measure></part>`;
   }).join('');

@@ -14,6 +14,9 @@ import { saveFile } from '../platform';
 import { detectWatermark, embedWatermark, type WatermarkResult } from '../audio/dsp/watermark';
 import { encodeMp3 } from '../audio/mp3';
 import { approximateTruePeakDb, gainStageToCeiling } from '../audio/dsp/excellence';
+import { encodeFlac, encodeOggFlac, type FlacBitDepth } from '../audio/flac';
+import { applyLoudnessPreset, type LoudnessPresetId } from '../audio/loudness-presets';
+import { referencedSampleIds } from './sample-gc';
 
 /**
  * Import quotas, checked on file.size before anything is read into memory.
@@ -209,6 +212,34 @@ export async function exportStems(
   return saveFile(`${baseName(p)} (stems).zip`, zip, 'application/zip');
 }
 
+export type LosslessFormat = 'flac' | 'ogg';
+
+/**
+ * Export sans perte local : FLAC natif ou Ogg FLAC (conteneur Ogg, codec
+ * FLAC — pas Vorbis), avec preset loudness de destination optionnel.
+ * Le rapport loudness est remonté en info, jamais caché.
+ */
+export async function exportLossless(
+  p: Project, mode: PlayMode, format: LosslessFormat, patternId?: string,
+  opts: { bits?: FlacBitDepth; loudness?: LoudnessPresetId | null } = {},
+  onWarning?: (message: string) => void, onInfo?: (message: string) => void,
+): Promise<string | null> {
+  const ceiling = opts.loudness ? null : Math.max(-12, Math.min(0, p.master.ceiling ?? -1));
+  let audio = await renderMarked(p, mode, patternId, onWarning, ceiling, onInfo);
+  if (opts.loudness) {
+    const applied = applyLoudnessPreset(audio, opts.loudness);
+    audio = applied.audio;
+    onInfo?.(applied.report.message);
+  }
+  const bits = opts.bits ?? 16;
+  const bytes = format === 'flac' ? encodeFlac(audio, bits) : encodeOggFlac(audio, bits);
+  const label = format === 'flac' ? 'flac' : 'ogg';
+  return saveFile(
+    `${baseName(p)}${mode === 'pattern' ? ` (${PATTERN_EXPORT_LABEL})` : ''}.${label}`,
+    bytes, format === 'flac' ? 'audio/flac' : 'audio/ogg',
+  );
+}
+
 export async function exportMidi(p: Project, mode: PlayMode, patternId?: string): Promise<string | null> {
   return saveFile(`${baseName(p)}.mid`, projectToMidi(p, mode, patternId), 'audio/midi');
 }
@@ -216,7 +247,7 @@ export async function exportMidi(p: Project, mode: PlayMode, patternId?: string)
 /** A .beatcrew file: the project and every sample of its library, zipped. */
 export function packProject(p: Project): Uint8Array {
   const files: Record<string, Uint8Array> = {};
-  const ids = new Set([...(p.library ?? []), ...p.tracks.map((t) => t.sampleId).filter((x): x is string => !!x)]);
+  const ids = referencedSampleIds(p) ?? new Set<string>();
   const metas: SampleMeta[] = [];
   for (const id of ids) {
     if (!SAFE_SAMPLE_ID.test(id)) continue;
