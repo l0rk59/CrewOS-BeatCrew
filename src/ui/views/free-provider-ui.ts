@@ -10,7 +10,8 @@
 //   est réutilisée en repli pour ne pas la redemander.
 // - Registre de quotas persisté (normalizeFreeQuotaLedger /
 //   consumeFreeQuota) : aucun appel sans quota suivi et non expiré,
-//   décrément seulement après une réponse cloud réelle.
+//   quota réservé (décrémenté + persisté) dès la tentative d'envoi,
+//   réservations sérialisées entre appels parallèles.
 // - Budget strictement 0 € : runFreeProviderChat refuse tout le reste.
 
 import {
@@ -22,6 +23,7 @@ import type { AiSensitivity } from '../../integration/ai-gateway';
 import type { FreeProviderPurpose } from '../../unified/freeProviders';
 import { FREE_PROVIDERS } from '../../unified/freeProviders';
 import { secretGet, secretSet, secretStoreKind } from '../../platform';
+import { emitFreeProviderKeyErased, onFreeProviderKeyErased } from '../../integration/free-provider-key-events';
 import { loadLocalJson, persistLocalJson } from '../../state/storage-alerts';
 import {
   FREE_QUOTA_KEY as SHARED_FREE_QUOTA_KEY, loadFreeQuotaLedger, saveFreeQuotaLedger,
@@ -103,6 +105,10 @@ export function keyRefFor(providerId: string): string {
 // seulement, perdues à la fermeture, et l'UI le dit.
 const sessionKeys = new Map<string, string>();
 
+// Invalidation croisée : un effacement CrewOS (aiStore) purge aussi la
+// clé de session BeatCrew, sinon elle ressuscite via keyref://.
+onFreeProviderKeyErased((event) => { sessionKeys.delete(event.providerId); });
+
 export type KeyStoreOutcome = 'vault' | 'session' | 'erased' | 'vault-failed';
 
 /**
@@ -118,14 +124,22 @@ export async function storeFreeProviderKey(
   const clean = key.trim();
   if (!clean) {
     sessionKeys.delete(providerId);
+    // Effacement du coffre quel que soit le consentement d'écriture
+    // (basic_text sans consentement inclus) : sinon résurrection.
     if (secretStoreKind() !== 'none') {
       // Effacement VÉRIFIÉ : écriture vide puis relecture du coffre. Si la
       // clé est toujours là (ou le coffre refuse), on le dit au lieu de
       // prétendre « effacée ».
       const ok = await secretSet(freeProviderSecretName(providerId), '');
       const remaining = ok ? await secretGet(freeProviderSecretName(providerId)) : 'inconnu';
-      if (!ok || (remaining !== null && remaining !== '')) return 'vault-failed';
+      if (!ok || (remaining !== null && remaining !== '')) {
+        emitFreeProviderKeyErased({ providerId, source: 'settings' });
+        return 'vault-failed';
+      }
     }
+    // Invalide l'état React CrewOS + le repli clé AI Gateway (abonné
+    // dans state/store) : la clé effacée ne doit pas ressusciter.
+    emitFreeProviderKeyErased({ providerId, source: 'settings' });
     return 'erased';
   }
   const kind = secretStoreKind();
@@ -142,6 +156,14 @@ export async function storeFreeProviderKey(
     return 'vault-failed';
   }
   sessionKeys.set(providerId, clean);
+  if (kind === 'basic') {
+    // Clé de session sans consentement basic_text : purger l'ancienne
+    // copie coffre, sinon elle ressuscite (et prime) au prochain usage
+    // consenti. Échec = vault-failed honnête, session conservée.
+    const ok = await secretSet(freeProviderSecretName(providerId), '');
+    const remaining = ok ? await secretGet(freeProviderSecretName(providerId)) : 'inconnu';
+    if (!ok || (remaining !== null && remaining !== '')) return 'vault-failed';
+  }
   return 'session';
 }
 
@@ -154,11 +176,17 @@ export function hasSessionFreeProviderKey(providerId: string): boolean {
  * système, puis clé de session, puis clé AI Gateway existante quand le
  * fournisseur correspond (groq / openrouter). Aucune autre source.
  */
-export function makeResolveKeyRef(existingAiKey: { provider: string; key: string }) {
+export function makeResolveKeyRef(
+  existingAiKey: { provider: string; key: string },
+  clearConsent = false,
+) {
   return async (keyRef: string): Promise<string | null> => {
     const providerId = keyRef.startsWith('keyref://') ? keyRef.slice('keyref://'.length) : '';
     if (!WIRED_PROVIDER_IDS.includes(providerId)) return null;
-    if (secretStoreKind() !== 'none') {
+    // basic_text sans consentement : ne pas relire le coffre obfusqué
+    // (une ancienne copie ne doit pas resservir sans consentement).
+    const kind = secretStoreKind();
+    if (kind === 'secure' || (kind === 'basic' && clearConsent === true)) {
       const fromVault = await secretGet(freeProviderSecretName(providerId));
       if (fromVault?.trim()) return fromVault;
     }
@@ -220,11 +248,18 @@ export interface FreeChatOutcome {
 }
 
 /**
- * Un chat budget 0 € via la passerelle, puis décrément du registre
- * seulement si une réponse cloud réelle est revenue. Les erreurs de
- * la passerelle (FreeProviderError avec tentatives) remontent telles
- * quelles : aucun repli local inventé.
+ * Un chat budget 0 € via la passerelle. Le quota de chaque tentative
+ * réellement envoyée est réservé avant l'envoi (décrémenté, persisté
+ * dans le registre partagé et reflété dans le tableau de l'appelant,
+ * même si la passerelle échoue ensuite) ; les réservations sont
+ * sérialisées pour que deux envois parallèles avec un seul appel
+ * restant ne partent pas tous les deux. Les erreurs de la passerelle
+ * (FreeProviderError avec tentatives) remontent telles quelles : aucun
+ * repli local inventé.
  */
+/** File de réservation quota des envois depuis les réglages. */
+let settingsReservationQueue: Promise<unknown> = Promise.resolve();
+
 export async function runFreeChatFromSettings(input: {
   configs: FreeCandidateConfig[];
   ledger: FreeQuotaLedgerEntry[];
@@ -233,10 +268,41 @@ export async function runFreeChatFromSettings(input: {
   consentCloud: boolean;
   purpose: FreeProviderPurpose;
   existingAiKey: { provider: string; key: string };
+  /** Consentement basic_text (lecture coffre obfusqué). */
+  clearConsent?: boolean;
   fetchFn?: (input: string, init: RequestInit) => Promise<Response>;
   now?: Date;
 }): Promise<FreeChatOutcome> {
   const { candidates, excluded } = buildCandidates(input.configs, input.ledger, input.now);
+  let workingLedger = input.ledger;
+  const quotaNotes: string[] = [];
+  const reserveQuota = (providerId: string): Promise<boolean> => {
+    const run = (): boolean => {
+      // Base fraîche : registre partagé s'il connaît ce fournisseur
+      // (une réservation parallèle y est déjà persistée), sinon le
+      // tableau de l'appelant, muté en place à chaque réservation.
+      const shared = loadFreeQuotaLedger();
+      const base = shared.some((e) => e.providerId === providerId) ? shared : input.ledger;
+      const consumed = consumeFreeQuota(base, providerId, input.now);
+      if (!consumed.allowed) {
+        quotaNotes.push(consumed.reason);
+        return false;
+      }
+      // Persisté dès la tentative : si le stockage existe mais refuse,
+      // la réservation n'est pas sûre inter-onglet → aucun envoi.
+      if (!saveFreeQuotaLedger(consumed.ledger) && typeof localStorage !== 'undefined') {
+        quotaNotes.push(`quota ${providerId} : réservation non persistable (stockage plein/indisponible), aucun envoi`);
+        return false;
+      }
+      workingLedger = consumed.ledger;
+      input.ledger.splice(0, input.ledger.length, ...consumed.ledger);
+      quotaNotes.push(consumed.reason);
+      return true;
+    };
+    const queued = settingsReservationQueue.then(run, run);
+    settingsReservationQueue = queued.then(() => undefined, () => undefined);
+    return queued;
+  };
   const result = await runFreeProviderChat({
     candidates,
     messages: [{ role: 'user', content: input.prompt }],
@@ -244,21 +310,19 @@ export async function runFreeChatFromSettings(input: {
     consentCloud: input.consentCloud,
     budgetEur: 0,
     purpose: input.purpose,
-    resolveKeyRef: makeResolveKeyRef(input.existingAiKey),
+    resolveKeyRef: makeResolveKeyRef(input.existingAiKey, input.clearConsent === true),
     fetchFn: input.fetchFn,
     now: input.now ? () => input.now! : undefined,
+    reserveQuota,
   });
   // Les exclusions locales (quota/modèle) font partie du journal honnête.
   result.attempts.unshift(...excluded.map((e) => ({ providerId: e.providerId, ok: false, detail: e.reason })));
-  if (result.provenance !== 'cloud') {
-    return { result, ledger: input.ledger, quotaNote: 'Aucun quota consommé (réponse locale).' };
+  if (!result.attempts.some((a) => a.sent)) {
+    return { result, ledger: workingLedger, quotaNote: 'Aucun quota consommé (aucune tentative envoyée).' };
   }
-  const consumed = consumeFreeQuota(input.ledger, result.providerId, input.now);
   return {
     result,
-    ledger: consumed.ledger,
-    quotaNote: consumed.allowed
-      ? consumed.reason
-      : `Réponse reçue mais registre non décrémenté : ${consumed.reason}`,
+    ledger: workingLedger,
+    quotaNote: quotaNotes.join(' · ') || 'Quota réservé dès la tentative.',
   };
 }

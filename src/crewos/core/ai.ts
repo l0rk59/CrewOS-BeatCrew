@@ -599,6 +599,11 @@ async function runAttempt(
   const sharedPurpose = ledgerModule.loadFreeProviderPurpose();
   const purpose = input.settings.freeProviderPurpose !== 'prototype'
     ? input.settings.freeProviderPurpose : sharedPurpose;
+  // Quota réservé dès la tentative (pas après le succès), sérialisé :
+  // registre injecté = décrément synchrone atomique sur le tableau partagé ;
+  // registre partagé = file + Web Lock, relecture sous verrou. Deux appels
+  // parallèles avec un seul appel restant : un seul part.
+  let quotaNote = '';
   try {
     const result = await runFreeProviderChat({
       candidates: [{
@@ -618,19 +623,24 @@ async function runAttempt(
       budgetEur: 0,
       resolveKeyRef: () => input.getKey(route.provider.id) ?? null,
       fetchFn: input.fetchImpl ? adaptFetch(input.fetchImpl) : undefined,
-    });
-    // Décrément du registre partagé seulement après réponse cloud réelle.
-    const quotaNote = input.freeQuotaLedger
-      ? (() => {
-          const consumed = consumeFreeQuota(ledger, freeId);
+      reserveQuota: async (providerId) => {
+        if (input.freeQuotaLedger) {
+          const consumed = consumeFreeQuota(ledger, providerId);
           if (consumed.allowed) ledger.splice(0, ledger.length, ...consumed.ledger);
-          return consumed.allowed ? consumed.reason
-            : `Réponse reçue mais registre non décrémenté : ${consumed.reason}`;
-        })()
-      : ledgerModule.consumeSharedFreeQuota(freeId);
+          quotaNote = consumed.reason;
+          return consumed.allowed;
+        }
+        const reservation = await ledgerModule.reserveSharedFreeQuota(providerId);
+        quotaNote = reservation.reason;
+        return reservation.allowed;
+      },
+    });
     input.onFreeQuotaConsumed?.(quotaNote);
     return { text: result.text, viaFreeGateway: true, quotaNote, purpose };
   } catch (err) {
+    // Tentative envoyée puis échouée : le quota réservé reste consommé,
+    // le dire à l'appelant même sans réponse cloud.
+    if (quotaNote) input.onFreeQuotaConsumed?.(quotaNote);
     if (err instanceof FreeProviderError) {
       const details = err.attempts.map((a) => `${a.providerId} : ${a.detail}`).join(' ; ');
       throw new AiError(details || err.message, 'http');

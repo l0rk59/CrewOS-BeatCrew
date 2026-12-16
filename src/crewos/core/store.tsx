@@ -57,6 +57,10 @@ export function StoreProvider({ children }: { children: ReactNode }) {
   useEffect(() => {
     stateRef.current = state;
   }, [state]);
+  // Séquence des modifications locales (P2-1) : incrémentée synchronement
+  // à chaque dispatch/undo, elle permet de détecter une modification
+  // arrivée pendant le chargement async d'une adoption multi-onglet.
+  const editSeqRef = useRef(0);
 
   // Chargement initial : slots IndexedDB → reprise previous → migration
   // legacy localStorage → quarantaine si corrompu (voir persistence.ts).
@@ -91,10 +95,23 @@ export function StoreProvider({ children }: { children: ReactNode }) {
       // adopter son état silencieusement plutôt que travailler sur une base
       // périmée qui serait refusée à la prochaine sauvegarde.
       instance.setExternalChangeHandler(() => {
+        const seqAtStart = editSeqRef.current;
+        const stateAtStart = stateRef.current;
         void (async () => {
-          const fresh = await instance.load();
-          if (cancelled || !fresh.state) return;
-          dispatchBase({ type: 'workspace/sync', state: fresh.state });
+          // Adoption revérifiée après lecture (P2-1) : si l'utilisateur a
+          // modifié pendant le chargement async, adoptExternalIfClean
+          // refuse sans avancer la base — la modification locale n'est
+          // ni écrasée par le sync, ni autorisée à écraser l'autre onglet
+          // (elle partira en slot conflit à la sauvegarde).
+          const adopted = await instance.adoptExternalIfClean(
+            () => !cancelled && editSeqRef.current === seqAtStart && stateRef.current === stateAtStart,
+          );
+          if (cancelled || !adopted) return;
+          // Undo purgé à l'adoption : les états d'avant appartiennent à
+          // l'ancienne base ; les restaurer réécrirait par-dessus la
+          // version de l'autre onglet.
+          setPast([]);
+          dispatchBase({ type: 'workspace/sync', state: adopted });
         })();
       });
       const outcome = await instance.load();
@@ -146,10 +163,18 @@ export function StoreProvider({ children }: { children: ReactNode }) {
   }, [persistence]);
 
   const dispatch = useCallback((action: Action) => {
-    setPast((p) => [...p.slice(-29), state]);
+    editSeqRef.current++;
+    if (action.type === 'workspace/sync') {
+      // Adoption/rechargement externe (SyncBridge inclus) : purger l'undo,
+      // ses états sont basés sur l'ancienne révision.
+      setPast([]);
+    } else {
+      setPast((p) => [...p.slice(-29), state]);
+    }
     dispatchBase(action);
   }, [state]);
   const undo = useCallback(() => {
+    editSeqRef.current++;
     setPast((p) => {
       const prev = p[p.length - 1];
       if (prev) dispatchBase({ type: 'workspace/replace', state: prev, message: 'Annulation (undo) appliquée.' });

@@ -262,7 +262,9 @@ export default function AiGateway() {
             onChange={(e) => ai.setRememberKeys(e.target.checked)}
           />
           Mémoriser les clés sur cet appareil sans coffre chiffré (localStorage en clair
-          ou obfuscation basic_text — ne coche que sur ton PC/téléphone personnel)
+          ou obfuscation basic_text — ne coche que sur ton PC/téléphone personnel).
+          Décocher purge le coffre basic_text partagé (vérifié par relecture) ;
+          les clés restent alors en session seulement.
         </label>
       </section>
 

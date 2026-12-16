@@ -4,6 +4,7 @@ import { useStore } from '../core/store';
 import { backlinks, extractWikiLinks, newId, noteByTitle, refOf } from '../core/workspace';
 import type { Note } from '../core/types';
 import { CrossActions, EmptyState, RelationsList, SendToBeatCrew, TagList } from './shared';
+import { confirmAction } from '../../platform';
 
 export default function MindCrew() {
   const { state, dispatch, route, navigate } = useStore();
@@ -113,7 +114,7 @@ export default function MindCrew() {
                 <SendToBeatCrew refObj={refOf('note', note)} />
                 <button
                   type="button" className="btn small danger"
-                  onClick={() => { if (window.confirm(`Supprimer la note « ${note.title} » ?`)) dispatch({ type: 'note/delete', id: note.id }); }}
+                  onClick={() => { if (confirmAction(`Supprimer la note « ${note.title} » ?`)) dispatch({ type: 'note/delete', id: note.id }); }}
                 >
                   Supprimer
                 </button>

@@ -12,7 +12,9 @@ import { ensureTrainedData } from '../../agents/trained-data';
 import { banks } from '../../audio/banks';
 import { useBanks } from '../hooks';
 import {
+  AI_ASK_HONEST_NOTE,
   AI_PROVIDER_PRESETS,
+  aiEndpointReachNote,
   aiPreset,
   isLocalAiEndpoint,
   normalizeAiBaseUrl,
@@ -20,6 +22,7 @@ import {
   type AiPolicy,
   type AiProviderId,
 } from '../../integration/ai-gateway';
+import { freeProviderEraseNote, shouldClearAiGatewayKey } from '../../integration/free-provider-key-events';
 import { FreeProviderError, WIRED_FREE_ENDPOINTS, type FreeQuotaLedgerEntry } from '../../integration/free-provider-gateway';
 import type { FreeProviderPurpose } from '../../unified/freeProviders';
 import { datasetCommercialGate } from '../../unified/datasetProvenance';
@@ -196,6 +199,7 @@ function AiGatewaySettings() {
           ))}
         </div>
         <p className="tiny muted">Hybride recommandé : intelligence intégrée pour le personnel/sensible, cloud gratuit ponctuel pour le lourd non sensible, distillation locale ensuite.</p>
+        {s.aiPolicy === 'ask' && <p className="tiny" role="status">{AI_ASK_HONEST_NOTE}</p>}
       </div>
       <div className="field">
         <label htmlFor="ai-provider">Fournisseur</label>
@@ -228,7 +232,7 @@ function AiGatewaySettings() {
           spellCheck={false}
           placeholder="http://localhost:11434/v1"
         />
-        <p className="tiny muted">{local ? 'Endpoint local : les demandes restent sur ton réseau.' : 'Endpoint cloud : seules les demandes autorisées par la politique y partent.'}</p>
+        <p className="tiny muted">{aiEndpointReachNote(s.aiBaseUrl)}</p>
       </div>
       <div className="field">
         <label htmlFor="ai-model">Modèle</label>
@@ -257,12 +261,42 @@ function AiGatewaySettings() {
                 <strong>⚠ Pas de coffre chiffré sur cet appareil.</strong> Sans ton consentement, cette clé reste en mémoire pour la session seulement.
               </p>
               <label className="row" style={{ gap: 8, alignItems: 'flex-start' }}>
-                <input type="checkbox" checked={!!s.aiClearKeyConsent} onChange={(e) => set({ aiClearKeyConsent: e.target.checked })} style={{ marginTop: 3 }} />
+                <input type="checkbox" checked={!!s.aiClearKeyConsent} onChange={(e) => {
+                  set({ aiClearKeyConsent: e.target.checked });
+                  if (!e.target.checked && secretStoreKind() === 'basic') {
+                    // Décocher purge aussi la copie coffre partagée
+                    // free-provider du même fournisseur (vérifié), sinon
+                    // elle ressuscite ; la clé reste en session seulement.
+                    const freeId = s.aiProvider === 'groq' ? 'groq' : s.aiProvider === 'openrouter' ? 'openrouter-free' : null;
+                    if (freeId) {
+                      void storeFreeProviderKey(freeId, '', false).then((outcome) => {
+                        if (outcome !== 'erased') {
+                          useStore.getState().toast('⚠ Purge du coffre free-provider non confirmée après décochage : efface la clé depuis Fournisseurs IA gratuits.', 'error');
+                        }
+                      });
+                    }
+                  }
+                }} style={{ marginTop: 3 }} />
                 <span className="small">Je comprends : garder cette clé IA sur cet appareil {secretStoreKind() === 'basic' ? 'sous simple obfuscation' : 'en clair'}.</span>
               </label>
               {s.aiApiKey && (
                 <div className="row wrap">
-                  <button className="chip" onClick={() => set({ aiApiKey: '', aiClearKeyConsent: false })}>Effacer la clé IA</button>
+                  <button className="chip" onClick={() => {
+                  const freeId = s.aiProvider === 'groq' ? 'groq' : s.aiProvider === 'openrouter' ? 'openrouter-free' : null;
+                  set({ aiApiKey: '', aiClearKeyConsent: false });
+                  if (freeId) {
+                    // Même clé partagée : purger aussi coffre free-provider,
+                    // session et état CrewOS, avec le vrai résultat.
+                    void storeFreeProviderKey(freeId, '', false).then((outcome) => {
+                      useStore.getState().toast(
+                        outcome === 'erased'
+                          ? 'Clé IA effacée : repli AI Gateway, coffre free-provider (vérifié), session et état CrewOS purgés.'
+                          : '⚠ Clé IA retirée des réglages, mais effacement du coffre free-provider non confirmé : réessaie depuis Fournisseurs IA gratuits.',
+                        outcome === 'erased' ? 'info' : 'error',
+                      );
+                    });
+                  }
+                }}>Effacer la clé IA</button>
                 </div>
               )}
             </div>
@@ -344,6 +378,8 @@ function FreeProvidersSettings() {
   };
 
   const saveKey = async (providerId: string) => {
+    const clearedGateway = !(keyInputs[providerId] ?? '').trim()
+      && !!s.aiApiKey && shouldClearAiGatewayKey(providerId, s.aiProvider);
     const outcomeKey = await storeFreeProviderKey(providerId, keyInputs[providerId] ?? '', !!s.aiClearKeyConsent);
     setKeyInputs((m) => ({ ...m, [providerId]: '' }));
     setKeyNotes((m) => ({
@@ -351,7 +387,7 @@ function FreeProvidersSettings() {
       [providerId]: outcomeKey === 'vault'
         ? 'Clé rangée dans le coffre système (keyref://' + providerId + '), jamais dans les réglages ni CrewLink.'
         : outcomeKey === 'erased'
-          ? 'Clé effacée du coffre (vérifié par relecture) et de la session.'
+          ? freeProviderEraseNote(outcomeKey, clearedGateway)
           : outcomeKey === 'vault-failed'
             ? '⚠ Coffre en échec ou non confirmé par relecture : enregistrement/effacement non garanti, réessaie. Jamais de repli en clair.'
             : 'Pas de coffre chiffré : clé gardée en mémoire de session seulement (perdue à la fermeture), jamais en clair.',
@@ -367,6 +403,7 @@ function FreeProvidersSettings() {
       const result = await runFreeChatFromSettings({
         configs, ledger, prompt: prompt.trim(), sensitivity, consentCloud: consent, purpose,
         existingAiKey: { provider: s.aiProvider, key: s.aiApiKey },
+        clearConsent: !!s.aiClearKeyConsent,
       });
       setLedger(result.ledger);
       saveQuotaLedger(result.ledger);
@@ -445,7 +482,13 @@ function FreeProvidersSettings() {
                   autoComplete="off" spellCheck={false} placeholder="coller puis ranger au coffre" />
               </div>
               <button className="btn small" onClick={() => void saveKey(config.providerId)}>Ranger la clé</button>
-              <button className="btn small ghost" onClick={() => { setKeyInputs((m) => ({ ...m, [config.providerId]: '' })); void storeFreeProviderKey(config.providerId, '', false).then(() => setKeyNotes((m) => ({ ...m, [config.providerId]: 'Clé effacée du coffre (vérifié par relecture) et de la session.' }))); }}>Effacer</button>
+              <button className="btn small ghost" onClick={() => {
+                setKeyInputs((m) => ({ ...m, [config.providerId]: '' }));
+                const clearedGateway = !!s.aiApiKey && shouldClearAiGatewayKey(config.providerId, s.aiProvider);
+                void storeFreeProviderKey(config.providerId, '', false)
+                  .then((outcome) => setKeyNotes((m) => ({ ...m, [config.providerId]: freeProviderEraseNote(outcome, clearedGateway) })))
+                  .catch(() => setKeyNotes((m) => ({ ...m, [config.providerId]: freeProviderEraseNote('vault-failed', false) })));
+              }}>Effacer</button>
             </div>
             {keyNotes[config.providerId] && <p className="tiny muted">{keyNotes[config.providerId]}</p>}
             {!entry && <p className="tiny muted">Quota non suivi : ce candidat sera refusé tant que restants + reset ne sont pas renseignés (aucun appel deviné).</p>}

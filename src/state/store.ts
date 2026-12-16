@@ -6,6 +6,7 @@ import type { PlayMode } from '../core/timeline';
 import type { AgentEvent } from '../agents/types';
 import { emptyUsage, type Usage } from '../agents/claude/models';
 import { loadSettings, normalizeSettings, saveSettings, type Settings } from './settings';
+import { onFreeProviderKeyErased, shouldClearAiGatewayKey } from '../integration/free-provider-key-events';
 
 export type View = 'agents' | 'sequencer' | 'pianoroll' | 'pads' | 'sampler' | 'mixer' | 'song' | 'project' | 'crewos' | 'studio' | 'settings';
 
@@ -198,3 +199,14 @@ export function currentPattern(s: AppState) {
 export function selectedTrack(s: AppState) {
   return s.project.tracks.find((t) => t.id === s.selectedTrackId) ?? null;
 }
+
+// Invalidation croisée (vague 5A) : effacer une clé free-provider
+// (Réglages ou CrewOS) efface aussi le repli « clé AI Gateway » du même
+// fournisseur, sinon makeResolveKeyRef la ressuscite. setSettings
+// purge en plus la copie coffre de cette clé (saveSettings).
+onFreeProviderKeyErased((event) => {
+  const { settings, setSettings } = useStore.getState();
+  if (settings.aiApiKey && shouldClearAiGatewayKey(event.providerId, settings.aiProvider)) {
+    setSettings({ aiApiKey: '', aiClearKeyConsent: false });
+  }
+});

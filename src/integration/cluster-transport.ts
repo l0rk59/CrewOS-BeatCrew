@@ -10,9 +10,11 @@
 // n'existe que via un pont natif (absent tant qu'aucun plugin n'est
 // enregistré), et une socket ouverte ne vaut pas appairage — seul un
 // message signé valide du pair fait passer l'état à « paired-online ».
-// ws:// est signé mais en clair (pas de confidentialité) et peut être
-// bloqué par Android/WebView (cleartext + mixed content) ; wss:// avec
-// certificat valide est la voie confidentielle. Aucun secret, aucune
+// ws:// est signé mais en clair (pas de confidentialité) et, en version
+// packagée, bloqué par la CSP (connect-src sans ws: LAN/loopback — on
+// n'élargit pas la CSP au ws: global) : le transport LAN ws:// n'est pas
+// branché en packagé tant qu'un pont natif ne le porte pas ; wss:// avec
+// certificat valide est la voie compatible CSP. Aucun secret, aucune
 // parole (lyrics/paroles) ne transite : les payloads sont expurgés.
 
 import { sanitizeMeshPayload } from './crewmesh';
@@ -131,8 +133,24 @@ export function validateLanWebSocketUrl(input: string): LanUrlVerdict {
     hostKind,
     warning: secure
       ? undefined
-      : 'ws:// signé mais en clair : intégrité/authenticité par HMAC, aucune confidentialité ; Android/WebView peut le bloquer (cleartext/mixed content).',
+      : 'ws:// signé mais en clair : intégrité/authenticité par HMAC, aucune confidentialité ; en version packagée la CSP bloque ws:// (LAN comme loopback) — transport non branché sans pont natif, utiliser wss:// avec certificat valide.',
   };
+}
+
+/**
+ * Étiquetage honnête du transport en version packagée : la CSP
+ * (index.html connect-src) autorise wss: mais pas ws: — un client prêt
+ * et signé ne vaut pas transport LAN branché.
+ */
+export function lanTransportPackagedNote(url?: string): string {
+  const verdict = url ? validateLanWebSocketUrl(url) : null;
+  if (verdict?.ok && verdict.secure) {
+    return 'wss:// compatible avec la CSP packagée si le certificat du pair est valide ; appairage seulement après enveloppe signée du pair.';
+  }
+  if (verdict?.ok) {
+    return 'ws:// bloqué par la CSP en version packagée (LAN comme loopback) : client prêt/signé, transport LAN non branché tant que le pont natif est absent. Utilise wss:// avec certificat valide.';
+  }
+  return 'Client prêt/signé, transport LAN non branché en version packagée tant que le pont natif est absent : la CSP bloque ws://, seule la voie wss:// avec certificat valide passe.';
 }
 
 /* ------------------------------------------------------------- signature */

@@ -8,6 +8,7 @@ import {
 import { enableMidi, onMidiMessage } from '../audio/midi-input';
 import { engine } from '../audio/engine/engine';
 import { INSTRUMENT_PLUGIN_FAMILIES } from '../audio/plugins/realtime';
+import { applyMidiCcToAttached, pluginStateKey } from './internal-plugins-state';
 
 type WorkletStatus = 'not-needed' | 'pending' | 'ready' | 'unavailable' | 'no-context';
 const WORKLET_LABELS: Record<WorkletStatus, string> = {
@@ -30,12 +31,15 @@ export function InternalPlugins() {
   const attached = plugin.kind === 'mastering'
     ? project.masterPlugins?.find((x) => x.pluginId === selectedId)
     : track?.plugins?.find((x) => x.pluginId === selectedId);
-  const inst = attached ?? instances[selectedId] ?? instantiatePlugin(selectedId);
+  // État non attaché clé plugin+PISTE : les réglages préparés pour une
+  // piste ne fuient pas sur une autre piste (ni sur le master).
+  const stateKey = pluginStateKey(plugin.kind === 'mastering' ? null : track?.id, selectedId);
+  const inst = attached ?? instances[stateKey] ?? instantiatePlugin(selectedId);
   const quality = useMemo(() => {
     try { return measurePluginQuality(selectedId); } catch { return null; }
   }, [selectedId]);
   const update = (next: PluginInstance, coalesce?: string) => {
-    setInstances((m) => ({ ...m, [selectedId]: next }));
+    setInstances((m) => ({ ...m, [stateKey]: next }));
     if (!attached) return;
     useStore.getState().update((draft) => {
       const list = plugin.kind === 'mastering' ? draft.masterPlugins : draft.tracks.find((t) => t.id === track?.id)?.plugins;
@@ -68,8 +72,8 @@ export function InternalPlugins() {
   // (midiLearnValue, verrou manuel comme un geste à la main).
   const [learnArmed, setLearnArmed] = useState<string | null>(null);
   const [midiNote, setMidiNote] = useState('');
-  const liveRef = useRef({ inst, update, learnArmed, selectedId });
-  useEffect(() => { liveRef.current = { inst, update, learnArmed, selectedId }; });
+  const liveRef = useRef({ inst, update, learnArmed, selectedId, attached: !!attached });
+  useEffect(() => { liveRef.current = { inst, update, learnArmed, selectedId, attached: !!attached }; });
   useEffect(() => onMidiMessage((msg) => {
     if (msg.kind !== 'cc') return;
     const live = liveRef.current;
@@ -79,7 +83,20 @@ export function InternalPlugins() {
       setLearnArmed(null);
       return;
     }
-    if (Object.values(live.inst.midiLearn).includes(msg.number)) {
+    // Le CC pilote toutes les instances ATTACHÉES qui l'ont appris
+    // (toutes pistes + master), pas seulement celle sélectionnée ici.
+    const st = useStore.getState();
+    const driven = applyMidiCcToAttached(st.project, msg.number, msg.value);
+    if (driven) {
+      st.replaceProject(driven.project, { history: false });
+      setMidiNote(
+        `CC ${msg.number} → ${driven.driven.length} instance(s) attachée(s) pilotée(s) : `
+        + driven.driven.map((d) => `${d.pluginId}${d.trackId ? '' : ' (master)'}`).join(', ') + '.',
+      );
+      return;
+    }
+    // Aucune attachée n'écoute : l'instance en préparation à l'écran suit.
+    if (!live.attached && Object.values(live.inst.midiLearn).includes(msg.number)) {
       live.update(midiLearnValue(live.inst, msg.number, msg.value), `plugin-midi:${live.selectedId}:${msg.number}`);
     }
   }), []);
@@ -204,7 +221,7 @@ export function InternalPlugins() {
               {spec.label} : {inst.params[spec.id]} {spec.unit}
               <input type="range" min={spec.min} max={spec.max} step={(spec.max - spec.min) / 200}
                 value={inst.params[spec.id]} aria-label={spec.label}
-                onChange={(e) => update(setPluginParam(inst, spec.id, Number(e.target.value), 'manuel'), `plugin:${selectedId}:${spec.id}`)} />
+                onChange={(e) => update(setPluginParam(inst, spec.id, Number(e.target.value), 'manuel'), `plugin:${stateKey}:${spec.id}`)} />
             </label>
             <button type="button" className={inst.locked.includes(spec.id) ? 'chip on' : 'chip'}
               aria-pressed={inst.locked.includes(spec.id)}

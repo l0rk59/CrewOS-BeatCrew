@@ -344,9 +344,10 @@ describe('Studio OS phases 6/7, Spotify et ressources', () => {
     expect(spotifyTasteProfile(tracks).artists[0].count).toBe(1);
     const challenge = await spotifyPkceChallenge('verifier-test-1234567890');
     expect(challenge).not.toContain('=');
-    const url = spotifyAuthorizeUrl({ clientId: 'client', redirectUri: 'beatcrew://spotify-callback', codeChallenge: challenge, state: 'state' });
+    const url = spotifyAuthorizeUrl({ clientId: 'client', redirectUri: 'beatcrew://spotify-callback', codeChallenge: challenge, state: 'state-crypto-1234567890' });
     expect(url).toContain('accounts.spotify.com');
-    expect(url).not.toMatch(/streaming|user-modify/);
+    expect(url).not.toMatch(/streaming|user-modify|user-library-read|playlist-read-private|user-read-playback-state/);
+    expect(new URL(url).searchParams.get('scope')).toBe('user-top-read user-read-recently-played');
     expect(resourceDecision({ license: 'cc0', commercialRelease: true, attributionReady: true }).allowed).toBe(true);
     expect(resourceDecision({ license: 'ambiguous', commercialRelease: true, attributionReady: true }).quarantine).toBe(true);
     expect(resourceDecision({ license: 'non-commercial', commercialRelease: true, attributionReady: true }).allowed).toBe(false);

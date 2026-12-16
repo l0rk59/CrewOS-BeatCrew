@@ -8,6 +8,7 @@ import { useStore } from '../core/store';
 import { newId, refOf } from '../core/workspace';
 import type { EntityRef } from '../core/types';
 import { EmptyState, RelationsList, SendToBeatCrew, formatDate } from './shared';
+import { confirmAction } from '../../platform';
 
 export default function AgentHub() {
   const { state, dispatch, route, navigate } = useStore();
@@ -61,7 +62,7 @@ export default function AgentHub() {
         cloudCallsToday: ai.cloudCallsToday,
         onCloudCall: ai.registerCloudCall,
         confirmCloud: (r, reason) =>
-          window.confirm(`Envoyer cette demande à ${r.provider.label} (${r.model}) ?\n${reason}`),
+          confirmAction(`Envoyer cette demande à ${r.provider.label} (${r.model}) ?\n${reason}`),
         rulesFallback: () => localEngine.respond({
           agent, prompt, context: selectedContext, state,
         }),

@@ -93,8 +93,12 @@ export function wavInfo(p: Project, part?: string): WavInfo {
 }
 
 /** Rendered and marked: every exported audio file carries the inaudible AI watermark (see watermark.ts). */
-async function renderMarked(p: Project, mode: PlayMode, patternId?: string): Promise<AudioData> {
-  const audio = await renderProject(p, { mode, patternId, loops: mode === 'pattern' ? 2 : 1, sampleRate: 44100, tail: 2 });
+async function renderMarked(
+  p: Project, mode: PlayMode, patternId?: string, onWarning?: (message: string) => void,
+): Promise<AudioData> {
+  const audio = await renderProject(p, {
+    mode, patternId, loops: mode === 'pattern' ? 2 : 1, sampleRate: 44100, tail: 2, onWarning,
+  });
   return embedWatermark(audio);
 }
 
@@ -109,14 +113,19 @@ export const STEMS_EXPORT_NOTE =
   + 'SANS traitement master (glue/saturation/limiteur retirés) : leur somme ne reproduit '
   + 'donc pas exactement le WAV du morceau. Mode pattern = pattern joué 2 fois + queue 2 s.';
 
-export async function exportWav(p: Project, mode: PlayMode, patternId?: string, bits: 16 | 24 | 32 = 24): Promise<string | null> {
-  const audio = await renderMarked(p, mode, patternId);
+export async function exportWav(
+  p: Project, mode: PlayMode, patternId?: string, bits: 16 | 24 | 32 = 24,
+  onWarning?: (message: string) => void,
+): Promise<string | null> {
+  const audio = await renderMarked(p, mode, patternId, onWarning);
   return saveFile(`${baseName(p)}${mode === 'pattern' ? ` (${PATTERN_EXPORT_LABEL})` : ''}.wav`, encodeWav(audio, bits, wavInfo(p)), 'audio/wav');
 }
 
 /** MP3 at 320 kbit/s, tagged (title, BeatCrew, AI-generated) and watermarked. */
-export async function exportMp3(p: Project, mode: PlayMode, patternId?: string): Promise<string | null> {
-  const audio = await renderMarked(p, mode, patternId);
+export async function exportMp3(
+  p: Project, mode: PlayMode, patternId?: string, onWarning?: (message: string) => void,
+): Promise<string | null> {
+  const audio = await renderMarked(p, mode, patternId, onWarning);
   const info = wavInfo(p);
   const bytes = await encodeMp3(audio, 320, { title: info.title, genre: info.genre, software: info.software, comment: info.comment, date: info.date, aiGenerated: true });
   return saveFile(`${baseName(p)}${mode === 'pattern' ? ` (${PATTERN_EXPORT_LABEL})` : ''}.mp3`, bytes, 'audio/mpeg');
@@ -151,12 +160,21 @@ async function toRate(audio: AudioData, rate: number): Promise<AudioData> {
   return { sampleRate: rate, channels: Array.from({ length: out.numberOfChannels }, (_, i) => out.getChannelData(i).slice()) };
 }
 
-export async function exportStems(p: Project, mode: PlayMode, patternId: string | undefined, onProgress?: (done: number, total: number) => void): Promise<string | null> {
-  const stems = await renderStems(p, { mode, patternId, loops: mode === 'pattern' ? 2 : 1, sampleRate: 44100, tail: 2 }, onProgress);
+export async function exportStems(
+  p: Project, mode: PlayMode, patternId: string | undefined,
+  onProgress?: (done: number, total: number) => void,
+  onWarning?: (message: string) => void,
+): Promise<string | null> {
+  let renderWarning: string | null = null;
+  const stems = await renderStems(p, {
+    mode, patternId, loops: mode === 'pattern' ? 2 : 1, sampleRate: 44100, tail: 2,
+    onWarning: (message) => { renderWarning = message; onWarning?.(message); },
+  }, onProgress);
   const files: Record<string, Uint8Array> = {};
   files['LISEZ-MOI stems.txt'] = strToU8(
     `${p.name} — stems BeatCrew\nMode : ${mode === 'pattern' ? PATTERN_EXPORT_LABEL : 'morceau complet + queue 2 s'}\n`
-    + `${STEMS_EXPORT_NOTE}\nChaque fichier porte le filigrane IA BeatCrew.\n`,
+    + `${STEMS_EXPORT_NOTE}\nChaque fichier porte le filigrane IA BeatCrew.\n`
+    + (renderWarning ? `${renderWarning}\n` : ''),
   );
   stems.forEach((s, i) => {
     files[`${String(i + 1).padStart(2, '0')} ${safeName(s.track.name)}.wav`] = encodeWav(embedWatermark(s.audio), 24, wavInfo(p, s.track.name));

@@ -5,7 +5,7 @@ import { songSteps } from '../../core/project';
 import { useStore } from '../../state/store';
 import { db, type ProjectInfo } from '../../state/db';
 import { assertImportSize, checkWatermark, exportMidi, exportMp3, exportProjectFile, exportStems, exportWav, importAudio, MAX_PROJECT_FILE_BYTES, STEMS_EXPORT_NOTE } from '../../state/files';
-import { deleteStoredProject, importProject, newEmptyProject, openStoredProject, saveNow } from '../../state/session';
+import { deleteStoredProject, importProject, newEmptyProject, openStoredProject, recoverProjectConflict, saveNow } from '../../state/session';
 import { pickFile, platform, confirmAction } from '../../platform';
 import { Icon } from '../Icon';
 
@@ -64,10 +64,10 @@ export function ProjectView() {
           <h2 className="h3">Exporter</h2>
           <p className="small muted">Le rendu se fait sur l’appareil{platform.isAndroid ? ', puis Android propose de l’enregistrer ou de l’envoyer' : ''}.</p>
           <div className="row wrap">
-            <button className="btn small primary" disabled={!!busy} onClick={() => void run('Rendu du morceau…', () => exportWav(project, 'song'))}><Icon name="download" /> WAV du morceau</button>
-            <button className="btn small" disabled={!!busy} onClick={() => void run('Rendu et encodage MP3…', () => exportMp3(project, 'song'))}><Icon name="download" /> MP3 du morceau</button>
-            <button className="btn small" disabled={!!busy} onClick={() => void run('Rendu du pattern (×2 + queue)…', () => exportWav(project, 'pattern', patternId))}><Icon name="download" /> WAV pattern ×2 + queue</button>
-            <button className="btn small" disabled={!!busy} onClick={() => void run('Rendu des stems…', () => exportStems(project, playMode, patternId, (d, t) => setProgress(t ? d / t : 0)))}><Icon name="layers" /> Stems (ZIP)</button>
+            <button className="btn small primary" disabled={!!busy} onClick={() => void run('Rendu du morceau…', () => exportWav(project, 'song', undefined, 24, (m) => toast(m, 'error')))}><Icon name="download" /> WAV du morceau</button>
+            <button className="btn small" disabled={!!busy} onClick={() => void run('Rendu et encodage MP3…', () => exportMp3(project, 'song', undefined, (m) => toast(m, 'error')))}><Icon name="download" /> MP3 du morceau</button>
+            <button className="btn small" disabled={!!busy} onClick={() => void run('Rendu du pattern (×2 + queue)…', () => exportWav(project, 'pattern', patternId, 24, (m) => toast(m, 'error')))}><Icon name="download" /> WAV pattern ×2 + queue</button>
+            <button className="btn small" disabled={!!busy} onClick={() => void run('Rendu des stems…', () => exportStems(project, playMode, patternId, (d, t) => setProgress(t ? d / t : 0), (m) => toast(m, 'error')))}><Icon name="layers" /> Stems (ZIP)</button>
             <button className="btn small" disabled={!!busy} onClick={() => void run('MIDI…', () => exportMidi(project, playMode, patternId))}><Icon name="piano" /> MIDI</button>
             <button className="btn small" disabled={!!busy} onClick={() => void run('Projet…', () => exportProjectFile(project))}><Icon name="folder" /> Fichier projet (.beatcrew)</button>
           </div>
@@ -120,8 +120,20 @@ export function ProjectView() {
             <div className="meta">
               <b>{p.name}{p.id === project.id ? ' (ouvert)' : ''}</b>
               <span className="tiny muted">{GENRES.find((g) => g.id === p.genre)?.name ?? 'libre'} · {Math.round(p.bpm)} BPM · {new Date(p.updatedAt).toLocaleString('fr-FR', { dateStyle: 'short', timeStyle: 'short' })}</span>
+              {p.conflict && (
+                <span className="tiny" role="alert">
+                  ⚠️ Version d’un autre onglet conservée en conflit ({new Date(p.conflict.savedAt).toLocaleString('fr-FR', { dateStyle: 'short', timeStyle: 'short' })})
+                  {p.conflictOnly ? ' — le projet a été supprimé ailleurs, seule cette version subsiste.' : ' — la version la plus récente ci-dessus n’a pas été écrasée.'}
+                </span>
+              )}
             </div>
-            {p.id !== project.id && (
+            {p.conflict && (
+              <button className="btn small" aria-label={`Récupérer la version en conflit de ${p.name} en copie`}
+                onClick={() => void run('Récupération…', async () => { await recoverProjectConflict(p.id); refresh(); })}>
+                Récupérer la version en conflit
+              </button>
+            )}
+            {p.id !== project.id && !p.conflictOnly && (
               <>
                 <button className="btn small" aria-label={`Ouvrir le projet ${p.name}`} onClick={() => void run('Ouverture…', async () => { await openStoredProject(p.id); })}>Ouvrir</button>
                 <button className="btn icon small danger" aria-label={`Supprimer le projet ${p.name}`} onClick={() => {
@@ -134,6 +146,15 @@ export function ProjectView() {
                   }
                 }}><Icon name="trash" /></button>
               </>
+            )}
+            {p.conflictOnly && p.id !== project.id && (
+              <button className="btn icon small danger" aria-label={`Supprimer définitivement la version en conflit de ${p.name}`} onClick={() => {
+                if (confirmAction(`Supprimer définitivement la version en conflit de « ${p.name} » ?`)) {
+                  void deleteStoredProject(p.id)
+                    .then(refresh)
+                    .catch((e: unknown) => toast(e instanceof Error ? e.message : 'Suppression impossible', 'error'));
+                }
+              }}><Icon name="trash" /></button>
             )}
           </div>
         ))}

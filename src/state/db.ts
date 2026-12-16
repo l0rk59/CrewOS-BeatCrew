@@ -119,12 +119,66 @@ function one<T>(store: string, mode: IDBTransactionMode, fn: (s: IDBObjectStore)
   return tx<T>(store, mode, (t) => fn(t.objectStore(store)));
 }
 
+/**
+ * Transaction à requêtes chaînées (lecture → contrôle → écriture dans la
+ * MÊME transaction, garde multi-onglet P1-2) : `fn` émet ses requêtes et
+ * appelle `settle` avec le résultat — ou une erreur à rejeter APRÈS le
+ * commit (conflit conservé dans son slot : l'écriture du slot doit
+ * committer, puis l'appelant reçoit le refus). Ne se résout/rejette que
+ * sur tx.oncomplete / onabort, comme `tx`.
+ */
+function txCallback<T>(
+  stores: string | string[],
+  mode: IDBTransactionMode,
+  fn: (t: IDBTransaction, settle: (outcome: { value: T } | { error: Error }) => void) => void,
+): Promise<T> {
+  return open().then(
+    (database) =>
+      new Promise<T>((resolve, reject) => {
+        let outcome: { value: T } | { error: Error } | null = null;
+        let settled = false;
+        const fail = (e: unknown) => {
+          if (!settled) {
+            settled = true;
+            reject(e instanceof Error ? e : new Error(String(e)));
+          }
+        };
+        let t: IDBTransaction;
+        try {
+          t = database.transaction(stores, mode);
+        } catch (e) {
+          fail(e);
+          return;
+        }
+        t.oncomplete = () => {
+          if (settled) return;
+          settled = true;
+          if (outcome && 'error' in outcome) reject(outcome.error);
+          else if (outcome) resolve(outcome.value);
+          else reject(new Error('Transaction IndexedDB terminée sans résultat.'));
+        };
+        t.onerror = () => fail(t.error ?? new Error('Transaction IndexedDB en échec'));
+        t.onabort = () => fail(t.error ?? new Error('Transaction IndexedDB abandonnée'));
+        try {
+          fn(t, (o) => { outcome = o; });
+        } catch (e) {
+          fail(e);
+          try { t.abort(); } catch { /* transaction déjà terminée */ }
+        }
+      }),
+  );
+}
+
 export interface ProjectInfo {
   id: string;
   name: string;
   genre?: string;
   bpm: number;
   updatedAt: number;
+  /** Version d'un onglet périmé conservée dans le slot conflit (récupérable). */
+  conflict?: { savedAt: number; writerId?: string };
+  /** Le projet a été supprimé ailleurs ; seul le slot conflit subsiste. */
+  conflictOnly?: boolean;
 }
 
 export interface StoredSample {
@@ -173,6 +227,8 @@ interface ProjectSlot {
   revision: number;
   savedAt: number;
   checksum: string;
+  /** Onglet/processus auteur de l'écriture (diagnostic de conflit). */
+  writerId?: string;
   project: Project;
 }
 
@@ -182,7 +238,61 @@ interface ProjectEnvelope {
   envelopeVersion: number;
   current: ProjectSlot;
   previous: ProjectSlot | null;
+  /**
+   * Version refusée d'un onglet périmé (garde multi-onglet) : conservée
+   * telle quelle, récupérable en copie depuis Projet → Mes projets,
+   * jamais appliquée par-dessus `current`.
+   */
+  conflict?: ProjectSlot | null;
+  /** Projet supprimé dans un autre onglet : seul le slot conflit subsiste. */
+  conflictOnly?: boolean;
 }
+
+/** Refus multi-onglet : le slot courant (plus récent) n'a pas été écrasé. */
+export class ProjectConflictError extends Error {
+  readonly code = 'project-conflict' as const;
+  constructor(
+    readonly projectId: string,
+    readonly baseRevision: number | null,
+    readonly storedRevision: number | null,
+    readonly storedWriterId: string | null,
+  ) {
+    super(
+      'Conflit multi-onglet : ce projet a été sauvegardé plus récemment dans un autre onglet, ' +
+      'sa version n’a pas été écrasée. Ta version de cet onglet est conservée dans un slot de ' +
+      'conflit récupérable depuis Projet → Mes projets.',
+    );
+    this.name = 'ProjectConflictError';
+  }
+}
+
+export interface ProjectSaveOptions {
+  /**
+   * Révision du slot sur laquelle cet onglet est basé (lue au chargement /
+   * à la dernière sauvegarde). `null` = projet censé absent. Absent =
+   * révision suivie par ce module pour cet onglet ; inconnue + projet déjà
+   * stocké = conflit (jamais d'écrasement à l'aveugle).
+   */
+  baseRevision?: number | null;
+  /** Identité de l'onglet auteur (tests multi-onglet ; défaut : cet onglet). */
+  writerId?: string;
+  /** Écrasement explicite demandé par l'utilisateur (import, récupération). */
+  force?: boolean;
+  /** Effacer le slot conflit à l'occasion de cette sauvegarde. */
+  clearConflict?: boolean;
+}
+
+export interface ProjectSaveResult {
+  revision: number;
+  writerId: string;
+  /** Contenu déjà identique au slot : aucune rotation, aucun écrasement. */
+  unchanged: boolean;
+}
+
+/** Identité de cet onglet/processus, auteur des sauvegardes par défaut. */
+const tabWriterId = `tab-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`;
+/** Révision de base suivie par projet pour cet onglet (chargement/sauvegarde). */
+const baseRevisions = new Map<string, number>();
 
 /** cyrb53, même discipline que CrewOS : détecte corruption/troncature, pas un MAC. */
 function projectChecksum(text: string): string {
@@ -202,8 +312,11 @@ function isRecord(x: unknown): x is Record<string, unknown> {
   return typeof x === 'object' && x !== null && !Array.isArray(x);
 }
 
-function slotOf(project: Project, revision: number, savedAt: number): ProjectSlot {
-  return { revision, savedAt, checksum: projectChecksum(JSON.stringify(project)), project };
+function slotOf(project: Project, revision: number, savedAt: number, writerId?: string): ProjectSlot {
+  return {
+    revision, savedAt, checksum: projectChecksum(JSON.stringify(project)),
+    ...(writerId ? { writerId } : {}), project,
+  };
 }
 
 function validSlot(x: unknown): ProjectSlot | null {
@@ -214,13 +327,18 @@ function validSlot(x: unknown): ProjectSlot | null {
     revision: typeof x.revision === 'number' && Number.isFinite(x.revision) ? x.revision : 0,
     savedAt: typeof x.savedAt === 'number' ? x.savedAt : 0,
     checksum: x.checksum,
+    ...(typeof x.writerId === 'string' && x.writerId ? { writerId: x.writerId } : {}),
     project: x.project as unknown as Project,
   };
 }
 
 type StoredProject =
   | { kind: 'absent' }
-  | { kind: 'ok'; project: Project; revision: number; recovered: boolean; envelope: ProjectEnvelope | null }
+  | {
+      kind: 'ok'; project: Project; revision: number; recovered: boolean;
+      envelope: ProjectEnvelope | null; writerId: string | null;
+      conflict: ProjectSlot | null; conflictOnly: boolean;
+    }
   | { kind: 'future'; project: Project | null; reason: string }
   | { kind: 'corrupt'; reason: string };
 
@@ -246,16 +364,34 @@ function parseStoredProject(raw: unknown): StoredProject {
     }
     const current = validSlot(raw.current);
     const previous = validSlot(raw.previous);
+    const conflict = validSlot(raw.conflict);
     const envelope = raw as unknown as ProjectEnvelope;
+    if (raw.conflictOnly === true && conflict) {
+      // Supprimé ailleurs : le projet « courant » n'existe plus, seule la
+      // version en conflit est récupérable (en copie, jamais ressuscitée).
+      return {
+        kind: 'ok', project: conflict.project, revision: conflict.revision,
+        recovered: false, envelope, writerId: conflict.writerId ?? null,
+        conflict, conflictOnly: true,
+      };
+    }
     if (current) {
       const future = futureReason(current.project);
       if (future) return { kind: 'future', project: current.project, reason: future };
-      return { kind: 'ok', project: current.project, revision: current.revision, recovered: false, envelope };
+      return {
+        kind: 'ok', project: current.project, revision: current.revision,
+        recovered: false, envelope, writerId: current.writerId ?? null,
+        conflict, conflictOnly: false,
+      };
     }
     if (previous) {
       const future = futureReason(previous.project);
       if (future) return { kind: 'future', project: previous.project, reason: future };
-      return { kind: 'ok', project: previous.project, revision: previous.revision, recovered: true, envelope };
+      return {
+        kind: 'ok', project: previous.project, revision: previous.revision,
+        recovered: true, envelope, writerId: previous.writerId ?? null,
+        conflict, conflictOnly: false,
+      };
     }
     return { kind: 'corrupt', reason: 'Projet corrompu (checksum invalide sur les deux slots).' };
   }
@@ -263,10 +399,16 @@ function parseStoredProject(raw: unknown): StoredProject {
   const future = futureReason(raw);
   if (future) return { kind: 'future', project: raw as unknown as Project, reason: future };
   if (typeof raw.id !== 'string' || !raw.id) return { kind: 'corrupt', reason: 'Projet sans id.' };
-  return { kind: 'ok', project: raw as unknown as Project, revision: 0, recovered: false, envelope: null };
+  return {
+    kind: 'ok', project: raw as unknown as Project, revision: 0, recovered: false,
+    envelope: null, writerId: null, conflict: null, conflictOnly: false,
+  };
 }
 
-function buildEnvelope(project: Project, existing: StoredProject, savedAt: number): ProjectEnvelope {
+function buildEnvelope(
+  project: Project, existing: StoredProject, savedAt: number,
+  writerId: string, clearConflict = false,
+): ProjectEnvelope {
   if (existing.kind === 'future') throw new Error(existing.reason);
   const future = futureReason(project);
   if (future) throw new Error(future);
@@ -274,20 +416,137 @@ function buildEnvelope(project: Project, existing: StoredProject, savedAt: numbe
   // corrompu, on conserve l'ancien précédent valide plutôt que la corruption.
   let previous: ProjectSlot | null = null;
   let baseRevision = 0;
-  if (existing.kind === 'ok') {
+  let conflict: ProjectSlot | null = null;
+  if (existing.kind === 'ok' && !existing.conflictOnly) {
     baseRevision = existing.revision;
-    previous = slotOf(existing.project, existing.revision, savedAt);
-    if (existing.recovered && existing.envelope) {
-      previous = validSlot(existing.envelope.previous) ?? previous;
+    conflict = existing.conflict;
+    if (existing.envelope) {
+      previous = existing.recovered
+        ? validSlot(existing.envelope.previous)
+        : validSlot(existing.envelope.current);
     }
+    previous ??= slotOf(existing.project, existing.revision, savedAt, existing.writerId ?? undefined);
+  } else if (existing.kind === 'ok') {
+    // Résurrection explicite (force) d'un projet supprimé ailleurs.
+    conflict = existing.conflict;
   }
   return {
     id: project.id,
     format: PROJECT_ENVELOPE_FORMAT,
     envelopeVersion: PROJECT_ENVELOPE_VERSION,
-    current: slotOf(project, baseRevision + 1, savedAt),
+    current: slotOf(project, baseRevision + 1, savedAt, writerId),
     previous,
+    ...(conflict && !clearConflict ? { conflict } : {}),
   };
+}
+
+/**
+ * Lecture → contrôle de révision → écriture, dans UNE transaction IDB
+ * (readwrite sur projects, + samples si fournis) : aucun autre onglet ne
+ * peut s'intercaler entre le contrôle et l'écriture, contrairement à
+ * l'ancien enchaînement lecture séparée puis écriture. En conflit, seul
+ * le slot conflit est écrit (ni current/previous rotés, ni samples de
+ * l'onglet périmé) puis la promesse rejette ProjectConflictError.
+ */
+function saveProjectAtomic(
+  project: Project,
+  entries: ReadonlyArray<{ meta: SampleMeta; data: AudioData }> | null,
+  opts: ProjectSaveOptions = {},
+): Promise<ProjectSaveResult> {
+  const writerId = opts.writerId ?? tabWriterId;
+  const stores = entries ? ['projects', 'samples'] : 'projects';
+  return txCallback<ProjectSaveResult>(stores, 'readwrite', (t, settle) => {
+    const projectsStore = t.objectStore('projects');
+    const getReq = projectsStore.get(project.id) as IDBRequest<unknown>;
+    getReq.onerror = () => settle({ error: getReq.error ?? new Error('Lecture du projet impossible') });
+    getReq.onsuccess = () => {
+      try {
+        const existing = parseStoredProject(getReq.result);
+        if (existing.kind === 'future') {
+          settle({ error: new Error(existing.reason) });
+          return;
+        }
+        const future = futureReason(project);
+        if (future) {
+          settle({ error: new Error(future) });
+          return;
+        }
+        const now = Date.now();
+        const baseRevision = opts.baseRevision !== undefined
+          ? opts.baseRevision
+          : baseRevisions.get(project.id) ?? null;
+        const writeSamples = () => {
+          if (!entries) return;
+          const samplesStore = t.objectStore('samples');
+          for (const e of entries) {
+            const rec: StoredSample = {
+              id: e.meta.id, meta: e.meta, sampleRate: e.data.sampleRate, channels: e.data.channels,
+            };
+            samplesStore.put(rec);
+          }
+        };
+        // Contenu déjà identique au slot courant : flush d'un état inchangé
+        // (pagehide d'un onglet propre) — aucune rotation, rien à écraser.
+        // Les samples modifiés, eux, partent quand même.
+        if (existing.kind === 'ok' && !existing.conflictOnly && !existing.recovered
+          && (baseRevision === existing.revision || !entries?.length)
+          && projectChecksum(JSON.stringify(project)) === projectChecksum(JSON.stringify(existing.project))) {
+          writeSamples();
+          if (writerId === tabWriterId) baseRevisions.set(project.id, existing.revision);
+          settle({ value: { revision: existing.revision, writerId, unchanged: true } });
+          return;
+        }
+        const conflicted = !opts.force && (
+          (existing.kind === 'ok' && (existing.conflictOnly
+            || baseRevision === null
+            || existing.revision !== baseRevision))
+          || (existing.kind === 'absent' && baseRevision !== null && baseRevision > 0)
+          // Corrompu des deux slots : on ne remplace que si notre base le
+          // connaissait déjà (reprise), sinon on ne détruit pas la preuve.
+          || (existing.kind === 'corrupt' && baseRevision === null)
+        );
+        if (conflicted) {
+          const conflictSlot = slotOf(project, baseRevision ?? 0, now, writerId);
+          let envelope: ProjectEnvelope;
+          if (existing.kind === 'ok' && existing.envelope) {
+            envelope = { ...existing.envelope, conflict: conflictSlot };
+          } else if (existing.kind === 'ok') {
+            envelope = {
+              id: project.id, format: PROJECT_ENVELOPE_FORMAT,
+              envelopeVersion: PROJECT_ENVELOPE_VERSION,
+              current: slotOf(existing.project, existing.revision, now, existing.writerId ?? undefined),
+              previous: null, conflict: conflictSlot,
+            };
+          } else {
+            // Absent (supprimé ailleurs) ou corrompu : enveloppe conflit-seul,
+            // le projet ne ressuscite pas en courant.
+            envelope = {
+              id: project.id, format: PROJECT_ENVELOPE_FORMAT,
+              envelopeVersion: PROJECT_ENVELOPE_VERSION,
+              current: conflictSlot, previous: null,
+              conflict: conflictSlot, conflictOnly: true,
+            };
+          }
+          projectsStore.put(envelope);
+          settle({
+            error: new ProjectConflictError(
+              project.id, baseRevision,
+              existing.kind === 'ok' ? existing.revision : null,
+              existing.kind === 'ok' ? existing.writerId : null,
+            ),
+          });
+          return;
+        }
+        const envelope = buildEnvelope(project, existing, now, writerId, opts.clearConflict);
+        projectsStore.put(envelope);
+        writeSamples();
+        if (writerId === tabWriterId) baseRevisions.set(project.id, envelope.current.revision);
+        settle({ value: { revision: envelope.current.revision, writerId, unchanged: false } });
+      } catch (e) {
+        settle({ error: e instanceof Error ? e : new Error(String(e)) });
+      }
+    };
+  });
 }
 
 async function readStoredProject(id: string): Promise<StoredProject> {
@@ -299,55 +558,93 @@ export const db = {
   available(): boolean {
     return typeof indexedDB !== 'undefined';
   },
-  /**
-   * Écrit le projet dans son enveloppe A/B (une transaction, atomique).
-   * Refuse d'écraser un projet d'une version plus récente (anti-downgrade).
-   */
-  async saveProject(p: Project): Promise<IDBValidKey> {
-    const existing = await readStoredProject(p.id);
-    const envelope = buildEnvelope(p, existing, Date.now());
-    return one('projects', 'readwrite', (s) => s.put(envelope) as IDBRequest<IDBValidKey>);
+  /** Identité de cet onglet (auteur des sauvegardes par défaut). */
+  get writerId(): string {
+    return tabWriterId;
+  },
+  /** Révision de base suivie pour ce projet dans cet onglet, si connue. */
+  baseRevision(id: string): number | null {
+    return baseRevisions.get(id) ?? null;
   },
   /**
-   * Projet + samples modifiés dans UNE transaction : un crash au milieu ne
-   * laisse jamais un projet sauvegardé pointant sur des samples absents,
-   * ni des samples orphelins d'un projet non sauvegardé.
+   * Écrit le projet dans son enveloppe A/B : lecture, contrôle de la
+   * révision de base et écriture dans une seule transaction. Un onglet
+   * périmé est refusé (ProjectConflictError) et sa version conservée dans
+   * le slot conflit ; un projet d'une version plus récente n'est jamais
+   * écrasé (anti-downgrade).
    */
-  async saveProjectAndSamples(
+  saveProject(p: Project, opts: ProjectSaveOptions = {}): Promise<ProjectSaveResult> {
+    return saveProjectAtomic(p, null, opts);
+  },
+  /**
+   * Projet + samples modifiés dans UNE transaction, garde multi-onglet
+   * incluse : en conflit, ni le projet ni les samples de l'onglet périmé
+   * ne sont écrits. Un crash au milieu ne laisse jamais un projet
+   * sauvegardé pointant sur des samples absents.
+   */
+  saveProjectAndSamples(
     p: Project,
     entries: ReadonlyArray<{ meta: SampleMeta; data: AudioData }>,
-  ): Promise<void> {
-    const existing = await readStoredProject(p.id);
-    const envelope = buildEnvelope(p, existing, Date.now());
-    await tx<undefined>(['projects', 'samples'], 'readwrite', (t) => {
-      t.objectStore('projects').put(envelope);
-      const samplesStore = t.objectStore('samples');
-      for (const e of entries) {
-        const rec: StoredSample = {
-          id: e.meta.id, meta: e.meta, sampleRate: e.data.sampleRate, channels: e.data.channels,
-        };
-        samplesStore.put(rec);
-      }
-      return undefined;
-    });
+    opts: ProjectSaveOptions = {},
+  ): Promise<ProjectSaveResult> {
+    return saveProjectAtomic(p, entries, opts);
   },
   /**
    * Charge un projet : slot courant vérifié par checksum, repli sur le slot
-   * précédent si le courant est corrompu. Un projet plus récent que l'app
-   * rejette explicitement (jamais de downgrade silencieux).
+   * précédent si le courant est corrompu. Mémorise la révision de base de
+   * cet onglet pour la garde multi-onglet. Un projet plus récent que
+   * l'app rejette explicitement (jamais de downgrade silencieux) ; un
+   * projet supprimé ailleurs (conflit-seul) renvoie undefined.
    */
   async loadProject(id: string): Promise<Project | undefined> {
     const stored = await readStoredProject(id);
     if (stored.kind === 'absent') return undefined;
     if (stored.kind === 'future') throw new Error(stored.reason);
     if (stored.kind === 'corrupt') throw new Error(stored.reason);
+    if (stored.conflictOnly) return undefined;
+    baseRevisions.set(id, stored.revision);
     if (stored.recovered) {
       console.warn(`Projet « ${stored.project.name} » restauré depuis le slot précédent (slot courant corrompu).`);
     }
     return stored.project;
   },
-  deleteProject(id: string): Promise<undefined> {
-    return one('projects', 'readwrite', (s) => s.delete(id) as IDBRequest<undefined>);
+  /** Version d'onglet périmé conservée dans le slot conflit, s'il existe. */
+  async loadProjectConflict(id: string): Promise<{
+    project: Project; baseRevision: number; savedAt: number; writerId: string | null;
+  } | null> {
+    const stored = await readStoredProject(id);
+    if (stored.kind !== 'ok' || !stored.conflict) return null;
+    return {
+      project: stored.conflict.project,
+      baseRevision: stored.conflict.revision,
+      savedAt: stored.conflict.savedAt,
+      writerId: stored.conflict.writerId ?? null,
+    };
+  },
+  /**
+   * Efface le slot conflit (après récupération en copie), dans la même
+   * discipline atomique : lecture-contrôle-écriture en une transaction.
+   * Un enregistrement conflit-seul disparaît entièrement.
+   */
+  clearProjectConflict(id: string): Promise<void> {
+    return txCallback<void>('projects', 'readwrite', (t, settle) => {
+      const store = t.objectStore('projects');
+      const getReq = store.get(id) as IDBRequest<unknown>;
+      getReq.onerror = () => settle({ error: getReq.error ?? new Error('Lecture du projet impossible') });
+      getReq.onsuccess = () => {
+        const stored = parseStoredProject(getReq.result);
+        if (stored.kind === 'ok' && stored.envelope && stored.conflict) {
+          if (stored.conflictOnly) store.delete(id);
+          else store.put({ ...stored.envelope, conflict: null });
+        }
+        settle({ value: undefined });
+      };
+    });
+  },
+  async deleteProject(id: string): Promise<undefined> {
+    const result = await one('projects', 'readwrite', (s) => s.delete(id) as IDBRequest<undefined>);
+    baseRevisions.delete(id);
+    return result;
   },
   async listProjects(): Promise<ProjectInfo[]> {
     // Curseur plutôt que getAll : on ne garde que les champs affichés, pas
@@ -364,7 +661,13 @@ export const db = {
         // n'a plus de métadonnées fiables : il n'est pas listé.
         const p = stored.kind === 'ok' ? stored.project : stored.kind === 'future' ? stored.project : null;
         if (p && typeof p.id === 'string') {
-          infos.push({ id: p.id, name: p.name, genre: p.genre, bpm: p.bpm, updatedAt: p.updatedAt });
+          infos.push({
+            id: p.id, name: p.name, genre: p.genre, bpm: p.bpm, updatedAt: p.updatedAt,
+            ...(stored.kind === 'ok' && stored.conflict
+              ? { conflict: { savedAt: stored.conflict.savedAt, writerId: stored.conflict.writerId } }
+              : {}),
+            ...(stored.kind === 'ok' && stored.conflictOnly ? { conflictOnly: true } : {}),
+          });
         }
         cursor.continue();
       };
@@ -383,7 +686,12 @@ export const db = {
     const out: unknown[] = [];
     for (const raw of raws) {
       const stored = parseStoredProject(raw);
-      if (stored.kind === 'ok') out.push(stored.project);
+      if (stored.kind === 'ok') {
+        out.push(stored.project);
+        // La version en conflit référence peut-être d'autres samples :
+        // les protéger aussi de la purge tant qu'elle est récupérable.
+        if (stored.conflict && !stored.conflictOnly) out.push(stored.conflict.project);
+      }
       else if (stored.kind === 'future' || stored.kind === 'corrupt') {
         // Références non énumérables de façon sûre (format inconnu ou
         // corruption) : sentinelle sans `tracks`, que referencedSampleIds

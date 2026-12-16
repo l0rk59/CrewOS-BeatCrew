@@ -58,6 +58,8 @@ export interface FreeProviderAttempt {
   ok: boolean;
   /** Raison courte, sans clé ni contenu envoyé. */
   detail: string;
+  /** true si la requête est réellement partie (quota réservé/consommé). */
+  sent?: boolean;
 }
 
 export interface DistillationRecord {
@@ -135,6 +137,13 @@ export async function runFreeProviderChat(input: {
   budgetEur: number;
   purpose?: FreeProviderPurpose;
   resolveKeyRef: (keyRef: string) => Promise<string | null> | string | null;
+  /**
+   * Réservation de quota appelée juste avant l'envoi réel, par tentative :
+   * décrémenter dès la tentative (pas après le succès) et sérialiser, pour
+   * que deux appels parallèles avec quotaLeft=1 ne partent pas tous les
+   * deux. false = tentative refusée, aucun fetch pour ce candidat.
+   */
+  reserveQuota?: (providerId: string) => Promise<boolean> | boolean;
   /** Repli local (THE Brain / règles) : sensible, ou tous quotas épuisés. */
   localFallback?: () => Promise<string> | string;
   fetchFn?: (input: string, init: RequestInit) => Promise<Response>;
@@ -262,13 +271,28 @@ export async function runFreeProviderChat(input: {
       // Défense en profondeur : le gateway re-vérifie le pinning d'hôte.
       pinnedHost: wired.host,
     };
+    if (input.reserveQuota) {
+      let reserved: boolean;
+      try {
+        reserved = await input.reserveQuota(candidate.providerId);
+      } catch {
+        reserved = false;
+      }
+      if (!reserved) {
+        attempts.push({
+          providerId: candidate.providerId, ok: false,
+          detail: `quota ${candidate.providerId} : réservation refusée (épuisé ou déjà réservé par un appel parallèle), aucun envoi`,
+        });
+        continue;
+      }
+    }
     try {
       const result = await aiChat(config, apiKey, input.messages, {
         fetchFn: input.fetchFn,
         timeoutMs: input.timeoutMs,
         signal: input.signal,
       });
-      attempts.push({ providerId: candidate.providerId, ok: true, detail: `réponse ${result.model} via ${baseUrl}` });
+      attempts.push({ providerId: candidate.providerId, ok: true, sent: true, detail: `réponse ${result.model} via ${baseUrl}` });
       return {
         text: result.text,
         providerId: candidate.providerId,
@@ -282,8 +306,9 @@ export async function runFreeProviderChat(input: {
       const detail = e instanceof AiGatewayError
         ? `${e.kind} : ${e.message}${e.retryAfterSeconds ? ` (réessayer dans ${e.retryAfterSeconds} s, sans changer de compte)` : ''}`
         : e instanceof Error ? e.message : String(e);
-      attempts.push({ providerId: candidate.providerId, ok: false, detail });
+      attempts.push({ providerId: candidate.providerId, ok: false, sent: true, detail });
       // Fallback : fournisseur distinct suivant, jamais retry même compte.
+      // Le quota de cette tentative reste consommé : la requête est partie.
     }
   }
   return local('Tous les fournisseurs gratuits configurés sont indisponibles ou hors quota.');

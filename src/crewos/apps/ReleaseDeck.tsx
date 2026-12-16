@@ -5,6 +5,7 @@ import { defaultChecklist, newId, refOf } from '../core/workspace';
 import type { Release, ReleaseStatus } from '../core/types';
 import { CrossActions, EmptyState, RelationsList, SendToBeatCrew } from './shared';
 import { DATASET_PROVENANCE, datasetCommercialGate } from '../../unified/datasetProvenance';
+import { confirmAction } from '../../platform';
 
 const STATUSES: ReleaseStatus[] = ['idée', 'production', 'mix', 'mastering', 'prête', 'publiée'];
 const PLATFORMS = ['Spotify', 'Apple Music', 'YouTube', 'Bandcamp', 'SoundCloud', 'Deezer', 'TikTok'];
@@ -94,7 +95,7 @@ export default function ReleaseDeck() {
                 <SendToBeatCrew refObj={refOf('release', r)} />
                 <button
                   type="button" className="btn small danger"
-                  onClick={() => { if (window.confirm(`Supprimer la release « ${r.title} » ?`)) dispatch({ type: 'release/delete', id: r.id }); }}
+                  onClick={() => { if (confirmAction(`Supprimer la release « ${r.title} » ?`)) dispatch({ type: 'release/delete', id: r.id }); }}
                 >
                   Supprimer
                 </button>

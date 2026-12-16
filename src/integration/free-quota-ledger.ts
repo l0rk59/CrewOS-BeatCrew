@@ -3,8 +3,11 @@
 // SampleVault (crewos/core/ai.ts) et l'assistant CrewOSView. Avant, seul
 // l'écran Réglages suivait le quota ; les autres chemins appelaient le
 // cloud gratuit sans quota suivi ni décrément. Ici : aucun appel cloud
-// gratuit sans entrée de registre non expirée, décrément seulement après
-// une réponse cloud réelle, purpose persisté au même endroit pour tous.
+// gratuit sans entrée de registre non expirée, quota RÉSERVÉ (décrémenté
+// et persisté) dès la tentative d'envoi — pas après le succès — et
+// réservations sérialisées pour que deux appels parallèles avec un seul
+// appel restant ne partent pas tous les deux. Purpose persisté au même
+// endroit pour tous.
 
 import {
   consumeFreeQuota, normalizeFreeQuotaLedger, type FreeQuotaLedgerEntry,
@@ -60,6 +63,8 @@ export function checkFreeQuota(
 /**
  * Décrémente le registre partagé après une réponse cloud réelle et le
  * persiste. Renvoie la note honnête à afficher en provenance.
+ * Chemin historique : les appels passent désormais par
+ * reserveSharedFreeQuota (dès la tentative) ; conservé pour compatibilité.
  */
 export function consumeSharedFreeQuota(providerId: string, now = new Date()): string {
   const consumed = consumeFreeQuota(loadFreeQuotaLedger(), providerId, now);
@@ -68,6 +73,48 @@ export function consumeSharedFreeQuota(providerId: string, now = new Date()): st
   }
   saveFreeQuotaLedger(consumed.ledger);
   return consumed.reason;
+}
+
+export interface FreeQuotaReservation {
+  allowed: boolean;
+  /** Appels restants après réservation (si autorisée). */
+  left?: number;
+  reason: string;
+}
+
+/** File de réservation intra-onglet : une seule à la fois, dans l'ordre. */
+let reservationQueue: Promise<unknown> = Promise.resolve();
+
+/**
+ * Réserve un appel du quota partagé DÈS la tentative : lecture, contrôle,
+ * décrément et persistance sérialisés (file intra-onglet + Web Lock
+ * inter-onglet quand disponible, relecture du registre sous verrou).
+ * Deux appels parallèles avec left=1 : le premier réserve, le second est
+ * refusé avant tout envoi. Une tentative envoyée puis échouée (429, 5xx…)
+ * garde son quota consommé : le fournisseur l'a comptée.
+ */
+export function reserveSharedFreeQuota(providerId: string, now = new Date()): Promise<FreeQuotaReservation> {
+  const run = async (): Promise<FreeQuotaReservation> => {
+    const locks = typeof navigator !== 'undefined'
+      ? (navigator as { locks?: { request: <T>(name: string, cb: () => Promise<T>) => Promise<T> } }).locks
+      : undefined;
+    const reserve = (): FreeQuotaReservation => {
+      const consumed = consumeFreeQuota(loadFreeQuotaLedger(), providerId, now);
+      if (!consumed.allowed) return { allowed: false, reason: consumed.reason };
+      if (!saveFreeQuotaLedger(consumed.ledger)) {
+        return {
+          allowed: false,
+          reason: `quota ${providerId} : réservation non persistable (stockage plein/indisponible), aucun envoi`,
+        };
+      }
+      const left = consumed.ledger.find((e) => e.providerId === providerId)?.left;
+      return { allowed: true, left, reason: consumed.reason };
+    };
+    return locks?.request ? locks.request('beatcrew-free-quota', async () => reserve()) : reserve();
+  };
+  const result = reservationQueue.then(run, run);
+  reservationQueue = result.then(() => undefined, () => undefined);
+  return result;
 }
 
 const PURPOSES: FreeProviderPurpose[] = ['prototype', 'production', 'commercial'];

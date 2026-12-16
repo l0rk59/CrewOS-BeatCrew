@@ -58,10 +58,9 @@ import {
   projectToMusicXml,
   resourceDecision,
   signatureProfile,
-  spotifyAuthorizeUrl,
-  spotifyPkceChallenge,
   spotifyTasteProfile,
   SPOTIFY_TASTE_SEED,
+  tasteArtistsForPlan,
   syncLicensingReadiness,
   universalSearch,
   visualSpec,
@@ -105,7 +104,7 @@ import {
 } from '../../integration/crewmesh';
 import { routeBrainV3 } from '../../integration/brain-v3';
 import {
-  CrewMeshLanClient, validateLanWebSocketUrl,
+  CrewMeshLanClient, lanTransportPackagedNote, validateLanWebSocketUrl,
   type MeshClientSnapshot, type MdnsDiscoveryResult,
 } from '../../integration/cluster-transport';
 import {
@@ -117,7 +116,8 @@ import {
   backupManifest, completenessSummary, diagnosticsReport as completenessDiagnostics, HELP_TOPICS_FR, nextOnboardingStep,
   normalizeOnboarding, offlineReadiness, ONBOARDING_STEPS,
 } from '../../integration/completeness';
-import { APP_VERSION, confirmAction, openExternal, platform, saveFile } from '../../platform';
+import { APP_VERSION, confirmAction, DEMO, openExternal, platform, saveFile } from '../../platform';
+import { pkcePair, spotifyAuthUrl, spotifyOAuthState } from '../../crewos/core/spotify';
 import { exportStems, exportWav, safeName } from '../../state/files';
 import { askCrew, generateBeat, loadTaste, quickAction, rateBeat } from '../../state/session';
 import { useStore } from '../../state/store';
@@ -291,7 +291,7 @@ export function StudioOSView() {
       qualityScore: qc?.score,
       sampleCount: library.length,
       // Seed non appliqué par défaut : sans profil Spotify réel, aucun artiste inventé
-      tasteArtists: spotifyProfile?.artists.map((a) => a.name) ?? [],
+      tasteArtists: tasteArtistsForPlan(spotifyProfile),
       signature: signature.descriptors.join(', '),
     });
     setMissions(planned);
@@ -362,7 +362,9 @@ export function StudioOSView() {
             project: useStore.getState().project,
             qualityScore: qc?.score,
             sampleCount: library.length,
-            tasteArtists: SPOTIFY_TASTE_SEED.artists,
+            // Même discipline que le plan manuel : seed seulement si un
+            // profil Spotify réel est chargé, jamais inconditionnel.
+            tasteArtists: tasteArtistsForPlan(spotifyProfile),
             signature: signature.descriptors.join(', '),
           });
           setMissions(planned);
@@ -427,21 +429,30 @@ export function StudioOSView() {
   };
 
   const spotifyAuth = async () => {
+    // Même flux durci que CrewOS TasteBridge : pkcePair/spotifyOAuthState/
+    // spotifyAuthUrl (scopes minimaux top/récents, redirect validé) et
+    // mêmes clés session, pour que « Finaliser retour OAuth » CrewOS
+    // puisse terminer un flux démarré ici.
+    if (DEMO) { toast('Démo web : OAuth Spotify désactivé (aucun réseau).', 'error'); return; }
     if (!settings.spotifyClientId || !settings.spotifyRedirectUri) {
       toast('Renseigne Client ID et redirect URI Spotify dans les réglages ci-dessous.', 'error');
       return;
     }
-    const verifier = `${crypto.randomUUID()}${crypto.randomUUID()}`.replace(/-/g, '');
-    sessionStorage.setItem('beatcrew.spotify.verifier', verifier);
-    const challenge = await spotifyPkceChallenge(verifier);
-    const url = spotifyAuthorizeUrl({
-      clientId: settings.spotifyClientId,
-      redirectUri: settings.spotifyRedirectUri,
-      codeChallenge: challenge,
-      state: crypto.randomUUID(),
-    });
-    openExternal(url);
-    toast('Spotify OAuth PKCE ouvert. Aucun token ne sera exporté dans CrewLink.');
+    try {
+      const pair = await pkcePair();
+      const stateValue = spotifyOAuthState();
+      const url = spotifyAuthUrl(settings.spotifyClientId, settings.spotifyRedirectUri, pair.challenge, stateValue);
+      sessionStorage.setItem('spotify-verifier', pair.verifier);
+      sessionStorage.setItem('spotify-state', stateValue);
+      sessionStorage.setItem('spotify-client-id', settings.spotifyClientId.trim());
+      sessionStorage.setItem('spotify-redirect', settings.spotifyRedirectUri);
+      sessionStorage.removeItem('spotify-callback-url');
+      sessionStorage.removeItem('beatcrew.spotify.verifier');
+      openExternal(url);
+      toast('Spotify OAuth PKCE ouvert (scopes minimaux top/récents). Finalise le retour dans CrewOS → TasteBridge. Aucun token exporté dans CrewLink.');
+    } catch (e) {
+      toast(`Spotify non démarré : ${e instanceof Error ? e.message : String(e)}`, 'error');
+    }
   };
 
   const importSpotifyMetadata = () => {
@@ -1055,13 +1066,14 @@ export function StudioOSView() {
           <div className="row wrap">
             <button className="btn small ghost" onClick={() => void probeCrewModelRuntime().then(setRuntimeProbe)}>Re-sonder le pont runtime natif</button>
           </div>
-          <h3 className="h3">CrewMesh — transport LAN réel (appairé, signé)</h3>
+          <h3 className="h3">CrewMesh — client LAN appairé/signé (transport non branché en packagé sans pont natif)</h3>
           <p className="small">
-            <strong>Réel, pas simulation :</strong> client WebSocket LAN vers un pair que tu renseignes.
-            Socket ouverte ≠ appairé : l’état ne passe à « paired-online » qu’après une enveloppe signée
-            HMAC valide du pair (expiration + anti-replay). Aucun serveur CrewMesh n’est livré dans l’app :
-            il faut un pair qui parle ce protocole. ws:// est signé mais en clair et peut être bloqué par
-            Android/WebView ; wss:// avec certificat valide pour la confidentialité.
+            <strong>Client prêt/signé, pas un transport branché :</strong> en version packagée, la CSP
+            bloque ws:// (LAN comme loopback) et aucun pont natif ne porte encore ce transport — il n’est
+            donc pas branché tant que ce pont est absent. Seule la voie wss:// avec certificat valide
+            passe la CSP. Socket ouverte ≠ appairé : l’état ne passe à « paired-online » qu’après une
+            enveloppe signée HMAC valide du pair (expiration + anti-replay). Aucun serveur CrewMesh
+            n’est livré dans l’app : il faut un pair qui parle ce protocole.
           </p>
           <p className="small">
             Découverte mDNS : {mdnsResult ? `${mdnsResult.status} — ${mdnsResult.reason}` : 'sonde du pont natif en cours…'}
@@ -1077,7 +1089,8 @@ export function StudioOSView() {
           </div>
           <div className="field">
             <label htmlFor="mesh-transport-url">URL WebSocket LAN du pair</label>
-            <input id="mesh-transport-url" value={transportUrl} onChange={(e) => setTransportUrl(e.target.value)} placeholder="ws://192.168.1.10:8787 ou wss://pc.local:8787" autoComplete="off" />
+            <input id="mesh-transport-url" value={transportUrl} onChange={(e) => setTransportUrl(e.target.value)} placeholder="wss://pair.local:8787 (certificat valide requis en packagé)" autoComplete="off" />
+            <p className="tiny muted">{lanTransportPackagedNote(transportUrl || undefined)}</p>
           </div>
           <div className="row wrap">
             <div className="field">
@@ -1230,7 +1243,8 @@ export function StudioOSView() {
             <label htmlFor="spotify-redirect">Redirect URI Spotify</label>
             <input id="spotify-redirect" value={settings.spotifyRedirectUri} onChange={(e) => useStore.getState().setSettings({ spotifyRedirectUri: e.target.value })} placeholder="beatcrew://spotify-callback ou https://…" />
           </div>
-          <button className="btn small" onClick={() => void spotifyAuth()}>Connecter Spotify en PKCE</button>
+          <button className="btn small" disabled={DEMO} title={DEMO ? 'Démo web : OAuth Spotify désactivé (aucun réseau)' : undefined} onClick={() => void spotifyAuth()}>Connecter Spotify en PKCE</button>
+          <p className="tiny muted">Scopes minimaux : top titres + écoutes récentes seulement. Même flux que CrewOS TasteBridge : finalise le retour OAuth là-bas.{DEMO ? ' Démo web : connexion Spotify désactivée (aucun réseau).' : ''}</p>
           <div className="field">
             <label htmlFor="spotify-json">Importer des métadonnées Spotify JSON</label>
             <textarea id="spotify-json" value={spotifyText} onChange={(e) => setSpotifyText(e.target.value)} rows={4} placeholder='{"items":[{"track":{"id":"…","name":"…","artists":[{"name":"So La Lune"}]}}]}' />

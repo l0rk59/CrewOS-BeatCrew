@@ -483,6 +483,64 @@ export class WorkspacePersistence {
     return this.baseRevision;
   }
 
+  /** Rien de local non sauvegardé : adoption externe envisageable. */
+  isCleanForAdoption(): boolean {
+    return !this.status.dirty && this.pendingState === null && !this.saving;
+  }
+
+  /**
+   * Adoption multi-onglet sans course (P2-1) : lit le slot current SANS
+   * muter la base (l'ancien load() avançait baseRevision même si l'UI
+   * refusait ensuite l'adoption à cause d'une modification pendant le
+   * chargement async — la sauvegarde locale suivante passait alors la
+   * garde et écrasait l'autre onglet). La propreté est revérifiée après
+   * la lecture, juste avant de committer la nouvelle base : si une
+   * modification locale est arrivée entre-temps, on refuse, la base
+   * reste l'ancienne, et la garde de révision conservera l'état local
+   * dans le slot conflit au lieu d'écraser. Renvoie l'état à adopter
+   * (l'appelant dispatche et purge son undo), ou null.
+   */
+  async adoptExternalIfClean(stillClean: () => boolean): Promise<WorkspaceState | null> {
+    if (!this.isCleanForAdoption() || !stillClean()) return null;
+    const currentRaw = await this.backend.get(SLOT_CURRENT).catch(() => null);
+    if (currentRaw === null || currentRaw === this.lastRaw) return null;
+    const parsed = parseStoredWorkspace(currentRaw);
+    if (!parsed.ok) {
+      if (parsed.futureVersion) {
+        this.readOnlyFuture = true;
+        this.setStatus({
+          phase: 'readonly-future', dirty: false,
+          message: `${parsed.reason} Tes données sont intactes mais cette version de l’app ne peut pas les ouvrir ni les écraser. Mets l’app à jour.`,
+        });
+      }
+      return null;
+    }
+    if (parsed.revision <= this.baseRevision) return null;
+    // Revérification après l'await : modification locale pendant la
+    // lecture = adoption refusée, base inchangée, conflit signalé.
+    if (!this.isCleanForAdoption() || !stillClean()) {
+      this.setStatus({
+        phase: 'conflict',
+        dirty: true,
+        message:
+          'Un autre onglet a sauvegardé une version plus récente du workspace pendant que tu modifiais celui-ci. ' +
+          'Tes modifications ici ne l’écraseront pas : elles seront conservées dans un slot de conflit. ' +
+          'Recharge le workspace depuis SyncBridge pour repartir de la version la plus récente.',
+      });
+      return null;
+    }
+    this.lastRaw = currentRaw;
+    this.baseRevision = parsed.revision;
+    this.lastStateJson = JSON.stringify(parsed.state);
+    this.setStatus({
+      phase: this.backend.name === 'indexeddb' ? 'saved' : 'degraded',
+      message: 'Workspace adopté depuis un autre onglet (version la plus récente).',
+      lastSavedAt: parsed.savedAt,
+      dirty: false,
+    });
+    return parsed.state;
+  }
+
   private setStatus(patch: Partial<PersistenceStatus>): void {
     this.status = { ...this.status, ...patch };
     for (const listener of this.listeners) {
@@ -917,12 +975,68 @@ export class WorkspacePersistence {
    */
   async snapshotPreRestore(state: WorkspaceState): Promise<void> {
     await this.flush();
+    // Même verrou que writeOnce (P2-2) : avant, snapshot/restauration
+    // écrivaient hors verrou et pouvaient croiser la sauvegarde d'un
+    // autre onglet (previous roté par-dessus la sienne, restauration
+    // par-dessus son écriture plus récente).
+    await this.withWriteLock(() => this.snapshotPreRestoreLocked(state));
+  }
+
+  /**
+   * Snapshot sous verrou d'écriture déjà tenu, avec re-contrôle externe :
+   * si un autre onglet a écrit depuis notre base, refuser plutôt que
+   * snapshoter un état périmé par-dessus ses slots previous/pré-restauration.
+   */
+  private async snapshotPreRestoreLocked(state: WorkspaceState): Promise<void> {
+    if (await this.hasExternalChange()) {
+      this.setStatus({
+        phase: 'conflict',
+        dirty: true,
+        message:
+          'Snapshot refusé : un autre onglet a sauvegardé une version plus récente du workspace. ' +
+          'Recharge le workspace depuis SyncBridge, puis relance l’opération si elle est toujours voulue.',
+      });
+      throw new Error(
+        'Un autre onglet a sauvegardé une version plus récente du workspace : snapshot pré-restauration refusé, rien n’a été écrasé. Recharge le workspace depuis SyncBridge.',
+      );
+    }
     const raw = encodeEnvelope(state, this.now(), this.baseRevision, this.writerId);
     const entries: Array<readonly [string, string]> = [[SLOT_PRE_RESTORE, raw]];
     if (this.lastRaw !== null && this.lastStateJson !== null) {
       entries.push([SLOT_PREVIOUS, this.lastRaw]);
     }
     await this.backend.putMany(entries);
+  }
+
+  /**
+   * Restauration complète sous le verrou d'écriture (P2-2), pour
+   * restoreFullBackup : flush des écritures locales, puis, verrou tenu,
+   * re-contrôle d'un changement externe, snapshot pré-restauration et
+   * écriture blobs+slot — aucun autre onglet ne peut s'intercaler entre
+   * le contrôle et l'écriture. `write` reçoit l'enveloppe à committer
+   * (révision suivante) ; noteSlotWritten resynchronise la base.
+   */
+  async runRestoreExclusive(
+    currentState: WorkspaceState,
+    restoredState: WorkspaceState,
+    write: (rawEnvelope: string) => Promise<void>,
+  ): Promise<{ ok: true } | { ok: false; error: string }> {
+    await this.flush();
+    return this.withWriteLock(async () => {
+      if (await this.hasExternalChange()) {
+        return {
+          ok: false as const,
+          error:
+            'Restauration refusée : un autre onglet a sauvegardé une version plus récente du workspace. ' +
+            'Recharge le workspace depuis SyncBridge, puis relance la restauration si elle est toujours voulue.',
+        };
+      }
+      await this.snapshotPreRestoreLocked(currentState);
+      const rawEnvelope = this.encodeForRestore(restoredState);
+      await write(rawEnvelope);
+      this.noteSlotWritten(rawEnvelope);
+      return { ok: true as const };
+    });
   }
 
   async loadPreRestore(): Promise<WorkspaceState | null> {
@@ -938,10 +1052,15 @@ export class WorkspacePersistence {
    * premier). Renvoie l'état à adopter, ou null s'il n'y a pas de snapshot.
    */
   async restorePreRestore(currentState: WorkspaceState): Promise<WorkspaceState | null> {
-    const snapshot = await this.loadPreRestore();
-    if (!snapshot) return null;
-    await this.snapshotPreRestore(currentState);
-    return snapshot;
+    await this.flush();
+    // Échange sous verrou + re-contrôle externe (P2-2) : le snapshot lu et
+    // celui écrit ne peuvent pas croiser la sauvegarde d'un autre onglet.
+    return this.withWriteLock(async () => {
+      const snapshot = await this.loadPreRestore();
+      if (!snapshot) return null;
+      await this.snapshotPreRestoreLocked(currentState);
+      return snapshot;
+    });
   }
 
   /** État local conservé lors d'un conflit multi-onglet, s'il existe. */
@@ -961,11 +1080,20 @@ export class WorkspacePersistence {
     return encodeEnvelope(state, this.now(), this.baseRevision + 1, this.writerId);
   }
 
-  /** Écrit l'état restauré dans le slot current (backends sans transaction blobs+kv). */
+  /**
+   * Écrit l'état restauré dans le slot current. Chemin historique : la
+   * restauration passe désormais par runRestoreExclusive (verrou +
+   * re-contrôle) ; ne pas appeler hors de ce verrou.
+   */
   async commitRestoredState(state: WorkspaceState): Promise<void> {
     const raw = this.encodeForRestore(state);
     await this.backend.putMany([[SLOT_CURRENT, raw]]);
     this.noteSlotWritten(raw);
+  }
+
+  /** Écrit l'enveloppe de restauration fournie (sous verrou, voir runRestoreExclusive). */
+  async writeRestoredEnvelope(rawEnvelope: string): Promise<void> {
+    await this.backend.putMany([[SLOT_CURRENT, rawEnvelope]]);
   }
 
   /**
@@ -1320,31 +1448,28 @@ export async function restoreFullBackup(raw: string, deps: RestoreDeps): Promise
     return { ok: false, error: 'Décodage audio impossible : backup corrompu, rien n’a été écrit.' };
   }
 
-  // Garde multi-onglet : restaurer par-dessus l'écriture plus récente d'un
-  // autre onglet perdrait son travail. Refus explicite, rien n'est écrit.
-  if (await deps.persistence.hasExternalChange()) {
-    return {
-      ok: false,
-      error:
-        'Restauration refusée : un autre onglet a sauvegardé une version plus récente du workspace. ' +
-        'Recharge le workspace depuis SyncBridge, puis relance la restauration si elle est toujours voulue.',
-    };
-  }
-
-  await deps.persistence.snapshotPreRestore(deps.currentState);
-
+  // Garde multi-onglet sous verrou (P2-2) : re-contrôle d'un changement
+  // externe, snapshot pré-restauration et écriture blobs+slot se font
+  // verrou d'écriture tenu — restaurer par-dessus l'écriture plus récente
+  // d'un autre onglet, ou croiser sa sauvegarde en cours, est impossible.
+  // Refus explicite, rien n'est écrit.
   try {
-    if (deps.persistence.backendName === 'indexeddb' && decoded.length) {
-      const rawEnvelope = deps.persistence.encodeForRestore(parsed.state);
-      await putBlobsAndKv(decoded, [[SLOT_CURRENT, rawEnvelope]]);
-      deps.persistence.noteSlotWritten(rawEnvelope);
-    } else {
-      for (const { key, blob } of decoded) await deps.putBlobFn(key, blob);
-      // Le slot current suit les blobs (et pas l'inverse) : un crash entre
-      // les deux laisse l'ancien état en place, blobs orphelins inoffensifs,
-      // snapshot pré-restauration intact dans son slot dédié.
-      await deps.persistence.commitRestoredState(parsed.state);
-    }
+    const outcome = await deps.persistence.runRestoreExclusive(
+      deps.currentState,
+      parsed.state,
+      async (rawEnvelope) => {
+        if (deps.persistence.backendName === 'indexeddb' && decoded.length) {
+          await putBlobsAndKv(decoded, [[SLOT_CURRENT, rawEnvelope]]);
+        } else {
+          for (const { key, blob } of decoded) await deps.putBlobFn(key, blob);
+          // Le slot current suit les blobs (et pas l'inverse) : un crash
+          // entre les deux laisse l'ancien état en place, blobs orphelins
+          // inoffensifs, snapshot pré-restauration intact dans son slot.
+          await deps.persistence.writeRestoredEnvelope(rawEnvelope);
+        }
+      },
+    );
+    if (!outcome.ok) return { ok: false, error: outcome.error };
   } catch (e) {
     return {
       ok: false,

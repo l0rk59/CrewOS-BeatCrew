@@ -10,6 +10,7 @@ import { newId, refOf } from '../core/workspace';
 import type { Sample, SampleType } from '../core/types';
 import { keyOptions } from '../core/types';
 import { CrossActions, EmptyState, RelationsList, SendToBeatCrew, TagList, Waveform, formatBytes } from './shared';
+import { confirmAction } from '../../platform';
 
 const TYPES: SampleType[] = ['kick', 'snare', 'hat', 'percussion', 'basse', 'mélodie', 'accord', 'boucle', 'voix', 'fx', 'autre'];
 type Sort = 'recent' | 'name' | 'bpm' | 'duration';
@@ -143,7 +144,7 @@ export default function SampleVault() {
       cloudCallsToday: ai.cloudCallsToday,
       onCloudCall: ai.registerCloudCall,
       confirmCloud: (route, reason) =>
-        window.confirm(`Envoyer les métadonnées de « ${sample.name} » (pas l’audio) à ${route.provider.label} ?\n${reason}`),
+        confirmAction(`Envoyer les métadonnées de « ${sample.name} » (pas l’audio) à ${route.provider.label} ?\n${reason}`),
       rulesFallback: () => localSuggestions(sample, state).map((s) => s.label).join('\n'),
     });
     const label = provenance.mode === 'rules'
@@ -259,7 +260,7 @@ export default function SampleVault() {
               <button
                 type="button" className="btn small danger"
                 onClick={() => {
-                  if (window.confirm(`Supprimer le sample « ${s.name} » ?`)) {
+                  if (confirmAction(`Supprimer le sample « ${s.name} » ?`)) {
                     if (s.blobKey) void deleteBlob(s.blobKey);
                     dispatch({ type: 'sample/delete', id: s.id });
                   }

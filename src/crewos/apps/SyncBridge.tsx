@@ -14,6 +14,7 @@ import { useStore } from '../core/store';
 import { BUNDLE_MAX_BYTES, exportBundle, newId, validateBundle } from '../core/workspace';
 import type { Sample } from '../core/types';
 import { EmptyState, downloadFile, formatBytes, formatDate } from './shared';
+import { confirmAction } from '../../platform';
 
 /**
  * Refuse un import trop gros AVANT de le lire en mémoire (vague 2) : les
@@ -74,7 +75,7 @@ export default function SyncBridge() {
     // Validation totale avant confirmation et avant la moindre écriture.
     const parsed = parseFullBackup(text);
     if (!parsed.ok) { setMsg(`Restauration refusée : ${parsed.error}`); return; }
-    if (!window.confirm(
+    if (!confirmAction(
       `Restaurer ce backup ?\nContenu : ${parsed.summary}\n` +
         'Un snapshot de l’état actuel sera conservé avant restauration.',
     )) return;
@@ -110,7 +111,7 @@ export default function SyncBridge() {
 
   const purgeQuarantine = async () => {
     if (!persistence) return;
-    if (!window.confirm('Purger définitivement la quarantaine ? Exporte-la d’abord si tu veux garder une trace.')) return;
+    if (!confirmAction('Purger définitivement la quarantaine ? Exporte-la d’abord si tu veux garder une trace.')) return;
     const removed = await persistence.pruneQuarantine(0);
     setMsg(`Quarantaine purgée (${removed} entrée(s)).`);
   };
@@ -153,10 +154,17 @@ export default function SyncBridge() {
     if (!persistence) return;
     const snapshot = await persistence.loadPreRestore();
     if (!snapshot) { setMsg('Aucun snapshot pré-restauration conservé pour le moment.'); return; }
-    if (!window.confirm(
+    if (!confirmAction(
       'Restaurer le snapshot pré-restauration ? L’état actuel deviendra le nouveau snapshot (un second clic annulera donc celui-ci).',
     )) return;
-    const restored = await persistence.restorePreRestore(state);
+    let restored;
+    try {
+      restored = await persistence.restorePreRestore(state);
+    } catch (e) {
+      // Conflit multi-onglet détecté sous verrou : rien n'a été écrasé.
+      setMsg(e instanceof Error ? e.message : 'Restauration du snapshot refusée.');
+      return;
+    }
     if (!restored) { setMsg('Snapshot pré-restauration introuvable.'); return; }
     dispatch({ type: 'workspace/replace', state: restored, message: 'Snapshot pré-restauration restauré.' });
     setMsg('Snapshot pré-restauration restauré. L’état précédent est conservé comme nouveau snapshot.');
@@ -190,7 +198,7 @@ export default function SyncBridge() {
     const text = await file.text();
     const result = validateBundle(text);
     if (!result.ok) { setMsg(`Import refusé : ${result.error}`); return; }
-    if (!window.confirm(
+    if (!confirmAction(
       `Remplacer le workspace actuel par ce bundle ?\nContenu : ${result.summary}\n` +
       'Un snapshot de l’état actuel sera conservé avant remplacement (restaurable ci-dessus).',
     )) return;
@@ -406,7 +414,7 @@ export default function SyncBridge() {
               type="button" className="btn danger"
               onClick={async () => {
                 if (!persistence) return;
-                if (!window.confirm('Les données stockées viennent d’une version plus récente. Les écraser définitivement (copie en quarantaine d’abord) ?')) return;
+                if (!confirmAction('Les données stockées viennent d’une version plus récente. Les écraser définitivement (copie en quarantaine d’abord) ?')) return;
                 await persistence.forceOverwriteFuture();
                 setMsg('Écrasement autorisé : la prochaine modification sauvegardera le workspace actuel.');
               }}
@@ -435,7 +443,7 @@ export default function SyncBridge() {
           <button
             type="button" className="btn danger"
             onClick={async () => {
-              if (window.confirm('Réinitialiser le workspace avec les données de démo ? Un snapshot de tes données actuelles sera conservé avant (restaurable depuis le backup ci-dessus).')) {
+              if (confirmAction('Réinitialiser le workspace avec les données de démo ? Un snapshot de tes données actuelles sera conservé avant (restaurable depuis le backup ci-dessus).')) {
                 if (!(await snapshotBeforeReplace())) return;
                 dispatch({ type: 'workspace/reset' });
                 setMsg('Workspace réinitialisé avec la démo. Snapshot de l’état précédent conservé.');

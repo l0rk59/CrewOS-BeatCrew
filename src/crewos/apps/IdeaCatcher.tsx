@@ -9,6 +9,7 @@ import type { Idea, IdeaStatus } from '../core/types';
 import { keyOptions } from '../core/types';
 import { CrossActions, EmptyState, RelationsList, SendToBeatCrew } from './shared';
 import { parseQuickIdea } from '../../unified/shortcuts';
+import { confirmAction } from '../../platform';
 
 const STATUSES: IdeaStatus[] = ['brute', 'en cours', 'arrangée', 'abandonnée'];
 
@@ -129,7 +130,7 @@ export default function IdeaCatcher() {
                 <button type="button" className="btn small" onClick={() => { dispatch({ type: 'cross/ideaToRelease', ideaId: idea.id }); navigate('releasedeck'); }}>🚀 Promouvoir en release</button>
                 <button
                   type="button" className="btn small danger"
-                  onClick={() => { if (window.confirm(`Supprimer l’idée « ${idea.title} » ?`)) dispatch({ type: 'idea/delete', id: idea.id }); }}
+                  onClick={() => { if (confirmAction(`Supprimer l’idée « ${idea.title} » ?`)) dispatch({ type: 'idea/delete', id: idea.id }); }}
                 >
                   Supprimer
                 </button>

@@ -432,7 +432,9 @@ describe('Android + UI : permissions et honnêteté', () => {
   });
 
   it('UI : réel vs simulation séparés, secret jamais persisté', () => {
-    expect(studioOs).toContain('transport LAN réel');
+    expect(studioOs).toContain('transport non branché en packagé sans pont natif');
+    expect(studioOs).not.toContain('transport LAN réel');
+    expect(studioOs).not.toContain('ws://192.168');
     expect(studioOs).toContain('CrewMesh Cluster — simulation');
     expect(studioOs).toContain('Socket ouverte ≠ appairé');
     expect(studioOs).toContain('jamais persisté');

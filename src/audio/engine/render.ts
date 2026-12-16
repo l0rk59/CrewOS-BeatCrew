@@ -29,7 +29,18 @@ export interface RenderOptions {
   /** limit the render to [fromStep, toStep) */
   fromStep?: number;
   toStep?: number;
+  /**
+   * Avertissement de rendu à montrer à l'utilisateur (export sans inserts
+   * worklet…). Sans callback, l'avertissement part en console.warn :
+   * jamais un export dégradé en silence.
+   */
+  onWarning?: (message: string) => void;
 }
+
+/** Export rendu sans les inserts AudioWorklet : dit explicitement, jamais sec en silence. */
+export const EXPORT_WITHOUT_WORKLET_INSERTS_WARNING =
+  '⚠️ Export sans inserts worklet : le navigateur n’a pas pu charger le worklet d’inserts, '
+  + 'gate/de-esser/restauration/pitch-formant sonnent secs dans ce fichier (le reste de la chaîne est exporté normalement).';
 
 export function canRender(): boolean {
   return typeof OfflineAudioContext !== 'undefined';
@@ -48,8 +59,13 @@ export async function renderProject(project: Project, opts: RenderOptions): Prom
   const ctx = new OfflineAudioContext({ numberOfChannels: 2, length, sampleRate: sr });
   const graph = new MixGraph(ctx);
   // inserts AudioWorklet chargés avant le rendu : l'export entend la même
-  // chaîne que le live (repli sec documenté si le navigateur refuse)
-  await graph.preparePlugins(project);
+  // chaîne que le live. Si le navigateur refuse (preparePlugins=false),
+  // le rendu continue en sec MAIS l'avertissement remonte à l'UI.
+  const pluginsReady = await graph.preparePlugins(project);
+  if (!pluginsReady) {
+    if (opts.onWarning) opts.onWarning(EXPORT_WITHOUT_WORKLET_INSERTS_WARNING);
+    else console.warn(EXPORT_WITHOUT_WORKLET_INSERTS_WARNING);
+  }
   graph.sync(project, { immediate: true, audible: opts.tracks, neutralMaster: opts.neutralMaster, onlyAudible: true });
   // modelled instruments: every note rendered before the clock starts; bank samples decoded
   warmInstruments(project);
@@ -116,9 +132,19 @@ export async function renderStems(
   const withNotes = project.tracks.filter((t) => relevant.some((p) => (p.notes[t.id]?.length ?? 0) > 0));
   const out: Stem[] = [];
   let i = 0;
+  let warned = false;
   for (const track of withNotes) {
     onProgress?.(i, withNotes.length);
-    const audio = await renderProject(project, { ...opts, tracks: new Set([track.id]), neutralMaster: true });
+    const audio = await renderProject(project, {
+      ...opts, tracks: new Set([track.id]), neutralMaster: true,
+      // Un seul avertissement pour tout le lot de stems, pas un par piste.
+      onWarning: (message) => {
+        if (warned) return;
+        warned = true;
+        if (opts.onWarning) opts.onWarning(message);
+        else console.warn(message);
+      },
+    });
     out.push({ track, audio });
     i++;
   }

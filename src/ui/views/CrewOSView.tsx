@@ -47,6 +47,7 @@ import {
   type CrewSnapshot,
 } from '../../integration/crewos';
 import {
+  AI_ASK_HONEST_NOTE,
   aiChat,
   isLocalAiEndpoint,
   routeAiTask,
@@ -497,6 +498,9 @@ export function CrewOSView() {
         const quota = ledgerModule.checkFreeQuota(ledgerModule.loadFreeQuotaLedger(), freeId);
         if (!quota.allowed) throw new Error(quota.reason);
         const purpose = ledgerModule.loadFreeProviderPurpose();
+        // Quota réservé dès la tentative (sérialisé) : deux appels
+        // parallèles avec un seul appel restant ne partent pas tous les deux.
+        let quotaNote = '';
         const result = await runFreeProviderChat({
           candidates: [{
             providerId: freeId, model: settings.aiModel,
@@ -505,8 +509,12 @@ export function CrewOSView() {
           }],
           messages, sensitivity: 'public', consentCloud: true, budgetEur: 0, purpose,
           resolveKeyRef: () => settings.aiApiKey || null,
+          reserveQuota: async (providerId) => {
+            const reservation = await ledgerModule.reserveSharedFreeQuota(providerId);
+            quotaNote = reservation.reason;
+            return reservation.allowed;
+          },
         });
-        const quotaNote = ledgerModule.consumeSharedFreeQuota(freeId);
         setAiResult({
           text: result.text,
           provenance: `Cloud gratuit vérifié (budget 0 €, hôte épinglé, usage ${purpose}, ${quotaNote}) · ${result.providerId} · ${result.model} — ${decision.reason}`,
@@ -886,7 +894,7 @@ export function CrewOSView() {
           <button className="btn small primary" disabled={!!busy} onClick={() => runAi(false)}><Icon name="bolt" /> Préparer le brief</button>
           {aiAsk && <button className="btn small" disabled={!!busy} onClick={() => runAi(true)}>Autoriser le cloud gratuit pour cette demande</button>}
         </div>
-        {aiAsk && <p className="small">{aiAsk}</p>}
+        {aiAsk && <p className="small">{aiAsk} {AI_ASK_HONEST_NOTE}</p>}
         {aiResult && (
           <div className="col" style={{ gap: 8 }}>
             <p className="tiny muted">Provenance : {aiResult.provenance}</p>

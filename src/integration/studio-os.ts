@@ -9,6 +9,7 @@
 // par licence + quarantaine + provenance.
 
 import type { Note, Project, Track } from '../core/types';
+import { spotifyAuthUrl, validateSpotifyRedirectUri } from '../crewos/core/spotify';
 import { SIGNATURE_MASTER_PRESETS, type SignaturePresetId } from '../audio/dsp/excellence';
 
 const clamp = (v: number, lo: number, hi: number) => Math.max(lo, Math.min(hi, v));
@@ -589,6 +590,17 @@ export function normalizeSpotifyTracks(raw: unknown): SpotifyTrackMeta[] {
   });
 }
 
+/**
+ * Artistes de goût injectables dans un plan (autonome ou non) : seulement
+ * ceux d'un profil Spotify réel chargé. Sans profil, aucun artiste du
+ * seed n'est inventé — le seed ne s'applique que lorsqu'il est appliqué.
+ */
+export function tasteArtistsForPlan(
+  profile: { artists: Array<{ name: string; count: number }> } | null | undefined,
+): string[] {
+  return profile?.artists.map((a) => a.name) ?? [];
+}
+
 export function spotifyTasteProfile(tracks: SpotifyTrackMeta[]): { artists: Array<{ name: string; count: number }>; seed: typeof SPOTIFY_TASTE_SEED } {
   const counts = new Map<string, number>();
   for (const track of tracks) for (const artist of track.artists) counts.set(artist, (counts.get(artist) ?? 0) + 1);
@@ -598,34 +610,24 @@ export function spotifyTasteProfile(tracks: SpotifyTrackMeta[]): { artists: Arra
   };
 }
 
-function base64Url(bytes: Uint8Array): string {
-  let binary = '';
-  bytes.forEach((b) => { binary += String.fromCharCode(b); });
-  return btoa(binary).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/g, '');
-}
-
+/**
+ * Compatibilité StudioOS : délègue à l'implémentation durcie CrewOS
+ * (crewos/core/spotify) — scopes minimaux user-top-read +
+ * user-read-recently-played seulement, redirect validé (https public,
+ * loopback http, ou schéma d'app exact), state crypto exigé. Plus de
+ * scopes larges (bibliothèque/playlists/playback) ni de doublon.
+ */
 export async function spotifyPkceChallenge(verifier: string): Promise<string> {
   const data = new TextEncoder().encode(verifier);
   const digest = await crypto.subtle.digest('SHA-256', data);
-  return base64Url(new Uint8Array(digest));
+  let binary = '';
+  new Uint8Array(digest).forEach((b) => { binary += String.fromCharCode(b); });
+  return btoa(binary).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/g, '');
 }
 
 export function spotifyAuthorizeUrl(input: { clientId: string; redirectUri: string; codeChallenge: string; state: string }): string {
-  const url = new URL('https://accounts.spotify.com/authorize');
-  url.searchParams.set('client_id', input.clientId.trim());
-  url.searchParams.set('response_type', 'code');
-  url.searchParams.set('redirect_uri', input.redirectUri);
-  url.searchParams.set('code_challenge_method', 'S256');
-  url.searchParams.set('code_challenge', input.codeChallenge);
-  url.searchParams.set('state', input.state);
-  url.searchParams.set('scope', [
-    'user-library-read',
-    'playlist-read-private',
-    'user-top-read',
-    'user-read-recently-played',
-    'user-read-playback-state',
-  ].join(' '));
-  return url.toString();
+  validateSpotifyRedirectUri(input.redirectUri);
+  return spotifyAuthUrl(input.clientId, input.redirectUri, input.codeChallenge, input.state);
 }
 
 /* -------------------------------------------------- ressources gratuites */

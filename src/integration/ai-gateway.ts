@@ -106,6 +106,31 @@ export function isLocalAiEndpoint(baseUrl: string): boolean {
   }
 }
 
+/**
+ * Étiquetage honnête d'un endpoint saisi dans les Réglages, au regard de
+ * la CSP packagée (connect-src : https: + http loopback seulement).
+ * http LAN = bloqué en packagé ; https LAN = un autre appareil du réseau
+ * (les données quittent cette machine, certificat valide requis).
+ */
+export function aiEndpointReachNote(baseUrl: string): string {
+  const clean = normalizeAiBaseUrl(baseUrl);
+  if (!clean) return 'Adresse refusée : https requis hors réseau local, sans identifiants ni query/fragment.';
+  const url = new URL(clean);
+  const host = url.hostname.toLowerCase().replace(/^\[|\]$/g, '');
+  const loopback = host === 'localhost' || host === '::1' || /^127\.\d{1,3}\.\d{1,3}\.\d{1,3}$/.test(host);
+  if (loopback) return 'Endpoint loopback : même machine, compatible CSP packagée (http loopback autorisé).';
+  if (isLocalAiHost(host)) {
+    return url.protocol === 'http:'
+      ? 'Endpoint LAN en http : bloqué par la CSP en version packagée (seul http loopback passe) — non branché tant qu’un pont natif ne le porte pas. Utilise la même machine (localhost) ou https.'
+      : 'Endpoint LAN en https : c’est un autre appareil de ton réseau, les demandes quittent cette machine (certificat valide requis, sinon échec). Ce n’est pas « local » au sens même machine.';
+  }
+  return 'Endpoint cloud https : seules les demandes autorisées par la politique y partent.';
+}
+
+/** Message honnête du mode « demander » (ask) : rien n'est parti. */
+export const AI_ASK_HONEST_NOTE =
+  'Mode « Demander » : aucun envoi n’a eu lieu. Autoriser envoie cette demande précise au cloud gratuit configuré (budget 0 € pour Groq/OpenRouter :free via le registre de quotas ; fournisseur personnalisé = quota/licence non vérifiés). Refuser ou ignorer = règles/local seulement, rien ne part.';
+
 export interface AiRouteRequest {
   policy: AiPolicy;
   sensitivity: AiSensitivity;

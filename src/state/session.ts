@@ -16,7 +16,7 @@ import type { Workspace } from '../agents/claude/tools';
 import { ensureTrainedData } from '../agents/trained-data';
 import { useStore } from './store';
 import { FailureGate, SerialQueue } from './autosave';
-import { db } from './db';
+import { db, ProjectConflictError } from './db';
 import { referencedSampleIds, sweepOrphanSamples } from './sample-gc';
 import { unpackProject } from './files';
 import { confirmAction, DEMO } from '../platform';
@@ -60,14 +60,33 @@ let sampleSwapDepth = 0;
  */
 const activeStagedStores = new Set<SampleStore>();
 
+/**
+ * Modifications non encore sauvegardées (garde multi-onglet P1-2) : le
+ * flush pagehide/visibility ne part que si cet onglet a réellement
+ * modifié le projet depuis sa dernière sauvegarde/chargement. Un onglet
+ * propre mais périmé ne réécrit donc jamais le projet par-dessus la
+ * version plus récente d'un autre onglet (et db.ts refuserait de toute
+ * façon une base périmée, en conservant la version locale en conflit).
+ */
+let projectDirty = false;
+/** Projet explicitement ouvert/importé : sa première sauvegarde écrase l'existant. */
+let forceSaveProjectId: string | null = null;
+
+function markClean(): void {
+  projectDirty = false;
+  if (saveTimer) { clearTimeout(saveTimer); saveTimer = null; }
+}
+
 /** Flush immédiat de l'autosave (fermeture/masquage : ne pas perdre 1,2 s de travail). */
 export function flushSave(): void {
+  if (!projectDirty) return; // état inchangé/périmé : ne rien réécrire
   if (saveTimer) { clearTimeout(saveTimer); saveTimer = null; }
   void saveNow();
 }
 
 function scheduleSave(): void {
   if (!db.available()) return;
+  projectDirty = true;
   if (saveTimer) clearTimeout(saveTimer);
   saveTimer = setTimeout(() => void saveNow(), 1200);
 }
@@ -79,7 +98,7 @@ function scheduleSave(): void {
  * once per streak, instead of vanishing into the console.
  */
 export function saveNow(): Promise<void> {
-  if (!db.available()) return Promise.resolve();
+  if (!db.available() || !projectDirty) return Promise.resolve();
   return saveQueue.runCoalesced(saveOnce);
 }
 
@@ -91,9 +110,18 @@ async function saveOnce(): Promise<void> {
     const project = useStore.getState().project;
     const entries = samples.entries();
     const changed = entries.filter((e) => savedSampleVersions.get(e.meta.id) !== e.version);
-    // Projet (enveloppe A/B) + samples modifiés en une seule transaction :
-    // jamais un projet sauvegardé pointant sur un sample pas encore écrit.
-    await db.saveProjectAndSamples(project, changed.map((e) => ({ meta: e.meta, data: e.data })));
+    // Projet (enveloppe A/B) + samples modifiés en une seule transaction,
+    // garde multi-onglet par révision de base : jamais un projet sauvegardé
+    // pointant sur un sample pas encore écrit, jamais un onglet périmé qui
+    // écrase la version plus récente d'un autre onglet.
+    await db.saveProjectAndSamples(
+      project,
+      changed.map((e) => ({ meta: e.meta, data: e.data })),
+      forceSaveProjectId === project.id ? { force: true } : {},
+    );
+    if (forceSaveProjectId === project.id) forceSaveProjectId = null;
+    // Propre seulement si le projet n'a pas encore changé pendant l'écriture.
+    if (useStore.getState().project === project) projectDirty = false;
     for (const e of changed) {
       // only mark it saved if the live entry is still the one just written;
       // a library swapped or edited meanwhile will be saved by the next run
@@ -109,8 +137,16 @@ async function saveOnce(): Promise<void> {
     saveFailures.reset();
   } catch (e) {
     console.warn('autosave failed', e);
+    // Conflit multi-onglet : l'état reste « dirty » pour que les prochaines
+    // modifications (et le flush de fermeture) continuent de mettre à jour
+    // le slot conflit récupérable, sans jamais toucher au slot courant.
     if (saveFailures.shouldReport()) {
-      useStore.getState().toast('Sauvegarde automatique impossible : ton travail n’est peut-être pas enregistré sur l’appareil. Vérifie l’espace disponible.', 'error');
+      useStore.getState().toast(
+        e instanceof ProjectConflictError
+          ? '⚠️ Ce projet a été modifié plus récemment dans un autre onglet : sa version n’a pas été écrasée. Ta version ici est conservée et récupérable depuis Projet → Mes projets (« Récupérer la version en conflit »).'
+          : 'Sauvegarde automatique impossible : ton travail n’est peut-être pas enregistré sur l’appareil. Vérifie l’espace disponible.',
+        'error',
+      );
     }
   }
 }
@@ -375,7 +411,21 @@ export async function openProject(p: Project, opts: { fromDb?: boolean; staged?:
   st.replaceProject(p, { history: false });
   useStore.setState({ past: [], future: [], patternId: p.patterns[0].id, selectedTrackId: p.tracks[0]?.id ?? null, page: 0 });
   crew = null;
-  if (!opts.fromDb) scheduleSave();
+  // Projet ouvert = projet à rouvrir au prochain démarrage, même sans
+  // modification (l'autosave d'un état inchangé ne part plus).
+  if (st.settings.lastProjectId !== p.id) st.setSettings({ lastProjectId: p.id });
+  if (opts.fromDb) {
+    // Chargé depuis le disque : propre, base de révision mémorisée par db.
+    // Le subscriber a programmé un autosave sur le replaceProject : l'annuler,
+    // sinon un flush réécrirait un état inchangé (rotation previous inutile).
+    forceSaveProjectId = null;
+    markClean();
+  } else {
+    // Ouverture explicite (import, nouveau projet, idée CrewOS…) : la
+    // première sauvegarde peut remplacer un enregistrement de même id.
+    forceSaveProjectId = p.id;
+    scheduleSave();
+  }
 }
 
 export async function newEmptyProject(): Promise<void> {
@@ -388,6 +438,34 @@ export async function openStoredProject(id: string): Promise<void> {
   const p = await db.loadProject(id);
   if (!p) throw new Error('Projet introuvable');
   await openProject(normalizeProject(p), { fromDb: true });
+}
+
+/**
+ * Récupère la version d'un onglet périmé conservée dans le slot conflit :
+ * ouverte en COPIE (nouvel id), pour ne rien écraser d'aucun côté. Le slot
+ * conflit n'est effacé qu'une fois la copie réellement sauvegardée.
+ */
+export async function recoverProjectConflict(id: string): Promise<void> {
+  await saveNow();
+  const conflict = await db.loadProjectConflict(id);
+  if (!conflict) throw new Error('Aucune version en conflit conservée pour ce projet.');
+  const copy: Project = {
+    ...normalizeProject(conflict.project),
+    id: `projet-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`,
+    name: `${conflict.project.name} (version en conflit)`,
+    updatedAt: Date.now(),
+  };
+  await openProject(copy, { fromDb: true });
+  // openProject(fromDb) a marqué propre : la copie doit au contraire être
+  // sauvegardée sous son nouvel id avant d'effacer le slot conflit.
+  forceSaveProjectId = copy.id;
+  scheduleSave();
+  await saveNow();
+  if (projectDirty) {
+    throw new Error('La copie de récupération n’a pas pu être sauvegardée : le slot conflit est conservé, réessaie.');
+  }
+  await db.clearProjectConflict(id);
+  useStore.getState().toast(`Version en conflit récupérée en copie : « ${copy.name} ». La version la plus récente reste intacte dans Mes projets.`);
 }
 
 export async function importProject(bytes: Uint8Array): Promise<void> {

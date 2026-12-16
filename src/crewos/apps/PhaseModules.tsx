@@ -17,7 +17,7 @@ import { AGENT_TOOLS, proactiveSuggestions, routeAgentTask, sharedMemory, tasteP
 import { audioSelfTest } from '../core/dsp';
 import { automationDryRun, dawPack, midiLearn, pairingCode, parseDeepLink, parseVoiceCommand, validateSdkManifest } from '../core/platform';
 import { FREE_SOURCES, SEED_TASTE_PROFILE, exchangeSpotifyCode, fetchSpotifyTasteMetadata, licenceAllowed, parseSpotifyCallback, pkcePair, quarantineCheck, spotifyAuthUrl, spotifyOAuthState, tasteProfileFromSpotify } from '../core/spotify';
-import { DEMO, openExternal } from '../../platform';
+import { DEMO, confirmAction, openExternal } from '../../platform';
 import { allEntityRefs, beatcrewContractDoc, buildResourceApprovalState, buildTastePropagationState, executeMissionState, planAutonomousStudio, runAutonomousStudio, universalSearch, type AutonomyLevel } from '../core/connectivity';
 import { PERFORMANCE_BUDGETS, applyEffectOverrides, integratedAnswer, learnEffectCorrection, measurePerformance, precomputeIncremental, runIntegratedBenchmarks, runtimePlan, type EffectMode, type EffectName } from '../core/integratedIntel';
 import { brainStateSummary, brainThink, exportBrainMemory } from '../core/theBrain';
@@ -118,7 +118,7 @@ export default function PhaseModule({appId}:{appId:AppId}){
         <SendToBeatCrew refObj={{kind:'module',id:r.id,label:r.title}}/>
         {def.id==='resourcehunter'&&<><button className="btn small" onClick={()=>{const out=buildResourceApprovalState(state,r.id,'sample');alert(out.reason);if(out.ok)dispatch({type:'workspace/replace',state:out.state,message:out.reason});}}>Approuver vers SampleVault</button>
         <button className="btn small" onClick={()=>{const out=buildResourceApprovalState(state,r.id,'patch');alert(out.reason);if(out.ok)dispatch({type:'workspace/replace',state:out.state,message:out.reason});}}>Approuver vers PatchVault</button></>}
-        <button className="btn small danger" onClick={()=>{if(confirm(`Supprimer « ${r.title} » ?`))dispatch({type:'module/delete',collection:def.collection,id:r.id});}}>Supprimer</button>
+        <button className="btn small danger" onClick={()=>{if(confirmAction(`Supprimer « ${r.title} » ?`))dispatch({type:'module/delete',collection:def.collection,id:r.id});}}>Supprimer</button>
       </div>
       <CrossActions refObj={{kind:'module',id:r.id,label:r.title}} fromApp={def.id}/>
     </li>)}</ul>
@@ -209,14 +209,14 @@ function ToolPanel({def,records,create,update:_update}:{def:ModuleDef;records:Mo
         const r=await decryptBackupForRestore(await f.text(),pass);
         if(!r.ok||!r.plainJson){setMsg(r.ok?'Backup illisible.':r.error);return;}
         if(!persistence){setMsg('Persistance non prête : restauration impossible pour le moment.');return;}
-        if(!confirm(`Restaurer ce backup ?\nContenu : ${r.summary}\nUn snapshot préalable sera créé.`)){setMsg('Restauration annulée.');return;}
+        if(!confirmAction(`Restaurer ce backup ?\nContenu : ${r.summary}\nUn snapshot préalable sera créé.`)){setMsg('Restauration annulée.');return;}
         const out=await restoreFullBackup(r.plainJson,{currentState:state,persistence,putBlobFn:putBlob});
         if(out.ok){dispatch({type:'workspace/replace',state:out.state,message:'Backup chiffré complet restauré.'});
           setMsg(`Backup restauré : ${out.summary}`);}else setMsg(out.error);}}/></label></div>
       <p className="muted">Le backup chiffré embarque workspace + audio (comme SyncBridge). Les anciens exports chiffrés métadonnées-seules restent lisibles mais sont signalés « sans audio » avant restauration. Le snapshot ci-dessus, lui, ne contient que l’état (pas les fichiers audio).</p>
       {latest&&<button className="btn" onClick={async ()=>{const snap=latest.data.state as Record<string,unknown>|undefined;if(!snap){setMsg('Snapshot sans état embarqué : restauration impossible.');return;}
         alert(`Diff compteurs : ${JSON.stringify(snapshotDiff(snap,state as unknown as Record<string,unknown>))}`);
-        if(!confirm('Restaurer ce snapshot ? Un snapshot de l’état actuel sera conservé avant (slot pré-restauration, restaurable depuis SyncBridge).'))return;
+        if(!confirmAction('Restaurer ce snapshot ? Un snapshot de l’état actuel sera conservé avant (slot pré-restauration, restaurable depuis SyncBridge).'))return;
         // Validation INTERNE (plafond large) : un snapshot d'état complet
         // dépasse vite les 5 Mo d'import externe, il ne doit pas « bricker ».
         const r=validateInternalWorkspaceState(snap);
@@ -312,15 +312,15 @@ function ToolPanel({def,records,create,update:_update}:{def:ModuleDef;records:Mo
 
     case 'lansync': case 'realtimecollab':
       tool=<><p>Code d’appairage : <strong>{pairingCode(123456)}</strong> · file offline et résolution par updatedAt.</p>
-      <label>URL WebSocket locale / relais<input value={query} onChange={e=>setQuery(e.target.value)} placeholder="ws://192.168.1.10:8787"/></label>
+      <label>URL WebSocket locale / relais<input value={query} onChange={e=>setQuery(e.target.value)} placeholder="wss://pair.local:8787 (certificat valide ; ws:// bloqué par la CSP packagée)"/></label>
       <div className="card-actions"><button className="btn" onClick={()=>{
         const verdict=validateLanWebSocketUrl(query);
         if(!verdict.ok||!verdict.url){setMsg(verdict.reason??'URL LAN invalide.');return;}
         const ws=new WebSocket(verdict.url);
-        ws.onopen=()=>{ws.close();setMsg('Socket LAN ouverte puis refermée : ce n’est pas un appairage. Le transport appairé signé vit dans Studio OS → CrewMesh transport LAN réel.');};
+        ws.onopen=()=>{ws.close();setMsg('Socket ouverte puis refermée : ce n’est pas un appairage. Le client appairé/signé vit dans Studio OS → CrewMesh (transport LAN non branché en packagé sans pont natif, wss:// certificat valide seulement).');};
         ws.onerror=()=>setMsg('Transport injoignable : file offline conservée, aucun succès simulé.');}}>Tester la socket LAN (sans appairage)</button>
       <button className="btn" onClick={()=>{const r=parseDeepLink('crewos://mixcheck?id=demo');setMsg(JSON.stringify(r));}}>Valider deep link</button></div>
-      <p className="muted">Découverte mDNS seulement via pont natif (absent tant qu’aucun plugin n’est enregistré, état affiché dans Studio OS) ; relais temps réel non déployé, mode asynchrone disponible.</p></>;break;
+      <p className="muted">En packagé, la CSP bloque ws:// (LAN comme loopback) : ce test ne peut passer qu’en wss:// avec certificat valide, ou hors CSP en dev. Découverte mDNS seulement via pont natif (absent tant qu’aucun plugin n’est enregistré, état affiché dans Studio OS) ; relais temps réel non déployé, mode asynchrone disponible.</p></>;break;
     case 'dawbridge':
       tool=<><button className="btn primary" onClick={()=>{const pack=dawPack(state.releases[0]?.title??'Projet');saveData(pack,'Pack DAW');downloadFile('crewos-daw-pack.json',JSON.stringify(pack,null,2));}}>Exporter pack DAW + guides</button>
       <p className="muted">VST3/CLAP : spécification seulement, non livré.</p><details><summary>Contrats BeatCrew à valider</summary><pre className="data-pre">{beatcrewContractDoc()}</pre></details></>;break;

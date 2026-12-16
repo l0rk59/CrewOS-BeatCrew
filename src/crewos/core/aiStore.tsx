@@ -28,11 +28,16 @@ import { loadLocalJson, loadLocalText, persistLocalJson, removeLocal } from '../
 import {
   initSecureStore, secretGet, secretSet, secretStoreKind, type SecretStoreKind,
 } from '../../platform';
+import {
+  crewosIdForFreeProvider, emitFreeProviderKeyErased, freeProviderIdForCrewos,
+  onFreeProviderKeyErased,
+} from '../../integration/free-provider-key-events';
 
 const SETTINGS_KEY = 'crewos-ai-settings-v1';
 const KEYS_SESSION = 'crewos-ai-keys-session';
 const KEYS_LOCAL = 'crewos-ai-keys-local';
 const USAGE_KEY = 'crewos-ai-usage-v1';
+const REMEMBER_FLAG = 'crewos-ai-remember-keys';
 
 /**
  * Nom de secret coffre unifié pour un fournisseur CrewOS à clé — identique
@@ -167,7 +172,11 @@ export function AiProvider({ children }: { children: ReactNode }) {
   );
   const [usage, setUsage] = useState<Usage>(() => todayUsage());
   const [rememberKeys, setRememberKeysState] = useState<boolean>(
-    () => loadLocalText(KEYS_LOCAL, '\0absent', 'les clés IA CrewOS mémorisées') !== '\0absent',
+    // Consentement persisté à part : après migration coffre, les copies
+    // navigateur sont effacées, mais le consentement basic_text doit
+    // survivre pour relire le coffre au démarrage suivant.
+    () => loadLocalText(REMEMBER_FLAG, '', 'le consentement mémoriser CrewOS') === '1'
+      || loadLocalText(KEYS_LOCAL, '\0absent', 'les clés IA CrewOS mémorisées') !== '\0absent',
   );
   const [keys, setKeys] = useState<KeyMap>(() => ({
     ...normalizeKeyMap(readJson<unknown>(localStorage, KEYS_LOCAL, {}, 'les clés IA CrewOS mémorisées', false)),
@@ -211,6 +220,24 @@ export function AiProvider({ children }: { children: ReactNode }) {
     [],
   );
 
+  // Invalidation croisée : un effacement depuis les Réglages BeatCrew
+  // retire la clé de l'état React CrewOS (et des copies navigateur si
+  // elles existent), sinon elle reste utilisable ici après « Effacer ».
+  useEffect(() => onFreeProviderKeyErased((event) => {
+    if (event.source === 'crewos') return;
+    const id = crewosIdForFreeProvider(event.providerId);
+    if (!id || !keysRef.current[id]) return;
+    const next = { ...keysRef.current };
+    delete next[id];
+    keysRef.current = next;
+    setKeys(next);
+    try {
+      if (localStorage.getItem(KEYS_LOCAL) !== null || sessionStorage.getItem(KEYS_SESSION) !== null) {
+        persistBrowserKeys(next, rememberRef.current);
+      }
+    } catch { /* copies navigateur illisibles : l'état React est déjà purgé */ }
+  }), [persistBrowserKeys]);
+
   // Démarrage : sonder le coffre, charger les clés du coffre unifié,
   // migrer les anciennes copies navigateur puis les effacer (vérifié).
   useEffect(() => {
@@ -220,6 +247,12 @@ export function AiProvider({ children }: { children: ReactNode }) {
       if (cancelled) return;
       setKeyStoreKind(kind);
       if (kind === 'none') return;
+      if (!vaultUsable(kind)) {
+        // basic_text sans consentement : ne pas LIRE le coffre obfusqué
+        // au démarrage (une ancienne copie ne doit pas ressusciter dans
+        // l'état React) ; les clés navigateur restent telles quelles.
+        return;
+      }
       const fromVault: KeyMap = {};
       for (const id of KEY_PROVIDER_IDS) {
         const name = crewosKeySecretName(id)!;
@@ -227,14 +260,6 @@ export function AiProvider({ children }: { children: ReactNode }) {
         if (value?.trim()) fromVault[id] = value.trim().slice(0, 1024);
       }
       if (cancelled) return;
-      if (!vaultUsable(kind)) {
-        // basic_text sans consentement : ne pas lire/écrire le coffre
-        // obfusqué ; les clés navigateur restent telles quelles.
-        if (Object.keys(fromVault).length) {
-          setKeys((prev) => ({ ...fromVault, ...prev }));
-        }
-        return;
-      }
       // Migration : une clé navigateur absente du coffre y est rangée
       // (readback vérifié) avant effacement des copies navigateur.
       let migrationOk = true;
@@ -269,9 +294,19 @@ export function AiProvider({ children }: { children: ReactNode }) {
     if (clean) next[providerId] = clean;
     else delete next[providerId];
     setKeys(next);
+    keysRef.current = next;
     const name = crewosKeySecretName(providerId);
     const kind = secretStoreKind();
-    if (name && vaultUsable(kind)) {
+    if (!clean) {
+      // Effacement croisé : session BeatCrew + repli AI Gateway purgés
+      // via l'événement, quel que soit le résultat du coffre.
+      const freeId = freeProviderIdForCrewos(providerId);
+      if (freeId) emitFreeProviderKeyErased({ providerId: freeId, source: 'crewos' });
+    }
+    if (name && kind !== 'none' && (!clean || vaultUsable(kind))) {
+      // Effacement du coffre quel que soit le consentement d'écriture
+      // (basic_text sans « mémoriser » inclus) : sinon résurrection au
+      // prochain démarrage/consentement. Écriture seulement si usable.
       // Coffre unifié : écriture/effacement vérifiés par relecture.
       void (async () => {
         const ok = await secretSet(name, clean);
@@ -283,14 +318,29 @@ export function AiProvider({ children }: { children: ReactNode }) {
           setKeyVaultError(clean
             ? 'Le coffre système n’a pas confirmé l’enregistrement de la clé : elle reste en mémoire de session.'
             : 'Effacement de la clé non confirmé par le coffre système : réessaie, la clé peut encore être présente.');
-          // Repli session seulement, jamais localStorage en clair.
-          persistBrowserKeys(next, false);
+          // Repli session seulement pour une écriture, jamais localStorage
+          // en clair ; un effacement raté garde le choix des autres clés.
+          persistBrowserKeys(next, clean ? false : rememberRef.current);
         } else {
           setKeyVaultError('');
-          eraseBrowserCopies();
+          // Écriture coffre : copies navigateur redondantes effacées.
+          // Effacement : garder les autres clés navigateur telles quelles.
+          if (clean) eraseBrowserCopies();
+          else persistBrowserKeys(next, rememberRef.current);
         }
       })();
       return;
+    }
+    if (name && kind === 'basic' && clean) {
+      // Nouvelle clé en session sans consentement basic_text : purger
+      // l'ancienne copie coffre, sinon elle ressuscite (et diffère).
+      void (async () => {
+        const ok = await secretSet(name, '');
+        const remaining = ok ? await secretGet(name) : 'inconnu';
+        if (!ok || (remaining !== null && remaining !== '')) {
+          setKeyVaultError('Ancienne copie coffre (basic_text) non effacée : elle peut resservir si tu recoches « mémoriser ». Efface la clé pour la purger.');
+        }
+      })();
     }
     persistBrowserKeys(next, rememberRef.current);
   }, [eraseBrowserCopies, persistBrowserKeys, vaultUsable]);
@@ -298,6 +348,10 @@ export function AiProvider({ children }: { children: ReactNode }) {
   const setRememberKeys = useCallback((remember: boolean) => {
     setRememberKeysState(remember);
     rememberRef.current = remember;
+    try {
+      if (remember) localStorage.setItem(REMEMBER_FLAG, '1');
+      else localStorage.removeItem(REMEMBER_FLAG);
+    } catch { /* consentement non persisté : session seulement, fail-closed */ }
     const kind = secretStoreKind();
     if (kind === 'secure') {
       // Coffre chiffré : les clés y vivent déjà ; le consentement
@@ -306,6 +360,27 @@ export function AiProvider({ children }: { children: ReactNode }) {
       if (!remember && !eraseBrowserCopies()) {
         setKeyVaultError('Copies navigateur des clés non effacées : vide les données du site pour les retirer.');
       }
+      return;
+    }
+    if (kind === 'basic' && !remember) {
+      // Décocher « mémoriser » purge le coffre basic_text (vérifié par
+      // relecture), sinon les clés ressuscitent au prochain démarrage.
+      // Les clés restent en session navigateur pour cette session.
+      persistBrowserKeys(keysRef.current, false);
+      void (async () => {
+        let okAll = true;
+        for (const id of KEY_PROVIDER_IDS) {
+          const name = crewosKeySecretName(id)!;
+          const ok = await secretSet(name, '');
+          const remaining = ok ? await secretGet(name) : 'inconnu';
+          if (!ok || (remaining !== null && remaining !== '')) okAll = false;
+        }
+        if (!okAll) {
+          setKeyVaultError('Purge du coffre basic_text non confirmée : une clé peut encore y être et resservir si tu recoches « mémoriser ». Réessaie ou efface chaque clé.');
+        } else {
+          setKeyVaultError('');
+        }
+      })();
       return;
     }
     if (kind === 'basic' && remember) {
