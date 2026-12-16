@@ -12,8 +12,7 @@ import { Icon } from '../Icon';
 import { Slider, TrackEditor } from '../TrackEditor';
 import type { ChannelSettings, LoudnessGoal } from '../../core/types';
 import {
-  applyEffectSuggestions,
-  applyReturnsAndMaster,
+  applyAutoEffectsRack,
   EFFECT_LABELS,
   EFFECT_PRESETS,
   effectsAutomationLane,
@@ -237,14 +236,13 @@ function EffectsRackPanel({ track }: { track: Track }) {
     }
   };
   const applyAuto = () => {
-    const all = suggestEffects(project, rack);
-    const result = applyEffectSuggestions(project, rack, all);
-    const returns = applyReturnsAndMaster(result.project, rack);
-    useStore.getState().replaceProject(returns.project);
+    // Même moteur que le pipeline de génération (effets auto par défaut),
+    // master inclus ici car c'est une demande explicite depuis le Mixer.
+    const result = applyAutoEffectsRack(project, rack, { includeMaster: true });
+    useStore.getState().replaceProject(result.project);
     setMessage([
-      `${result.applied.length} réglage(s) auto appliqué(s), ${result.skipped.length} ignoré(s) par mode/verrou/bypass.`,
-      ...result.explanations.slice(0, 6),
-      ...returns.explanations,
+      `${result.applied} réglage(s) auto appliqué(s), ${result.skipped} ignoré(s) par mode/verrou/bypass.`,
+      ...result.explanations.slice(0, 8),
     ].join(' '));
   };
   const snapshot = (label: string) => {
