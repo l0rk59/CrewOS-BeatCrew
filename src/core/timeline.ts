@@ -2,7 +2,8 @@
 // playback, offline rendering and MIDI export, so they always agree.
 
 import type { Note, Pattern, Project, Section, Track } from './types';
-import { audibleTracks, sectionSteps } from './project';
+import { audibleTracks, sectionSteps, stepSeconds } from './project';
+import { resolveClipSegments, type ClipSegment } from './audio-track';
 
 export type PlayMode = 'pattern' | 'song';
 
@@ -131,7 +132,7 @@ function emitPattern(
   const L = pattern.length;
   if (L <= 0) return;
   for (const track of project.tracks) {
-    if (!include.has(track.id) || muted.has(track.id)) continue;
+    if (!include.has(track.id) || muted.has(track.id) || track.frozen || track.kind === 'audio') continue;
     const notes = pattern.notes[track.id];
     if (!notes || notes.length === 0) continue;
     const chains = !flat && usesChains(track) ? chainInfo(notes) : null;
@@ -210,4 +211,69 @@ export function playLength(project: Project, mode: PlayMode, patternId?: string)
     return p?.length ?? 16;
   }
   return sectionSpans(project).reduce((m, s) => Math.max(m, s.end), 0) || 16;
+}
+
+export interface AudioCollectOptions {
+  mode: PlayMode;
+  patternId?: string;
+  from: number;
+  to: number;
+  tracks?: Set<string>;
+}
+
+/**
+ * Segments audio/voix (+ gel) qui chevauchent [from, to), en coordonnées
+ * absolues de la fenêtre demandée. Morceau : clips absolus, coupés aux
+ * frontières de sections où la piste est mutée. Pattern : les clips du
+ * pattern (début < longueur) se répètent à chaque boucle.
+ */
+export function collectAudioSegments(project: Project, opts: AudioCollectOptions): ClipSegment[] {
+  const include = opts.tracks ?? audibleTracks(project);
+  const stepSec = stepSeconds(project.bpm);
+  const out: ClipSegment[] = [];
+  const overlaps = (seg: ClipSegment) => seg.startStep < opts.to && seg.startStep + seg.lenSteps > opts.from;
+  for (const track of project.tracks) {
+    if (!include.has(track.id)) continue;
+    if (track.kind !== 'audio' && !track.frozen) continue;
+    const segments = resolveClipSegments(track, stepSec);
+    if (opts.mode === 'pattern') {
+      const pattern = project.patterns.find((p) => p.id === opts.patternId) ?? project.patterns[0];
+      const L = Math.max(1, pattern?.length ?? 16);
+      for (const seg of segments) {
+        if (seg.startStep >= L) continue;
+        const firstLoop = Math.floor((opts.from - (seg.startStep + seg.lenSteps)) / L);
+        for (let k = Math.max(0, firstLoop); k * L + seg.startStep < opts.to; k++) {
+          const shifted = { ...seg, startStep: seg.startStep + k * L };
+          if (overlaps(shifted)) out.push(shifted);
+        }
+      }
+    } else {
+      const spans = sectionSpans(project);
+      for (const seg of segments) {
+        if (!overlaps(seg)) continue;
+        // couper aux sections mutées pour cette piste
+        let pieces: Array<[number, number]> = [[seg.startStep, seg.startStep + seg.lenSteps]];
+        for (const span of spans) {
+          if (!span.section.muted.includes(track.id)) continue;
+          const next: Array<[number, number]> = [];
+          for (const [a, b] of pieces) {
+            if (span.end <= a || span.start >= b) { next.push([a, b]); continue; }
+            if (span.start > a) next.push([a, span.start]);
+            if (span.end < b) next.push([span.end, b]);
+          }
+          pieces = next;
+        }
+        for (const [a, b] of pieces) {
+          if (b <= a) continue;
+          out.push({
+            ...seg, startStep: a, lenSteps: b - a,
+            offsetSec: seg.offsetSec + (a - seg.startStep) * stepSec * seg.rate,
+            fadeInSteps: a === seg.startStep ? seg.fadeInSteps : 0.5,
+            fadeOutSteps: b === seg.startStep + seg.lenSteps ? seg.fadeOutSteps : 0.5,
+          });
+        }
+      }
+    }
+  }
+  return out.sort((a, b) => a.startStep - b.startStep);
 }

@@ -17,10 +17,10 @@ import { PHASE_MODULES } from './core/modules';
 import { useEffect, useState } from 'react';
 import { INTENTIONS, runAutonomousStudio, type AutonomyLevel } from './core/connectivity';
 import { altDestinationIndex, foldSearchText, isTypingTarget } from '../unified/shortcuts';
-import { loadLocalJson, loadLocalText, persistLocal, persistLocalJson } from '../state/storage-alerts';
+import { loadLocalJson, persistLocalJson } from '../state/storage-alerts';
+import { useStore as useBeatStore } from '../state/store';
+import { crewosLabelFromLevel, levelFromCrewosLabel, readAutonomyFlags, writeAutonomyFlags } from '../integration/autonomy-source';
 import { CrewMini } from '../unified/CrewMini';
-
-const AUTONOMY_LEVELS: AutonomyLevel[] = ['manuel', 'assisté', 'autonome créatif', 'autonome studio'];
 
 const NAV: { id: AppId; emoji: string }[] = [
   { id: 'hub', emoji: '🎛️' },
@@ -42,15 +42,26 @@ export default function App({ embeddedRoute, hideSidebar = false }: { embeddedRo
     return typeof raw === 'object' && raw !== null && !Array.isArray(raw)
       ? raw as { large?: boolean; motion?: boolean; contrast?: boolean } : {};
   });
-  const [autonomy, setAutonomy] = useState<AutonomyLevel>(() => {
-    const saved = loadLocalText('crewos-autonomy', '', 'le niveau d’autonomie CrewOS') as AutonomyLevel;
-    return AUTONOMY_LEVELS.includes(saved) ? saved : 'autonome créatif';
-  });
-  const [killSwitch, setKillSwitch] = useState(() =>
-    loadLocalText('crewos-autonomy-kill', '', 'le kill switch CrewOS') === '1');
+  // Source unique autonomie (autonomy-source) : niveau = réglages
+  // BeatCrew, kill/pause = flags partagés. Le minuteur ci-dessous et la
+  // crew à l'ouverture obéissent donc au même coupe-circuit.
+  const autonomyLevel = useBeatStore((s) => s.settings.autonomyLevel);
+  const autonomy = crewosLabelFromLevel(autonomyLevel) as AutonomyLevel;
+  const setAutonomy = (v: AutonomyLevel) => {
+    const n = levelFromCrewosLabel(v);
+    if (n !== null) useBeatStore.getState().setSettings({ autonomyLevel: n as 0 | 1 | 2 | 3 | 4 });
+  };
+  const [killSwitch, setKillSwitchState] = useState(() => readAutonomyFlags().killSwitch);
+  const [paused] = useState(() => readAutonomyFlags().paused);
+  const setKillSwitch = (v: boolean) => {
+    setKillSwitchState(v);
+    writeAutonomyFlags({ killSwitch: v, paused: v ? true : undefined });
+    if (v) {
+      useBeatStore.getState().setSettings({ autoCrew: false });
+      useBeatStore.getState().setAutoCrew({ status: 'off', message: 'Kill switch actif : toute autonomie est arrêtée, y compris la crew à l’ouverture.' });
+    }
+  };
   useEffect(() => { persistLocalJson('crewos-a11y', a11y, 'les réglages d’accessibilité CrewOS'); }, [a11y]);
-  useEffect(() => { persistLocal('crewos-autonomy', autonomy, 'le niveau d’autonomie CrewOS'); }, [autonomy]);
-  useEffect(() => { persistLocal('crewos-autonomy-kill', killSwitch ? '1' : '0', 'le kill switch CrewOS'); }, [killSwitch]);
   // Raccourcis CrewOS. En fusionné (hideSidebar), Ctrl+K et Alt+chiffre
   // appartiennent à la coquille unifiée : on ne garde que Ctrl+Z (undo
   // workspace), jamais pendant une saisie (le Ctrl+Z du champ doit
@@ -74,14 +85,14 @@ export default function App({ embeddedRoute, hideSidebar = false }: { embeddedRo
   }, [undo, navigate, hideSidebar]);
   useEffect(() => {
     if (autonomy !== 'autonome créatif' && autonomy !== 'autonome studio') return;
-    if (killSwitch) return;
+    if (killSwitch || paused) return;
     const timer = window.setInterval(() => {
       if (document.hidden || !navigator.onLine) return;
       const result = runAutonomousStudio(state, { level: autonomy, online: navigator.onLine, killSwitch });
       if (result.ok) dispatch({ type: 'workspace/replace', state: result.state, message: result.reason });
     }, 60000);
     return () => window.clearInterval(timer);
-  }, [autonomy, killSwitch, state, dispatch]);
+  }, [autonomy, killSwitch, paused, state, dispatch]);
   const [navQuery, setNavQuery] = useState('');
   const unread = state.inbox.filter((m) => !m.read).length;
 

@@ -2,7 +2,7 @@
 // as plain JSON, so it can be saved, undone, sent to Claude and diffed.
 // Audio data (samples) is kept apart, in the sample store, by id.
 
-export type TrackKind = 'drum' | 'synth' | 'bass' | 'sampler';
+export type TrackKind = 'drum' | 'synth' | 'bass' | 'sampler' | 'audio';
 
 /** What a track does in the beat: agents and the mixer reason with it. */
 export type TrackRole =
@@ -21,7 +21,9 @@ export type TrackRole =
   | 'pad'
   | 'arp'
   | 'sample'
-  | 'chops';
+  | 'chops'
+  | 'voice'
+  | 'audio';
 
 export type DrumType =
   | 'kick'
@@ -45,7 +47,15 @@ export type DrumType =
   | 'clave'
   | 'triangle'
   | 'riser'
-  | 'impact';
+  | 'impact'
+  // Percussions articulées monde (vague 4) : chaque articulation est un
+  // type distinct, rendu par son mécanisme (membrane, caisse, graines…).
+  | 'darbuka-dum' | 'darbuka-tek' | 'darbuka-ka'
+  | 'tabla-dayan' | 'tabla-bayan'
+  | 'djembe-bass' | 'djembe-tone' | 'djembe-slap'
+  | 'cajon-bass' | 'cajon-slap' | 'palmas'
+  | 'timbale' | 'agogo' | 'guiro' | 'shekere' | 'riq'
+  | 'conga-slap' | 'conga-muted';
 
 /**
  * The machine a drum comes from: each one makes every drum its own way.
@@ -116,7 +126,13 @@ export type InstrumentModel =
   | 'koto'
   | 'harpsichord'
   | 'clav'
-  | 'pizzicato';
+  | 'pizzicato'
+  // Modèles physiques monde (vague 4) : cordes en chœurs (oud, qanun),
+  // jawari + sympathiques (sitar, tanpura), buzz (ngoni, balafon, mbira),
+  // bronze ombak (saron, gender, gong), lames/coques (handpan, xylo…).
+  | 'oud' | 'qanun' | 'sitar' | 'tanpura' | 'kora' | 'ngoni' | 'guzheng'
+  | 'balafon' | 'mbira' | 'saron' | 'gender' | 'gong' | 'handpan'
+  | 'xylophone' | 'glockenspiel' | 'tubular';
 
 /** Spectral timbres of sustained instruments (see src/audio/dsp/timbres.ts). */
 export type Timbre =
@@ -135,7 +151,9 @@ export type Timbre =
   | 'choir-ah'
   | 'choir-oo'
   | 'accordion'
-  | 'harmonica';
+  | 'harmonica'
+  | 'choir-ee'
+  | 'string-machine';
 
 export interface SynthPatch {
   preset: string;
@@ -192,9 +210,23 @@ export interface SynthPatch {
   vibDepth: number;
   /** output gain in dB */
   gain: number;
+  /** morphing de voyelle chœur 0..1 (ah -> ou/ee), voix temps réel */
+  morph?: number;
 }
 
-export type BassType = '808' | 'sub' | 'reese' | 'synth' | 'log' | 'upright' | 'finger' | 'moog' | 'acid';
+/** Macros famille (vague 4) : 4 gestes posés par les agents, verrouillables. */
+export interface TrackMacros {
+  /** Brillance 0..1 */
+  brightness: number;
+  /** Corps 0..1 */
+  body: number;
+  /** Attaque 0..1 (1 = mordant) */
+  attack: number;
+  /** Buzz-Espace 0..1 (bourdonnement / largeur selon la famille) */
+  buzz: number;
+}
+
+export type BassType = '808' | 'sub' | 'reese' | 'synth' | 'log' | 'upright' | 'finger' | 'moog' | 'acid' | 'pick' | 'muted' | 'logfm' | '808par';
 
 export interface BassPatch {
   preset: string;
@@ -296,6 +328,75 @@ export interface InternalPluginInstance {
   automation: { param: string; points: { step: number; value: number }[] }[];
   snapshotA?: Record<string, number>;
   snapshotB?: Record<string, number>;
+  /** insert avant (pre, défaut historique) ou après le fader (post) */
+  position?: 'pre' | 'post';
+}
+
+/** Clip audio/voix sur la timeline du morceau (pas = doubles-croches). */
+export interface AudioClip {
+  id: string;
+  sampleId: string;
+  /** début absolu dans le morceau, en pas */
+  startStep: number;
+  lenSteps: number;
+  /** départ dans le sample, secondes */
+  offsetSec: number;
+  gainDb: number;
+  fadeInSteps: number;
+  fadeOutSteps: number;
+  /** fondu enchaîné égal-puissance avec le clip voisin qui chevauche, en pas */
+  crossfadeSteps?: number;
+  /** taux de lecture (alignement tempo proposé par les agents, 1 = naturel) */
+  rate?: number;
+  muted?: boolean;
+  takeId?: string;
+  name?: string;
+}
+
+/** Prise enregistrée/importée sur une piste audio (comping). */
+export interface AudioTake {
+  id: string;
+  name: string;
+  sampleId: string;
+  startStep: number;
+  lenSteps: number;
+  offsetSec: number;
+  /** note auto (niveau, clipping, silence) 0..1, posée par les agents */
+  rating?: number;
+  createdAt: number;
+}
+
+/** Région de comping : cette plage joue la prise choisie, pas le clip de base. */
+export interface CompRegion {
+  id: string;
+  startStep: number;
+  endStep: number;
+  takeId: string;
+}
+
+export type VoicePresetId = 'naturelle' | 'douce' | 'presence' | 'choeur' | 'robot-harmonique' | 'brute';
+
+/** Réglages piste audio/voix : automatique par défaut, tout reste touchable. */
+export interface AudioTrackSettings {
+  clips: AudioClip[];
+  takes: AudioTake[];
+  comp: CompRegion[];
+  armed: boolean;
+  monitor: boolean;
+  inputGainDb: number;
+  /** niveau auto (cible RMS douce) appliqué à l'enregistrement/import */
+  autoLevel: boolean;
+  denoise: number;
+  deesser: number;
+  /** correction douce vers la gamme du projet */
+  pitchCorrect: { enabled: boolean; strength: number; retuneMs: number };
+  harmonies: { third: number; fifth: number; octave: number };
+  vocoder: { enabled: boolean; mix: number; bands: number };
+  preset: VoicePresetId;
+  punch: { enabled: boolean; startStep: number; endStep: number };
+  countInBars: number;
+  /** proposition d'alignement des agents (tempo/tonalité), jamais imposée */
+  align?: { tempoRate: number; transposeSemis: number; confidence: number; reason: string };
 }
 
 export interface Track {
@@ -315,6 +416,42 @@ export interface Track {
   mixer: ChannelSettings;
   /** effets internes branchés au moteur temps réel */
   plugins?: InternalPluginInstance[];
+  /** macros famille posées par les agents (voir core/presets applyMacros) */
+  macros?: TrackMacros;
+  /** macros verrouillées par Lorenzo : les agents n'y touchent plus */
+  macroLocks?: string[];
+  /** piste audio/voix native (kind 'audio') */
+  audio?: AudioTrackSettings;
+  /** routage mix : sortie groupe/aux ou master, envois, sidechain source */
+  routing?: TrackRouting;
+  /** gel réversible : le rendu figé joue à la place des notes/clips */
+  frozen?: { sampleId: string; startStep: number; lenSteps: number; at: number };
+}
+
+export interface SendRoute {
+  busId: string;
+  level: number;
+  preFader: boolean;
+}
+
+export interface TrackRouting {
+  /** 'master' (défaut) ou id d'un bus groupe/aux */
+  outputId?: string;
+  sends?: SendRoute[];
+  /** piste/bus dont les attaques duckent cette piste (sidechain routable) */
+  sidechainSourceId?: string;
+  sidechainAmount?: number;
+}
+
+/** Bus groupe (somme de pistes) ou aux (retour d'envois), routable vers master/groupe. */
+export interface MixBus {
+  id: string;
+  name: string;
+  kind: 'group' | 'aux';
+  color: string;
+  mixer: ChannelSettings;
+  plugins?: InternalPluginInstance[];
+  routing?: TrackRouting;
 }
 
 export interface Note {
@@ -572,6 +709,35 @@ export interface CrewMeta {
       measuredQc?: number;
       sources?: string[];
     };
+    /** instruments du blueprint mappés sur les presets internes (vague 3) */
+    instruments?: Array<{
+      role: 'melody' | 'counter' | 'chords' | 'bass';
+      instrument: string;
+      preset: string;
+      pan: number;
+      register: [number, number];
+    }>;
+    /** forme du blueprint réellement jouée (sections, densités, transitions) */
+    sections?: Array<{
+      name: string; part: string; density: number; tension: number; transitionIn: string;
+    }>;
+  };
+  /** journal du tournoi borné au stade notes (vague 3) */
+  tournament?: {
+    candidates: number;
+    winnerSeed: string;
+    winnerGlobal: number | null;
+    stopReason: string;
+    budgetMs: number;
+    elapsedMs: number;
+    rounds: Array<{
+      round: number; seed: string; global: number | null;
+      weakestRole?: string; action: string; accepted: boolean; stopReason?: string;
+    }>;
+    pareto?: {
+      seed: string; global: number | null; strengths: string[];
+      roleScores: Record<string, number | null>;
+    };
   };
 }
 
@@ -646,6 +812,14 @@ export interface Project {
   master: MasterSettings;
   /** chaîne mastering interne branchée au bus master */
   masterPlugins?: InternalPluginInstance[];
+  /** bus groupes/aux du mix (routage vague 6) */
+  buses?: MixBus[];
+  /** carte tempo : BPM à partir de ce pas du morceau (basique, par paliers) */
+  tempoMap?: Array<{ step: number; bpm: number }>;
+  /** carte signature : pas par mesure à partir de ce pas (export/UI) */
+  timeSigMap?: Array<{ step: number; stepsPerBar: number }>;
+  /** automation du master sur la timeline du morceau */
+  masterAutomation?: AutomationLane[];
   fx: FxReturns;
   /** progression per pattern id, written by the harmony agent */
   chords: Record<string, ChordInfo[]>;
