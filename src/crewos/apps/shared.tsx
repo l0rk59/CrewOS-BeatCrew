@@ -172,3 +172,36 @@ export function SendToBeatCrew({ refObj }: { refObj: EntityRef }) {
     </>
   );
 }
+
+/**
+ * Carte « Proposition de la crew » : chaque écran montre d'abord ce que les
+ * agents ont décidé/préparé, pas un formulaire vide. Lorenzo garde (1 tap),
+ * demande autre chose, jette, ou personnalise — jamais obligé de remplir.
+ */
+export function CrewProposalCard({
+  title, notes, rationale, agentLabel, onKeep, onOther, onDiscard, keepLabel = 'Garder',
+}: {
+  title: string;
+  notes: string;
+  rationale: string;
+  agentLabel: string;
+  onKeep: () => void;
+  onOther?: () => void;
+  onDiscard?: () => void;
+  keepLabel?: string;
+}) {
+  return (
+    <section className="panel crew-proposal" aria-label="Proposition de la crew">
+      <h2>🤖 Proposition de la crew — déjà paramétrée</h2>
+      <p><strong>{title}</strong></p>
+      <p>{notes}</p>
+      <p className="muted">{agentLabel} · {rationale}</p>
+      <div className="card-actions">
+        <button type="button" className="btn primary" onClick={onKeep}>{keepLabel}</button>
+        {onOther && <button type="button" className="btn" onClick={onOther}>Autre proposition</button>}
+        {onDiscard && <button type="button" className="btn ghost" onClick={onDiscard}>Jeter</button>}
+      </div>
+      <p className="muted">Tu n’as rien à remplir : garde, jette, ou personnalise plus bas seulement si tu veux.</p>
+    </section>
+  );
+}
