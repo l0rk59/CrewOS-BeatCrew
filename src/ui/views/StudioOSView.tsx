@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { samples } from '../../audio/samples';
+import { UxHead } from './UxHead';
 import { renderProject } from '../../audio/engine/render';
 import { audioQc, SIGNATURE_MASTER_PRESETS, type AudioQc, type SignaturePresetId } from '../../audio/dsp/excellence';
 import { enableMidi, onMidiMessage } from '../../audio/midi-input';
@@ -675,6 +676,17 @@ export function StudioOSView() {
 
   return (
     <div className="view">
+      <UxHead eyebrow="Modèles et appareils" title="Studio autonome"
+        guide="Autonomie des agents, intelligence locale, stockage Xiaomi, sonorité, cluster PC + téléphones et cloud gratuit consenti. Rien ne part sans ton accord."
+        sections={[
+          { id: 'os-auto', label: 'Autonomie' },
+          { id: 'os-intel', label: 'Intelligence locale' },
+          { id: 'os-brain', label: 'Cerveau' },
+          { id: 'os-storage', label: 'Stockage' },
+          { id: 'os-audio', label: 'Sonorité' },
+          { id: 'os-cluster', label: 'Cluster et cloud' },
+          { id: 'os-spotify', label: 'Spotify' },
+        ]} />
       <div className="grid2">
         <section className="card col" style={{ gap: 12 }} aria-label="Tableau de bord Studio OS">
           <h2 className="h3"><Icon name="bolt" /> Studio OS — autonome, local, musical</h2>
@@ -702,8 +714,8 @@ export function StudioOSView() {
           </div>
         </section>
 
-        <section className="card col" style={{ gap: 12 }} aria-label="Autonomous Studio Mode">
-          <h2 className="h3">Autonomous Studio Mode</h2>
+        <section className="card col" style={{ gap: 12 }} aria-label="Autonomous Studio Mode" id="os-auto">
+          <h2 className="h3">Autonomie des agents</h2>
           <div className="field">
             <label htmlFor="autonomy-level">Niveau d’autonomie</label>
             <select
@@ -766,8 +778,8 @@ export function StudioOSView() {
       </div>
 
       <div className="grid2">
-        <section className="card col" style={{ gap: 12 }} aria-label="Local Intelligence Max">
-          <h2 className="h3">Local Intelligence Max — intégrée et légère</h2>
+        <section className="card col" style={{ gap: 12 }} aria-label="Local Intelligence Max" id="os-intel">
+          <h2 className="h3">Intelligence locale — intégrée et légère</h2>
           <p className="small muted">
             Conçue pour ton PC : aucune application Hugging Face, Ollama ou LM Studio en parallèle, aucun gros modèle requis.
             Le socle vit dans BeatCrew (symbolique, règles expertes, statistiques personnelles, RAG léger, cache/distillation).
@@ -851,8 +863,8 @@ export function StudioOSView() {
           </div>
         </section>
 
-        <section className="card col" style={{ gap: 12 }} aria-label="THE Brain BeatCrew">
-          <h2 className="h3">THE Brain — cerveau complet intégré</h2>
+        <section className="card col" style={{ gap: 12 }} aria-label="THE Brain BeatCrew" id="os-brain">
+          <h2 className="h3">Cerveau de la crew — THE Brain</h2>
           <p className="small">{brainThought.explanationFr}</p>
           <p className="small muted">
             Perception : {brainThought.perception.project.title} · {brainThought.perception.project.bpm} BPM · {brainThought.perception.project.tracks} pistes ·
@@ -913,7 +925,7 @@ export function StudioOSView() {
           </div>
         </section>
 
-        <section className="card col" style={{ gap: 12 }} aria-label="Stockage intelligence Xiaomi 1 To">
+        <section className="card col" style={{ gap: 12 }} aria-label="Stockage intelligence Xiaomi 1 To" id="os-storage">
           <h2 className="h3">Stockage intelligence — Xiaomi 15T Pro 1 To</h2>
           <p className="small muted">
             Le 1 To sert la mémoire et la connaissance, pas la puissance de calcul : index, goût, features, patterns,
@@ -966,8 +978,8 @@ export function StudioOSView() {
           </div>
         </section>
 
-        <section className="card col" style={{ gap: 12 }} aria-label="Audio Excellence">
-          <h2 className="h3">Audio Excellence & sonorité</h2>
+        <section className="card col" style={{ gap: 12 }} aria-label="Audio Excellence" id="os-audio">
+          <h2 className="h3">Sonorité et qualité audio</h2>
           <p className="small muted">
             PolyBLEP, saturation sur-échantillonnée, anti-clics, gain staging, true-peak approximatif, dither 16/24 bits et WAV 32 float sont dans la chaîne.
             La validation finale reste ton écoute A/B sur casque, enceintes, Xiaomi et PC.
@@ -1014,7 +1026,7 @@ export function StudioOSView() {
             ))}
           </div>
         </section>
-        <section className="card col" style={{ gap: 12 }} aria-label="Realistic Audio Engine cloud runtime cluster">
+        <section className="card col" style={{ gap: 12 }} aria-label="Realistic Audio Engine cloud runtime cluster" id="os-cluster">
           <h2 className="h3">Realistic Audio · Cloud gratuit · CrewModel · CrewMesh · THE Brain v3</h2>
           <p className="small muted">
             Réalisme hybride sans gros modèle obligatoire : cordes/membranes modélisées, multisamples licenciés round-robin,
@@ -1230,7 +1242,7 @@ export function StudioOSView() {
           </p>
         </section>
 
-        <section className="card col" style={{ gap: 12 }} aria-label="Spotify et ressources gratuites">
+        <section className="card col" style={{ gap: 12 }} aria-label="Spotify et ressources gratuites" id="os-spotify">
           <h2 className="h3">Spotify TasteBridge + ressources gratuites</h2>
           <p className="small muted">
             Seed actuel : {SPOTIFY_TASTE_SEED.artists.join(', ')}. Métadonnées autorisées seulement ; aucun audio Spotify, aucune extraction de stems/patterns, aucune ingestion ML du contenu Spotify.
