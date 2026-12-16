@@ -229,6 +229,7 @@ export async function deleteStoredProject(id: string): Promise<number> {
 
 /** Wires everything once at startup. */
 export async function boot(): Promise<void> {
+  const bootProject = useStore.getState().project;
   engine.bind(() => useStore.getState().project);
   engine.subscribe(() => useStore.getState().setPlaying(engine.playing));
   useStore.subscribe((s, prev) => {
@@ -254,6 +255,26 @@ export async function boot(): Promise<void> {
   engine.metronome = useStore.getState().settings.metronome;
   // the list of imported sound banks (their files are read when a track plays them)
   void banks.init();
+  // Restaurer le projet AVANT le coffre de clés : la fenêtre où le shell
+  // affiche le projet par défaut doit être la plus courte possible, et
+  // sessionReady bloque les surfaces BeatCrew jusque-là (UnifiedApp).
+  const last = useStore.getState().settings.lastProjectId;
+  try {
+    if (db.available() && last) {
+      const p = await db.loadProject(last);
+      const current = useStore.getState().project;
+      const untouched = current.id === bootProject.id && current.updatedAt === bootProject.updatedAt;
+      if (p && untouched) await openProject(normalizeProject(p), { fromDb: true });
+      else if (p && !untouched) {
+        // L'utilisateur a déjà commencé autre chose : ne jamais écraser.
+        useStore.getState().toast('Ton dernier projet est toujours dans Projet → Mes projets ; je n’ai pas écrasé ce que tu venais de commencer.', 'info');
+      }
+    }
+  } catch (e) {
+    console.warn('could not reopen the last project', e);
+  } finally {
+    useStore.getState().setSessionReady(true);
+  }
   await initSecureStore();
   // Le coffre a refusé la clé : le dire, ne jamais rebascule en clair (S4).
   setSecretSaveErrorHandler(() =>
@@ -276,15 +297,6 @@ export async function boot(): Promise<void> {
     const grandfatherAi = secretStoreKind() === 'basic' && useStore.getState().settings.aiClearKeyConsent === undefined;
     useStore.getState().setSettings(grandfatherAi ? { aiApiKey: storedAiKey, aiClearKeyConsent: true } : { aiApiKey: storedAiKey });
   } else if (useStore.getState().settings.aiApiKey) useStore.getState().setSettings({});
-  const last = useStore.getState().settings.lastProjectId;
-  if (db.available() && last) {
-    try {
-      const p = await db.loadProject(last);
-      if (p) await openProject(normalizeProject(p), { fromDb: true });
-    } catch (e) {
-      console.warn('could not reopen the last project', e);
-    }
-  }
   // Purge des samples orphelins laissés par les sessions précédentes
   // (audit R7), sans bloquer le démarrage. Prudente par construction :
   // tout ce qu'un projet enregistré, le projet ouvert, son historique ou

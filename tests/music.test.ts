@@ -213,22 +213,28 @@ describe('modelled instruments', () => {
     const pitchOf = (d: Float32Array, f0: number) => {
       const a = Math.round(0.05 * MODEL_SR);
       const n = Math.min(d.length - a, Math.round(0.35 * MODEL_SR));
-      let best = f0;
+      let bestCents = 0;
       let bestP = -1;
-      for (let c = -80; c <= 80; c += 0.5) {
-        const f = f0 * Math.pow(2, c / 1200);
-        const w = (2 * Math.PI * f) / MODEL_SR;
-        const k = 2 * Math.cos(w);
-        let s1 = 0, s2 = 0;
-        for (let i = a; i < a + n; i++) {
-          const s0 = d[i] + k * s1 - s2;
-          s2 = s1;
-          s1 = s0;
+      const scan = (from: number, to: number, step: number) => {
+        for (let c = from; c <= to; c += step) {
+          const f = f0 * Math.pow(2, c / 1200);
+          const w = (2 * Math.PI * f) / MODEL_SR;
+          const k = 2 * Math.cos(w);
+          let s1 = 0, s2 = 0;
+          for (let i = a; i < a + n; i++) {
+            const s0 = d[i] + k * s1 - s2;
+            s2 = s1;
+            s1 = s0;
+          }
+          const power = s1 * s1 + s2 * s2 - k * s1 * s2;
+          if (power > bestP) { bestP = power; bestCents = c; }
         }
-        const power = s1 * s1 + s2 * s2 - k * s1 * s2;
-        if (power > bestP) { bestP = power; best = f; }
-      }
-      return best;
+      };
+      // Coarse-to-fine keeps the same half-cent resolution without making
+      // this DSP test flaky when the full suite saturates every worker.
+      scan(-80, 80, 4);
+      scan(bestCents - 4, bestCents + 4, 0.5);
+      return f0 * Math.pow(2, bestCents / 1200);
     };
     for (const model of MODELS) {
       for (const midi of [48, 60, 72]) {

@@ -45,6 +45,8 @@ export interface AppState {
   recording: boolean;
   selectedSampleId: string | null;
   pendingBrief: PendingBrief | null;
+  /** false tant que le dernier projet n'est pas restauré (fenêtre de boot). */
+  sessionReady: boolean;
 
   setView(v: View): void;
   selectTrack(id: string | null): void;
@@ -68,6 +70,7 @@ export interface AppState {
   setRecording(r: boolean): void;
   selectSample(id: string | null): void;
   setPendingBrief(b: PendingBrief | null): void;
+  setSessionReady(ready: boolean): void;
 }
 
 let logId = 0;
@@ -97,6 +100,7 @@ export const useStore = create<AppState>()((set, get) => {
     recording: false,
     selectedSampleId: null,
     pendingBrief: null,
+    sessionReady: !settings.lastProjectId,
 
     setView: (view) => set({ view }),
     selectTrack: (selectedTrackId) => set({ selectedTrackId }),
@@ -181,6 +185,7 @@ export const useStore = create<AppState>()((set, get) => {
     setRecording: (recording) => set({ recording }),
     selectSample: (selectedSampleId) => set({ selectedSampleId }),
     setPendingBrief: (pendingBrief) => set({ pendingBrief }),
+    setSessionReady: (sessionReady) => set({ sessionReady }),
   };
 });
 

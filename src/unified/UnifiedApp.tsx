@@ -52,6 +52,7 @@ function Shell() {
   const goRef = useRef<(s: Surface, d?: string) => void>(() => {});
   const crew = useCrewStore();
   const project = useBeatCrewStore((s) => s.project);
+  const sessionReady = useBeatCrewStore((s) => s.sessionReady);
   const setBeatView = useBeatCrewStore((s) => s.setView);
   const dest = DESTINATIONS.find((d) => d.id === destId) ?? DESTINATIONS[0]!;
   const hits = useMemo(() => unifiedSearch(query, crew.state, project), [query, crew.state, project]);
@@ -75,6 +76,7 @@ function Shell() {
   }, []);
 
   const go = (next: Surface, nextDest?: string) => {
+    if (!sessionReady && next.kind === 'beatcrew') return; // restauration du dernier projet en cours
     if (nextDest) setDestId(nextDest);
     else {
       const owner = DESTINATIONS.find((d) => d.surfaces.some((s) => JSON.stringify(s.surface) === JSON.stringify(next)));
@@ -174,13 +176,14 @@ function Shell() {
           const active = JSON.stringify(s.surface) === JSON.stringify(surface);
           return (
             <button key={s.label} type="button" className={active ? 'on' : ''}
-              aria-current={active ? 'page' : undefined} onClick={() => go(s.surface, dest.id)}>
+              aria-current={active ? 'page' : undefined} disabled={!sessionReady && s.surface.kind === 'beatcrew'} onClick={() => go(s.surface, dest.id)}>
               {s.label}
             </button>
           );
         })}
       </nav>
 
+      {!sessionReady && <p className="unified-state" role="status" aria-live="polite">Restauration de ton dernier projet… les surfaces Studio s’ouvrent dès qu’il est prêt.</p>}
       {destId === 'accueil' && <HeroVisualizer bpm={project.bpm} />}
       <main id="unified-main" className="unified-main" tabIndex={-1}>
         <SurfaceBoundary key={JSON.stringify(surface)}>
