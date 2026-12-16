@@ -115,10 +115,12 @@ export async function saveFile(name: string, data: Uint8Array, mime: string): Pr
     const written = await Filesystem.writeFile({ path: `exports/${name.split('/').pop()}`, data: toBase64(data), directory: Directory.Cache, recursive: true });
     try {
       await Share.share({ title: name, files: [written.uri], dialogTitle: 'Enregistrer ou envoyer' });
+      return 'partagé';
     } catch {
-      // the user closed the share sheet: the file stays in the app cache
+      // Partage annulé ou échoué : ne jamais rapporter un succès.
+      // Le fichier reste dans le cache de l’app, l’UI le dit.
+      return 'dans le cache de l’app (partage annulé ou échoué — réexporte pour l’enregistrer)';
     }
-    return 'partagé';
   }
   const blob = new Blob([data as BlobPart], { type: mime });
   const url = URL.createObjectURL(blob);
