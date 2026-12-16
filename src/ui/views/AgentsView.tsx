@@ -15,7 +15,8 @@ import { CREW, type AgentEvent, type Brief, type SamplingChoice, type Structure 
 import { NOTE_NAMES_FR, SCALE_LABELS, keyLabel } from '../../core/theory';
 import type { ReferenceTrack, ScaleName } from '../../core/types';
 import { analyseReference, describeReference } from '../../audio/reference';
-import { askCrew, generateBeat, quickAction, rateBeat, stopCrew } from '../../state/session';
+import { askCrew, generateBeat, loadTaste, quickAction, rateBeat, stopCrew } from '../../state/session';
+import { chooseAutoBrief } from '../../integration/auto-crew';
 import { useStore } from '../../state/store';
 import { modelInfo } from '../../agents/claude/models';
 import { Icon } from '../Icon';
@@ -183,12 +184,15 @@ export function AgentsView() {
   useEffect(() => {
     if (pending) useStore.getState().setPendingBrief(null);
   }, [pending]);
-  const [genre, setGenre] = useState(pending?.genre && GENRES.some((x) => x.id === pending.genre) ? pending.genre : project.genre ?? 'trap');
-  const [mood, setMood] = useState(pending?.mood && MOODS.some((m) => m.id === pending.mood) ? pending.mood : project.mood ?? 'sombre');
-  const [structure, setStructure] = useState<Structure>('song');
-  const [sampling, setSampling] = useState<SamplingChoice>('auto');
-  const [energy, setEnergy] = useState(0.6);
-  const [complexity, setComplexity] = useState(0.55);
+  // Défauts choisis par la crew (goût + rotation musique du monde), pas
+  // trap/sombre en dur : même logique que la création automatique.
+  const [crewChoice] = useState(() => (pending ? null : chooseAutoBrief(loadTaste(), Date.now())));
+  const [genre, setGenre] = useState(pending?.genre && GENRES.some((x) => x.id === pending.genre) ? pending.genre : crewChoice?.brief.genre ?? project.genre ?? 'trap');
+  const [mood, setMood] = useState(pending?.mood && MOODS.some((m) => m.id === pending.mood) ? pending.mood : crewChoice?.brief.mood ?? project.mood ?? 'sombre');
+  const [structure, setStructure] = useState<Structure>(pending?.structure ?? 'song');
+  const [sampling, setSampling] = useState<SamplingChoice>(pending?.sampling ?? 'auto');
+  const [energy, setEnergy] = useState(pending?.energy ?? crewChoice?.brief.energy ?? 0.6);
+  const [complexity, setComplexity] = useState(pending?.complexity ?? crewChoice?.brief.complexity ?? 0.55);
   const [prompt, setPrompt] = useState(pending?.prompt ?? '');
   const [autoBpm, setAutoBpm] = useState(!pending?.bpm);
   const [bpm, setBpm] = useState(pending?.bpm ?? 140);
@@ -197,28 +201,24 @@ export function AgentsView() {
   const [keyScale, setKeyScale] = useState<ScaleName>(pending?.key?.scale ?? 'minor');
   // Blueprint monde profond : prérempli par héros/templates de l'accueil
   // (pendingBrief.worldBlueprintId), modifiable ici, transmis au Brief.
-  const [worldBlueprintId, setWorldBlueprintId] = useState(
-    pending?.worldBlueprintId && ALL_MUSIC_BLUEPRINTS.some((b) => b.id === pending.worldBlueprintId)
-      ? pending.worldBlueprintId : '',
-  );
+  const [worldBlueprintId, setWorldBlueprintId] = useState(() => {
+    const wanted = pending?.worldBlueprintId ?? crewChoice?.brief.worldBlueprintId;
+    return wanted && ALL_MUSIC_BLUEPRINTS.some((b) => b.id === wanted) ? wanted : '';
+  });
   const [chat, setChat] = useState('');
   const [reference, setReference] = useState<ReferenceTrack | null>(null);
   const [refState, setRefState] = useState<{ busy: boolean; error: string }>({ busy: false, error: '' });
   const [feedFilter, setFeedFilter] = useState<FeedFilter>('tout');
-  // Personnalisation : accordéons repliés sur mobile (prompt + style +
-  // ambiance + CTA suffisent), ouverts d'emblée sur PC — pas d'accordéon
-  // forcé au grand écran. Ouverts aussi si un brief prérempli porte des
-  // réglages avancés, pour ne rien cacher.
-  const [openGroups, setOpenGroups] = useState<Record<GroupId, boolean>>(() => {
-    const desktop = typeof window === 'undefined' || window.matchMedia('(min-width: 821px)').matches;
-    return {
-      moteur: desktop,
-      forme: desktop,
-      tempo: desktop || !!(pending?.bpm || pending?.key),
-      monde: desktop || !!pending?.worldBlueprintId,
-      reference: desktop,
-    };
-  });
+  // Personnalisation : accordéons repliés partout (mobile ET PC) — le
+  // résumé porte la valeur, un tap ouvre. Ouverts seulement si un brief
+  // prérempli porte des réglages avancés, pour ne rien cacher.
+  const [openGroups, setOpenGroups] = useState<Record<GroupId, boolean>>(() => ({
+    moteur: false,
+    forme: false,
+    tempo: !!(pending?.bpm || pending?.key),
+    monde: !!pending?.worldBlueprintId,
+    reference: false,
+  }));
   const toggleGroup = (id: GroupId, open: boolean) =>
     setOpenGroups((g) => (g[id] === open ? g : { ...g, [id]: open }));
   const refInput = useRef<HTMLInputElement>(null);
@@ -306,6 +306,7 @@ export function AgentsView() {
           <div className="cv-brief-head">
             <h2>Nouveau beat</h2>
             <p>Un seul geste — ou même zéro : la crew crée aussi toute seule à l’ouverture. Quand tu lances l’équipe, tout est automatique : composition des 12 agents → arrangement → effets auto → mix → mastering/QC → lecteur et exports prêts.</p>
+            {crewChoice && <p className="cv-hint">Choisi par la crew pour aujourd’hui : {crewChoice.label}. Change ce que tu veux, ou lance directement.</p>}
           </div>
 
           {/* Crew vivante dès le premier écran mobile (sur PC : grille latérale) */}
@@ -404,7 +405,7 @@ export function AgentsView() {
             <Group
               id="tempo"
               title="Tempo et tonalité"
-              value={`${autoBpm ? 'Tempo auto' : `${bpm} BPM`} · ${autoKey ? 'Tonalité auto' : `${NOTE_NAMES_FR[keyRoot]} ${SCALE_LABELS[keyScale]}`}`}
+              value={`${autoBpm ? (blueprint ? `Tempo auto (${blueprint.bpm[0]}–${blueprint.bpm[1]} BPM, blueprint)` : 'Tempo auto') : `${bpm} BPM`} · ${autoKey ? 'Tonalité auto' : `${NOTE_NAMES_FR[keyRoot]} ${SCALE_LABELS[keyScale]}`}`}
               open={openGroups.tempo}
               onToggle={toggleGroup}
             >
@@ -442,7 +443,9 @@ export function AgentsView() {
                   const id = e.target.value;
                   setWorldBlueprintId(id);
                   const bp = ALL_MUSIC_BLUEPRINTS.find((b) => b.id === id);
-                  if (bp) { setAutoBpm(false); setBpm(Math.round((bp.bpm[0] + bp.bpm[1]) / 2)); }
+                  // Tempo auto suit le blueprint : le producteur choisit
+                  // dans sa plage, aucun BPM manuel forcé.
+                  if (bp) setAutoBpm(true);
                 }}>
                   <option value="">Aucun (détection par mots-clés du brief)</option>
                   {ALL_MUSIC_BLUEPRINTS.map((b) => (
@@ -502,7 +505,7 @@ export function AgentsView() {
           <p className="cv-summary">
             <span><b>{g.name}</b> · {moodLabel}</span>
             <span>{structure === 'song' ? 'Morceau complet' : 'Boucle'}</span>
-            <span>{autoBpm ? `${g.bpm[0]}–${g.bpm[1]} BPM (auto)` : `${bpm} BPM`}</span>
+            <span>{autoBpm ? `${blueprint ? `${blueprint.bpm[0]}–${blueprint.bpm[1]}` : `${g.bpm[0]}–${g.bpm[1]}`} BPM (auto)` : `${bpm} BPM`}</span>
             <span>Moteur {engineLabel.toLowerCase()}</span>
             {blueprint && <span>Blueprint {blueprint.name}</span>}
             {reference && <span>Référence {reference.name}</span>}

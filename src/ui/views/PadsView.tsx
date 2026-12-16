@@ -52,6 +52,8 @@ export function PadsView() {
   const [repeat, setRepeat] = useState(false);
   const [rate, setRate] = useState(1);
   const [quant, setQuant] = useState(1);
+  /** offset microtonal des pads mélodiques (cents, quart de ton = ±50) */
+  const [padCents, setPadCents] = useState(0);
   const [lit, setLit] = useState<Set<number>>(new Set());
   const [midi, setMidi] = useState(midiState());
   const [moreOpen, setMoreOpen] = useState(() => window.innerWidth > 820);
@@ -89,8 +91,9 @@ export function PadsView() {
       const pt = p.patterns.find((x) => x.id === st.patternId);
       if (!pt) return;
       const list = pt.notes[pad.track.id] ?? [];
-      if (list.some((n) => Math.abs(n.step - step) < 0.01 && n.pitch === pad.pitch)) return;
-      pt.notes[pad.track.id] = [...list, { step, len: pad.track.kind === 'drum' ? 1 : Math.max(1, quant * 2), pitch: pad.pitch, vel: velocity }].sort((a, b) => a.step - b.step);
+      const cents = source.startsWith('keys:') && padCents ? padCents : undefined;
+      if (list.some((n) => Math.abs(n.step - step) < 0.01 && n.pitch === pad.pitch && (n.cents ?? 0) === (cents ?? 0))) return;
+      pt.notes[pad.track.id] = [...list, { step, len: pad.track.kind === 'drum' ? 1 : Math.max(1, quant * 2), pitch: pad.pitch, vel: velocity, ...(cents ? { cents } : {}) }].sort((a, b) => a.step - b.step);
     }, { coalesce: 'pads-rec' });
   };
 
@@ -99,7 +102,7 @@ export function PadsView() {
     if (!base) return;
     // a keyboard plays its own notes on a melodic source
     const pad = pitch !== undefined && source.startsWith('keys:') ? { ...base, pitch } : base;
-    void engine.preview(pad.track, pad.pitch, velocity, pad.track.kind === 'drum' ? 0.5 : 0.35);
+    void engine.preview(pad.track, pad.pitch + (source.startsWith('keys:') ? padCents / 100 : 0), velocity, pad.track.kind === 'drum' ? 0.5 : 0.35);
     record(pad, velocity);
     setLit((s) => new Set(s).add(i));
     setTimeout(() => setLit((s) => {
@@ -253,6 +256,17 @@ export function PadsView() {
           Vélocité
           <input type="range" min={0.1} max={1} step={0.01} value={vel} onChange={(e) => setVel(+e.target.value)} style={{ width: 100 }} aria-label="Vélocité des pads" />
         </label>
+        {source.startsWith('keys:') && (
+          <span className="row small" style={{ gap: 6 }} role="group" aria-label="Offset microtonal des pads mélodiques">
+            Microton
+            {[-50, 0, 50].map((preset) => (
+              <button key={preset} className={`chip ${padCents === preset ? 'on' : ''}`} aria-pressed={padCents === preset}
+                onClick={() => setPadCents(preset)}>
+                {preset > 0 ? `+${preset}` : preset} cents
+              </button>
+            ))}
+          </span>
+        )}
         </div>
       </details>
       </section>
@@ -287,7 +301,7 @@ export function PadsView() {
             onBlur={() => up(i)}
           >
             <span className="bar" />
-            <b>{p?.label ?? '—'}</b>
+            <b>{p ? `${p.label}${source.startsWith('keys:') && padCents ? ` ${padCents > 0 ? '+' : ''}${padCents}¢` : ''}` : '—'}</b>
             <span>{KEY_LABELS[i]}</span>
           </button>
         ))}

@@ -496,7 +496,10 @@ export function CrewOSView() {
           import('../../integration/free-provider-gateway'),
           import('../../integration/free-quota-ledger'),
         ]);
-        const quota = ledgerModule.checkFreeQuota(ledgerModule.loadFreeQuotaLedger(), freeId);
+        if (!settings.freeCloudReinforcement) {
+          throw new Error('Renfort cloud gratuit désactivé dans Réglages : traitement local uniquement.');
+        }
+        const quota = ledgerModule.ensureDocumentedQuota(freeId);
         if (!quota.allowed) throw new Error(quota.reason);
         const purpose = ledgerModule.loadFreeProviderPurpose();
         // Quota réservé dès la tentative (sérialisé) : deux appels
@@ -514,6 +517,9 @@ export function CrewOSView() {
             const reservation = await ledgerModule.reserveSharedFreeQuota(providerId);
             quotaNote = reservation.reason;
             return reservation.allowed;
+          },
+          onRateLimit: (providerId, info) => {
+            quotaNote = `${quotaNote} · ${ledgerModule.syncSharedQuotaFromHeaders(providerId, info)}`;
           },
         });
         setAiResult({

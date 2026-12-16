@@ -18,7 +18,10 @@ import {
   effectsAutomationLane,
   effectsCpuBudget,
   learnManualCorrection,
+  lockContextOf,
   normalizeEffectsRackState,
+  roleLockFor,
+  setRoleLock,
   suggestEffects,
   suggestReturnsAndMaster,
   type EffectId,
@@ -28,6 +31,7 @@ import {
 import { enableMidi, onMidiMessage } from '../../audio/midi-input';
 import { CREW, type AgentId } from '../../agents/types';
 import { PlayerB } from './PlayerB';
+import { RoutingPanel } from '../Vague6Panel';
 
 
 /** Mini-présence agents (direction C discrète, locale à cette vue). */
@@ -188,7 +192,12 @@ function EffectsRackPanel({ track }: { track: Track }) {
   const returnsSuggestion = useMemo(() => suggestReturnsAndMaster(project), [project]);
   const cpu = useMemo(() => effectsCpuBudget(project), [project]);
   const mode = track.mixer.fxMode ?? rack.trackModes[track.id] ?? rack.projectMode;
-  const locked = new Set([...(track.mixer.lockedFxParams ?? []), ...(rack.lockedParams[track.id] ?? [])]);
+  const roleLock = roleLockFor(rack, project, track);
+  const locked = new Set([
+    ...(track.mixer.lockedFxParams ?? []),
+    ...(rack.lockedParams[track.id] ?? []),
+    ...Object.keys(roleLock?.params ?? {}),
+  ]);
 
   const persist = (next: EffectsRackState) => {
     setRack(next);
@@ -207,7 +216,20 @@ function EffectsRackPanel({ track }: { track: Track }) {
 
   const setProjectMode = (nextMode: EffectsMode) => persist({ ...rack, projectMode: nextMode });
   const setTrackMode = (nextMode: EffectsMode) => {
-    persist({ ...rack, trackModes: { ...rack.trackModes, [track.id]: nextMode } });
+    // Mode persistant par rôle+genre/blueprint : la génération suivante
+    // du même contexte hérite du mode (et, en manuel, des valeurs exactes).
+    const fxParams = ['reverb', 'delay', 'eqLow', 'eqMid', 'eqHigh', 'lowCut', 'highCut',
+      'comp', 'drive', 'chorus', 'phaser', 'flanger', 'width', 'transient', 'sidechain', 'crush'] as const;
+    const snapshotParams = Object.fromEntries(fxParams
+      .map((param) => [param, Number(track.mixer[param] ?? 0)] as const)
+      .filter(([, value]) => Number.isFinite(value)));
+    persist(setRoleLock(
+      { ...rack, trackModes: { ...rack.trackModes, [track.id]: nextMode } },
+      project, track.role,
+      nextMode === 'manual'
+        ? { mode: 'manual', params: snapshotParams }
+        : { mode: nextMode === 'assisted' ? 'assisted' : null },
+    ));
     useStore.getState().update((p) => {
       const t = p.tracks.find((x) => x.id === track.id);
       if (t) t.mixer.fxMode = nextMode;
@@ -217,7 +239,19 @@ function EffectsRackPanel({ track }: { track: Track }) {
     const nextLocked = locked.has(param)
       ? [...locked].filter((p) => p !== param)
       : [...locked, param];
-    persist({ ...rack, lockedParams: { ...rack.lockedParams, [track.id]: nextLocked } });
+    // Verrou persistant par rôle+genre/blueprint, valeur exacte : il
+    // protégera aussi la prochaine génération (nouveaux track.id).
+    const value = Number((track.mixer as unknown as Record<string, unknown>)[param]);
+    persist(setRoleLock(
+      { ...rack, lockedParams: { ...rack.lockedParams, [track.id]: nextLocked } },
+      project, track.role,
+      locked.has(param)
+        ? { removeParams: [param] }
+        : { params: Number.isFinite(value) ? { [param]: value } : {} },
+    ));
+    if (!locked.has(param)) {
+      setMessage(`Verrou ${param} posé pour le rôle ${track.role} (${lockContextOf(project) || 'sans contexte'}) : il protégera aussi les prochaines générations de ce contexte.`);
+    }
     useStore.getState().update((p) => {
       const t = p.tracks.find((x) => x.id === track.id);
       if (t) t.mixer.lockedFxParams = nextLocked;
@@ -231,17 +265,22 @@ function EffectsRackPanel({ track }: { track: Track }) {
       const t = p.tracks.find((x) => x.id === track.id);
       if (t) (t.mixer as unknown as Record<string, unknown>)[param] = value;
     }, { coalesce: `fx:${track.id}:${param}` });
-    if (Math.abs(value - before) > 0.02) {
+    if (locked.has(String(param))) {
+      // Lorenzo déplace un paramètre verrouillé : la valeur persistante
+      // du verrou suit sa main, jamais l'inverse.
+      persist(setRoleLock(rack, project, track.role, { params: { [String(param)]: value } }));
+    } else if (Math.abs(value - before) > 0.02) {
       persist(learnManualCorrection(rack, { track, effect, param: String(param), before, after: value }));
     }
   };
   const applyAuto = () => {
-    // Même moteur que le pipeline de génération (effets auto par défaut),
-    // master inclus ici car c'est une demande explicite depuis le Mixer.
-    const result = applyAutoEffectsRack(project, rack, { includeMaster: true });
+    // Même moteur que le pipeline de génération. Le master n'est pas
+    // retouché ici : aucun paramètre ne change après le mastering sans
+    // remesure — « Master auto » remesure sur les nouveaux réglages.
+    const result = applyAutoEffectsRack(project, rack);
     useStore.getState().replaceProject(result.project);
     setMessage([
-      `${result.applied} réglage(s) auto appliqué(s), ${result.skipped} ignoré(s) par mode/verrou/bypass.`,
+      `${result.applied} réglage(s) auto appliqué(s), ${result.skipped} ignoré(s) par mode/verrou/bypass. Master intact : lance « Master auto » pour remesurer sur ces réglages.`,
       ...result.explanations.slice(0, 8),
     ].join(' '));
   };
@@ -398,7 +437,7 @@ function EffectsRackPanel({ track }: { track: Track }) {
           <h3 className="h3">Suggestions agents expliquées</h3>
           {suggestions.map((suggestion) => (
             <p key={`${suggestion.effect}-${suggestion.reason}`} className="small" style={{ margin: 0 }}>
-              <b>{EFFECT_LABELS[suggestion.effect]}</b> · {suggestion.reason} · confiance {Math.round(suggestion.confidence * 100)} %
+              <b>{EFFECT_LABELS[suggestion.effect]}</b> · {suggestion.reason}
               {suggestion.blockedByLock ? ' · bloqué par verrou/manuel' : ''}
               {suggestion.mode === 'assisted' ? ' · assisté, non appliqué auto' : ''}
             </p>
@@ -467,6 +506,7 @@ export function MixerView() {
       </div>
       {selected && <EffectsRackPanel track={selected} />}
       <MasterPanel />
+      <RoutingPanel />
       {selected && (
         <section className="sb-inspector sb-mix-editor" aria-label="Réglages de la piste sélectionnée">
           <TrackEditor track={selected} />
