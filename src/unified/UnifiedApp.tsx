@@ -3,9 +3,13 @@ import { useStore as useBeatCrewStore } from '../state/store';
 import { StoreProvider, useStore as useCrewStore } from '../crewos/core/store';
 import { AiProvider } from '../crewos/core/aiStore';
 import { newId } from '../crewos/core/workspace';
-import { DESTINATIONS, unifiedSearch, type SearchHit, type Surface } from './navigation';
+import { DESTINATIONS, PRIMARY_MOBILE, unifiedSearch, type SearchHit, type Surface } from './navigation';
 import { altDestinationIndex, isTypingTarget, parseQuickIdea } from './shortcuts';
 import { HeroVisualizer } from './HeroVisualizer';
+import type { A11yPrefs } from './MobileChrome';
+const MiniTransport = lazy(() => import('./MobileChrome').then((m) => ({ default: m.MiniTransport })));
+const MenuPanel = lazy(() => import('./MobileChrome').then((m) => ({ default: m.MenuPanel })));
+const PlusPanel = lazy(() => import('./MobileChrome').then((m) => ({ default: m.PlusPanel })));
 import { FIRST_TRACK_5_MIN, PROJECT_TEMPLATES, templatePendingBrief } from './templates';
 import { setSettingsSaveErrorHandler } from '../state/settings';
 import {
@@ -26,10 +30,13 @@ function makeSurfaces() {
   };
 }
 
+const MOBILE_TITLE: Record<string, string> = {
+  accueil: 'Accueil', agents: 'Agents', studio: 'Studio', mix: 'Mix',
+};
+
 const ONBOARDING_KEY = 'crewos-beatcrew-onboarding-v1';
 /** Même clé que CrewOS : les réglages a11y suivent dans toute la coquille. */
 const A11Y_KEY = 'crewos-a11y';
-interface A11yPrefs { large?: boolean; motion?: boolean; contrast?: boolean }
 function loadA11y(): A11yPrefs {
   const raw = loadLocalJson<unknown>(A11Y_KEY, {}, { label: 'les réglages d’accessibilité' });
   if (typeof raw !== 'object' || raw === null || Array.isArray(raw)) return {};
@@ -74,6 +81,8 @@ function Shell() {
   const [query, setQuery] = useState('');
   const [activeHit, setActiveHit] = useState(0);
   const [showHelp, setShowHelp] = useState(false);
+  const [menuOpen, setMenuOpen] = useState(false);
+  const [plusOpen, setPlusOpen] = useState(false);
   const [captureOpen, setCaptureOpen] = useState(false);
   const [captureText, setCaptureText] = useState('');
   const [captureError, setCaptureError] = useState('');
@@ -85,6 +94,8 @@ function Shell() {
   const [a11y, setA11y] = useState<A11yPrefs>(loadA11y);
   const searchRef = useRef<HTMLInputElement>(null);
   const captureRef = useRef<HTMLInputElement>(null);
+  const mainRef = useRef<HTMLDivElement>(null);
+  const subnavRef = useRef<HTMLElement>(null);
   const goRef = useRef<(s: Surface, d?: string, hit?: SearchHit) => boolean>(() => false);
   const openCaptureRef = useRef<() => void>(() => {});
   const crew = useCrewStore();
@@ -117,7 +128,9 @@ function Shell() {
       }
       if (e.key === 'Escape') {
         const inSearch = searchRef.current?.contains(e.target as Node) || (e.target as HTMLElement)?.closest?.('#unified-search-results');
-        if (captureOpen) { setCaptureOpen(false); setCaptureError(''); document.getElementById('unified-capture-btn')?.focus(); }
+        if (plusOpen) { setPlusOpen(false); document.getElementById('unified-plus-btn')?.focus(); }
+        else if (menuOpen) { setMenuOpen(false); document.getElementById('unified-menu-btn')?.focus(); }
+        else if (captureOpen) { setCaptureOpen(false); setCaptureError(''); document.getElementById('unified-capture-btn')?.focus(); }
         else if (showHelp) { setShowHelp(false); document.getElementById('unified-help-btn')?.focus(); }
         else if (inSearch && query) { setQuery(''); searchRef.current?.focus(); }
         return;
@@ -130,7 +143,7 @@ function Shell() {
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, [captureOpen, showHelp, query]);
+  }, [captureOpen, showHelp, query, menuOpen, plusOpen]);
 
   const dismissOnboarding = () => {
     setOnboarded(true);
@@ -157,9 +170,26 @@ function Shell() {
     } else if (next.kind === 'crewos') crew.navigate(next.app, hit?.focusId);
     setQuery('');
     setNotice('');
+    setMenuOpen(false);
+    setPlusOpen(false);
+    // Un seul scroller de contenu : chaque écran s'ouvre en haut.
+    mainRef.current?.scrollTo(0, 0);
     document.getElementById('unified-main')?.focus({ preventScroll: true });
     return true;
   };
+
+  // Chip de sous-navigation active toujours visible (mobile surtout) :
+  // ajustement du scroll horizontal du conteneur, sans faire défiler
+  // le contenu vertical ni la page.
+  useEffect(() => {
+    const nav = subnavRef.current;
+    const active = nav?.querySelector<HTMLElement>('button.on');
+    if (!nav || !active) return;
+    const left = active.offsetLeft;
+    const right = left + active.offsetWidth;
+    if (left < nav.scrollLeft + 8) nav.scrollLeft = Math.max(0, left - 8);
+    else if (right > nav.scrollLeft + nav.clientWidth - 8) nav.scrollLeft = right - nav.clientWidth + 8;
+  }, [destId, surface]);
 
   // Destination demandée pendant la restauration : l'ouvrir dès que prêt.
   useEffect(() => {
@@ -199,7 +229,14 @@ function Shell() {
   const openCapture = () => {
     setCaptureOpen(true);
     setCaptureError('');
+    setMenuOpen(false);
+    mainRef.current?.scrollTo(0, 0);
     requestAnimationFrame(() => captureRef.current?.focus());
+  };
+  const toggleHelp = () => {
+    setMenuOpen(false);
+    if (!showHelp) mainRef.current?.scrollTo(0, 0);
+    setShowHelp((v) => !v);
   };
   useEffect(() => { openCaptureRef.current = openCapture; });
 
@@ -235,17 +272,21 @@ function Shell() {
     <div className={`unified-shell${a11y.large ? ' a11y-large' : ''}${a11y.motion ? ' a11y-reduce-motion' : ''}${a11y.contrast ? ' a11y-contrast' : ''}`}>
       <a className="unified-skip" href="#unified-main">Aller au contenu</a>
       <div className="unified-top" role="region" aria-label="Barre CrewOS BeatCrew">
-        <div className="unified-brand">
+        <div className="unified-brand unified-desktop-only">
           <span aria-hidden="true">🎛️</span>
           <strong>CrewOS BeatCrew</strong>
           <span>une seule app · studio + cerveau</span>
+        </div>
+        <div className="unified-mobile-brand">
+          <span aria-hidden="true">🎛️</span>
+          <strong>{MOBILE_TITLE[dest.id] ?? dest.label}</strong>
         </div>
         <div className="unified-search">
           <label className="unified-sr" htmlFor="unified-search">Recherche globale</label>
           <input ref={searchRef} id="unified-search" type="search" autoComplete="off" role="combobox"
             aria-expanded={searching} aria-controls={searching ? 'unified-search-results' : undefined}
             aria-activedescendant={searching && hits.length > 0 ? `unified-hit-${activeHit}` : undefined}
-            placeholder="Rechercher sample, idée, piste, module… (Ctrl+K)"
+            placeholder="Rechercher sample, idée, piste…"
             value={query} onChange={(e) => { setQuery(e.target.value); setActiveHit(0); }} onKeyDown={onSearchKey} />
           <span className="unified-sr" role="status" aria-live="polite">
             {searching ? `${hits.length} résultat${hits.length > 1 ? 's' : ''}` : ''}
@@ -270,12 +311,12 @@ function Shell() {
             </div>
           )}
         </div>
-        <button type="button" id="unified-capture-btn" className="unified-help-btn" aria-expanded={captureOpen}
+        <button type="button" id="unified-capture-btn" className="unified-help-btn unified-desktop-only" aria-expanded={captureOpen}
           title="Capture express d’idée (Alt+I)" onClick={() => (captureOpen ? setCaptureOpen(false) : openCapture())}>
           + Idée express
         </button>
-        <span className="unified-offline" title="Local-first : fonctionne hors ligne, cloud seulement en renfort consenti">Local-first</span>
-        <details className="unified-a11y">
+        <span className="unified-offline unified-desktop-only" title="Local-first : fonctionne hors ligne, cloud seulement en renfort consenti">Local-first</span>
+        <details className="unified-a11y unified-desktop-only">
           <summary>Accessibilité</summary>
           <label><input type="checkbox" checked={Boolean(a11y.large)}
             onChange={(e) => updateA11y({ ...a11y, large: e.target.checked })} /> Texte agrandi</label>
@@ -284,10 +325,52 @@ function Shell() {
           <label><input type="checkbox" checked={Boolean(a11y.contrast)}
             onChange={(e) => updateA11y({ ...a11y, contrast: e.target.checked })} /> Contraste renforcé</label>
         </details>
-        <button type="button" id="unified-help-btn" className="unified-help-btn" aria-expanded={showHelp}
-          onClick={() => setShowHelp((v) => !v)}>Aide</button>
+        <button type="button" id="unified-help-btn" className="unified-help-btn unified-desktop-only" aria-expanded={showHelp}
+          onClick={toggleHelp}>Aide</button>
+        <button type="button" id="unified-menu-btn" className="unified-menu-btn" aria-label="Menu"
+          aria-expanded={menuOpen} onClick={() => { setPlusOpen(false); setMenuOpen((v) => !v); }}>
+          <span aria-hidden="true">⋯</span>
+        </button>
       </div>
 
+      {menuOpen && (
+        <Suspense fallback={null}>
+          <MenuPanel captureOpen={captureOpen}
+            onCapture={() => (captureOpen ? setCaptureOpen(false) : openCapture())}
+            a11y={a11y} onA11y={updateA11y} showHelp={showHelp} onHelp={toggleHelp} />
+        </Suspense>
+      )}
+
+      {notice && <p className="unified-notice" role="status" aria-live="polite">{notice}</p>}
+
+      <nav className="unified-nav" aria-label="Navigation unifiée CrewOS BeatCrew">
+        {DESTINATIONS.map((d, i) => {
+          const blocked = !sessionReady && d.surfaces[0]!.surface.kind === 'beatcrew';
+          return (
+            <button key={d.id} type="button" className={d.id === destId ? 'on' : ''}
+              aria-current={d.id === destId ? 'page' : undefined}
+              disabled={blocked}
+              title={blocked ? 'Restauration du dernier projet en cours…' : `${d.label} (Alt+${i === 9 ? 0 : i + 1})`}
+              onClick={() => go(d.surfaces[0]!.surface, d.id)}>
+              <span aria-hidden="true">{d.icon}</span>{d.label}
+            </button>
+          );
+        })}
+      </nav>
+
+      <nav className="unified-subnav" aria-label={dest.label} ref={subnavRef}>
+        {dest.surfaces.map((s) => {
+          const active = JSON.stringify(s.surface) === JSON.stringify(surface);
+          return (
+            <button key={s.label} type="button" className={active ? 'on' : ''}
+              aria-current={active ? 'page' : undefined} disabled={!sessionReady && s.surface.kind === 'beatcrew'} onClick={() => go(s.surface, dest.id)}>
+              {s.label}
+            </button>
+          );
+        })}
+      </nav>
+
+      <div id="unified-main" className="unified-main" tabIndex={-1} ref={mainRef}>
       {captureOpen && (
         <form className="unified-capture" aria-label="Capture express d’idée"
           onSubmit={(e) => { e.preventDefault(); saveCapture(); }}>
@@ -306,14 +389,13 @@ function Shell() {
         </form>
       )}
 
-      {notice && <p className="unified-notice" role="status" aria-live="polite">{notice}</p>}
-
       {showHelp && (
         <section className="unified-help" aria-label="Aide rapide">
           <h2>Aide rapide</h2>
           <ul>
-            <li><strong>Ctrl+K</strong> : recherche globale (↑/↓ + Entrée pour ouvrir). <strong>Alt+I</strong> : capture express d’idée. <strong>Alt+1…9, Alt+0</strong> : changer de section. <strong>Échap</strong> : fermer recherche/aide/capture.</li>
-            <li><strong>Dans le Studio</strong> : Espace = lecture/pause, Ctrl+Z / Ctrl+Shift+Z = annuler/rétablir le projet. <strong>Dans CrewOS</strong> : Ctrl+Z = annuler la dernière action du workspace.</li>
+            <li className="unified-help-touch"><strong>Au doigt</strong> : barre du bas pour Accueil, Agents, Studio et Mix ; « Plus » pour Bibliothèque, Idées, Release / Droits, Spotify, Runtime et Réglages. Recherche en haut, « ⋯ » pour l’idée express et l’accessibilité, lecture/stop et BPM dans le transport au-dessus de la barre du bas.</li>
+            <li className="unified-help-keys"><strong>Ctrl+K</strong> : recherche globale (↑/↓ + Entrée pour ouvrir). <strong>Alt+I</strong> : capture express d’idée. <strong>Alt+1…9, Alt+0</strong> : changer de section. <strong>Échap</strong> : fermer recherche/aide/capture.</li>
+            <li className="unified-help-keys"><strong>Dans le Studio</strong> : Espace = lecture/pause, Ctrl+Z / Ctrl+Shift+Z = annuler/rétablir le projet. <strong>Dans CrewOS</strong> : Ctrl+Z = annuler la dernière action du workspace.</li>
             <li><strong>Studio BeatCrew</strong> : composer, séquenceur, piano roll, pads, sampler.</li>
             <li><strong>Agents / THE Brain</strong> : missions autonomes, explications et garde-fous.</li>
             <li><strong>Mix / Effets</strong> : auto, assisté ou manuel ; tes verrous ne sont jamais écrasés.</li>
@@ -339,35 +421,8 @@ function Shell() {
         </section>
       )}
 
-      <nav className="unified-nav" aria-label="Navigation unifiée CrewOS BeatCrew">
-        {DESTINATIONS.map((d, i) => {
-          const blocked = !sessionReady && d.surfaces[0]!.surface.kind === 'beatcrew';
-          return (
-            <button key={d.id} type="button" className={d.id === destId ? 'on' : ''}
-              aria-current={d.id === destId ? 'page' : undefined}
-              disabled={blocked}
-              title={blocked ? 'Restauration du dernier projet en cours…' : `${d.label} (Alt+${i === 9 ? 0 : i + 1})`}
-              onClick={() => go(d.surfaces[0]!.surface, d.id)}>
-              <span aria-hidden="true">{d.icon}</span>{d.label}
-            </button>
-          );
-        })}
-      </nav>
-
-      <nav className="unified-subnav" aria-label={dest.label}>
-        {dest.surfaces.map((s) => {
-          const active = JSON.stringify(s.surface) === JSON.stringify(surface);
-          return (
-            <button key={s.label} type="button" className={active ? 'on' : ''}
-              aria-current={active ? 'page' : undefined} disabled={!sessionReady && s.surface.kind === 'beatcrew'} onClick={() => go(s.surface, dest.id)}>
-              {s.label}
-            </button>
-          );
-        })}
-      </nav>
-
       {!sessionReady && <p className="unified-state" role="status" aria-live="polite">Restauration de ton dernier projet… les surfaces Studio s’ouvrent dès qu’il est prêt.</p>}
-      {destId === 'accueil' && <HeroVisualizer bpm={project.bpm} onPick={(name, bpm, worldBlueprintId) => { setPendingBrief({ prompt: name, bpm, worldBlueprintId }); go({ kind: 'beatcrew', view: 'agents' }, 'agents'); }} />}
+      {destId === 'accueil' && <HeroVisualizer bpm={project.bpm} onCreate={() => go({ kind: 'beatcrew', view: 'agents' }, 'agents')} onPick={(name, bpm, worldBlueprintId) => { setPendingBrief({ prompt: name, bpm, worldBlueprintId }); go({ kind: 'beatcrew', view: 'agents' }, 'agents'); }} />}
       {destId === 'accueil' && (
         <section className="unified-templates" aria-label="Templates de projets musique du monde">
           <h2>Templates monde — premier morceau en 5 minutes</h2>
@@ -391,7 +446,7 @@ function Shell() {
           </details>
         </section>
       )}
-      <div id="unified-main" className="unified-main" tabIndex={-1}>
+
         <SurfaceBoundary key={JSON.stringify(surface)} onRetry={() => setSurfaces(makeSurfaces())}>
           <Suspense fallback={<Loading label={dest.label} />}>
             {surface.kind === 'unified'
@@ -406,6 +461,36 @@ function Shell() {
           </Suspense>
         </SurfaceBoundary>
       </div>
+
+      {plusOpen && (
+        <Suspense fallback={null}>
+          <PlusPanel destId={destId} sessionReady={sessionReady} onGo={(surface, id) => go(surface, id)} />
+        </Suspense>
+      )}
+
+      <Suspense fallback={null}><MiniTransport /></Suspense>
+
+      <nav className="unified-bottom-nav" aria-label="Navigation principale">
+        {PRIMARY_MOBILE.map((p) => {
+          const d = DESTINATIONS.find((x) => x.id === p.id)!;
+          const blocked = !sessionReady && d.surfaces[0]!.surface.kind === 'beatcrew';
+          return (
+            <button key={p.id} type="button" className={destId === p.id && !plusOpen ? 'on' : ''}
+              aria-current={destId === p.id ? 'page' : undefined} disabled={blocked}
+              title={blocked ? 'Restauration du dernier projet en cours…' : undefined}
+              onClick={() => go(d.surfaces[0]!.surface, d.id)}>
+              <span aria-hidden="true">{d.icon}</span>{p.label}
+            </button>
+          );
+        })}
+        <button type="button" id="unified-plus-btn"
+          className={!PRIMARY_MOBILE.some((p) => p.id === destId) || plusOpen ? 'on' : ''}
+          aria-current={!PRIMARY_MOBILE.some((p) => p.id === destId) ? 'page' : undefined}
+          aria-expanded={plusOpen}
+          onClick={() => { setMenuOpen(false); setPlusOpen((v) => !v); }}>
+          <span aria-hidden="true">⋯</span>Plus
+        </button>
+      </nav>
     </div>
   );
 }

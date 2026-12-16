@@ -87,6 +87,14 @@ export const DESTINATIONS: Destination[] = [
   ] },
 ];
 
+/** Bottom nav mobile : 4 destinations primaires + « Plus » (le reste). */
+export const PRIMARY_MOBILE: { id: string; label: string }[] = [
+  { id: 'accueil', label: 'Accueil' },
+  { id: 'agents', label: 'Agents' },
+  { id: 'studio', label: 'Studio' },
+  { id: 'mix', label: 'Mix' },
+];
+
 export interface SearchHit {
   label: string;
   detail: string;

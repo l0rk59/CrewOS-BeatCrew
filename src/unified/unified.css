@@ -1,7 +1,7 @@
-.unified-shell{min-height:100vh;display:flex;flex-direction:column;background:#0b0d12;color:#eef1f6;font-family:system-ui,-apple-system,"Segoe UI",sans-serif}
+.unified-shell{height:100vh;height:100dvh;overflow:hidden;position:relative;display:flex;flex-direction:column;background:#0b0d12;color:#eef1f6;font-family:system-ui,-apple-system,"Segoe UI",sans-serif}
 .unified-skip{position:absolute;left:-9999px}.unified-skip:focus{left:1rem;top:1rem;z-index:99;background:#fff;color:#000;padding:.5rem}
 .unified-sr{position:absolute;width:1px;height:1px;overflow:hidden;clip:rect(0 0 0 0)}
-.unified-top{display:flex;gap:1rem;align-items:center;padding:.6rem 1rem;border-bottom:1px solid #232838;flex-wrap:wrap}
+.unified-top{flex:none;display:flex;gap:1rem;align-items:center;padding:calc(.6rem + env(safe-area-inset-top)) max(1rem,env(safe-area-inset-right)) .6rem max(1rem,env(safe-area-inset-left));border-bottom:1px solid #232838;flex-wrap:wrap}
 .unified-brand{display:flex;gap:.5rem;align-items:baseline}.unified-brand span:last-child{color:#9aa4b5;font-size:.85rem}
 .unified-search{position:relative;flex:1;min-width:220px;max-width:560px}
 .unified-search input{width:100%;padding:.55rem .8rem;border-radius:10px;border:1px solid #2b3247;background:#12151f;color:inherit}
@@ -10,12 +10,12 @@
 .unified-hits button:hover,.unified-hits button:focus-visible{background:#1e2436}
 .unified-hits small{color:#9aa4b5}
 .unified-offline{color:#8ee6b0;font-size:.85rem;border:1px solid #245c38;padding:.25rem .6rem;border-radius:999px}
-.unified-nav{display:flex;gap:.35rem;padding:.5rem 1rem;overflow-x:auto;border-bottom:1px solid #232838}
+.unified-nav{flex:none;display:flex;gap:.35rem;padding:.5rem 1rem;overflow-x:auto;border-bottom:1px solid #232838}
 .unified-nav button,.unified-subnav button{white-space:nowrap;background:#12151f;color:#cfd6e4;border:1px solid #2b3247;border-radius:999px;padding:.5rem .85rem;cursor:pointer;min-height:44px}
 .unified-nav button.on,.unified-subnav button.on{background:#5b4bdb;border-color:#5b4bdb;color:#fff}
 .unified-nav button:focus-visible,.unified-subnav button:focus-visible,.unified-search input:focus-visible{outline:2px solid #8ee6b0;outline-offset:2px}
-.unified-subnav{display:flex;gap:.35rem;padding:.45rem 1rem;overflow-x:auto;background:#0e1119}
-.unified-main{flex:1;min-height:0}
+.unified-subnav{flex:none;display:flex;gap:.35rem;padding:.45rem 1rem;overflow-x:auto;background:#0e1119}
+.unified-main{flex:1;min-height:0;overflow-y:auto;overflow-x:hidden;-webkit-overflow-scrolling:touch;touch-action:pan-y;overscroll-behavior:contain}
 @media (max-width:720px){.unified-brand span:last-child{display:none}.unified-top{padding:.5rem .7rem}}
 .unified-help-btn{min-height:44px;border-radius:999px;border:1px solid #2b3247;background:#12151f;color:#eef1f6;padding:.5rem .9rem;cursor:pointer}
 .unified-help-btn:focus-visible,.unified-help button:focus-visible,.unified-onboarding button:focus-visible,.unified-state button:focus-visible{outline:3px solid #8ee6b0;outline-offset:2px}
@@ -68,7 +68,7 @@
 .unified-capture button.ghost{background:#12151f;border-color:#2b3247}
 .unified-capture-hint{flex-basis:100%;margin:0;color:#9aa4b5;font-size:.85rem}
 .unified-capture-error{flex-basis:100%;margin:0;color:#ff9d9d}
-.unified-notice{margin:.7rem 1rem 0;padding:.6rem 1rem;border:1px solid #245c38;border-radius:12px;background:#0f1a13;color:#c9f2d8}
+.unified-notice{flex:none;margin:.7rem 1rem 0;padding:.6rem 1rem;border:1px solid #245c38;border-radius:12px;background:#0f1a13;color:#c9f2d8}
 .unified-hits button.active{background:#1e2436}
 .unified-nav button:disabled,.unified-subnav button:disabled{opacity:.45;cursor:wait}
 @media (max-width:720px){.unified-capture,.unified-notice{margin-inline:.6rem}}
@@ -89,3 +89,122 @@
 @media (max-width:820px){.unified-templates{margin-inline:.6rem}}
 
 .unified-shell input:not([type="checkbox"]):not([type="radio"]):not([type="range"]),.unified-shell select{min-height:28px}
+
+/* ===== Refonte mobile lot A : coquille, scroll unique, bottom nav =====
+   Cause du scroll mort (Xiaomi) : body{overflow:hidden} (styles.css) +
+   shell en min-height:100vh qui grandissait au-delà du viewport +
+   unified-main sans overflow => contenu sous le pli inatteignable.
+   Ici : shell hauteur fixe 100dvh, chrome flex:none hors scroll,
+   unified-main seul scroller vertical du contenu. */
+.unified-hero canvas{touch-action:pan-y}
+.unified-hero-cta{min-height:48px;margin-top:.8rem;border:0;border-radius:12px;background:#5b4bdb;color:#fff;padding:.7rem 1.2rem;font-weight:650;cursor:pointer}
+.unified-hero-cta:focus-visible{outline:3px solid #8ee6b0;outline-offset:2px}
+.unified-mobile-brand,.unified-menu-btn,.unified-menu-panel,.unified-plus-panel,
+.unified-transport-mini,.unified-bottom-nav,.unified-help-touch{display:none}
+/* Embarqué : plus de colonne/rangée fantôme du grid BeatCrew (logo/nav absents) */
+.unified-shell .app.embedded{grid-template-columns:1fr;grid-template-rows:var(--top-h,58px) 1fr;grid-template-areas:'top' 'main'}
+.unified-subnav{scrollbar-width:none}
+.unified-subnav::-webkit-scrollbar{display:none}
+
+@media (max-width:820px){
+  .unified-desktop-only{display:none!important}
+  .unified-nav{display:none}
+  .unified-help-keys{display:none}
+  .unified-help-touch{display:list-item}
+  /* Barre supérieure compacte ~48px + safe area statut */
+  .unified-top{flex-wrap:nowrap;gap:.5rem;min-height:calc(48px + env(safe-area-inset-top));
+    padding:calc(.25rem + env(safe-area-inset-top)) max(.6rem,env(safe-area-inset-right)) .25rem max(.6rem,env(safe-area-inset-left))}
+  .unified-mobile-brand{display:flex;align-items:center;gap:.35rem;min-width:0;flex:none;max-width:38%}
+  .unified-mobile-brand strong{white-space:nowrap;overflow:hidden;text-overflow:ellipsis;font-size:.95rem}
+  .unified-search{flex:1;min-width:0;max-width:none}
+  .unified-search input{min-height:40px;padding:.45rem .7rem}
+  .unified-hits-wrap{position:fixed;left:.6rem;right:.6rem;top:calc(52px + env(safe-area-inset-top))}
+  .unified-menu-btn{display:flex;align-items:center;justify-content:center;flex:none;width:44px;height:44px;
+    border-radius:12px;border:1px solid #2b3247;background:#12151f;color:#eef1f6;font-size:1.3rem;cursor:pointer}
+  .unified-menu-btn:focus-visible,.unified-bottom-nav button:focus-visible,
+  .unified-plus-panel button:focus-visible,.unified-transport-mini button:focus-visible,
+  .unified-menu-panel button:focus-visible{outline:3px solid #8ee6b0;outline-offset:2px}
+  /* Menu ⋯ : idée express, accessibilité, aide, Local-first */
+  .unified-menu-panel{flex:none;display:flex;flex-direction:column;gap:.5rem;padding:.7rem;
+    border-bottom:1px solid #232838;background:#0e1119;max-height:60dvh;overflow-y:auto;overscroll-behavior:contain}
+  .unified-menu-panel>button{min-height:48px;border-radius:12px;border:1px solid #2b3247;background:#12151f;color:#eef1f6;cursor:pointer;text-align:left;padding:.6rem .9rem}
+  .unified-menu-a11y{border:1px solid #2b3247;border-radius:12px;margin:0;padding:.5rem .9rem;display:flex;flex-direction:column}
+  .unified-menu-a11y legend{padding:0 .4rem;color:#cfd6e4}
+  .unified-menu-a11y label{display:flex;gap:.6rem;align-items:center;min-height:44px;cursor:pointer}
+  .unified-menu-local{margin:0;color:#8ee6b0;font-size:.9rem}
+  /* Subnav chips scrollables dans le chrome, actif ramené en vue (JS) */
+  .unified-subnav{padding:.4rem .6rem;overflow-x:auto;-webkit-overflow-scrolling:touch}
+  .unified-subnav button{min-height:40px;padding:.4rem .8rem;flex:none}
+  /* Un seul scroller vertical : les surfaces embarquées ne scrollent plus
+     en interne, leur contenu grandit dans unified-main. */
+  .unified-shell .app.embedded{height:auto;min-height:100%;grid-template-rows:1fr;grid-template-areas:'main'}
+  .unified-shell .app.embedded .topbar{display:none}
+  .unified-shell .app.embedded .subnav{display:none}
+  .unified-shell .app.embedded .main{overflow:visible}
+  .unified-shell .app.embedded .view.fill{height:auto}
+  .unified-shell .app.embedded .roll-wrap{flex:none;height:58dvh}
+  .unified-shell .crewos-scope .shell-embedded{min-height:0}
+  .unified-shell .crewos-scope .embedded-bar{padding:.35rem .6rem;gap:.4rem}
+  /* Accueil compact : CTA pleine largeur tôt, canvas masqué, rangées horizontales */
+  .unified-hero{margin:.6rem .6rem 0;padding:.9rem;grid-template-columns:1fr}
+  .unified-hero canvas{display:none}
+  .unified-hero h1{font-size:1.3rem}
+  .unified-hero p{margin:.3rem 0 0}
+  .unified-hero-desc-long{display:none}
+  .unified-hero-cta{display:block;width:100%;min-height:48px;margin-top:.7rem}
+  .unified-hero-tags{flex-wrap:nowrap;overflow-x:auto;-webkit-overflow-scrolling:touch;
+    padding-bottom:.3rem;scrollbar-width:none;margin-inline:-.2rem;padding-inline:.2rem}
+  .unified-hero-tags::-webkit-scrollbar{display:none}
+  .unified-hero-tags li{flex:none;padding:0}
+  .unified-hero-tags li button{min-height:40px;padding:.45rem .8rem;white-space:nowrap}
+  .unified-templates{margin:.6rem .6rem 0;padding:.9rem}
+  .unified-templates h2{font-size:1.05rem}
+  .unified-onboarding{margin:.6rem .6rem 0;padding:.8rem;gap:.6rem}
+  .unified-onboarding p{display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden}
+  .unified-onboarding-actions{display:grid;grid-template-columns:1fr 1fr;width:100%}
+  .unified-onboarding-actions button{min-height:48px}
+  .unified-help,.unified-capture{margin:.6rem .6rem 0}
+  .unified-notice{margin:.5rem .6rem 0}
+  .unified-capture input{min-width:0}
+  /* Panneau Plus : grille au-dessus du transport */
+  .unified-plus-panel{flex:none;display:block;background:#0e1119;border-top:1px solid #232838;
+    padding:.7rem;max-height:56dvh;overflow-y:auto;overscroll-behavior:contain}
+  .unified-plus-grid{display:grid;grid-template-columns:1fr 1fr;gap:.5rem}
+  .unified-plus-grid button{display:flex;flex-direction:column;align-items:flex-start;gap:.15rem;
+    min-height:64px;padding:.6rem .8rem;border-radius:14px;border:1px solid #2b3247;
+    background:#12151f;color:#eef1f6;cursor:pointer;text-align:left}
+  .unified-plus-grid button.on{border-color:#5b4bdb;background:#1d1845}
+  .unified-plus-grid button:disabled{opacity:.45;cursor:wait}
+  .unified-plus-label{font-weight:650}
+  .unified-plus-grid small{color:#9aa4b5;line-height:1.3}
+  /* Transport mini sticky (chrome flex, au-dessus de la bottom nav) */
+  .unified-transport-mini{flex:none;display:flex;align-items:center;gap:.5rem;
+    padding:.4rem max(.6rem,env(safe-area-inset-right)) .4rem max(.6rem,env(safe-area-inset-left));
+    background:#0e1119;border-top:1px solid #232838}
+  .unified-play{flex:none;width:48px;height:48px;border-radius:50%;border:0;background:#5b4bdb;color:#fff;
+    font-size:1.05rem;cursor:pointer;display:flex;align-items:center;justify-content:center}
+  .unified-play.on{background:#2dd4bf;color:#04261d}
+  .unified-transport-title{flex:1;min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;font-weight:600}
+  .unified-transport-bpm{flex:none;display:flex;align-items:center;gap:.25rem;color:#9aa4b5;font-size:.8rem}
+  .unified-transport-bpm input{width:52px;min-height:40px;text-align:center;border-radius:10px;
+    border:1px solid #2b3247;background:#12151f;color:#eef1f6;padding:.3rem}
+  .unified-transport-seg{flex:none;display:flex;border:1px solid #2b3247;border-radius:999px;overflow:hidden}
+  .unified-transport-seg button{min-height:40px;padding:.4rem .65rem;border:0;background:#12151f;color:#cfd6e4;cursor:pointer}
+  .unified-transport-seg button.on{background:#5b4bdb;color:#fff}
+  /* Bottom nav 5 entrées + safe area gestuelle */
+  .unified-bottom-nav{flex:none;display:flex;background:#0e1119;border-top:1px solid #232838;
+    padding:0 max(.3rem,env(safe-area-inset-right)) env(safe-area-inset-bottom) max(.3rem,env(safe-area-inset-left))}
+  .unified-bottom-nav button{flex:1;min-width:0;min-height:56px;display:flex;flex-direction:column;
+    align-items:center;justify-content:center;gap:.1rem;border:0;background:none;color:#cfd6e4;
+    font-size:.78rem;cursor:pointer;padding:.35rem .1rem;border-radius:12px}
+  .unified-bottom-nav button span{font-size:1.25rem;line-height:1}
+  .unified-bottom-nav button.on{color:#fff;background:#5b4bdb}
+  .unified-bottom-nav button:disabled{opacity:.45;cursor:wait}
+}
+@media (max-width:420px){
+  .unified-transport-mini{gap:.35rem}
+  .unified-transport-title{font-size:.9rem}
+  .unified-transport-bpm input{width:46px}
+  .unified-transport-seg button{padding:.4rem .45rem;font-size:.85rem}
+  .unified-bottom-nav button{font-size:.72rem}
+}
