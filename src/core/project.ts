@@ -15,6 +15,7 @@ import {
   synthPreset,
 } from './presets';
 import { SCALE_NAMES } from './theory';
+import { defaultAudioSettings } from './audio-track';
 import type { InternalPluginInstance,
   ArtDirection,
   AutoParam,
@@ -48,6 +49,10 @@ import type { InternalPluginInstance,
   Track,
   TrackKind,
   TrackRole,
+  AudioTrackSettings,
+  MixBus,
+  TrackRouting,
+  VoicePresetId,
   Wave,
 } from './types';
 
@@ -107,6 +112,19 @@ export function makeSamplerTrack(
     sampleId,
     sampler: { ...DEFAULT_SAMPLER, ...opts.sampler },
     mixer: channel(),
+  };
+}
+
+export function makeAudioTrack(opts: { name?: string; role?: TrackRole; preset?: VoicePresetId } = {}): Track {
+  const role = opts.role ?? 'voice';
+  return {
+    id: uid('trk'),
+    name: opts.name ?? ROLE_LABELS[role],
+    kind: 'audio',
+    role,
+    color: ROLE_COLORS[role],
+    mixer: channel({ reverb: 0.22, delay: 0.1, comp: 0.35, lowCut: 80 }),
+    audio: defaultAudioSettings(opts.preset ?? 'naturelle'),
   };
 }
 
@@ -273,26 +291,32 @@ function uniqueId(x: unknown, prefix: string, seen: Set<string>): string {
   return id;
 }
 
-const TRACK_KINDS: readonly TrackKind[] = ['drum', 'synth', 'bass', 'sampler'];
+const TRACK_KINDS: readonly TrackKind[] = ['drum', 'synth', 'bass', 'sampler', 'audio'];
 const TRACK_ROLES: readonly TrackRole[] = [
   'kick', 'snare', 'clap', 'hat', 'openhat', 'perc', 'cymbal', 'fx',
-  'bass', 'chords', 'melody', 'counter', 'pad', 'arp', 'sample', 'chops',
+  'bass', 'chords', 'melody', 'counter', 'pad', 'arp', 'sample', 'chops', 'voice', 'audio',
 ];
 const DRUM_TYPES: readonly DrumType[] = [
   'kick', 'kick808', 'snare', 'clap', 'snap', 'rim', 'hat', 'openhat', 'ride', 'crash',
   'tom', 'conga', 'perc', 'cowbell', 'shaker', 'woodblock', 'bongo', 'tambourine', 'clave',
   'triangle', 'riser', 'impact',
+  'darbuka-dum', 'darbuka-tek', 'darbuka-ka', 'tabla-dayan', 'tabla-bayan',
+  'djembe-bass', 'djembe-tone', 'djembe-slap', 'cajon-bass', 'cajon-slap', 'palmas',
+  'timbale', 'agogo', 'guiro', 'shekere', 'riq', 'conga-slap', 'conga-muted',
 ];
 const DRUM_MODELS: readonly DrumModel[] = ['classic', 'analog', 'digital', 'acoustic', 'dusty', 'hard'];
-const BASS_TYPES: readonly BassType[] = ['808', 'sub', 'reese', 'synth', 'log', 'upright', 'finger', 'moog', 'acid'];
+const BASS_TYPES: readonly BassType[] = ['808', 'sub', 'reese', 'synth', 'log', 'upright', 'finger', 'moog', 'acid', 'pick', 'muted', 'logfm', '808par'];
 const WAVES: readonly Wave[] = ['sine', 'square', 'sawtooth', 'triangle'];
 const MODELS: readonly InstrumentModel[] = [
   'piano', 'epiano', 'wurli', 'bell', 'celesta', 'musicbox', 'kalimba', 'marimba', 'vibraphone',
   'steelpan', 'guitar', 'nylon', 'eguitar', 'harp', 'koto', 'harpsichord', 'clav', 'pizzicato',
+  'oud', 'qanun', 'sitar', 'tanpura', 'kora', 'ngoni', 'guzheng', 'balafon', 'mbira',
+  'saron', 'gender', 'gong', 'handpan', 'xylophone', 'glockenspiel', 'tubular',
 ];
 const TIMBRES: readonly Timbre[] = [
   'organ-gospel', 'organ-jazz', 'organ-full', 'organ-house', 'strings', 'cello', 'brass', 'horn',
   'sax', 'clarinet', 'flute', 'whistle', 'choir-ah', 'choir-oo', 'accordion', 'harmonica',
+  'choir-ee', 'string-machine',
 ];
 const SAMPLER_MODES: readonly SamplerMode[] = ['oneshot', 'chromatic', 'slices'];
 const PART_KINDS: readonly PartKind[] = ['loop', 'intro', 'hook', 'verse', 'bridge', 'outro', 'build', 'drop', 'break'];
@@ -370,6 +394,7 @@ function cleanSynth(x: unknown): SynthPatch {
     vibRate: num(r.vibRate, d.vibRate, 0, 20),
     vibDepth: num(r.vibDepth, d.vibDepth, 0, 60),
     gain: num(r.gain, d.gain, -30, 6),
+    ...(r.morph !== undefined ? { morph: num(r.morph, d.morph ?? 0, 0, 1) } : d.morph !== undefined ? { morph: d.morph } : {}),
   };
 }
 
@@ -524,6 +549,119 @@ function cleanPlugins(x: unknown): InternalPluginInstance[] | undefined {
       mode: item.mode === 'auto' || item.mode === 'manuel' ? item.mode : 'assisté',
       locked: Array.isArray(item.locked) ? item.locked.filter((v): v is string => typeof v === 'string').slice(0, 32).map((v) => v.slice(0, 40)) : [],
       midiLearn, automation,
+      ...(item.position === 'post' ? { position: 'post' as const } : {}),
+    });
+  }
+  return out.length ? out : undefined;
+}
+
+
+const VOICE_PRESETS: readonly VoicePresetId[] = ['naturelle', 'douce', 'presence', 'choeur', 'robot-harmonique', 'brute'];
+
+function cleanRouting(x: unknown): TrackRouting | undefined {
+  if (!isRecord(x)) return undefined;
+  const sends = Array.isArray(x.sends) ? x.sends.slice(0, 8).flatMap((s) => {
+    if (!isRecord(s) || !optStr(s.busId, 200)) return [];
+    return [{ busId: optStr(s.busId, 200) as string, level: num(s.level, 0, 0, 1.5), preFader: s.preFader === true }];
+  }) : undefined;
+  const out: TrackRouting = {
+    ...(optStr(x.outputId, 200) ? { outputId: optStr(x.outputId, 200) } : {}),
+    ...(sends?.length ? { sends } : {}),
+    ...(optStr(x.sidechainSourceId, 200) ? { sidechainSourceId: optStr(x.sidechainSourceId, 200) } : {}),
+    ...(x.sidechainAmount !== undefined ? { sidechainAmount: num(x.sidechainAmount, 0.5, 0, 1) } : {}),
+  };
+  return Object.keys(out).length ? out : undefined;
+}
+
+function cleanAudio(x: unknown): AudioTrackSettings {
+  const r = rec(x);
+  const preset = oneOf(r.preset, VOICE_PRESETS, 'naturelle');
+  const d = defaultAudioSettings(preset);
+  const clips = Array.isArray(r.clips) ? r.clips.slice(0, 512).flatMap((c) => {
+    if (!isRecord(c) || !optStr(c.sampleId, 200)) return [];
+    return [{
+      id: optStr(c.id, 200) ?? uid('clip'), sampleId: optStr(c.sampleId, 200) as string,
+      startStep: num(c.startStep, 0, 0, 100000), lenSteps: num(c.lenSteps, 16, 0.05, 100000),
+      offsetSec: num(c.offsetSec, 0, 0, 3600), gainDb: num(c.gainDb, 0, -36, 18),
+      fadeInSteps: num(c.fadeInSteps, 0.25, 0, 256), fadeOutSteps: num(c.fadeOutSteps, 0.25, 0, 256),
+      ...(c.crossfadeSteps !== undefined ? { crossfadeSteps: num(c.crossfadeSteps, 0, 0, 256) } : {}),
+      ...(c.rate !== undefined ? { rate: num(c.rate, 1, 0.25, 4) } : {}),
+      ...(c.muted === true ? { muted: true } : {}),
+      ...(optStr(c.takeId, 200) ? { takeId: optStr(c.takeId, 200) } : {}),
+      ...(optStr(c.name, 200) ? { name: optStr(c.name, 200) } : {}),
+    }];
+  }) : [];
+  const takes = Array.isArray(r.takes) ? r.takes.slice(0, 256).flatMap((t) => {
+    if (!isRecord(t) || !optStr(t.sampleId, 200)) return [];
+    return [{
+      id: optStr(t.id, 200) ?? uid('take'), name: str(t.name, 'Prise', 200),
+      sampleId: optStr(t.sampleId, 200) as string,
+      startStep: num(t.startStep, 0, 0, 100000), lenSteps: num(t.lenSteps, 16, 0.05, 100000),
+      offsetSec: num(t.offsetSec, 0, 0, 3600),
+      ...(t.rating !== undefined ? { rating: num(t.rating, 0, 0, 1) } : {}),
+      createdAt: num(t.createdAt, Date.now(), 0, 4102444800000),
+    }];
+  }) : [];
+  const takeIds = new Set(takes.map((t) => t.id));
+  const comp = Array.isArray(r.comp) ? r.comp.slice(0, 256).flatMap((c) => {
+    if (!isRecord(c) || !optStr(c.takeId, 200) || !takeIds.has(optStr(c.takeId, 200) as string)) return [];
+    const startStep = num(c.startStep, 0, 0, 100000);
+    const endStep = num(c.endStep, startStep, 0, 100000);
+    if (endStep <= startStep) return [];
+    return [{ id: optStr(c.id, 200) ?? uid('comp'), startStep, endStep, takeId: optStr(c.takeId, 200) as string }];
+  }) : [];
+  const pc = rec(r.pitchCorrect);
+  const harm = rec(r.harmonies);
+  const voc = rec(r.vocoder);
+  const punch = rec(r.punch);
+  const align = isRecord(r.align) ? {
+    tempoRate: num(r.align.tempoRate, 1, 0.5, 2),
+    transposeSemis: int(r.align.transposeSemis, 0, -12, 12),
+    confidence: num(r.align.confidence, 0, 0, 1),
+    reason: str(r.align.reason, '', 500),
+  } : undefined;
+  return {
+    clips, takes, comp,
+    armed: bool(r.armed, d.armed), monitor: bool(r.monitor, false),
+    inputGainDb: num(r.inputGainDb, 0, -24, 24),
+    autoLevel: bool(r.autoLevel, true),
+    denoise: num(r.denoise, d.denoise, 0, 1), deesser: num(r.deesser, d.deesser, 0, 1),
+    pitchCorrect: {
+      enabled: bool(pc.enabled, d.pitchCorrect.enabled),
+      strength: num(pc.strength, d.pitchCorrect.strength, 0, 1),
+      retuneMs: num(pc.retuneMs, 90, 5, 1000),
+    },
+    harmonies: {
+      third: num(harm.third, d.harmonies.third, 0, 1),
+      fifth: num(harm.fifth, d.harmonies.fifth, 0, 1),
+      octave: num(harm.octave, d.harmonies.octave, 0, 1),
+    },
+    vocoder: { enabled: bool(voc.enabled, d.vocoder.enabled), mix: num(voc.mix, d.vocoder.mix, 0, 1), bands: int(voc.bands, 16, 4, 32) },
+    preset,
+    punch: {
+      enabled: bool(punch.enabled, false),
+      startStep: num(punch.startStep, 0, 0, 100000),
+      endStep: num(punch.endStep, 64, 0, 100000),
+    },
+    countInBars: int(r.countInBars, 1, 0, 4),
+    ...(align ? { align } : {}),
+  };
+}
+
+function cleanBuses(x: unknown): MixBus[] | undefined {
+  if (!Array.isArray(x)) return undefined;
+  const seen = new Set<string>();
+  const out: MixBus[] = [];
+  for (const item of x.slice(0, 32)) {
+    if (!isRecord(item)) continue;
+    const id = uniqueId(item.id, 'bus', seen);
+    out.push({
+      id, name: str(item.name, 'Bus', 200),
+      kind: item.kind === 'aux' ? 'aux' : 'group',
+      color: typeof item.color === 'string' && /^#[0-9a-fA-F]{3,8}$/.test(item.color) ? item.color : '#8c9eff',
+      mixer: cleanChannel(item.mixer),
+      ...(cleanPlugins(item.plugins) ? { plugins: cleanPlugins(item.plugins) } : {}),
+      ...(cleanRouting(item.routing) ? { routing: cleanRouting(item.routing) } : {}),
     });
   }
   return out.length ? out : undefined;
@@ -539,8 +677,10 @@ function cleanTrack(x: unknown, seen: Set<string>): Track | null {
         ? 'bass'
         : isRecord(x.sampler)
           ? 'sampler'
-          : 'drum';
-  const roleFallback: TrackRole = kind === 'bass' ? 'bass' : kind === 'sampler' ? 'sample' : kind === 'synth' ? 'melody' : 'perc';
+          : isRecord(x.audio)
+            ? 'audio'
+            : 'drum';
+  const roleFallback: TrackRole = kind === 'bass' ? 'bass' : kind === 'sampler' ? 'sample' : kind === 'synth' ? 'melody' : kind === 'audio' ? 'voice' : 'perc';
   const role = oneOf(x.role, TRACK_ROLES, roleFallback);
   const color = typeof x.color === 'string' && /^#[0-9a-fA-F]{3,8}$/.test(x.color) ? x.color : ROLE_COLORS[role];
   const sampleId = optStr(x.sampleId, 200);
@@ -557,10 +697,32 @@ function cleanTrack(x: unknown, seen: Set<string>): Track | null {
     ...(kind === 'synth' ? { synth: cleanSynth(x.synth) } : {}),
     ...(kind === 'bass' ? { bass: cleanBass(x.bass) } : {}),
     ...(kind === 'sampler' ? { sampler: cleanSampler(x.sampler) } : {}),
+    ...(kind === 'audio' ? { audio: cleanAudio(x.audio) } : {}),
     ...(sampleId ? { sampleId } : {}),
     ...(chokeGroup !== undefined ? { chokeGroup } : {}),
     mixer: cleanChannel(x.mixer),
     ...(cleanPlugins(x.plugins) ? { plugins: cleanPlugins(x.plugins) } : {}),
+    ...(isRecord(x.macros) ? {
+      macros: {
+        brightness: num(x.macros.brightness, 0.55, 0, 1),
+        body: num(x.macros.body, 0.55, 0, 1),
+        attack: num(x.macros.attack, 0.6, 0, 1),
+        buzz: num(x.macros.buzz, 0.3, 0, 1),
+      },
+    } : {}),
+    ...(Array.isArray(x.macroLocks)
+      ? { macroLocks: [...new Set(x.macroLocks.filter((v): v is string =>
+          typeof v === 'string' && ['brightness', 'body', 'attack', 'buzz'].includes(v)))] }
+      : {}),
+    ...(cleanRouting(x.routing) ? { routing: cleanRouting(x.routing) } : {}),
+    ...(isRecord(x.frozen) && optStr(x.frozen.sampleId, 200) ? {
+      frozen: {
+        sampleId: optStr(x.frozen.sampleId, 200) as string,
+        startStep: num(x.frozen.startStep, 0, 0, 100000),
+        lenSteps: num(x.frozen.lenSteps, 64, 0.05, 100000),
+        at: num(x.frozen.at, Date.now(), 0, 4102444800000),
+      },
+    } : {}),
   };
 }
 
@@ -803,7 +965,45 @@ function cleanWorldDeep(x: unknown): CrewMeta['worldDeep'] {
       ? { scoreConfidence: num(x.scoreConfidence, 0, 0, 1) } : {}),
     ...(cleanExternalEvidence(x.externalEvidence)
       ? { externalEvidence: cleanExternalEvidence(x.externalEvidence) } : {}),
+    ...(cleanWorldInstruments(x.instruments).length
+      ? { instruments: cleanWorldInstruments(x.instruments) } : {}),
+    ...(cleanWorldSections(x.sections).length
+      ? { sections: cleanWorldSections(x.sections) } : {}),
   };
+}
+
+function cleanWorldInstruments(x: unknown): NonNullable<NonNullable<CrewMeta['worldDeep']>['instruments']> {
+  if (!Array.isArray(x)) return [];
+  const out: NonNullable<NonNullable<CrewMeta['worldDeep']>['instruments']> = [];
+  for (const item of x.slice(0, 8)) {
+    if (!isRecord(item)) continue;
+    const role = oneOf(item.role, ['melody', 'counter', 'chords', 'bass'] as const, 'melody');
+    const register = Array.isArray(item.register) ? item.register : [];
+    out.push({
+      role,
+      instrument: str(item.instrument, '', 120),
+      preset: str(item.preset, '', 60),
+      pan: num(item.pan, 0, -1, 1),
+      register: [int(register[0], 0, 0, 127), int(register[1], 0, 0, 127)],
+    });
+  }
+  return out;
+}
+
+function cleanWorldSections(x: unknown): NonNullable<NonNullable<CrewMeta['worldDeep']>['sections']> {
+  if (!Array.isArray(x)) return [];
+  const out: NonNullable<NonNullable<CrewMeta['worldDeep']>['sections']> = [];
+  for (const item of x.slice(0, 24)) {
+    if (!isRecord(item)) continue;
+    out.push({
+      name: str(item.name, '', 120),
+      part: str(item.part, '', 40),
+      density: num(item.density, 0, 0, 1),
+      tension: num(item.tension, 0, 0, 1),
+      transitionIn: str(item.transitionIn, '', 200),
+    });
+  }
+  return out;
 }
 
 function cleanExternalEvidence(
@@ -889,6 +1089,56 @@ function cleanCrew(x: unknown): CrewMeta | undefined {
     ...(progression ? { progression } : {}),
     ...(ear ? { ear } : {}),
     ...(cleanWorldDeep(x.worldDeep) ? { worldDeep: cleanWorldDeep(x.worldDeep) } : {}),
+    ...(cleanTournament(x.tournament) ? { tournament: cleanTournament(x.tournament) } : {}),
+  };
+}
+
+/** Journal de tournoi relu du stockage/import : borné, formes connues. */
+function cleanTournament(x: unknown): CrewMeta['tournament'] {
+  if (!isRecord(x) || !optStr(x.winnerSeed, 200)) return undefined;
+  const rounds: NonNullable<CrewMeta['tournament']>['rounds'] = [];
+  if (Array.isArray(x.rounds)) {
+    for (const item of x.rounds.slice(0, 24)) {
+      if (!isRecord(item)) continue;
+      rounds.push({
+        round: int(item.round, 0, 0, 20),
+        seed: str(item.seed, '', 200),
+        global: typeof item.global === 'number' && Number.isFinite(item.global)
+          ? num(item.global, 0, 0, 100) : null,
+        ...(optStr(item.weakestRole, 40) ? { weakestRole: optStr(item.weakestRole, 40) } : {}),
+        action: str(item.action, '', 300),
+        accepted: item.accepted === true,
+        ...(optStr(item.stopReason, 60) ? { stopReason: optStr(item.stopReason, 60) } : {}),
+      });
+    }
+  }
+  let pareto: NonNullable<CrewMeta['tournament']>['pareto'];
+  if (isRecord(x.pareto) && optStr(x.pareto.seed, 200)) {
+    const roleScores: Record<string, number | null> = {};
+    if (isRecord(x.pareto.roleScores)) {
+      for (const [k, v] of Object.entries(x.pareto.roleScores).slice(0, 16)) {
+        roleScores[k.slice(0, 40)] = typeof v === 'number' && Number.isFinite(v)
+          ? num(v, 0, 0, 100) : null;
+      }
+    }
+    pareto = {
+      seed: optStr(x.pareto.seed, 200) as string,
+      global: typeof x.pareto.global === 'number' && Number.isFinite(x.pareto.global)
+        ? num(x.pareto.global, 0, 0, 100) : null,
+      strengths: strList(x.pareto.strengths, 12, 200),
+      roleScores,
+    };
+  }
+  return {
+    candidates: int(x.candidates, rounds.length, 0, 64),
+    winnerSeed: optStr(x.winnerSeed, 200) as string,
+    winnerGlobal: typeof x.winnerGlobal === 'number' && Number.isFinite(x.winnerGlobal)
+      ? num(x.winnerGlobal, 0, 0, 100) : null,
+    stopReason: str(x.stopReason, '', 60),
+    budgetMs: int(x.budgetMs, 0, 0, 120000),
+    elapsedMs: int(x.elapsedMs, 0, 0, 120000),
+    rounds,
+    ...(pareto ? { pareto } : {}),
   };
 }
 
@@ -1004,6 +1254,27 @@ export function normalizeProject(raw: unknown): Project {
     sections,
     master: cleanMaster(p.master),
     ...(cleanPlugins(p.masterPlugins) ? { masterPlugins: cleanPlugins(p.masterPlugins) } : {}),
+    ...(cleanBuses(p.buses) ? { buses: cleanBuses(p.buses) } : {}),
+    ...(Array.isArray(p.tempoMap) && p.tempoMap.length ? {
+      tempoMap: p.tempoMap.slice(0, 256).flatMap((t) => isRecord(t) && typeof t.step === 'number' && Number.isFinite(t.step)
+        ? [{ step: Math.max(0, Math.min(100000, t.step)), bpm: num(t.bpm, 120, 40, 240) }] : [])
+        .sort((a, b) => a.step - b.step),
+    } : {}),
+    ...(Array.isArray(p.timeSigMap) && p.timeSigMap.length ? {
+      timeSigMap: p.timeSigMap.slice(0, 256).flatMap((t) => isRecord(t) && typeof t.step === 'number' && Number.isFinite(t.step)
+        ? [{ step: Math.max(0, Math.min(100000, t.step)), stepsPerBar: int(t.stepsPerBar, 16, 1, 64) }] : [])
+        .sort((a, b) => a.step - b.step),
+    } : {}),
+    ...(Array.isArray(p.masterAutomation) && p.masterAutomation.length ? {
+      masterAutomation: p.masterAutomation.slice(0, 8).flatMap((lane) => {
+        if (!isRecord(lane) || !(AUTO_PARAMS as readonly string[]).includes(lane.param as string) || !Array.isArray(lane.points)) return [];
+        const points = lane.points.slice(0, MAX_AUTO_POINTS).flatMap((pt) =>
+          isRecord(pt) && typeof pt.step === 'number' && Number.isFinite(pt.step) && typeof pt.value === 'number' && Number.isFinite(pt.value)
+            ? [{ step: Math.max(0, Math.min(100000, pt.step)), value: Math.max(0, Math.min(1, pt.value)) }] : [])
+          .sort((a, b) => a.step - b.step);
+        return points.length ? [{ param: lane.param as AutoParam, points }] : [];
+      }),
+    } : {}),
     fx: cleanFx(p.fx),
     chords: cleanChords(p.chords, patternIds),
     ...(crew ? { crew } : {}),

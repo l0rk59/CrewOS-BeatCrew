@@ -1,5 +1,7 @@
 import type {
   BassPatch,
+  Track,
+  TrackMacros,
   ChannelSettings,
   DrumSound,
   DrumType,
@@ -84,6 +86,8 @@ export const ROLE_COLORS: Record<TrackRole, string> = {
   arp: '#80deea',
   sample: '#ffab91',
   chops: '#ff8a65',
+  voice: '#f9a8d4',
+  audio: '#a5b4fc',
 };
 
 export const ROLE_LABELS: Record<TrackRole, string> = {
@@ -103,6 +107,8 @@ export const ROLE_LABELS: Record<TrackRole, string> = {
   arp: 'Arpège',
   sample: 'Sample',
   chops: 'Chops',
+  voice: 'Voix',
+  audio: 'Audio',
 };
 
 export const DRUM_LABELS: Record<DrumType, string> = {
@@ -128,6 +134,24 @@ export const DRUM_LABELS: Record<DrumType, string> = {
   triangle: 'Triangle',
   riser: 'Riser',
   impact: 'Impact',
+  'darbuka-dum': 'Darbuka dum',
+  'darbuka-tek': 'Darbuka tek',
+  'darbuka-ka': 'Darbuka ka',
+  'tabla-dayan': 'Tabla dayan',
+  'tabla-bayan': 'Tabla bayan',
+  'djembe-bass': 'Djembé basse',
+  'djembe-tone': 'Djembé ton',
+  'djembe-slap': 'Djembé slap',
+  'cajon-bass': 'Cajón basse',
+  'cajon-slap': 'Cajón slap',
+  palmas: 'Palmas',
+  timbale: 'Timbale',
+  agogo: 'Agogô',
+  guiro: 'Güiro',
+  shekere: 'Shekere',
+  riq: 'Riq',
+  'conga-slap': 'Conga slap',
+  'conga-muted': 'Conga étouffée',
 };
 
 const DRUM_BASE: Record<DrumType, Omit<DrumSound, 'type' | 'seed'>> = {
@@ -153,6 +177,24 @@ const DRUM_BASE: Record<DrumType, Omit<DrumSound, 'type' | 'seed'>> = {
   triangle: { tune: 0, decay: 1, tone: 0.6, punch: 0.4, drive: 0, noise: 0 },
   riser: { tune: 0, decay: 1, tone: 0.6, punch: 0, drive: 0, noise: 1 },
   impact: { tune: 0, decay: 1, tone: 0.4, punch: 0.8, drive: 0.2, noise: 0.5 },
+  'darbuka-dum': { tune: 0, decay: 1, tone: 0.45, punch: 0.7, drive: 0, noise: 0.15 },
+  'darbuka-tek': { tune: 0, decay: 0.8, tone: 0.7, punch: 0.8, drive: 0, noise: 0.3 },
+  'darbuka-ka': { tune: 0, decay: 0.7, tone: 0.75, punch: 0.7, drive: 0, noise: 0.4 },
+  'tabla-dayan': { tune: 0, decay: 1, tone: 0.6, punch: 0.6, drive: 0, noise: 0.1 },
+  'tabla-bayan': { tune: 0, decay: 1.1, tone: 0.4, punch: 0.6, drive: 0, noise: 0.15 },
+  'djembe-bass': { tune: 0, decay: 1, tone: 0.4, punch: 0.7, drive: 0, noise: 0.1 },
+  'djembe-tone': { tune: 0, decay: 1, tone: 0.55, punch: 0.7, drive: 0, noise: 0.15 },
+  'djembe-slap': { tune: 0, decay: 0.8, tone: 0.75, punch: 0.85, drive: 0, noise: 0.35 },
+  'cajon-bass': { tune: 0, decay: 1, tone: 0.4, punch: 0.7, drive: 0, noise: 0.2 },
+  'cajon-slap': { tune: 0, decay: 0.8, tone: 0.65, punch: 0.8, drive: 0, noise: 0.5 },
+  palmas: { tune: 0, decay: 0.9, tone: 0.6, punch: 0.7, drive: 0, noise: 1 },
+  timbale: { tune: 0, decay: 1, tone: 0.65, punch: 0.8, drive: 0.05, noise: 0.2 },
+  agogo: { tune: 0, decay: 1, tone: 0.65, punch: 0.7, drive: 0, noise: 0.05 },
+  guiro: { tune: 0, decay: 1, tone: 0.65, punch: 0.5, drive: 0, noise: 1 },
+  shekere: { tune: 0, decay: 1, tone: 0.7, punch: 0.5, drive: 0, noise: 1 },
+  riq: { tune: 0, decay: 1, tone: 0.7, punch: 0.7, drive: 0, noise: 0.5 },
+  'conga-slap': { tune: 0, decay: 0.7, tone: 0.7, punch: 0.9, drive: 0, noise: 0.4 },
+  'conga-muted': { tune: 0, decay: 0.6, tone: 0.45, punch: 0.6, drive: 0, noise: 0.2 },
 };
 
 export function drumSound(type: DrumType, over: Partial<DrumSound> = {}): DrumSound {
@@ -569,6 +611,29 @@ export const SYNTH_PRESETS: Record<string, SynthPresetInfo> = {
       fDecay: 0.35, fSustain: 0.35, attack: 0.003, decay: 0.6, sustain: 0.4, release: 0.3, gain: -11,
     },
   },
+  // --- banque monde vague 4 : modèles physiques, presets branchés
+  // palettes/blueprints/agents (voir direction.ts, worldDeep.ts, sounds.ts)
+  oud: { label: 'Oud', tags: ['melody', 'counter', 'maqam', 'world', 'soft'], range: [45, 79], patch: { model: 'oud', wave1: 'sine', cutoff: 18000, attack: 0.001, decay: 3, sustain: 1, release: 0.35, gain: -4 } },
+  qanun: { label: 'Qanun', tags: ['melody', 'arp', 'maqam', 'world', 'bright'], range: [55, 88], patch: { model: 'qanun', wave1: 'sine', cutoff: 18000, attack: 0.001, decay: 2, sustain: 1, release: 0.3, gain: -6 } },
+  sitar: { label: 'Sitar', tags: ['melody', 'raga', 'world', 'bright'], range: [48, 84], patch: { model: 'sitar', wave1: 'sine', cutoff: 18000, attack: 0.001, decay: 3, sustain: 1, release: 0.5, gain: -5 } },
+  tanpura: { label: 'Tanpura (bourdon)', tags: ['pad', 'chords', 'raga', 'world', 'drone'], range: [40, 64], patch: { model: 'tanpura', wave1: 'sine', cutoff: 12000, attack: 0.01, decay: 5, sustain: 1, release: 1.2, gain: -8 } },
+  kora: { label: 'Kora', tags: ['melody', 'arp', 'afro', 'world', 'soft'], range: [48, 84], patch: { model: 'kora', wave1: 'sine', cutoff: 18000, attack: 0.001, decay: 3, sustain: 1, release: 0.5, gain: -5 } },
+  ngoni: { label: 'Ngoni', tags: ['melody', 'counter', 'afro', 'world'], range: [48, 81], patch: { model: 'ngoni', wave1: 'sine', cutoff: 16000, attack: 0.001, decay: 2, sustain: 1, release: 0.25, gain: -5 } },
+  guzheng: { label: 'Guzheng', tags: ['melody', 'arp', 'world', 'bright', 'dreamy'], range: [50, 88], patch: { model: 'guzheng', wave1: 'sine', cutoff: 18000, attack: 0.001, decay: 3, sustain: 1, release: 0.6, gain: -6 } },
+  balafon: { label: 'Balafon', tags: ['melody', 'afro', 'world', 'bright'], range: [53, 89], patch: { model: 'balafon', wave1: 'sine', cutoff: 18000, attack: 0.001, decay: 2, sustain: 1, release: 0.35, gain: -5 } },
+  mbira: { label: 'Mbira', tags: ['melody', 'arp', 'afro', 'world', 'chill'], range: [57, 91], patch: { model: 'mbira', wave1: 'sine', cutoff: 18000, attack: 0.001, decay: 2, sustain: 1, release: 0.5, gain: -6 } },
+  saron: { label: 'Saron (gamelan)', tags: ['melody', 'counter', 'gamelan', 'world'], range: [55, 88], patch: { model: 'saron', wave1: 'sine', cutoff: 18000, attack: 0.001, decay: 2, sustain: 1, release: 0.5, gain: -6 } },
+  gender: { label: 'Gender (gamelan)', tags: ['counter', 'pad', 'gamelan', 'world', 'soft'], range: [50, 84], patch: { model: 'gender', wave1: 'sine', cutoff: 16000, attack: 0.001, decay: 4, sustain: 1, release: 0.9, gain: -7 } },
+  gong: { label: 'Gong', tags: ['fx', 'counter', 'gamelan', 'world', 'dark', 'epic'], range: [36, 64], patch: { model: 'gong', wave1: 'sine', cutoff: 12000, attack: 0.005, decay: 5, sustain: 1, release: 1.6, gain: -6 } },
+  handpan: { label: 'Handpan', tags: ['melody', 'chords', 'world', 'chill', 'dreamy'], range: [50, 82], patch: { model: 'handpan', wave1: 'sine', cutoff: 16000, attack: 0.001, decay: 3, sustain: 1, release: 0.8, gain: -5 } },
+  xylophone: { label: 'Xylophone', tags: ['melody', 'bright', 'happy', 'world'], range: [60, 96], patch: { model: 'xylophone', wave1: 'sine', cutoff: 18000, attack: 0.001, decay: 1, sustain: 1, release: 0.25, gain: -6 } },
+  glockenspiel: { label: 'Glockenspiel', tags: ['melody', 'arp', 'bright', 'dreamy'], range: [72, 103], patch: { model: 'glockenspiel', wave1: 'sine', cutoff: 18000, attack: 0.001, decay: 2, sustain: 1, release: 0.7, gain: -8 } },
+  tubular: { label: 'Cloches tubulaires', tags: ['melody', 'counter', 'epic', 'cinematic', 'dark'], range: [48, 84], patch: { model: 'tubular', wave1: 'sine', cutoff: 16000, attack: 0.001, decay: 4, sustain: 1, release: 1.2, gain: -7 } },
+  organfull: { label: 'Orgue plein', tags: ['chords', 'pad', 'gospel', 'epic'], range: [41, 84], patch: { timbre: 'organ-full', wave1: 'sine', cutoff: 14000, attack: 0.004, decay: 0.1, sustain: 1, release: 0.1, vibRate: 6.7, vibDepth: 6, gain: -8 } },
+  choirmorph: { label: 'Chœur morphing', tags: ['pad', 'counter', 'epic', 'ambient', 'gospel'], range: [50, 79], patch: { timbre: 'choir-ah', morph: 0.65, wave1: 'sawtooth', unison: 4, spread: 13, noise: 0.01, cutoff: 7500, attack: 0.4, decay: 1, sustain: 0.9, release: 1, vibRate: 4.9, vibDepth: 8, gain: -3 } },
+  stringmachine: { label: 'String machine', tags: ['pad', 'chords', 'retro', 'disco', 'dreamy'], range: [45, 84], patch: { timbre: 'string-machine', wave1: 'sawtooth', unison: 5, spread: 18, cutoff: 8500, attack: 0.18, decay: 0.8, sustain: 0.9, release: 0.8, vibRate: 5.8, vibDepth: 7, gain: -10 } },
+  supersawcurve: { label: 'Supersaw courbe', tags: ['melody', 'chords', 'edm', 'rage', 'bright'], range: [55, 91], patch: { wave1: 'sawtooth', unison: 7, spread: 36, cutoff: 900, reso: 2.2, envAmt: 3.4, fAttack: 0.004, fDecay: 0.28, fSustain: 0.55, attack: 0.004, decay: 0.3, sustain: 0.82, release: 0.28, gain: -14 } },
+  fmkeys: { label: 'FM keys', tags: ['chords', 'melody', 'rnb', 'pop', 'bright'], range: [48, 88], patch: { wave1: 'sine', fm: 2.6, fmRatio: 3.01, fmDecay: 0.5, cutoff: 12000, attack: 0.002, decay: 0.9, sustain: 0.35, release: 0.4, gain: -7 } },
 };
 
 export function synthPreset(name: string, over: Partial<SynthPatch> = {}): SynthPatch {
@@ -634,9 +699,84 @@ export const BASS_PRESETS: Record<string, BassPresetInfo> = {
     label: 'Contrebasse',
     patch: { preset: 'upright', type: 'upright', decay: 0.7, punch: 0.25, drive: 0.05, glide: 0.02, tone: 0.35, gain: -3 },
   },
+  pickbass: { label: 'Basse au médiator', patch: { preset: 'pickbass', type: 'pick', decay: 0.55, punch: 0.75, drive: 0.3, glide: 0.02, tone: 0.8, gain: -5 } },
+  mutedbass: { label: 'Basse mutée', patch: { preset: 'mutedbass', type: 'muted', decay: 0.28, punch: 0.6, drive: 0.15, glide: 0.02, tone: 0.45, gain: -4 } },
+  logfm: { label: 'Log drum FM', patch: { preset: 'logfm', type: 'logfm', decay: 0.5, punch: 0.7, drive: 0.2, glide: 0.06, tone: 0.6, gain: -4 } },
+  '808par': { label: '808 saturation parallèle', patch: { preset: '808par', type: '808par', decay: 1.6, punch: 0.55, drive: 0.65, glide: 0.08, tone: 0.6, gain: -4 } },
 };
 
 export function bassPreset(name: string, over: Partial<BassPatch> = {}): BassPatch {
   const p = BASS_PRESETS[name] ?? BASS_PRESETS['808'];
   return { ...p.patch, ...over };
+}
+
+/* ------------------------------------------------------------------ */
+/* Macros famille (vague 4)                                            */
+/* ------------------------------------------------------------------ */
+
+export const MACRO_IDS = ['brightness', 'body', 'attack', 'buzz'] as const;
+export type MacroId = (typeof MACRO_IDS)[number];
+export const MACRO_LABELS: Record<MacroId, string> = {
+  brightness: 'Brillance', body: 'Corps', attack: 'Attaque', buzz: 'Buzz-Espace',
+};
+export const DEFAULT_MACROS: TrackMacros = { brightness: 0.55, body: 0.55, attack: 0.6, buzz: 0.3 };
+
+const clamp01 = (v: number) => Math.max(0, Math.min(1, Number.isFinite(v) ? v : 0.5));
+
+/**
+ * Applique les macros famille aux paramètres réels de la piste (audible
+ * immédiatement, pas un réglage décoratif) : Brillance = cutoff/tone,
+ * Corps = niveau/durée, Attaque = attack/punch, Buzz-Espace = bruit/
+ * drive/chorus-largeur selon la famille. Source 'agent' : les macros
+ * verrouillées par Lorenzo sont ignorées ; source 'manuel' : la macro
+ * touchée se verrouille. Retourne les macros réellement appliquées.
+ */
+export function applyMacros(
+  track: Track, values: Partial<TrackMacros>, source: 'agent' | 'manuel',
+): MacroId[] {
+  const macros: TrackMacros = { ...DEFAULT_MACROS, ...track.macros };
+  const applied: MacroId[] = [];
+  for (const id of MACRO_IDS) {
+    const v = values[id];
+    if (v === undefined) continue;
+    if (source === 'agent' && track.macroLocks?.includes(id)) continue;
+    macros[id] = clamp01(v);
+    applied.push(id);
+    if (source === 'manuel') {
+      track.macroLocks = [...new Set([...(track.macroLocks ?? []), id])];
+    }
+  }
+  if (!applied.length) return applied;
+  track.macros = macros;
+  const { brightness: br, body: bo, attack: at, buzz: bz } = macros;
+  if (track.synth) {
+    const s = track.synth;
+    if (applied.includes('brightness')) s.cutoff = Math.round(500 * Math.pow(17000 / 500, br));
+    if (applied.includes('body')) { s.gain = Math.round((-15 + bo * 11) * 10) / 10; s.sub = Math.round(bo * 0.35 * 100) / 100; }
+    if (applied.includes('attack')) s.attack = Math.round((0.35 * Math.pow(0.001 / 0.35, at)) * 1000) / 1000;
+    if (applied.includes('buzz')) {
+      s.noise = Math.round(bz * 0.22 * 1000) / 1000;
+      track.mixer.chorus = Math.round(bz * 0.55 * 100) / 100;
+      track.mixer.width = Math.round(bz * 0.7 * 100) / 100;
+    }
+  } else if (track.drum) {
+    const d = track.drum;
+    if (applied.includes('brightness')) d.tone = br;
+    if (applied.includes('body')) d.decay = Math.round((0.35 + bo * 1.9) * 100) / 100;
+    if (applied.includes('attack')) d.punch = at;
+    if (applied.includes('buzz')) d.noise = bz;
+  } else if (track.bass) {
+    const b = track.bass;
+    if (applied.includes('brightness')) b.tone = br;
+    if (applied.includes('body')) b.decay = Math.round((0.2 + bo * 2.2) * 100) / 100;
+    if (applied.includes('attack')) b.punch = at;
+    if (applied.includes('buzz')) b.drive = bz;
+  } else if (track.sampler) {
+    const sm = track.sampler;
+    if (applied.includes('brightness')) sm.gain = Math.round((-12 + br * 14) * 10) / 10;
+    if (applied.includes('body')) sm.release = Math.round((0.02 + bo * 1.4) * 1000) / 1000;
+    if (applied.includes('attack')) sm.attack = Math.round((0.25 * Math.pow(0.001 / 0.25, at)) * 1000) / 1000;
+    if (applied.includes('buzz')) track.mixer.chorus = Math.round(bz * 0.5 * 100) / 100;
+  }
+  return applied;
 }
