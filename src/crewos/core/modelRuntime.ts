@@ -10,16 +10,18 @@ export const MODEL_CATALOG:ModelEntry[]=[
  {id:'ace-step-15-turbo',name:'ACE-Step 1.5 Turbo (endpoint/cluster)',task:'musique',format:'safetensors-endpoint',runtimes:['endpoint-personnel'],sizeGb:8,minRamGb:8,quantization:'bf16/fp16 selon variante',license:'MIT',commercial:true,hashRequired:true,source:'ACE-Step officiel',notes:'Trop lourd pour téléphone seul: PC/cluster/endpoint personnel, jamais obligatoire.'},
  {id:'stable-audio-open-small',name:'Stable Audio Open Small',task:'musique',format:'ONNX',runtimes:['onnxruntime-mobile','onnxruntime-web','wasm-cpu'],sizeGb:1.4,minRamGb:3,quantization:'fp16/int8 selon export',license:'Stability Community License',commercial:true,hashRequired:true,source:'Stability AI',notes:'Candidat on-device; vérifier seuil de revenus de la licence.'},
  {id:'musicgen-small',name:'MusicGen Small (expérimental)',task:'musique',format:'safetensors-endpoint',runtimes:['endpoint-personnel'],sizeGb:1.2,minRamGb:4,quantization:'fp16',license:'CC-BY-NC 4.0 (poids)',commercial:false,hashRequired:true,source:'Meta AudioCraft',notes:'Bloqué pour releases monétisées.'},
- {id:'llm-gguf-1b',name:'LLM musique 1B GGUF Q4',task:'llm',format:'GGUF',runtimes:['llama.cpp','wasm-cpu'],sizeGb:0.8,minRamGb:2,quantization:'Q4_K_M',license:'Selon modèle choisi (vérifier)',commercial:true,hashRequired:true,source:'Catalogue opt-in',notes:'Briefs, critique, planification; THE Brain intégré reste le défaut.'},
- {id:'llm-litert-1b',name:'LLM 1B LiteRT-LM Android',task:'llm',format:'LiteRT',runtimes:['litert-lm'],sizeGb:1.0,minRamGb:3,quantization:'int8/int4',license:'Selon modèle choisi (vérifier)',commercial:true,hashRequired:true,source:'Google AI Edge',notes:'GPU/NPU Android via plugin natif Capacitor à valider sur Xiaomi.'},
- {id:'llm-executorch',name:'LLM ExecuTorch .pte',task:'llm',format:'ExecuTorch',runtimes:['executorch'],sizeGb:1.0,minRamGb:3,quantization:'int8/int4',license:'Selon modèle choisi (vérifier)',commercial:true,hashRequired:true,source:'PyTorch ExecuTorch',notes:'Backend délégué NPU/GPU selon SoC.'},
- {id:'embeddings-onnx',name:'Embeddings musique ONNX int8',task:'embeddings',format:'ONNX',runtimes:['onnxruntime-web','onnxruntime-mobile','webgpu'],sizeGb:0.12,minRamGb:0.5,quantization:'int8',license:'Selon modèle choisi (vérifier)',commercial:true,hashRequired:true,source:'Catalogue opt-in',notes:'RAG sémantique au-delà du TF-IDF intégré.'},
+ {id:'llm-gguf-1b',name:'LLM musique 1B GGUF Q4',task:'llm',format:'GGUF',runtimes:['llama.cpp','wasm-cpu'],sizeGb:0.8,minRamGb:2,quantization:'Q4_K_M',license:'Selon modèle choisi (vérifier)',commercial:false,hashRequired:true,source:'Catalogue opt-in',notes:'Licence selon modèle choisi : commercial seulement après vérification de la licence précise. THE Brain intégré reste le défaut.'},
+ {id:'llm-litert-1b',name:'LLM 1B LiteRT-LM Android',task:'llm',format:'LiteRT',runtimes:['litert-lm'],sizeGb:1.0,minRamGb:3,quantization:'int8/int4',license:'Selon modèle choisi (vérifier)',commercial:false,hashRequired:true,source:'Google AI Edge',notes:'Licence selon modèle choisi (vérifier avant release monétisée). GPU/NPU Android via plugin natif Capacitor à valider sur Xiaomi.'},
+ {id:'llm-executorch',name:'LLM ExecuTorch .pte',task:'llm',format:'ExecuTorch',runtimes:['executorch'],sizeGb:1.0,minRamGb:3,quantization:'int8/int4',license:'Selon modèle choisi (vérifier)',commercial:false,hashRequired:true,source:'PyTorch ExecuTorch',notes:'Licence selon modèle choisi (vérifier avant release monétisée). Backend délégué NPU/GPU selon SoC.'},
+ {id:'embeddings-onnx',name:'Embeddings musique ONNX int8',task:'embeddings',format:'ONNX',runtimes:['onnxruntime-web','onnxruntime-mobile','webgpu'],sizeGb:0.12,minRamGb:0.5,quantization:'int8',license:'Selon modèle choisi (vérifier)',commercial:false,hashRequired:true,source:'Catalogue opt-in',notes:'Licence selon modèle choisi (vérifier avant release monétisée). RAG sémantique au-delà du TF-IDF intégré.'},
  {id:'neural-dsp-amp',name:'Neural DSP ampli/saturation',task:'neural-dsp',format:'ONNX',runtimes:['onnxruntime-web','onnxruntime-mobile','wasm-cpu'],sizeGb:0.02,minRamGb:0.2,quantization:'fp32/int8',license:'Modèle CrewOS / vérifiée',commercial:true,hashRequired:true,source:'CrewOS',notes:'MLP intégré déjà actif; ONNX pour variantes entraînées.'},
 ];
 export interface DeviceCaps{platform:'android'|'windows'|'web';ramGb:number;freeStorageGb:number;webGpu:boolean;wasm:boolean;gpu?:string;npu?:boolean;batteryLevel?:number;charging?:boolean;thermal?:'normal'|'warm'|'hot'}
 export function detectWebCaps():DeviceCaps{
   const nav=typeof navigator!=='undefined'?navigator as Navigator&{deviceMemory?:number;gpu?:unknown}:undefined;
-  return{platform:'web',ramGb:nav?.deviceMemory??4,freeStorageGb:100,webGpu:Boolean(nav?.gpu),wasm:typeof WebAssembly!=='undefined'};
+  // Capacités inconnues = 0 (inconnu), jamais inventées : les plans qui en
+  // dépendent avertissent au lieu de promettre RAM/stockage fictifs.
+  return{platform:'web',ramGb:nav?.deviceMemory??0,freeStorageGb:0,webGpu:Boolean(nav?.gpu),wasm:typeof WebAssembly!=='undefined'};
 }
 export function runtimeAvailable(runtime:RuntimeKind,caps:DeviceCaps){
   switch(runtime){
@@ -35,8 +37,11 @@ export function planModelInstall(model:ModelEntry,caps:DeviceCaps,opts:{explicit
   if(!opts.explicitConsent)blockers.push('Téléchargement opt-in: consentement explicite requis.');
   if(!opts.licenseShown)blockers.push('Licence à afficher avant téléchargement.');
   if(model.hashRequired&&!opts.hash)blockers.push('Hash SHA-256 requis avant activation.');
-  if(model.sizeGb>caps.freeStorageGb)blockers.push('Stockage libre insuffisant.');
-  if(model.minRamGb>caps.ramGb)warnings.push(`RAM conseillée ${model.minRamGb} Go > appareil ${caps.ramGb} Go: cluster/endpoint recommandé.`);
+  else if(opts.hash&&!/^[a-f0-9]{64}$/i.test(opts.hash))blockers.push('Hash SHA-256 invalide (64 hexadécimaux attendus).');
+  if(caps.freeStorageGb<=0)warnings.push('Stockage libre inconnu sur cet appareil : vérifier avant téléchargement.');
+  else if(model.sizeGb>caps.freeStorageGb)blockers.push('Stockage libre insuffisant.');
+  if(caps.ramGb<=0)warnings.push('RAM inconnue (API navigateur limitée) : benchmark et essai borné avant gros modèle.');
+  else if(model.minRamGb>caps.ramGb)warnings.push(`RAM conseillée ${model.minRamGb} Go > appareil ${caps.ramGb} Go: cluster/endpoint recommandé.`);
   if(opts.commercialRelease&&!model.commercial)blockers.push('Licence non commerciale: bloqué pour release monétisée.');
   const runtime=model.runtimes.find(r=>runtimeAvailable(r,caps))??null;
   if(!runtime)blockers.push('Aucun runtime compatible sur cet appareil.');
@@ -53,7 +58,7 @@ export function recommendModels(caps:DeviceCaps,task?:ModelEntry['task']){
   }).sort((a,b)=>b.score-a.score);
 }
 // Benchmark appareil réel et borné (matmul + tanh), pas de chiffre inventé.
-export function benchmarkDevice(iterations=20000){
+export function benchmarkDevice(iterations=20000){iterations=Math.max(100,Math.min(200000,Math.floor(iterations)||20000));
   const t0=performance.now();let acc=0;
   for(let i=0;i<iterations;i++)acc+=Math.tanh(Math.sin(i)*1.7);
   const elapsedMs=Math.max(0.01,performance.now()-t0);

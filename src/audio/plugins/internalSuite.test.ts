@@ -11,7 +11,7 @@ describe('suite plugins internes', () => {
     expect(r.plugins).toBeGreaterThanOrEqual(28);
     expect(r.instruments).toBeGreaterThanOrEqual(14);
     expect(r.effects).toBeGreaterThanOrEqual(14);
-    expect(r.blueprintPresets).toBe(11);
+    expect(r.blueprintPresets).toBe(16);
     expect(r.externalVst).toMatch(/future/);
     for (const p of INTERNAL_PLUGINS) {
       expect(p.params.length).toBeGreaterThanOrEqual(3);

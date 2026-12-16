@@ -25,6 +25,8 @@ export interface MeshNode {
   modelsInstalled: string[];
   lastSeenAt: string;
   currentLoad: number; // 0..1
+  /** true = nœud fictif de démonstration, jamais un appareil détecté. */
+  simulated?: boolean;
 }
 
 export interface MeshTask {
@@ -157,6 +159,10 @@ export interface MeshResult {
 export function failoverTask(task: MeshTask, nodes: MeshNode[], failedNodeIds: string[]): {
   task: MeshTask; assignment: MeshAssignment;
 } {
+  if (task.attempts >= 3) {
+    return { task, assignment: { taskId: task.id, nodeId: null, score: 0,
+      reasons: ['Max 3 tentatives atteint : fallback local intégré, pas de boucle de reprise.'], fallbackNodeIds: [] } };
+  }
   const nextTask: MeshTask = {
     ...task,
     attempts: task.attempts + 1,
@@ -276,34 +282,35 @@ export function runLocalMeshWorker(task: MeshTask, nodeId: string): MeshResult {
   };
 }
 
+/** Nœuds de SIMULATION (aucun appareil détecté/appairé) pour l’ordonnanceur. */
 export function defaultMeshNodes(now = new Date()): MeshNode[] {
   const at = now.toISOString();
   return [
     {
-      id: 'pc-lorenzo', label: 'PC Lorenzo', kind: 'pc', paired: true, online: true,
+      id: 'pc-lorenzo', label: 'PC Lorenzo (simulation)', kind: 'pc', paired: true, online: true,
       ramMb: 8192, storageFreeGb: 120, cpuScore: 55, gpuScore: 35,
       batteryLevel: null, charging: true, thermal: 'cool',
       adapters: ['integrated-symbolic', 'wasm-cpu', 'llama-cpp-native'],
-      modelsInstalled: ['the-brain-symbolic-v3'], lastSeenAt: at, currentLoad: 0.2,
+      modelsInstalled: ['the-brain-symbolic-v3'], lastSeenAt: at, currentLoad: 0.2, simulated: true,
     },
     {
-      id: 'xiaomi-15t-pro', label: 'Xiaomi 15T Pro 1 To', kind: 'android', paired: true, online: true,
+      id: 'xiaomi-15t-pro', label: 'Xiaomi 15T Pro 1 To (simulation)', kind: 'android', paired: true, online: true,
       ramMb: 12288, storageFreeGb: 820, cpuScore: 78, gpuScore: 72,
       batteryLevel: 0.82, charging: true, thermal: 'cool',
       adapters: ['integrated-symbolic', 'wasm-cpu', 'webgpu', 'litert-android', 'executorch-android'],
-      modelsInstalled: ['the-brain-symbolic-v3', 'crew-embeddings-hash-64'], lastSeenAt: at, currentLoad: 0.15,
+      modelsInstalled: ['the-brain-symbolic-v3', 'crew-embeddings-hash-64'], lastSeenAt: at, currentLoad: 0.15, simulated: true,
     },
     {
-      id: 'android-2', label: 'Android nœud 2', kind: 'android', paired: false, online: false,
+      id: 'android-2', label: 'Android nœud 2 (simulation)', kind: 'android', paired: false, online: false,
       ramMb: 6144, storageFreeGb: 90, cpuScore: 48, gpuScore: 40,
       batteryLevel: 0.64, charging: false, thermal: 'warm',
-      adapters: ['integrated-symbolic', 'wasm-cpu'], modelsInstalled: [], lastSeenAt: at, currentLoad: 0,
+      adapters: ['integrated-symbolic', 'wasm-cpu'], modelsInstalled: [], lastSeenAt: at, currentLoad: 0, simulated: true,
     },
     {
-      id: 'android-3', label: 'Android nœud 3', kind: 'android', paired: false, online: false,
+      id: 'android-3', label: 'Android nœud 3 (simulation)', kind: 'android', paired: false, online: false,
       ramMb: 4096, storageFreeGb: 60, cpuScore: 38, gpuScore: 30,
       batteryLevel: 0.51, charging: false, thermal: 'unknown',
-      adapters: ['integrated-symbolic', 'wasm-cpu'], modelsInstalled: [], lastSeenAt: at, currentLoad: 0,
+      adapters: ['integrated-symbolic', 'wasm-cpu'], modelsInstalled: [], lastSeenAt: at, currentLoad: 0, simulated: true,
     },
   ];
 }

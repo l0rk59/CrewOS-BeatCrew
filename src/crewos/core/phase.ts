@@ -41,17 +41,26 @@ export function randomPatch(seed:number){let x=seed;const rnd=()=>{x=(x*11035152
 export function referenceSections(duration:number){const names=['Intro','Couplet','Montée','Refrain','Break','Refrain final','Outro'];return names.map((name,i)=>({name,start:Math.round(duration*i/names.length),end:Math.round(duration*(i+1)/names.length),energy:[2,5,7,9,4,10,2][i]!}));}
 export function duplicateKey(name:string,size:number,duration:number){return `${name.toLowerCase().replace(/\.[^.]+$/,'').replace(/\W+/g,'')}|${size}|${duration.toFixed(2)}`;}
 export function arrangementEnergy(sections:{energy:number}[]){return sections.length?sections.reduce((a,s)=>a+s.energy,0)/sections.length:0;}
+// Base64 par morceaux : String.fromCharCode(...u) explose la pile sur un
+// backup complet (audio embarqué, plusieurs Mo).
+const b64Chunked=(u:Uint8Array)=>{let bin='';for(let i=0;i<u.length;i+=0x8000)bin+=String.fromCharCode(...u.subarray(i,i+0x8000));return btoa(bin);};
 export async function encryptText(plain:string,passphrase:string):Promise<string>{
+ if(passphrase.length<8)throw new Error('Passphrase trop courte : 8 caractères minimum pour un backup chiffré.');
  const enc=new TextEncoder(),salt=crypto.getRandomValues(new Uint8Array(16)),iv=crypto.getRandomValues(new Uint8Array(12));
  const base=await crypto.subtle.importKey('raw',enc.encode(passphrase),'PBKDF2',false,['deriveKey']);
  const key=await crypto.subtle.deriveKey({name:'PBKDF2',salt,iterations:120000,hash:'SHA-256'},base,{name:'AES-GCM',length:256},false,['encrypt']);
  const cipher=new Uint8Array(await crypto.subtle.encrypt({name:'AES-GCM',iv},key,enc.encode(plain)));
- const b64=(u:Uint8Array)=>btoa(String.fromCharCode(...u));
- return JSON.stringify({format:'crewos-encrypted',version:1,salt:b64(salt),iv:b64(iv),cipher:b64(cipher)});
+ return JSON.stringify({format:'crewos-encrypted',version:1,salt:b64Chunked(salt),iv:b64Chunked(iv),cipher:b64Chunked(cipher)});
 }
 export async function decryptText(payload:string,passphrase:string):Promise<string>{
- const o=JSON.parse(payload) as {salt:string;iv:string;cipher:string};const dec=(s:string)=>Uint8Array.from(atob(s),c=>c.charCodeAt(0));
+ let o:{format?:unknown;version?:unknown;salt?:unknown;iv?:unknown;cipher?:unknown};
+ try{o=JSON.parse(payload) as typeof o;}catch{throw new Error('Fichier chiffré illisible : JSON invalide.');}
+ if(o.format!=='crewos-encrypted'||o.version!==1||typeof o.salt!=='string'||typeof o.iv!=='string'||typeof o.cipher!=='string')
+  throw new Error('Format chiffré inconnu : restauration refusée.');
+ const dec=(s:string)=>Uint8Array.from(atob(s),c=>c.charCodeAt(0));
+ const salt=dec(o.salt),iv=dec(o.iv);
+ if(salt.length!==16||iv.length!==12)throw new Error('Enveloppe chiffrée corrompue (salt/IV).');
  const base=await crypto.subtle.importKey('raw',new TextEncoder().encode(passphrase),'PBKDF2',false,['deriveKey']);
- const key=await crypto.subtle.deriveKey({name:'PBKDF2',salt:dec(o.salt),iterations:120000,hash:'SHA-256'},base,{name:'AES-GCM',length:256},false,['decrypt']);
- return new TextDecoder().decode(await crypto.subtle.decrypt({name:'AES-GCM',iv:dec(o.iv)},key,dec(o.cipher)));
+ const key=await crypto.subtle.deriveKey({name:'PBKDF2',salt,iterations:120000,hash:'SHA-256'},base,{name:'AES-GCM',length:256},false,['decrypt']);
+ return new TextDecoder().decode(await crypto.subtle.decrypt({name:'AES-GCM',iv},key,dec(o.cipher)));
 }

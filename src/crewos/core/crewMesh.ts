@@ -7,14 +7,19 @@ export interface MeshNode{id:string;name:string;role:NodeRole;platform:'windows'
   gpu?:string;npu?:boolean;batteryLevel?:number;charging?:boolean;thermal:'normal'|'warm'|'hot';freeStorageGb:number;
   lastHeartbeatMs:number;transport:'wifi'|'usb'|'lan';models:string[]}
 export interface MeshTask{id:string;kind:TaskKind;payloadKb:number;priority:number;requiresModel?:string;checkpoint?:string;attempts:number}
-export function pairingPayload(coordinatorId:string,code:string){
+export function pairingPayload(coordinatorId:string,code:string,nowMs=Date.now()){
+  if(!validatePairingCode(code))throw new Error('Code d’appairage : 6 chiffres requis.');
   return{kind:'crewmesh-pairing-v1',coordinatorId,code,qrText:`crewmesh://pair?c=${encodeURIComponent(coordinatorId)}&code=${encodeURIComponent(code)}`,
-    expiresInSec:300,note:'Code à usage unique; découverte LAN/mDNS _crewmesh._tcp, confirmation sur les deux appareils.'};
+    issuedAtMs:nowMs,expiresAtMs:nowMs+300000,expiresInSec:300,simulated:true,
+    note:'SIMULATION/protocole : aucun transport LAN/mDNS réel dans cette version web. Code à usage unique, confirmation sur les deux appareils, expiration 5 min à appliquer par le transport natif.'};
 }
 export function validatePairingCode(code:string){return/^\d{6}$/.test(code);}
 export function nodeEligible(node:MeshNode,nowMs:number,task?:MeshTask){
   const reasons:string[]=[];
-  if(nowMs-node.lastHeartbeatMs>30000)reasons.push('heartbeat expiré');
+  if(!Number.isFinite(node.lastHeartbeatMs)||nowMs-node.lastHeartbeatMs>30000)reasons.push('heartbeat expiré');
+  if(node.lastHeartbeatMs-nowMs>5000)reasons.push('heartbeat futur (horloge désynchronisée)');
+  if(node.batteryLevel!==undefined&&(!Number.isFinite(node.batteryLevel)||node.batteryLevel<0||node.batteryLevel>1))reasons.push('batterie illisible');
+  if(task&&Number.isFinite(task.payloadKb)&&node.freeStorageGb*1024*1024<task.payloadKb*4)reasons.push('stockage libre insuffisant pour la tâche');
   if(node.thermal==='hot')reasons.push('thermique chaud');
   if(node.platform==='android'&&node.batteryLevel!==undefined&&node.batteryLevel<0.25&&!node.charging)reasons.push('batterie <25% non branchée');
   if(task?.requiresModel&&!node.models.includes(task.requiresModel))reasons.push(`modèle ${task.requiresModel} absent`);
@@ -38,13 +43,14 @@ export function scheduleTasks(nodes:MeshNode[],tasks:MeshTask[],nowMs=Date.now()
     assignments.push({taskId:task.id,nodeId:cands[0]!.n.id,score:cands[0]!.score});
     load.set(cands[0]!.n.id,(load.get(cands[0]!.n.id)??0)+1);
   }
-  return{assignments,unassigned,parallelism:assignments.length};
+  return{assignments,unassigned,parallelism:new Set(assignments.map(a=>a.nodeId)).size};
 }
 export function failoverPlan(nodes:MeshNode[],failedNodeId:string,tasks:MeshTask[],nowMs=Date.now()){
   const survivors=nodes.filter(n=>n.id!==failedNodeId);
-  const retried=tasks.map(t=>({...t,attempts:t.attempts+1,checkpoint:t.checkpoint??`ckpt-${t.id}-avant-failover`}));
-  return{schedule:scheduleTasks(survivors,retried,nowMs),retriedTasks:retried,
-    policy:'Reprise depuis checkpoint, idempotence par taskId, max 3 tentatives puis fallback local intégré.'};
+  const exhausted=tasks.filter(t=>t.attempts>=3);
+  const retried=tasks.filter(t=>t.attempts<3).map(t=>({...t,attempts:t.attempts+1,checkpoint:t.checkpoint??`ckpt-${t.id}-avant-failover`}));
+  return{schedule:scheduleTasks(survivors,retried,nowMs),retriedTasks:retried,exhaustedTasks:exhausted,
+    policy:'Reprise depuis checkpoint, idempotence par taskId, max 3 tentatives puis fallback local intégré (tâches épuisées listées, jamais relancées en boucle).'};
 }
 // Split pipeline/layer expérimental (LLM compatible uniquement)
 export function pipelineSplitPlan(nodes:MeshNode[],totalLayers:number,nowMs=Date.now()){
@@ -69,7 +75,7 @@ export function simulateCluster(nowMs=Date.now()){
     {id:'stem-1',kind:'stem-render',payloadKb:2000,priority:7,attempts:0},
     {id:'emb-1',kind:'embeddings',payloadKb:300,priority:6,requiresModel:'embeddings-onnx',attempts:0},
     {id:'qc-1',kind:'mix-qc',payloadKb:500,priority:5,attempts:0}];
-  return{nodes,tasks,schedule:scheduleTasks(nodes,tasks,nowMs),
+  return{simulated:true,label:'Simulation — aucun appareil détecté, appairé ou contacté',nodes,tasks,schedule:scheduleTasks(nodes,tasks,nowMs),
     security:'Appairage code 6 chiffres + confirmation, chiffrement transport natif (TLS/WSS ou USB), aucun secret dans les tâches.',
     discovery:'mDNS _crewmesh._tcp + QR/code; USB tethering en secours faible latence.'};
 }

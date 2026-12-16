@@ -6,8 +6,8 @@ import {
 } from './worldMusic';
 
 describe('moteur musique du monde profond', () => {
-  it('11 blueprints paramétrés, pas des fiches', () => {
-    expect(WORLD_BLUEPRINTS_DEEP).toHaveLength(11);
+  it('16 blueprints paramétrés, pas des fiches', () => {
+    expect(WORLD_BLUEPRINTS_DEEP).toHaveLength(16);
     for (const bp of WORLD_BLUEPRINTS_DEEP) {
       expect(bp.scale.cents.length).toBeGreaterThanOrEqual(6);
       expect(bp.rhythm.layers.length).toBeGreaterThanOrEqual(2);
@@ -58,5 +58,42 @@ describe('moteur musique du monde profond', () => {
     expect(audit.dimensions).toHaveLength(16);
     expect(audit.workflow.join(' ')).toMatch(/SampleVault.*Release/);
     expect(levelMatchedAb(-11, -14).gainDb).toBe(-3);
+  });
+});
+
+describe('scores monde : évidence externe et calibration', () => {
+  it('sans évidence : originalité bornée, total plafonné, risque explicite', () => {
+    const c = generateWorldCandidate(blueprintForBrief('maqâm bayati oud'), { seed: 'evidence' });
+    expect(c.evidence).toEqual([]);
+    expect(c.scores.originality).toBeLessThanOrEqual(0.65);
+    expect(c.scores.total).toBeLessThanOrEqual(0.78);
+    expect(c.scoreConfidence).toBeLessThanOrEqual(0.35);
+    expect(c.risks.join(' ')).toMatch(/sans évidence externe/);
+    expect(c.explanations.join(' ')).toMatch(/nouveauté mesurée/);
+  });
+
+  it('avec évidence mesurée : originalité réelle, confiance et total relevés', () => {
+    const bp = blueprintForBrief('maqâm bayati oud');
+    const bare = generateWorldCandidate(bp, { seed: 'evidence' });
+    const proven = generateWorldCandidate(bp, {
+      seed: 'evidence',
+      externalEvidence: { referenceSimilarity: 0.05, feedbackScore: 0.9, measuredQc: 0.9 },
+    });
+    expect(proven.melody).toEqual(bare.melody); // même génération, seul le scoring change
+    expect(proven.scores.originality).toBe(0.95);
+    expect(proven.evidence).toHaveLength(3);
+    expect(proven.scoreConfidence).toBeGreaterThan(0.8);
+    expect(proven.scores.total).toBeGreaterThan(bare.scores.total);
+  });
+
+  it('évaluation : dispersion entre graines et confiance rapportées', () => {
+    const ev = evaluateWorldEngine(['raga tala tabla', 'salsa clave montuno'], 4);
+    for (const row of ev.rows) {
+      expect(row.totalSpread).toBeGreaterThanOrEqual(0);
+      expect(row.evidence).toEqual([]);
+      expect(row.scoreConfidence).toBeLessThanOrEqual(0.35);
+      expect(row.total).toBeLessThanOrEqual(0.78);
+    }
+    expect(ev.limits).toMatch(/plafonnés sans évidence externe/);
   });
 });

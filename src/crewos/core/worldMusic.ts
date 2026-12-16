@@ -299,18 +299,116 @@ export const WORLD_BLUEPRINTS_DEEP: WorldBlueprint[] = [
     avoid: ['copie de production identifiable', 'sidechain qui pompe la voix'],
     sources: ['pratique pop/électro contemporaine'],
   },
+  {
+    // Amapiano séparé de l'afrobeat : log drum, accords jazzy, groove 112 BPM.
+    id: 'amapiano', name: 'Amapiano', culture: 'Afrique du Sud (townships, house/deep house locale)',
+    context: 'Log drum mélodique, percussions shaker, accords jazzy en boucle, montée patiente.',
+    bpm: [108, 116], energy: [0.55, 0.85],
+    scale: { name: 'mineur / dorien jazzy', cents: [0, 200, 300, 500, 700, 900, 1000], droneDegrees: [0], intonation: '12-TET' },
+    rhythm: { name: 'amapiano 4/4 shaker + log drum', cycleSteps: 32, stepsPerBar: 16, accents: [0, 8, 16, 24], swing: 0.53, humanizeMs: 8, layers: [
+      L('kick', [0, 8, 16, 24], [92, 112], 0.95, 'doux rond'), L('shaker', [0, 2, 4, 6, 8, 10, 12, 14, 16, 18, 20, 22, 24, 26, 28, 30], [28, 50], 0.96, 'continu accentué'),
+      L('perc', [6, 14, 22, 30], [40, 64], 0.9, 'percussions interlocking'), L('hat', [4, 12, 20, 28], [32, 52], 0.85, 'ouvert contretemps'),
+      L('snare', [8, 24], [60, 84], 0.7, 'rim discret')] },
+    harmony: { progression: [0, 3, 5, 6], qualities: ['m9', 'm9', 'maj9', '7'], extensions: [[14], [14], [14], [10]], voicing: { spacing: 'open', maxLeapSemitones: 3, register: [50, 74] }, pedal: false, cadence: 'boucle jazzy sans résolution forcée' },
+    melody: { motifContour: [0, 2, 1, 0, -1, 0], phraseBars: 2, callResponse: true, density: 0.42, register: [62, 82], ornaments: ['riff piano', 'réponse percussions'], ornamentProbability: 0.2, leapProbability: 0.16 },
+    bass: { patternSteps: [0, 6, 10, 16, 22, 26], octave: 1, glideProbability: 0.55, fifthProbability: 0.3, articulation: 'log drum mélodique, pitch bend descendant', monoBelowHz: 125 },
+    instruments: [I('log drum', 'sine pitch-enveloppée', [36, 60], 0), I('piano jazzy', 'accords 9e feutrés', [50, 79], -0.15), I('shaker/percussions', 'main, interlocking', [0, 0], 0.2)],
+    arrangement: [S('intro accords', 8, 0.4, 0.45, ['piano', 'shaker'], 'fade'), S('log drum entre', 8, 0.68, 0.7, ['log drum', 'percussions'], 'drop doux'), S('montée', 8, 0.85, 0.88, ['plein', 'riffs'], 'densification'), S('respiration', 4, 0.5, 0.5, ['accords seuls'], 'retrait log drum'), S('final', 8, 0.9, 0.95, ['plein'], 'retour log drum')],
+    mix: { reverbMix: 0.18, reverbDecaySec: 1.8, preDelayMs: 26, delayDivision: 0.75, delayFeedback: 0.3, delayMix: 0.12, chorusMix: 0.1, saturationDrive: 0.16, compression: { thresholdDb: -14, ratio: 2.4, attackMs: 18, releaseBeats: 0.5 }, width: 0.9, monoBelowHz: 125, lowCutHz: 26, presenceDb: 0.8, airDb: 1, sidechainDb: -3, loudnessTargetLufsApprox: -12, ceilingDbtpApprox: -1 },
+    qc: { maxPeakDbtpApprox: -1, minCrestDb: 7, maxDcOffset: 0.01, correlationMin: 0.3 },
+    avoid: ['confondre amapiano et afrobeat', 'log drum hors tonalité', 'samples de voix non licenciés'],
+    sources: ['pratique amapiano sud-africaine contemporaine, paramètres génériques'],
+  },
+  {
+    // Gamelan séparé d'Asie de l'Est : colotomie et accord propre à l'ensemble.
+    id: 'gamelan', name: 'Gamelan (Java/Bali)', culture: 'Indonésie — ensembles gamelan javanais et balinais (distincts)',
+    context: 'Cycles colotomiques ponctués par les gongs, hétérophonie, accord propre à chaque ensemble.',
+    bpm: [60, 120], energy: [0.3, 0.75],
+    scale: { name: 'pelog/slendro approchés', cents: [0, 165, 335, 520, 670, 785, 1015], droneDegrees: [0, 3], intonation: 'accord non-tempéré propre à l’ensemble réel ; valeurs indicatives, jamais « la » gamme gamelan' },
+    rhythm: { name: 'colotomie cycle 16, gong ageng final', cycleSteps: 16, stepsPerBar: 16, accents: [0, 15], swing: 0.5, humanizeMs: 6, layers: [
+      L('perc', [0, 4, 8, 12, 15], [48, 86], 0.94, 'kenong/kempul, gong sur 15'), L('shaker', [2, 6, 10, 14], [22, 38], 0.7, 'subdivision douce'),
+      L('hat', [0, 8], [24, 40], 0.5, 'discret si fusion')] },
+    harmony: { progression: [0, 3, 0, 4], qualities: ['drone', 'maj', 'drone', 'maj'], extensions: [[], [11], [], [11]], voicing: { spacing: 'quartal', maxLeapSemitones: 5, register: [52, 76] }, pedal: true, cadence: 'gong de fin de cycle (seleh)' },
+    melody: { motifContour: [0, 2, 1, 3, 2, 0], phraseBars: 4, callResponse: true, density: 0.38, register: [62, 86], ornaments: ['hétérophonie', 'décoration saron', 'silence'], ornamentProbability: 0.3, leapProbability: 0.14 },
+    bass: { patternSteps: [0, 15], octave: 1, glideProbability: 0.05, fifthProbability: 0.3, articulation: 'gong grave de cycle', monoBelowHz: 100 },
+    instruments: [I('métallophones (saron/gender)', 'amortissement main, paires ombak', [55, 88], 0.05), I('kenong/kempul', 'ponctuation colotomique', [50, 76], -0.15), I('gong ageng', 'cycle final', [36, 55], 0)],
+    arrangement: [S('buka (ouverture)', 2, 0.35, 0.35, ['motif seul'], 'entrée lente'), S('cycle colotomique', 8, 0.55, 0.6, ['métallophones', 'gongs'], 'gong'), S('densification (irama)', 8, 0.75, 0.8, ['subdivisions'], 'accélération des strates'), S('retour', 4, 0.4, 0.4, ['motif', 'gong final'], 'raréfaction')],
+    mix: { reverbMix: 0.26, reverbDecaySec: 3, preDelayMs: 40, delayDivision: 1, delayFeedback: 0.22, delayMix: 0.08, chorusMix: 0.04, saturationDrive: 0.06, compression: { thresholdDb: -18, ratio: 1.7, attackMs: 32, releaseBeats: 0.9 }, width: 0.84, monoBelowHz: 105, lowCutHz: 22, presenceDb: 0.5, airDb: 0.9, sidechainDb: -1.5, loudnessTargetLufsApprox: -16, ceilingDbtpApprox: -1 },
+    qc: { maxPeakDbtpApprox: -1, minCrestDb: 11, maxDcOffset: 0.01, correlationMin: 0.35 },
+    avoid: ['présenter pelog/slendro comme des gammes universelles', 'répertoire cérémoniel/sacré sans contexte ni autorisation', 'quantifier l’ombak (battement des paires)'],
+    sources: ['colotomie et systèmes pelog/slendro, paramètres génériques documentés'],
+  },
+  {
+    id: 'celtique', name: 'Celtique (reel/jig)', culture: 'Irlande, Écosse, Bretagne (traditions distinctes)',
+    context: 'Reel 4/4 ou jig 6/8, bourdon, ornementation fiddle/flûte, danse.',
+    bpm: [100, 140], energy: [0.6, 0.9],
+    scale: { name: 'dorien / mixolydien', cents: [0, 200, 300, 500, 700, 900, 1000], droneDegrees: [0, 4], intonation: '12-TET, justesse de bourdon' },
+    rhythm: { name: 'reel 16 pas, accents danse', cycleSteps: 16, stepsPerBar: 16, accents: [0, 4, 8, 12], swing: 0.52, humanizeMs: 7, layers: [
+      L('perc', [0, 4, 8, 12], [58, 88], 0.92, 'bodhrán'), L('shaker', [0, 2, 4, 6, 8, 10, 12, 14], [26, 46], 0.88, 'subdivision danse'),
+      L('kick', [0, 8], [64, 88], 0.65, 'discret si fusion')] },
+    harmony: { progression: [0, 6, 3, 0], qualities: ['m', 'maj', 'maj', 'm'], extensions: [[], [11], [11], []], voicing: { spacing: 'open', maxLeapSemitones: 4, register: [50, 74] }, pedal: true, cadence: 'VII–i dorienne' },
+    melody: { motifContour: [0, 2, 4, 2, 1, 2, 0], phraseBars: 2, callResponse: true, density: 0.62, register: [62, 88], ornaments: ['rolls', 'cuts', 'crans'], ornamentProbability: 0.36, leapProbability: 0.22 },
+    bass: { patternSteps: [0, 8], octave: 1, glideProbability: 0.06, fifthProbability: 0.45, articulation: 'bourdon tonique/quinte', monoBelowHz: 110 },
+    instruments: [I('fiddle', 'rolls, coups d’archet danse', [55, 88], -0.15), I('flûte/tin whistle', 'ornements doigts', [62, 91], 0.15), I('bodhrán/bouzouki', 'accompagnement rythmique', [45, 72], 0)],
+    arrangement: [S('thème A', 8, 0.65, 0.7, ['fiddle', 'bourdon'], 'pickup'), S('thème B', 8, 0.8, 0.85, ['plein'], 'variation'), S('break', 4, 0.5, 0.5, ['flûte seule'], 'retrait'), S('final danse', 8, 0.92, 0.95, ['plein', 'ornements'], 'accélération légère')],
+    mix: { reverbMix: 0.18, reverbDecaySec: 1.8, preDelayMs: 26, delayDivision: 0.5, delayFeedback: 0.2, delayMix: 0.07, chorusMix: 0.05, saturationDrive: 0.1, compression: { thresholdDb: -15, ratio: 2.2, attackMs: 20, releaseBeats: 0.5 }, width: 0.82, monoBelowHz: 115, lowCutHz: 24, presenceDb: 0.8, airDb: 0.8, sidechainDb: -2, loudnessTargetLufsApprox: -13, ceilingDbtpApprox: -1 },
+    qc: { maxPeakDbtpApprox: -1, minCrestDb: 8, maxDcOffset: 0.01, correlationMin: 0.34 },
+    avoid: ['mélanger jig et reel sans le dire', 'réduire à un cliché « pub »'],
+    sources: ['pratique reel/jig et modes doriens, paramètres génériques'],
+  },
+  {
+    id: 'balkan-aksak', name: 'Balkan aksak', culture: 'Balkans (Bulgarie, Macédoine, Serbie, Roumanie — répertoires distincts)',
+    context: 'Mesures asymétriques 7/8, 9/8, 11/8 (aksak), cuivres/accordéon, danse.',
+    bpm: [110, 160], energy: [0.65, 0.95],
+    scale: { name: 'mineur harmonique / hijaz balkan', cents: [0, 100, 400, 500, 700, 800, 1100], droneDegrees: [0], intonation: '12-TET, seconde augmentée caractéristique' },
+    rhythm: { name: 'aksak 7/8 (2+2+3) sur 14 pas', cycleSteps: 14, stepsPerBar: 14, accents: [0, 4, 8], swing: 0.5, humanizeMs: 6, layers: [
+      L('perc', [0, 4, 8], [72, 104], 0.97, 'accents 2+2+3'), L('shaker', [0, 2, 4, 6, 8, 10, 12], [30, 52], 0.9, 'croches aksak'),
+      L('kick', [0, 8], [80, 104], 0.8, 'appuis longs'), L('snare', [4, 12], [64, 90], 0.8, 'réponses')] },
+    harmony: { progression: [0, 0, 5, 0], qualities: ['m', 'm', 'maj', 'm'], extensions: [[], [], [11], []], voicing: { spacing: 'close', maxLeapSemitones: 4, register: [50, 76] }, pedal: true, cadence: 'pédale tonique, cadence hijaz' },
+    melody: { motifContour: [0, 1, 2, 1, 0, -1, 0], phraseBars: 2, callResponse: true, density: 0.6, register: [62, 88], ornaments: ['trilles', 'accents aksak', 'glissandi cuivres'], ornamentProbability: 0.32, leapProbability: 0.24 },
+    bass: { patternSteps: [0, 8], octave: 1, glideProbability: 0.1, fifthProbability: 0.35, articulation: 'bourdon/appuis aksak', monoBelowHz: 115 },
+    instruments: [I('cuivres', 'stabs et lignes virtuoses', [55, 88], 0.2), I('accordéon', 'soufflet accentué', [50, 84], -0.15), I('tapan/percussions', 'accents 2+2+3', [0, 0], 0)],
+    arrangement: [S('thème aksak', 8, 0.7, 0.75, ['cuivres', 'percussions'], 'appel'), S('variation', 8, 0.85, 0.9, ['plein'], 'ornements'), S('break danse', 4, 0.55, 0.55, ['percussions seules'], 'retrait'), S('final', 8, 0.95, 0.98, ['plein'], 'montée')],
+    mix: { reverbMix: 0.16, reverbDecaySec: 1.6, preDelayMs: 24, delayDivision: 0.5, delayFeedback: 0.22, delayMix: 0.08, chorusMix: 0.04, saturationDrive: 0.14, compression: { thresholdDb: -14, ratio: 2.6, attackMs: 15, releaseBeats: 0.4 }, width: 0.86, monoBelowHz: 120, lowCutHz: 25, presenceDb: 1, airDb: 0.8, sidechainDb: -2.5, loudnessTargetLufsApprox: -12, ceilingDbtpApprox: -1 },
+    qc: { maxPeakDbtpApprox: -1, minCrestDb: 7, maxDcOffset: 0.01, correlationMin: 0.33 },
+    avoid: ['quantifier l’aksak en 4/4', 'confondre les répertoires nationaux'],
+    sources: ['métrique aksak et pratique fanfare balkan, paramètres génériques'],
+  },
+  {
+    id: 'cinematique', name: 'Cinématique / orchestral moderne', culture: 'Musique de film contemporaine (hybride orchestral/électronique)',
+    context: 'Ostinato, tension harmonique, dynamique large, synchronisation image.',
+    bpm: [60, 120], energy: [0.3, 0.95],
+    scale: { name: 'mineur / modes de tension', cents: [0, 200, 300, 500, 700, 800, 1000], droneDegrees: [0], intonation: '12-TET' },
+    rhythm: { name: 'ostinato cordes + impacts', cycleSteps: 32, stepsPerBar: 16, accents: [0, 16], swing: 0.5, humanizeMs: 5, layers: [
+      L('perc', [0, 16], [76, 110], 0.9, 'impacts graves'), L('hat', [0, 4, 8, 12, 16, 20, 24, 28], [26, 48], 0.75, 'ostinato feutré'),
+      L('kick', [0, 10, 16, 26], [70, 100], 0.8, 'pulsation tension')] },
+    harmony: { progression: [0, 5, 2, 6], qualities: ['m', 'maj', 'maj', 'maj'], extensions: [[11], [11], [11], []], voicing: { spacing: 'open', maxLeapSemitones: 3, register: [45, 76] }, pedal: true, cadence: 'suspendue, résolution retardée' },
+    melody: { motifContour: [0, 0, 2, 1, 0, -1], phraseBars: 4, callResponse: false, density: 0.36, register: [60, 86], ornaments: ['swells', 'harmoniques cordes'], ornamentProbability: 0.18, leapProbability: 0.2 },
+    bass: { patternSteps: [0, 16], octave: 1, glideProbability: 0.15, fifthProbability: 0.3, articulation: 'sub + contrebasses', monoBelowHz: 110 },
+    instruments: [I('cordes', 'ostinato, swells', [45, 88], -0.1), I('cuivres graves', 'appels de tension', [41, 72], 0.15), I('piano/percussions', 'impacts synchrones', [36, 84], 0)],
+    arrangement: [S('établissement', 8, 0.35, 0.4, ['cordes', 'bourdon'], 'fade'), S('montée', 8, 0.65, 0.65, ['ostinato', 'cuivres'], 'densification'), S('climax', 8, 0.95, 0.95, ['plein orchestre'], 'impact'), S('résolution', 8, 0.4, 0.45, ['thème fragmenté'], 'retrait')],
+    mix: { reverbMix: 0.3, reverbDecaySec: 3.4, preDelayMs: 46, delayDivision: 1, delayFeedback: 0.26, delayMix: 0.1, chorusMix: 0.05, saturationDrive: 0.12, compression: { thresholdDb: -17, ratio: 1.9, attackMs: 30, releaseBeats: 0.9 }, width: 0.9, monoBelowHz: 110, lowCutHz: 22, presenceDb: 0.5, airDb: 0.7, sidechainDb: -2, loudnessTargetLufsApprox: -16, ceilingDbtpApprox: -1 },
+    qc: { maxPeakDbtpApprox: -1, minCrestDb: 11, maxDcOffset: 0.01, correlationMin: 0.36 },
+    avoid: ['copier un thème de film identifiable', 'compression qui écrase la dynamique'],
+    sources: ['pratique orchestrale hybride contemporaine, paramètres génériques'],
+  },
 ];
 
 export const blueprintById = (id: string) => WORLD_BLUEPRINTS_DEEP.find((b) => b.id === id);
 const ALIASES: [RegExp, string][] = [
   [/\bmaqam\b|maghreb|levant|\boud\b|darbuka|bayati|hijaz/, 'maghreb-levant'],
   [/\braga\b|\btala\b|tabla|sitar|bansuri|\binde\b|hindoustani/, 'inde'],
-  [/afrobeat|amapiano|afrique|log drum/, 'afrobeat'],
+  [/amapiano|log drum/, 'amapiano'],
+  [/afrobeat|afrique/, 'afrobeat'],
+  [/gamelan|pelog|slendro|kenong|gong ageng/, 'gamelan'],
   [/\bclave\b|salsa|\blatin\b|caraib|montuno|reggaeton|dembow|dancehall/, 'latin-caraibes'],
-  [/flamenco|celtique|balkan|aksak|compas|reel/, 'flamenco-celtique-balkan'],
-  [/gamelan|pelog|slendro|koto|guzheng|shakuhachi|erhu|asie/, 'asie-est'],
+  [/flamenco|compas|palmas/, 'flamenco-celtique-balkan'],
+  [/balkan|aksak|7\/8|9\/8|11\/8/, 'balkan-aksak'],
+  [/celtique|reel|jig|bodhran|fiddle irlandais/, 'celtique'],
+  [/koto|guzheng|shakuhachi|erhu|asie/, 'asie-est'],
   [/drill/, 'drill-sombre'],
-  [/jazz|classique|cinematique|orchestral|swing|walking/, 'jazz-classique'],
+  [/jazz|swing|walking/, 'jazz-classique'],
+  [/cinematique|orchestral|classique|musique de film|ostinato cordes/, 'cinematique'],
   [/guitare.*cloud|cloud.*guitare/, 'guitare-cloud'],
   [/electro|house|techno|rock|pop|r&b|rnb|club/, 'electro-rock-pop'],
   [/piano.*nuit|melancolique|rap fr|trap|cloud/, 'piano-nuit'],
@@ -342,6 +440,10 @@ export interface WorldCandidate {
   scores: { coherence: number; novelty: number; taste: number; originality: number; tensionArc: number; total: number };
   explanations: string[]; risks: string[];
   features: string[];
+  /** Preuves externes réellement utilisées par les scores (vide = symbolique seul, total plafonné). */
+  evidence: string[];
+  /** 0..1, croît seulement avec l'évidence externe, jamais avec le score lui-même. */
+  scoreConfidence: number;
 }
 
 function voiceLead(prev: number[] | null, target: number[], maxLeap: number): number[] {
@@ -358,9 +460,22 @@ function voiceLead(prev: number[] | null, target: number[], maxLeap: number): nu
   }).sort((a, b) => a - b);
 }
 
+export interface WorldExternalEvidence {
+  /** Similarité mesurée contre une référence réelle (0..1), pas estimée par le générateur. */
+  referenceSimilarity?: number;
+  /** Feedback utilisateur agrégé sur ce blueprint (0..1). */
+  feedbackScore?: number;
+  /** QC audio mesuré sur un rendu réel (0..1). */
+  measuredQc?: number;
+}
+
 export function generateWorldCandidate(
   bp: WorldBlueprint,
-  opts: { seed?: string; bpm?: number; rootMidi?: number; energy?: number; tasteWeights?: Record<string, number>; mutation?: number } = {},
+  opts: {
+    seed?: string; bpm?: number; rootMidi?: number; energy?: number;
+    tasteWeights?: Record<string, number>; mutation?: number;
+    externalEvidence?: WorldExternalEvidence;
+  } = {},
 ): WorldCandidate {
   const rng = seededRng(`${bp.id}|${opts.seed ?? 'lorenzo'}`);
   const bpm = opts.bpm ?? Math.round(bp.bpm[0] + rng() * (bp.bpm[1] - bp.bpm[0]));
@@ -482,14 +597,61 @@ export function generateWorldCandidate(
   const motifKey = melody.slice(0, 12).map((n) => n.midi % 12).join('-');
   const repetition = melody.length > 8
     ? melody.filter((n, i) => i > 0 && n.midi === melody[i - 1]!.midi).length / melody.length : 0;
-  const novelty = clamp(0.35 + mutation * 0.45 + (1 - repetition) * 0.25);
-  const originality = clamp(0.55 + novelty * 0.3 - repetition * 0.35);
+  // Nouveauté MESURÉE sur les notes produites (entropie des hauteurs et des
+  // intervalles, variété rythmique), jamais déduite du paramètre mutation :
+  // demander plus de mutation ne doit pas s'auto-décerner un meilleur score.
+  const entropy = (values: number[], alphabet = 12): number => {
+    if (values.length < 2) return 0;
+    const counts = new Map<number, number>();
+    for (const v of values) counts.set(v, (counts.get(v) ?? 0) + 1);
+    let h = 0;
+    for (const c of counts.values()) { const p = c / values.length; h -= p * Math.log2(p); }
+    // Dénominateur fixe : 6 notes toutes distinctes ne sont pas une
+    // mélodie « maximalement nouvelle », juste une mélodie presque vide.
+    return clamp(h / Math.log2(alphabet));
+  };
+  const pitchEntropy = entropy(melody.map((n) => ((n.midi % 12) + 12) % 12));
+  const intervalEntropy = entropy(melody.slice(1).map((n, i) => n.midi - melody[i]!.midi));
+  const rhythmEntropy = entropy(Object.values(drums).flat().map((h) => h.step % bp.rhythm.cycleSteps), Math.max(4, bp.rhythm.cycleSteps));
+  const densityFactor = clamp(0.35 + melody.length / 24, 0.35, 1);
+  const novelty = clamp((pitchEntropy * 0.4 + intervalEntropy * 0.35 + rhythmEntropy * 0.25 - repetition * 0.2) * densityFactor);
+  // Évidence externe : seule elle peut relever originalité/goût/total.
+  const ext = opts.externalEvidence ?? {};
+  const evidence: string[] = [];
+  let evidenceWeight = 0;
+  if (ext.referenceSimilarity !== undefined) {
+    evidence.push(`similarité référence mesurée ${clamp(ext.referenceSimilarity).toFixed(2)}`);
+    evidenceWeight += 0.4;
+  }
+  if (ext.feedbackScore !== undefined) {
+    evidence.push(`feedback utilisateur agrégé ${clamp(ext.feedbackScore).toFixed(2)}`);
+    evidenceWeight += 0.3;
+  }
+  if (ext.measuredQc !== undefined) {
+    evidence.push(`QC audio mesuré ${clamp(ext.measuredQc).toFixed(2)}`);
+    evidenceWeight += 0.3;
+  }
+  const tasteKnown = !!opts.tasteWeights && Object.keys(opts.tasteWeights).length > 0;
+  if (tasteKnown) { evidence.push('poids de goût appris des feedbacks'); evidenceWeight += 0.15; }
+  // Sans référence comparée, l'originalité reste une borne prudente, pas un fait.
+  const originality = ext.referenceSimilarity !== undefined
+    ? clamp(1 - clamp(ext.referenceSimilarity))
+    : clamp(0.4 + novelty * 0.25 - repetition * 0.2, 0, 0.65);
   const features = [bp.id, bp.culture, bp.scale.name, bp.rhythm.name, ...bp.instruments.map((i) => i.role)];
   const tasteRaw = features.reduce((a, f) => a + (opts.tasteWeights?.[f.toLowerCase()] ?? 0), 0);
-  const taste = clamp(0.5 + tasteRaw / 4);
+  const taste = ext.feedbackScore !== undefined
+    ? clamp((0.5 + tasteRaw / 4) * 0.5 + clamp(ext.feedbackScore) * 0.5)
+    : clamp(0.5 + tasteRaw / 4);
   const tensions = bp.arrangement.map((s) => s.tension);
   const tensionArc = clamp(0.4 + (Math.max(...tensions) - Math.min(...tensions)) * 0.7);
-  const total = coherence * 0.32 + novelty * 0.16 + taste * 0.2 + originality * 0.17 + tensionArc * 0.15;
+  const qcBlend = ext.measuredQc !== undefined ? clamp(ext.measuredQc) : coherence;
+  const rawTotal = coherence * 0.27 + novelty * 0.14 + taste * 0.18 + originality * 0.16 + tensionArc * 0.13 + qcBlend * 0.12;
+  // Calibration : sans évidence externe, total ramené vers 0,5 et plafonné
+  // à 0,78 — le moteur qui génère ne se note pas lui-même excellent.
+  const total = evidenceWeight > 0
+    ? clamp(0.5 + (rawTotal - 0.5) * Math.min(1, 0.55 + evidenceWeight))
+    : Math.min(0.78, clamp(0.5 + (rawTotal - 0.5) * 0.65));
+  const scoreConfidence = r2(clamp(0.3 + evidenceWeight * 0.6, 0, 0.95));
 
   return {
     id: `${bp.id}-${opts.seed ?? 'lorenzo'}`,
@@ -501,13 +663,20 @@ export function generateWorldCandidate(
       `cycle ${bp.rhythm.name}, ${Object.values(drums).reduce((a, h) => a + h.length, 0)} frappes en 4 cycles`,
       `voice-leading moyen ${(chords.length > 1 ? leaps / (chords.length - 1) : 0).toFixed(1)} demi-tons, motif ${motifKey || '—'}`,
       `mix : reverb ${bp.mix.reverbMix}/${bp.mix.reverbDecaySec}s, delay ${bp.mix.delayDivision} temps, cible ${bp.mix.loudnessTargetLufsApprox} LUFS approx.`,
+      `nouveauté mesurée : entropies hauteur ${pitchEntropy.toFixed(2)}, intervalles ${intervalEntropy.toFixed(2)}, rythme ${rhythmEntropy.toFixed(2)}`,
+      evidence.length
+        ? `évidence externe : ${evidence.join(' ; ')} (confiance score ${scoreConfidence})`
+        : `aucune évidence externe : scores symboliques plafonnés (confiance ${scoreConfidence}), écoute/feedback requis`,
     ],
     risks: [
+      ...(evidence.length ? [] : ['scores sans évidence externe : ne pas lire comme une qualité prouvée']),
       ...(bp.scale.cents.some((c) => c % 100 !== 0) ? ['microtons : vérifier le rendu pitch-bend/detune de l’instrument cible'] : []),
       ...(coherence < 0.6 ? ['cohérence faible : réduire mutation ou densité'] : []),
       ...bp.avoid.slice(0, 2).map((a) => `éviter : ${a}`),
     ],
     features,
+    evidence,
+    scoreConfidence,
   };
 }
 
@@ -557,6 +726,10 @@ export function evaluateWorldEngine(briefs: string[], seedsPerBrief = 4) {
       originality: avg((c) => c.scores.originality), total: avg((c) => c.scores.total),
       melodyNotes: best.melody.length, drumHits: Object.values(best.drums).reduce((a, h) => a + h.length, 0),
       microtonalNotes: best.melody.filter((n) => Math.abs(n.centsDetune) >= 40).length,
+      // Stabilité entre graines et honnêteté du score : dispersion réelle,
+      // évidence externe (vide ici) et confiance qui en découle.
+      totalSpread: r2(Math.max(...cands.map((c) => c.scores.total)) - Math.min(...cands.map((c) => c.scores.total))),
+      evidence: best.evidence, scoreConfidence: best.scoreConfidence,
     };
   });
   const mean = (k: 'coherence' | 'novelty' | 'originality' | 'total') =>
@@ -564,7 +737,7 @@ export function evaluateWorldEngine(briefs: string[], seedsPerBrief = 4) {
   return {
     briefs: rows.length, candidatesPerBrief: seedsPerBrief, rows,
     means: { coherence: mean('coherence'), novelty: mean('novelty'), originality: mean('originality'), total: mean('total') },
-    limits: 'Métriques symboliques (échelle, voice-leading, couches, répétition) ; qualité sonore subjective à valider à l’oreille par Lorenzo en A/B aveugle.',
+    limits: 'Métriques symboliques mesurées sur les notes (échelle, voice-leading, entropies, dispersion entre graines), totaux plafonnés sans évidence externe ; qualité sonore subjective à valider à l’oreille par Lorenzo en A/B aveugle.',
   };
 }
 

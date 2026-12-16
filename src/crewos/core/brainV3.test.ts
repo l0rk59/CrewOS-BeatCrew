@@ -47,9 +47,9 @@ describe('CrewModel Runtime',()=>{
     const caps={platform:'android' as const,ramGb:12,freeStorageGb:700,webGpu:false,wasm:true,npu:true};
     const m=MODEL_CATALOG.find(x=>x.id==='llm-litert-1b')!;
     expect(planModelInstall(m,caps).ok).toBe(false);
-    expect(planModelInstall(m,caps,{explicitConsent:true,licenseShown:true,hash:'abc'}).ok).toBe(true);
+    expect(planModelInstall(m,caps,{explicitConsent:true,licenseShown:true,hash:'a'.repeat(64)}).ok).toBe(true);
     const mg=MODEL_CATALOG.find(x=>x.id==='musicgen-small')!;
-    expect(planModelInstall(mg,caps,{explicitConsent:true,licenseShown:true,hash:'abc',commercialRelease:true}).ok).toBe(false);
+    expect(planModelInstall(mg,caps,{explicitConsent:true,licenseShown:true,hash:'a'.repeat(64),commercialRelease:true}).ok).toBe(false);
   });
   it('recommandations et benchmark réel borné',()=>{
     expect(recommendModels(detectWebCaps()).length).toBeGreaterThan(3);

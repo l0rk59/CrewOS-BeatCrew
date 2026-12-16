@@ -7,7 +7,14 @@ export interface MusicBlueprint {
   id: string; name: string; bpm: [number, number]; mode: string;
   groove: string; harmony: string; palette: string[];
   arrangement: string[]; mixNotes: string[]; avoid: string[];
+  /** Culture/contexte précis — jamais un continent entier comme preset. */
+  culture?: string; // rempli par CULTURE ci-dessous, garanti par test
+  /** Provenance : paramètres génériques documentés, aucun sample protégé. */
+  provenance?: string;
+  /** Sensibilité : sacré/restreint, clichés, confusions à éviter. */
+  sensitivity?: string;
 }
+const PROV = 'Paramètres génériques documentés (système musical), synthèse/modélisation interne ou multisamples licenciés vérifiés ; aucun enregistrement protégé embarqué.';
 export const RAP_FR_MELANCHOLIC_BLUEPRINTS: MusicBlueprint[] = [
   {
     id: 'piano-nuit', name: 'Piano de nuit mélancolique', bpm: [72, 86], mode: 'mineur naturel / dorien doux',
@@ -71,6 +78,23 @@ export const WORLD_MUSIC_BLUEPRINTS: MusicBlueprint[] = [
     palette:['synthés','guitares','basse','batterie','voix tags'], arrangement:['intro','couplet','pré-refrain','refrain','pont','final'],
     mixNotes:['sidechain mesuré','hook devant'], avoid:['copie de production identifiable'] },
 ];
+const CULTURE: Record<string, [string, string]> = {
+  'piano-nuit': ['Rap FR mélancolique (traits abstraits)', 'Aucune copie de mélodie/production d’artiste identifiable.'],
+  'guitare-cloud': ['Cloud rap / pop mélodique mondiale', 'Aucune copie d’arpège ou de production identifiable.'],
+  'drill-sombre': ['Drill UK/NY et rap FR sombre (traits abstraits)', 'Aucune copie de pattern signature d’artiste.'],
+  afrobeat: ['Afrique de l’Ouest (afrobeat/afropop) — amapiano = blueprint profond séparé', 'Pas de cliché « tribal », pas de sample sacré/cérémoniel sans contexte et autorisation.'],
+  'maghreb-levant': ['Maghreb et Levant, maqâmât et iqa’at', 'Répertoire sacré (soufie, liturgique) hors périmètre sans autorisation ; microtons respectés.'],
+  inde: ['Musique classique hindoustanie (raga/tala)', 'Raga = système mélodique vivant, pas une « gamme exotique » ; répertoire dévotionnel avec contexte.'],
+  'asie-est': ['Chine/Japon (koto, guzheng, shakuhachi, erhu) — gamelan = blueprint profond séparé', 'Traditions distinctes : ne pas les fusionner en preset générique.'],
+  'latin-caraibes': ['Cuba, Porto Rico, Caraïbes (clave, montuno, dembow)', 'Clave structurante : ne pas mélanger 3-2/2-3 au hasard.'],
+  'flamenco-celtique-balkan': ['Andalousie (flamenco) — celtique et balkan aksak = blueprints profonds séparés', 'Compás exact ; ne pas réduire une tradition à un preset.'],
+  'jazz-classique': ['Jazz et harmonie fonctionnelle — cinématique = blueprint profond séparé', 'Standards protégés non copiés : traits harmoniques génériques seulement.'],
+  'electro-rock-pop': ['Pop/électro/rock/R&B mondial contemporain', 'Aucune copie de production ou hook identifiable.'],
+};
+for (const b of [...RAP_FR_MELANCHOLIC_BLUEPRINTS, ...WORLD_MUSIC_BLUEPRINTS]) {
+  const [culture, sensitivity] = CULTURE[b.id] ?? ['Contexte à préciser', 'Vérifier contexte et droits avant usage.'];
+  b.culture = culture; b.sensitivity = sensitivity; b.provenance = PROV;
+}
 export const ALL_MUSIC_BLUEPRINTS = [...RAP_FR_MELANCHOLIC_BLUEPRINTS, ...WORLD_MUSIC_BLUEPRINTS];
 export function blueprintForBpm(bpm: number): MusicBlueprint {
   return RAP_FR_MELANCHOLIC_BLUEPRINTS.find((b) => bpm >= b.bpm[0] && bpm <= b.bpm[1])

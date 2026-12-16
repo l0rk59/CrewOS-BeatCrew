@@ -41,7 +41,17 @@ export function validateCloudJob(req:CloudJobRequest){
   if(p&&req.commercial&&p.commercialUse==='a-verifier')warnings.push('Licence du modèle précis à vérifier et enregistrer dans RightsLedger.');
   if(p?.access==='api-key'&&!req.keyRef)warnings.push('Clé personnelle requise (référence coffre, jamais en clair).');
   if(p?.access==='endpoint-personnel'&&!req.endpoint)warnings.push('Endpoint personnel à configurer (PC, cluster ou Space).');
-  if(req.durationSec<=0||req.durationSec>600)blockers.push('Durée hors limites (1–600 s).');
+  if(!req.prompt.trim())blockers.push('Prompt instrumental vide.');
+  if(!Number.isFinite(req.durationSec)||req.durationSec<1||req.durationSec>600)blockers.push('Durée hors limites (1–600 s).');
+  if(req.seed!==undefined&&(!Number.isInteger(req.seed)||req.seed<0))blockers.push('Seed entier positif requis.');
+  if(req.keyRef&&!/^keyref:\/\/[a-z0-9._-]+$/i.test(req.keyRef))blockers.push('keyRef doit être une référence coffre (keyref://…), jamais une clé en clair.');
+  if(req.endpoint){try{const u=new URL(req.endpoint);
+    if(u.protocol!=='https:'&&u.protocol!=='http:')blockers.push('Endpoint http(s) uniquement.');
+    else if(u.username||u.password)blockers.push('Endpoint sans identifiants dans l’URL (coffre/keyRef).');
+    else if(u.protocol==='http:'&&!['localhost','127.0.0.1'].includes(u.hostname)&&!u.hostname.endsWith('.local')&&u.hostname.includes('.')&&!/^(192\.168\.|10\.|172\.(1[6-9]|2\d|3[01])\.)/.test(u.hostname))
+      blockers.push('Endpoint HTTP public refusé : HTTPS, ou HTTP LAN/localhost seulement.');
+    else if(u.protocol==='http:')warnings.push('Endpoint HTTP LAN/local : pas de secret en transit, réseau de confiance uniquement.');
+  }catch{blockers.push('Endpoint invalide.');}}
   return{ok:blockers.length===0,blockers,warnings,provider:p??null};
 }
 export function buildCloudJob(req:CloudJobRequest){
@@ -54,7 +64,8 @@ export function buildCloudJob(req:CloudJobRequest){
 }
 export interface QuotaState{providerId:string;used:number;limit:number;resetAt?:string}
 export function quotaDecision(q:QuotaState){
-  if(q.limit<=0)return{allowed:false,reason:'Quota inconnu: configurer la limite réelle du plan.',remaining:0};
+  if(!Number.isFinite(q.limit)||q.limit<=0)return{allowed:false,reason:'Quota inconnu: configurer la limite réelle du plan (jamais inventée).',remaining:0};
+  if(!Number.isFinite(q.used)||q.used<0)return{allowed:false,reason:'Compteur d’usage invalide: revérifier le quota réel du plan.',remaining:0};
   const remaining=Math.max(0,q.limit-q.used);
   return{allowed:remaining>0,remaining,reason:remaining>0?`${remaining} génération(s) restantes (quota déclaré).`:'Quota atteint: fallback local/cluster.'};
 }

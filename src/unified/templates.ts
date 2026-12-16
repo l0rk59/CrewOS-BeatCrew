@@ -5,6 +5,8 @@
 export interface ProjectTemplate {
   id: string; name: string; world: string; bpm: number; keyHint: string;
   tracks: string[]; firstSteps: string[]; blueprintId: string;
+  /** Provenance/sensibilité héritées du blueprint (remplies ci-dessous). */
+  provenance?: string; sensitivity?: string;
 }
 export const PROJECT_TEMPLATES: ProjectTemplate[] = [
   { id:'rap-fr-nuit', blueprintId:'piano-nuit', name:'Rap FR nuit', world:'France', bpm:80, keyHint:'La mineur',
@@ -23,7 +25,34 @@ export const PROJECT_TEMPLATES: ProjectTemplate[] = [
     tracks:['Voix','Jingle','Ambiance','Chapitres'], firstSteps:['Niveau -16 LUFS approx.','Chapitres','Export + métadonnées'] },
   { id:'dj-live', blueprintId:'electro-rock-pop', name:'DJ / live set', world:'Scène', bpm:124, keyHint:'Camelot',
     tracks:['Deck A','Deck B','Pads','Effets','Setlist'], firstSteps:['Grille BPM','Points cue','Transition testée'] },
+  { id:'drill-142', blueprintId:'drill-sombre', name:'Drill sombre', world:'Rap FR / drill', bpm:142, keyHint:'Fa# mineur',
+    tracks:['Cordes staccato','Cloche','808 glissante','Drums secs'], firstSteps:['Pédale mineure','Snare décalé','808 accordée + glides'] },
+  { id:'guitare-cloud-tpl', blueprintId:'guitare-cloud', name:'Guitare cloud', world:'Cloud rap', bpm:88, keyHint:'La mineur',
+    tracks:['Guitare arpège','Pad','Basse sub','Shaker'], firstSteps:['Arpège 9/11','Batterie aérée','Delay ping-pong discret'] },
+  { id:'amapiano-tpl', blueprintId:'amapiano', name:'Amapiano log drum', world:'Afrique du Sud', bpm:112, keyHint:'Sol mineur',
+    tracks:['Log drum','Piano jazzy','Shaker','Percussions'], firstSteps:['Accords m9 en boucle','Shaker continu','Log drum mélodique accordé'] },
+  { id:'gamelan-tpl', blueprintId:'gamelan', name:'Gamelan colotomique', world:'Indonésie', bpm:84, keyHint:'Pelog approché (accord d’ensemble)',
+    tracks:['Métallophones','Kenong/kempul','Gong ageng'], firstSteps:['Cycle 16 + gong final','Hétérophonie','Silences respectés'] },
+  { id:'celtique-reel', blueprintId:'celtique', name:'Reel celtique', world:'Irlande/Écosse/Bretagne', bpm:118, keyHint:'Ré dorien',
+    tracks:['Fiddle','Flûte','Bodhrán','Bourdon'], firstSteps:['Thème A/B','Ornements rolls','Bourdon tonique/quinte'] },
+  { id:'balkan-aksak-tpl', blueprintId:'balkan-aksak', name:'Balkan aksak 7/8', world:'Balkans', bpm:132, keyHint:'La mineur harmonique',
+    tracks:['Cuivres','Accordéon','Tapan','Basse'], firstSteps:['Accents 2+2+3','Thème hijaz','Break percussions'] },
+  { id:'cinematique-tpl', blueprintId:'cinematique', name:'Cinématique orchestral', world:'Image', bpm:76, keyHint:'Ré mineur',
+    tracks:['Cordes ostinato','Cuivres graves','Piano','Impacts'], firstSteps:['Ostinato tension','Swells','Climax synchronisé image'] },
+  { id:'asie-est-tpl', blueprintId:'asie-est', name:'Asie de l’Est contemplatif', world:'Chine/Japon', bpm:72, keyHint:'Modes locaux',
+    tracks:['Koto/guzheng','Shakuhachi/erhu','Percussions douces'], firstSteps:['Espace et silences','Motif hétérophonique','Dynamique préservée'] },
+  { id:'flamenco-tpl', blueprintId:'flamenco-celtique-balkan', name:'Flamenco compás', world:'Andalousie', bpm:120, keyHint:'Phrygien flamenco',
+    tracks:['Guitare flamenca','Palmas','Cajón','Basse'], firstSteps:['Compás 12 temps','Cadence andalouse','Falseta'] },
+  { id:'jazz-swing', blueprintId:'jazz-classique', name:'Jazz swing', world:'Jazz', bpm:132, keyHint:'Si bémol majeur',
+    tracks:['Piano comping','Contrebasse walking','Ride swing','Cuivres'], firstSteps:['ii–V–I','Voicings drop2','Walking chromatique'] },
 ];
+const TEMPLATE_PROVENANCE = 'Paramètres génériques documentés, synthèse interne ou multisamples licenciés vérifiés ; aucun enregistrement protégé, aucun répertoire sacré/restreint sans autorisation.';
+for (const t of PROJECT_TEMPLATES) {
+  t.provenance = TEMPLATE_PROVENANCE;
+  t.sensitivity = t.world.includes('Indonésie') || t.world.includes('Maghreb')
+    ? 'Contexte culturel précis requis ; répertoire cérémoniel/sacré hors périmètre sans autorisation.'
+    : 'Traits génériques seulement : aucune copie d’artiste, de thème ou de production identifiable.';
+}
 export const FIRST_TRACK_5_MIN = [
   '0:00 Choisir un template monde ou rap FR',
   '0:30 Écouter le blueprint, changer BPM/tonalité',

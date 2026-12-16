@@ -6,13 +6,19 @@ export async function pkcePair(){
  return{verifier,challenge:b64url(new Uint8Array(digest))};
 }
 export function spotifyAuthUrl(clientId:string,redirectUri:string,challenge:string,state:string){
+ if(!clientId.trim()||!challenge.trim()||state.length<8)throw new Error('Spotify OAuth : clientId, challenge PKCE et state (8+ caractères) requis.');
+ let redirect:URL;try{redirect=new URL(redirectUri);}catch{throw new Error('Spotify OAuth : redirectUri invalide.');}
+ if(redirect.protocol!=='https:'&&redirect.hostname!=='localhost'&&redirect.protocol!=='crewos:')
+  throw new Error('Spotify OAuth : redirectUri HTTPS (ou localhost/app) requis, jamais HTTP public.');
  const u=new URL('https://accounts.spotify.com/authorize');
  u.searchParams.set('client_id',clientId);u.searchParams.set('response_type','code');u.searchParams.set('redirect_uri',redirectUri);
  u.searchParams.set('code_challenge_method','S256');u.searchParams.set('code_challenge',challenge);u.searchParams.set('state',state);
  u.searchParams.set('scope',SPOTIFY_SCOPES.join(' '));return u.toString();
 }
 export function parseSpotifyCallback(url:string,expectedState:string){
- const u=new URL(url);const code=u.searchParams.get('code');const state=u.searchParams.get('state');const error=u.searchParams.get('error');
+ if(expectedState.length<8)return{ok:false,error:'State OAuth absent ou trop court : callback refusé'};
+ let u:URL;try{u=new URL(url);}catch{return{ok:false,error:'Callback Spotify illisible'};}
+ const code=u.searchParams.get('code');const state=u.searchParams.get('state');const error=u.searchParams.get('error');
  if(error)return{ok:false,error};if(!code||state!==expectedState)return{ok:false,error:'Code ou state invalide'};return{ok:true,code};
 }
 export interface SpotifyTrackMeta{name:string;artists:string[];album?:string;genres?:string[];url?:string;image?:string}
@@ -38,16 +44,46 @@ export const FREE_SOURCES=[
  {name:'Ghosthack / Cymatics free packs',access:'lien',licence:'royalty-free selon pack',commercial:'selon pack',attribution:'selon pack',limits:'email/conditions, pas de bypass'},
  {name:'Datasets MIDI ouverts',access:'lien/API',licence:'par dataset',commercial:'selon dataset',attribution:'selon dataset',limits:'provenance à vérifier'},
 ];
-export function licenceAllowed(licence:string,monetized=true){
- const l=licence.toLowerCase();
- if(l.includes('nc')||l.includes('non-commercial')||l.includes('non commercial'))return{ok:!monetized,reason:'Non-commercial séparé, bloqué pour release monétisée par défaut'};
- if(l.includes('cc0')||l.includes('cc by')||l.includes('royalty-free'))return{ok:true,reason:'Licence claire, attribution à conserver si requise'};
- return{ok:false,reason:'Licence ambiguë : quarantaine, pas de téléchargement automatique'};
+export interface LicenceVerdict{ok:boolean;reason:string;attributionRequired:boolean;shareAlike:boolean;nonCommercial:boolean;noDerivatives:boolean}
+/**
+ * Verdict licence par jetons (pas par sous-chaînes : « sync » contient « nc »).
+ * NC bloque le monétisé, ND bloque tout usage dérivé (sample transformé),
+ * SA impose le partage à l’identique, BY impose l’attribution. Une licence
+ * mixte « par item » n’est jamais approuvée en bloc.
+ */
+export function licenceAllowed(licence:string,monetized=true):LicenceVerdict{
+ const l=` ${licence.toLowerCase().replace(/[^a-z0-9]+/g,' ')} `;
+ const has=(...tokens:string[])=>tokens.some(t=>l.includes(` ${t} `));
+ const nonCommercial=has('nc')||l.includes(' non commercial ')||l.includes(' noncommercial ');
+ const noDerivatives=has('nd')||l.includes(' no derivatives ')||l.includes(' no derivative ');
+ const shareAlike=has('sa')||l.includes(' share alike ')||l.includes(' sharealike ');
+ const attributionRequired=has('by')||l.includes(' attribution ');
+ const base={attributionRequired,shareAlike,nonCommercial,noDerivatives};
+ if(l.includes(' par item ')||l.includes(' selon item ')||l.includes(' selon licence ')||l.includes(' selon pack ')||l.includes(' selon instrument '))
+  return{...base,ok:false,reason:'Licence variable par item : vérifier l’item précis, jamais approuver la source en bloc'};
+ if(noDerivatives)return{...base,ok:false,reason:'ND (pas de dérivés) : sample transformé/beat dérivé bloqué, quarantaine'};
+ if(nonCommercial)return{...base,ok:!monetized,reason:'Non-commercial séparé, bloqué pour release monétisée par défaut'};
+ if(has('cc0')||l.includes(' public domain ')||l.includes(' domaine public '))
+  return{...base,attributionRequired:false,ok:true,reason:'CC0/domaine public : usage commercial libre, provenance conservée'};
+ if(has('cc')&&(attributionRequired||shareAlike))
+  return{...base,ok:true,reason:`CC ${shareAlike?'SA : partage à l’identique des dérivés ; ':''}${attributionRequired?'attribution obligatoire à consigner':''}`.trim()};
+ if(l.includes(' royalty free ')&&!l.includes(' not royalty free ')&&!l.includes(' pas royalty free '))
+  return{...base,ok:true,reason:'Royalty-free déclaré : conserver les conditions du pack dans RightsLedger'};
+ if(l.includes(' sync ')||l.includes(' master ')||l.includes(' licence commerciale ')||l.includes(' commercial license '))
+  return{...base,ok:false,reason:'Licence commerciale/sync à documenter (contrat, territoire, durée) avant usage'};
+ return{...base,ok:false,reason:'Licence ambiguë : quarantaine, pas de téléchargement automatique'};
 }
-export function quarantineCheck(item:{name:string;sizeBytes:number;licence:string;source:string}){
- const lic=licenceAllowed(item.licence,true);const ext=item.name.split('.').pop()?.toLowerCase()??'';
- const safeExt=['wav','mp3','flac','ogg','mid','midi','json','zip'].includes(ext);
- return{ok:lic.ok&&safeExt&&item.sizeBytes>0&&item.sizeBytes<500*1024*1024,licence:lic,checks:['type','taille','hash à calculer','licence/provenance','doublons SmartSearch','RightsLedger']};
+export function quarantineCheck(item:{name:string;sizeBytes:number;licence:string;source:string;sha256?:string}){
+ const lic=licenceAllowed(item.licence,true);
+ const name=item.name.trim();
+ const ext=name.split('.').pop()?.toLowerCase()??'';
+ const safeExt=['wav','mp3','flac','ogg','mid','midi','json'].includes(ext);
+ const pathTraversal=name.includes('/')||name.includes('\\')||name.includes('..');
+ const doubleExt=/\.(exe|dll|sh|bat|cmd|js|jar|zip|rar|7z)\.[a-z0-9]+$/i.test(name);
+ const sizeOk=Number.isFinite(item.sizeBytes)&&item.sizeBytes>0&&item.sizeBytes<500*1024*1024;
+ const hashOk=item.sha256===undefined||/^[a-f0-9]{64}$/i.test(item.sha256);
+ return{ok:lic.ok&&safeExt&&sizeOk&&hashOk&&!pathTraversal&&!doubleExt,licence:lic,
+  checks:['type (archives refusées : décompresser et inspecter manuellement)','taille finie bornée','hash SHA-256 à calculer/vérifier','licence/provenance par item','doublons SmartSearch','RightsLedger']};
 }
 
 export const SEED_TASTE_PROFILE={
@@ -84,7 +120,12 @@ export async function fetchSpotifyTasteMetadata(
     const res = await fetchImpl(`https://api.spotify.com/v1${path}`, {
       headers: { Authorization: `Bearer ${accessToken}` },
     });
-    if (!res.ok) return null;
+    if (!res.ok) {
+      // 401 (token expiré) et 429 (quota) ne doivent pas ressembler à une
+      // bibliothèque vide : l’appelant doit re-authentifier ou attendre.
+      const retryAfter = typeof res.headers?.get === 'function' ? res.headers.get('retry-after') : null;
+      throw new Error(`Spotify HTTP ${res.status}${res.status === 429 && retryAfter ? ` (retry-after ${retryAfter}s)` : ''}${res.status === 401 ? ' : token expiré, reconnecter Spotify' : ''}`);
+    }
     return res.json() as Promise<Record<string, unknown>>;
   };
   const [top, recent] = await Promise.all([

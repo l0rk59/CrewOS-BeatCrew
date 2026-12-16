@@ -35,6 +35,7 @@ import {
 } from './idb';
 import type { WorkspaceState } from './types';
 import { exportBundle, validateBundle } from './workspace';
+import { decryptText, encryptText } from './phase';
 
 /* ------------------------------------------------------------------ */
 /* Checksum (cyrb53) : détecte corruption/troncature, pas un MAC       */
@@ -1051,4 +1052,44 @@ export async function restoreFullBackup(raw: string, deps: RestoreDeps): Promise
     legacyWithoutAudio: parsed.legacyWithoutAudio,
     summary: parsed.summary,
   };
+}
+
+/* ------------------------------------------------------------------ */
+/* BackupMesh chiffré = backup COMPLET (état + audio), pas métadonnées */
+/* ------------------------------------------------------------------ */
+
+/**
+ * Export chiffré BackupMesh : chiffre le backup complet (workspace + blobs
+ * audio référencés), aligné sur SyncBridge. Avant, BackupMesh chiffrait le
+ * seul bundle métadonnées : une restauration « réussie » perdait l'audio.
+ * Les blobs manquants restent listés dans le résultat, jamais silencieux.
+ */
+export async function createEncryptedFullBackup(
+  state: WorkspaceState,
+  getBlobFn: (key: string) => Promise<Blob | null>,
+  passphrase: string,
+  now = Date.now(),
+): Promise<CreateBackupResult & { encryptedJson: string }> {
+  const backup = await createFullBackup(state, getBlobFn, now);
+  const encryptedJson = await encryptText(backup.json, passphrase);
+  return { ...backup, json: encryptedJson, encryptedJson, chars: encryptedJson.length };
+}
+
+/**
+ * Déchiffre puis valide SANS rien écrire. Les anciens exports chiffrés
+ * métadonnées-seules restent lisibles mais reviennent avec
+ * `legacyWithoutAudio: true` et un résumé qui le dit explicitement.
+ */
+export async function decryptBackupForRestore(
+  encryptedJson: string,
+  passphrase: string,
+): Promise<BackupParse & { plainJson?: string }> {
+  let plainJson: string;
+  try {
+    plainJson = await decryptText(encryptedJson, passphrase);
+  } catch (e) {
+    return { ok: false, error: e instanceof Error ? e.message : 'Déchiffrement impossible.' };
+  }
+  const parsed = parseFullBackup(plainJson);
+  return parsed.ok ? { ...parsed, plainJson } : parsed;
 }

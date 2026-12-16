@@ -4,14 +4,15 @@ import { analyzeAudioFile, audioCtx, playDemo, playMidi } from '../core/audio';
 import { getBlob, putBlob } from '../core/idb';
 import { moduleById, type ModuleDef } from '../core/modules';
 import {
-  arrangementEnergy, battleWinner, computeAudioMetrics, decryptText, duplicateKey,
-  encodeMidi, encryptText, estimateSwing, hearingRisk, humanize, makeSlices,
+  arrangementEnergy, battleWinner, computeAudioMetrics, duplicateKey,
+  encodeMidi, estimateSwing, hearingRisk, humanize, makeSlices,
   melodyVariation, progression, randomPatch, referenceSections, snapshotDiff,
   validateSplits, type MidiNote,
 } from '../core/phase';
 import { useStore } from '../core/store';
 import type { AppId, DemoRecipe, ModuleRecord } from '../core/types';
 import { exportBundle, newId, validateBundle } from '../core/workspace';
+import { createEncryptedFullBackup, decryptBackupForRestore, restoreFullBackup } from '../core/persistence';
 import { AGENT_TOOLS, proactiveSuggestions, routeAgentTask, sharedMemory, tasteProfile, type AgentProfile } from '../core/agentos';
 import { audioSelfTest } from '../core/dsp';
 import { automationDryRun, dawPack, midiLearn, pairingCode, parseDeepLink, parseVoiceCommand, validateSdkManifest } from '../core/platform';
@@ -46,6 +47,7 @@ function noiseFx(kind:string,bpm=120){
   if(kind==='impact')synth(120,'sine',0.7,0.8,38);
 }
 async function decodeMetrics(file:File){
+  if(file.size>100*1024*1024)throw new Error('Fichier audio trop volumineux (>100 Mo) : décodage refusé avant lecture.');
   const ac=audioCtx(),buf=await ac.decodeAudioData(await file.arrayBuffer());
   const channels=Array.from({length:buf.numberOfChannels},(_,i)=>buf.getChannelData(i));
   return {buf,metrics:computeAudioMetrics(channels,buf.sampleRate)};
@@ -113,7 +115,7 @@ export default function PhaseModule({appId}:{appId:AppId}){
 
 type CreateFn=(data?:Record<string,unknown>,title?:string,notes?:string)=>ModuleRecord;
 function ToolPanel({def,records,create,update:_update}:{def:ModuleDef;records:ModuleRecord[];create:CreateFn;update:(r:ModuleRecord,p:Partial<ModuleRecord>)=>void}){
-  const {state,dispatch,navigate}=useStore();const [msg,setMsg]=useState('');const [bpm,setBpm]=useState(120);
+  const {state,dispatch,navigate,persistence}=useStore();const [msg,setMsg]=useState('');const [bpm,setBpm]=useState(120);
   const [steps,setSteps]=useState<boolean[]>(Array.from({length:16},(_,i)=>i%4===0));
   const [root,setRoot]=useState(9);const [pass,setPass]=useState('');const [query,setQuery]=useState('');
   const canvasRef=useRef<HTMLCanvasElement|null>(null);const recRef=useRef<MediaRecorder|null>(null);const chunks=useRef<Blob[]>([]);
@@ -185,12 +187,21 @@ function ToolPanel({def,records,create,update:_update}:{def:ModuleDef;records:Mo
       tool=<><div className="card-actions"><button className="btn primary" onClick={()=>{
         const snap=JSON.parse(JSON.stringify(state)) as Record<string,unknown>;delete snap.snapshots;delete snap.backups;
         saveData({state:snap,counts:Object.fromEntries(Object.entries(snap).map(([k,v])=>[k,Array.isArray(v)?v.length:0]))},`Snapshot ${new Date().toLocaleString('fr-FR')}`);}}>Créer snapshot</button>
-      <label>Passphrase export chiffré<input type="password" value={pass} onChange={e=>setPass(e.target.value)}/></label>
-      <button className="btn" disabled={!pass} onClick={async()=>downloadFile('crewos-backup.encrypted.json',await encryptText(JSON.stringify(exportBundle(state)),pass))}>Exporter chiffré AES-GCM</button>
+      <label>Passphrase export chiffré (8+ caractères)<input type="password" value={pass} onChange={e=>setPass(e.target.value)}/></label>
+      <button className="btn" disabled={pass.length<8} onClick={async()=>{try{const b=await createEncryptedFullBackup(state,getBlob,pass);
+        downloadFile('crewos-backup-complet.encrypted.json',b.encryptedJson);
+        setMsg(`Backup chiffré complet exporté : workspace + ${b.includedBlobKeys.length} fichier(s) audio${b.missingBlobKeys.length?` — ⚠️ ${b.missingBlobKeys.length} audio référencé(s) introuvable(s), listés dans le backup`:''}.`);}
+        catch(err){setMsg(`Export chiffré impossible : ${err instanceof Error?err.message:String(err)}`);}}}>Exporter chiffré complet (audio inclus) AES-GCM</button>
       <label>Importer chiffré<input type="file" accept=".json" onChange={async e=>{const f=e.target.files?.[0];if(!f||!pass)return;
-        try{const plain=await decryptText(await f.text(),pass);const r=validateBundle(plain);if(r.ok&&confirm('Restaurer ce backup ? Un snapshot préalable sera créé.')){
-          saveData({state:JSON.parse(JSON.stringify(state))},'Sauvegarde avant restauration');dispatch({type:'workspace/replace',state:r.state,message:'Backup chiffré restauré.'});}
-          else setMsg(r.ok?'Restauration annulée.':r.error);}catch{setMsg('Déchiffrement impossible : passphrase ou fichier invalide.');}}}/></label></div>
+        if(f.size>384*1024*1024){setMsg('Backup chiffré trop volumineux (>384 Mo) : lecture refusée.');return;}
+        const r=await decryptBackupForRestore(await f.text(),pass);
+        if(!r.ok||!r.plainJson){setMsg(r.ok?'Backup illisible.':r.error);return;}
+        if(!persistence){setMsg('Persistance non prête : restauration impossible pour le moment.');return;}
+        if(!confirm(`Restaurer ce backup ?\nContenu : ${r.summary}\nUn snapshot préalable sera créé.`)){setMsg('Restauration annulée.');return;}
+        const out=await restoreFullBackup(r.plainJson,{currentState:state,persistence,putBlobFn:putBlob});
+        if(out.ok){dispatch({type:'workspace/replace',state:out.state,message:'Backup chiffré complet restauré.'});
+          setMsg(`Backup restauré : ${out.summary}`);}else setMsg(out.error);}}/></label></div>
+      <p className="muted">Le backup chiffré embarque workspace + audio (comme SyncBridge). Les anciens exports chiffrés métadonnées-seules restent lisibles mais sont signalés « sans audio » avant restauration. Le snapshot ci-dessus, lui, ne contient que l’état (pas les fichiers audio).</p>
       {latest&&<button className="btn" onClick={()=>{const snap=latest.data.state as Record<string,unknown>|undefined;if(!snap)return;
         alert(`Diff compteurs : ${JSON.stringify(snapshotDiff(snap,state as unknown as Record<string,unknown>))}`);
         if(confirm('Restaurer ce snapshot ?')){saveData({state:JSON.parse(JSON.stringify(state))},'Sauvegarde avant restauration');
@@ -204,7 +215,7 @@ function ToolPanel({def,records,create,update:_update}:{def:ModuleDef;records:Mo
       <button className="btn" onClick={()=>saveData({progression:prog,melody:melodyVariation(prog.flatMap(c=>c.notes))},'Progression générée')}>Sauvegarder</button>
       <button className="btn" onClick={()=>downloadMidi(prog.flatMap((c,i)=>c.notes.map(n=>({note:n,start:i,duration:0.9,velocity:88}))), 'crewos-accords.mid')}>Exporter MIDI</button></div></>;break;}
     case 'basslab': case 'texturelab': case 'patchvault': {
-      const patch=randomPatch(Date.now()%100000);
+      const patch=randomPatch(records.length*7919+def.id.length*104729);
       tool=<><p>Patch : {JSON.stringify(patch)}</p><div className="card-actions">
       <button className="btn" onClick={()=>synth(def.id==='basslab'?55:220,def.id==='basslab'?'sine':'sawtooth',1.4,0.5,def.id==='basslab'?41:undefined,patch.cutoff)}>▶ Audition</button>
       <button className="btn" onClick={()=>saveData({patch,glide:0.08,saturation:0.3},'Preset généré')}>Sauvegarder preset</button></div></>;break;}
