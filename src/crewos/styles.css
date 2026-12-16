@@ -414,3 +414,8 @@ legend { font-weight: 700; padding: 0 0.4rem; }
   .crewos-scope .hub-filter{flex:1}
   .crewos-scope .hub-filter input{width:100%}
 }
+
+/* Proposition de la crew (fonds pleins, a11y) */
+.crew-proposal{background:#171b2e;color:#eef1f6;border:1px solid #39406b}
+.crew-proposal .muted{color:#c6cbe0}
+.crew-proposal .btn{min-height:40px}
