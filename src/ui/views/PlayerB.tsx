@@ -26,6 +26,7 @@ export function PlayerB({ compact = false }: { compact?: boolean }) {
   const project = useStore((s) => s.project);
   const playing = useStore((s) => s.playing);
   const paused = useStore((s) => s.paused);
+  const starting = useStore((s) => s.starting);
   const cueStep = useStore((s) => s.cueStep);
   const cueMode = useStore((s) => s.cueMode);
   const playMode = useStore((s) => s.playMode);
@@ -128,10 +129,10 @@ export function PlayerB({ compact = false }: { compact?: boolean }) {
         <div className="pb-controls">
           <button type="button" className="pb-skip" aria-label="Section précédente" onClick={() => jumpSection(-1)}><Icon name="prev" size={26} /></button>
           <button type="button" className={`pb-play ${playing && !paused ? 'on' : ''}`}
-            aria-label={paused ? 'Reprendre la lecture' : playing ? 'Mettre en pause' : cueStep > 0 && cueMode === 'song' ? `Écouter à partir de ${fmt(cueStep, project.bpm)}` : 'Écouter le morceau'}
+            aria-label={starting && !playing ? 'Annuler le démarrage de la lecture' : paused ? 'Reprendre la lecture' : playing ? 'Mettre en pause' : cueStep > 0 && cueMode === 'song' ? `Écouter à partir de ${fmt(cueStep, project.bpm)}` : 'Écouter le morceau'}
             aria-pressed={playing && !paused} onClick={() => togglePlay()}>
             <Icon name={playing && !paused ? 'pause' : 'play'} size={34} />
-            <span>{paused ? 'Reprendre' : playing ? 'Pause' : 'Écouter'}</span>
+            <span>{starting && !playing ? 'Préparation…' : paused ? 'Reprendre' : playing ? 'Pause' : 'Écouter'}</span>
           </button>
           <button type="button" className="pb-skip" aria-label="Section suivante" onClick={() => jumpSection(1)}><Icon name="next" size={26} /></button>
           {(playing || cueStep > 0) && (

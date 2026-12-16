@@ -7,6 +7,7 @@ import { useFrame } from '../hooks';
 import { Icon } from '../Icon';
 import { CREW, type AgentId } from '../../agents/types';
 import { clampRollCursor, cycleNote, moveRollCursor, noteAtCursor, noteFromCursor, type RollBounds, type RollCursor } from '../a11y';
+import { ORNAMENT_CHOICES } from '../../audio/engine/ornaments';
 
 
 /** Mini-présence agents (direction C discrète, locale à cette vue). */
@@ -70,6 +71,8 @@ export function PianoRollView() {
   const [zoom, setZoom] = useState(1);
   const [vel, setVel] = useState(0.85);
   const [slide, setSlide] = useState(false);
+  /** offset microtonal des notes créées (cents, quart de ton = ±50) */
+  const [drawCents, setDrawCents] = useState(0);
   const [ghosts, setGhosts] = useState(true);
   const [scaleOnly, setScaleOnly] = useState(true);
   /** the note chosen by a tap: the toolbar and the arrow keys move it (no dragging needed) */
@@ -291,7 +294,7 @@ export function PianoRollView() {
     if (scaleOnly && !slices && !scale.has(mod(pitch, 12))) pitch = pitch - 1;
     const step = snapStep(stepAt(x));
     const len = Math.max(snap, track.kind === 'bass' ? 2 : snap);
-    const note: Note = { step, len, pitch, vel, ...(slide ? { slide: true } : {}) };
+    const note: Note = { step, len, pitch, vel, ...(slide ? { slide: true } : {}), ...(drawCents ? { cents: drawCents } : {}) };
     setNotes((l) => [...l, note]);
     const index = [...notes, note].sort((a, b) => a.step - b.step).indexOf(note);
     drag.current = { kind: 'new', index, startStep: step };
@@ -429,6 +432,7 @@ export function PianoRollView() {
       vel,
       slide,
     });
+    if (drawCents) note.cents = drawCents;
     setNotes((l) => [...l, note]);
     setSel({ step: note.step, pitch: note.pitch });
     setCursor({ trackId: track.id, step: note.step, pitch: note.pitch });
@@ -533,6 +537,14 @@ export function PianoRollView() {
           <input type="range" min={0.1} max={1} step={0.01} value={vel} onChange={(e) => setVel(+e.target.value)} style={{ width: 90 }} aria-label="Vélocité des notes créées" />
         </label>
         {track.kind === 'bass' && <button className={`chip ${slide ? 'on' : ''}`} aria-pressed={slide} onClick={() => setSlide(!slide)}>Glissé</button>}
+        <label className="row small" style={{ gap: 6 }}>
+          Microton création
+          <select value={drawCents} onChange={(e) => setDrawCents(+e.target.value)} aria-label="Offset microtonal des notes créées, en cents">
+            <option value={-50}>−50 cents (quart de ton bas)</option>
+            <option value={0}>0 cent (tempérament égal)</option>
+            <option value={50}>+50 cents (quart de ton haut)</option>
+          </select>
+        </label>
         <button className={`chip ${scaleOnly ? 'on' : ''}`} aria-pressed={scaleOnly} onClick={() => setScaleOnly(!scaleOnly)}>Gamme</button>
         <button className={`chip ${ghosts ? 'on' : ''}`} aria-pressed={ghosts} onClick={() => setGhosts(!ghosts)}>Autres pistes</button>
         </div>
@@ -581,7 +593,7 @@ export function PianoRollView() {
       {chosenNote && (
         <div className="row wrap note-tools sb-note-tools" role="toolbar" aria-label="Note choisie">
           <span className="small">
-            <b>{midiToName(chosenNote.pitch, frenchNotes)}</b> <span className="muted">mesure {Math.floor(chosenNote.step / 16) + 1}, pas {Math.round((chosenNote.step % 16) * 100) / 100 + 1}</span>
+            <b>{midiToName(chosenNote.pitch, frenchNotes)}{chosenNote.cents ? ` ${chosenNote.cents > 0 ? '+' : ''}${chosenNote.cents} cents` : ''}</b> <span className="muted">mesure {Math.floor(chosenNote.step / 16) + 1}, pas {Math.round((chosenNote.step % 16) * 100) / 100 + 1}{chosenNote.ornament ? ` · ${chosenNote.ornament}` : ''}</span>
           </span>
           <button className="btn icon small" onClick={() => move(-snap, 0)} aria-label="Plus tôt" title="Plus tôt (Alt+←)"><Icon name="chevronL" /></button>
           <button className="btn icon small" onClick={() => move(snap, 0)} aria-label="Plus tard" title="Plus tard (Alt+→)"><Icon name="chevronR" /></button>
@@ -589,6 +601,39 @@ export function PianoRollView() {
           <button className="btn icon small" onClick={() => move(0, -1)} aria-label="Plus grave" title="Plus grave (Alt+↓)">▼</button>
           <button className="btn icon small" onClick={() => resize(-snap)} aria-label="Plus courte" title="Plus courte (Maj + ←)"><Icon name="minus" /></button>
           <button className="btn icon small" onClick={() => resize(snap)} aria-label="Plus longue" title="Plus longue (Maj + →)"><Icon name="plus" /></button>
+          <label className="row small" style={{ gap: 6 }}>
+            Cents
+            <input type="range" min={-100} max={100} step={5} value={chosenNote.cents ?? 0}
+              aria-label="Offset microtonal de la note choisie, en cents"
+              aria-valuetext={`${chosenNote.cents ?? 0} cents`}
+              onChange={(e) => {
+                const cents = +e.target.value;
+                editChosen((n) => ({ ...n, ...(cents ? { cents } : { cents: undefined }) }));
+              }}
+              onPointerUp={() => { if (track) void engine.preview(track, chosenNote.pitch + (chosenNote.cents ?? 0) / 100, chosenNote.vel, 0.5); }}
+              style={{ width: 110 }} />
+            <span className="val">{chosenNote.cents ?? 0}</span>
+          </label>
+          {[-50, 0, 50].map((preset) => (
+            <button key={preset} className={`chip ${(chosenNote.cents ?? 0) === preset ? 'on' : ''}`}
+              aria-pressed={(chosenNote.cents ?? 0) === preset}
+              onClick={() => {
+                editChosen((n) => ({ ...n, ...(preset ? { cents: preset } : { cents: undefined }) }));
+                if (track) void engine.preview(track, chosenNote.pitch + preset / 100, chosenNote.vel, 0.5);
+              }}>
+              {preset > 0 ? `+${preset}` : preset}
+            </button>
+          ))}
+          <select value={chosenNote.ornament ?? ''} aria-label="Ornement de la note choisie"
+            onChange={(e) => {
+              const ornament = e.target.value;
+              editChosen((n) => ({ ...n, ...(ornament ? { ornament } : { ornament: undefined }) }));
+            }}>
+            {ORNAMENT_CHOICES.map((o) => <option key={o.id} value={o.id}>{o.label}</option>)}
+            {chosenNote.ornament && !ORNAMENT_CHOICES.some((o) => o.id === chosenNote.ornament) && (
+              <option value={chosenNote.ornament}>{chosenNote.ornament} (blueprint)</option>
+            )}
+          </select>
           <button className="btn small danger" onClick={() => editChosen(() => null)}><Icon name="trash" /> Effacer</button>
           <button className="btn small ghost" onClick={() => setSel(null)}>Fermer</button>
         </div>

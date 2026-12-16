@@ -35,6 +35,7 @@ import {
   saveQuotaLedger, storeFreeProviderKey,
   type FreeCandidateConfig,
 } from './free-provider-ui';
+import { readAutonomyFlags, writeAutonomyFlags } from '../../integration/autonomy-source';
 
 const EFFORTS: Array<{ id: Effort; label: string }> = [
   { id: 'low', label: 'Rapide' },
@@ -152,6 +153,7 @@ const AI_POLICIES: Array<{ id: AiPolicy; label: string }> = [
 function AiGatewaySettings() {
   const s = useStore((st) => st.settings);
   const set = useStore.getState().setSettings;
+  const [killSwitch, setKillSwitch] = useState(() => readAutonomyFlags().killSwitch);
   const [showKey, setShowKey] = useState(false);
   const [testing, setTesting] = useState(false);
   const preset = aiPreset(s.aiProvider);
@@ -360,6 +362,22 @@ function AiGatewaySettings() {
         </span>
       </label>
       <label className="row" style={{ gap: 8, alignItems: 'flex-start' }}>
+        <input type="checkbox" checked={killSwitch} onChange={(e) => {
+          const v = e.target.checked;
+          setKillSwitch(v);
+          writeAutonomyFlags({ killSwitch: v, paused: v ? true : undefined });
+          if (v) {
+            set({ autoCrew: false });
+            useStore.getState().setAutoCrew({ status: 'off', message: 'Kill switch actif : toute autonomie est arrêtée, y compris la crew à l’ouverture.' });
+          }
+        }} style={{ marginTop: 3 }} />
+        <span className="small">
+          <strong>Coupe-circuit autonomie (kill switch)</strong> : arrête tout travail automatique
+          partout — crew à l’ouverture, missions Studio OS, minuteur CrewOS. Le lever ne relance
+          rien tout seul : réactive la crew autonome ci-dessus quand tu veux.
+        </span>
+      </label>
+      <label className="row" style={{ gap: 8, alignItems: 'flex-start' }}>
         <input type="checkbox" checked={s.localIntelligenceEnabled} onChange={(e) => set({ localIntelligenceEnabled: e.target.checked })} style={{ marginTop: 3 }} />
         <span className="small">Intelligence intégrée légère active (RAG, goût, cache/distillation, précalcul idle ; budgets CPU/RAM/batterie stricts).</span>
       </label>
@@ -392,7 +410,7 @@ function FreeProvidersSettings() {
   const [prompt, setPrompt] = useState('');
   const [sensitivity, setSensitivity] = useState<'public' | 'personal' | 'private-notes' | 'raw-audio'>('public');
   const [purpose, setPurpose] = useState<FreeProviderPurpose>(loadFreeProviderPurpose);
-  const [consent, setConsent] = useState(false);
+  const [consent, setConsent] = useState(s.freeCloudReinforcement);
   const [busy, setBusy] = useState(false);
   const [outcome, setOutcome] = useState<{
     text: string; provenance: string; quotaNote: string;
@@ -562,8 +580,11 @@ function FreeProvidersSettings() {
           </select>
         </div>
         <label className="row" style={{ gap: 8, alignItems: 'flex-start' }}>
-          <input type="checkbox" checked={consent} onChange={(e) => setConsent(e.target.checked)} style={{ marginTop: 3 }} />
-          <span className="small">J’autorise cet envoi précis au fournisseur gratuit coché (budget 0 €).</span>
+          <input type="checkbox" checked={consent} onChange={(e) => {
+            setConsent(e.target.checked);
+            useStore.getState().setSettings({ freeCloudReinforcement: e.target.checked });
+          }} style={{ marginTop: 3 }} />
+          <span className="small">Renfort cloud gratuit consenti (hybride par défaut, budget 0 €) : quotas documentés amorcés et synchronisés par en-têtes automatiquement, fallback entre fournisseurs distincts, sensible toujours local. Décoche pour tout garder en local.</span>
         </label>
       </div>
       <div className="row wrap">

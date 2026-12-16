@@ -4,7 +4,9 @@ import { keyLabel } from '../../core/theory';
 import { songSteps } from '../../core/project';
 import { useStore } from '../../state/store';
 import { db, type ProjectInfo } from '../../state/db';
-import { assertImportSize, checkWatermark, exportMidi, exportMp3, exportProjectFile, exportStems, exportWav, importAudio, MAX_PROJECT_FILE_BYTES, STEMS_EXPORT_NOTE } from '../../state/files';
+import { assertImportSize, checkWatermark, exportLossless, exportMidi, exportMp3, exportProjectFile, exportStems, exportWav, importAudio, MAX_PROJECT_FILE_BYTES, STEMS_EXPORT_NOTE } from '../../state/files';
+import { LOUDNESS_PRESETS, type LoudnessPresetId } from '../../audio/loudness-presets';
+import { importMidiToProject } from '../../audio/midi-import';
 import { deleteStoredProject, importProject, newEmptyProject, openStoredProject, recoverProjectConflict, saveNow } from '../../state/session';
 import { pickFile, platform, confirmAction } from '../../platform';
 import { Icon } from '../Icon';
@@ -32,6 +34,8 @@ export function ProjectView() {
   const [list, setList] = useState<ProjectInfo[]>([]);
   const [busy, setBusy] = useState('');
   const [progress, setProgress] = useState<number | null>(null);
+  const [loudness, setLoudness] = useState<LoudnessPresetId | ''>('streaming');
+  const [midiReport, setMidiReport] = useState<string[]>([]);
   const toast = useStore.getState().toast;
 
   const refresh = () => {
@@ -96,7 +100,21 @@ export function ProjectView() {
             <button className="btn" style={{ flex: '1 1 160px', minHeight: 48 }} disabled={!!busy} onClick={() => void run('Rendu du pattern (×2 + queue)…', () => exportWav(project, 'pattern', patternId, 24, (m) => toast(m, 'error'), (m) => toast(m)))}><Icon name="download" /> WAV pattern ×2 + queue</button>
             <button className="btn" style={{ flex: '1 1 160px', minHeight: 48 }} disabled={!!busy} onClick={() => void run('Rendu des stems…', () => exportStems(project, playMode, patternId, (d, t) => setProgress(t ? d / t : 0), (m) => toast(m, 'error')))}><Icon name="layers" /> Stems (ZIP)</button>
             <button className="btn" style={{ flex: '1 1 160px', minHeight: 48 }} disabled={!!busy} onClick={() => void run('MIDI…', () => exportMidi(project, playMode, patternId))}><Icon name="piano" /> MIDI</button>
+            <button className="btn" style={{ flex: '1 1 160px', minHeight: 48 }} disabled={!!busy} onClick={() => void run('Rendu et encodage FLAC…', () => exportLossless(project, 'song', 'flac', undefined, { loudness: loudness || null }, (m) => toast(m, 'error'), (m) => toast(m)))}><Icon name="download" /> FLAC du morceau</button>
+            <button className="btn" style={{ flex: '1 1 160px', minHeight: 48 }} disabled={!!busy} onClick={() => void run('Rendu et encodage Ogg FLAC…', () => exportLossless(project, 'song', 'ogg', undefined, { loudness: loudness || null }, (m) => toast(m, 'error'), (m) => toast(m)))}><Icon name="download" /> Ogg (FLAC) du morceau</button>
             <button className="btn" style={{ flex: '1 1 160px', minHeight: 48 }} disabled={!!busy} onClick={() => void run('Projet…', () => exportProjectFile(project))}><Icon name="folder" /> Fichier projet (.beatcrew)</button>
+          </div>
+          <div className="field">
+            <label htmlFor="loudness-preset">Loudness de destination (FLAC / Ogg)</label>
+            <select id="loudness-preset" value={loudness} onChange={(e) => setLoudness(e.target.value as LoudnessPresetId | '')}>
+              <option value="">Aucun preset (plafond master)</option>
+              {LOUDNESS_PRESETS.map((preset) => <option key={preset.id} value={preset.id}>{preset.label}</option>)}
+            </select>
+            <p className="tiny muted">
+              {loudness ? LOUDNESS_PRESETS.find((preset) => preset.id === loudness)?.note : 'Le plafond du master est respecté, sans normalisation loudness.'}
+              {' '}Gain vers la cible plafonné true-peak, sans limiteur caché : le rapport dit le niveau réellement obtenu.
+              Ogg = conteneur Ogg avec codec FLAC sans perte (pas Vorbis).
+            </p>
           </div>
           {busy && (
             <div className="col">
@@ -131,6 +149,30 @@ export function ProjectView() {
             })))}>
               <Icon name="wave" /> Importer des sons
             </button>
+            <button className="btn small" onClick={() => void pickFile('.mid,.midi,audio/midi,audio/x-midi').then((f) => void (f[0] && run('Import MIDI…', async () => {
+              assertImportSize(f[0], MAX_PROJECT_FILE_BYTES, 'un fichier MIDI');
+              const { project: imported, report } = importMidiToProject(new Uint8Array(await f[0].arrayBuffer()), f[0].name);
+              await saveNow();
+              useStore.getState().replaceProject(imported);
+              setMidiReport([
+                `${report.tracks} piste(s), ${report.notes} notes, ${report.bpm} BPM, ${report.tempoPoints} point(s) tempo, ${report.timeSigPoints} point(s) signature.`,
+                ...report.assignments,
+                ...report.warnings,
+              ]);
+              useStore.getState().toast('MIDI importé et assigné automatiquement (undo disponible).');
+            })))}>
+              <Icon name="piano" /> Importer un MIDI
+            </button>
+          </div>
+          {midiReport.length > 0 && (
+            <div className="col" role="status" aria-label="Rapport d’import MIDI">
+              <h3 className="h3">Assignation MIDI automatique</h3>
+              <ul className="small" style={{ margin: 0, paddingLeft: 18 }}>
+                {midiReport.map((line, i) => <li key={i}>{line}</li>)}
+              </ul>
+            </div>
+          )}
+          <div className="row wrap">
           </div>
         </div>
       </div>
