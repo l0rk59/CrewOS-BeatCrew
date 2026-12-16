@@ -21,7 +21,7 @@ const ROLE_AGENT: Record<TrackRole, AgentId> = {
   kick: 'drums', snare: 'drums', clap: 'drums', hat: 'drums', openhat: 'drums',
   perc: 'drums', cymbal: 'drums', fx: 'sound', bass: 'bass', chords: 'harmony',
   melody: 'melody', counter: 'melody', pad: 'harmony', arp: 'melody',
-  sample: 'digger', chops: 'digger',
+  sample: 'digger', chops: 'digger', voice: 'sound', audio: 'sound',
 };
 
 /**

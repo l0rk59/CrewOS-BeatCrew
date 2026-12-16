@@ -1,8 +1,9 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { useStore } from '../state/store';
 import {
-  INTERNAL_PLUGINS, instantiatePlugin, instrumentTrackCompatibility,
-  measurePluginQuality, midiLearnValue, recallPluginSnapshot, setPluginParam,
+  INTERNAL_PLUGINS, PLUGIN_CONFLICT_RULE, instantiatePlugin, instrumentTrackCompatibility,
+  isPluginParamWired, measurePluginQuality, midiLearnValue, pluginPlacement,
+  recallPluginSnapshot, setPluginParam,
   suiteReport, togglePluginLock, type PluginInstance,
 } from '../audio/plugins/internalSuite';
 import { enableMidi, onMidiMessage } from '../audio/midi-input';
@@ -29,12 +30,16 @@ export function InternalPlugins() {
   const selectedTrackId = useStore((s) => s.selectedTrackId);
   const track = project.tracks.find((t) => t.id === selectedTrackId) ?? project.tracks[0];
   const plugin = INTERNAL_PLUGINS.find((p) => p.id === selectedId) ?? INTERNAL_PLUGINS[0]!;
-  const attached = plugin.kind === 'mastering'
+  const placement = pluginPlacement(selectedId);
+  const [targetChoice, setTargetChoice] = useState<'track' | 'master'>('track');
+  const target: 'track' | 'master' = !placement.track ? 'master'
+    : !placement.master ? 'track' : targetChoice;
+  const attached = target === 'master'
     ? project.masterPlugins?.find((x) => x.pluginId === selectedId)
     : track?.plugins?.find((x) => x.pluginId === selectedId);
   // État non attaché clé plugin+PISTE : les réglages préparés pour une
   // piste ne fuient pas sur une autre piste (ni sur le master).
-  const stateKey = pluginStateKey(plugin.kind === 'mastering' ? null : track?.id, selectedId);
+  const stateKey = pluginStateKey(target === 'master' ? null : track?.id, selectedId);
   const inst = attached ?? instances[stateKey] ?? instantiatePlugin(selectedId);
   const quality = useMemo(() => {
     try { return measurePluginQuality(selectedId); } catch { return null; }
@@ -43,7 +48,7 @@ export function InternalPlugins() {
     setInstances((m) => ({ ...m, [stateKey]: next }));
     if (!attached) return;
     useStore.getState().update((draft) => {
-      const list = plugin.kind === 'mastering' ? draft.masterPlugins : draft.tracks.find((t) => t.id === track?.id)?.plugins;
+      const list = target === 'master' ? draft.masterPlugins : draft.tracks.find((t) => t.id === track?.id)?.plugins;
       const i = list?.findIndex((x) => x.pluginId === selectedId) ?? -1;
       if (list && i >= 0) list[i] = next;
     }, coalesce ? { coalesce } : undefined);
@@ -111,10 +116,10 @@ export function InternalPlugins() {
     setLearnArmed(param);
     setMidiNote(`MIDI Learn armé pour ${param} : bouge un contrôleur CC${state.inputs.length ? ` (${state.inputs.join(', ')})` : ''}.`);
   };
-  const compat = track ? instrumentTrackCompatibility(selectedId, track.kind) : { ok: true as boolean, warning: undefined as string | undefined };
+  const compat = track && target === 'track' ? instrumentTrackCompatibility(selectedId, track.kind) : { ok: true as boolean, warning: undefined as string | undefined };
   const attach = () => {
     useStore.getState().update((draft) => {
-      if (plugin.kind === 'mastering') {
+      if (target === 'master') {
         draft.masterPlugins = [...(draft.masterPlugins ?? []).filter((x) => x.pluginId !== selectedId), inst];
       } else {
         const t = draft.tracks.find((x) => x.id === track?.id);
@@ -131,7 +136,7 @@ export function InternalPlugins() {
   };
   const detach = () => {
     useStore.getState().update((draft) => {
-      if (plugin.kind === 'mastering') draft.masterPlugins = (draft.masterPlugins ?? []).filter((x) => x.pluginId !== selectedId);
+      if (target === 'master') draft.masterPlugins = (draft.masterPlugins ?? []).filter((x) => x.pluginId !== selectedId);
       else {
         const t = draft.tracks.find((x) => x.id === track?.id);
         if (t) t.plugins = (t.plugins ?? []).filter((x) => x.pluginId !== selectedId);
@@ -176,20 +181,36 @@ export function InternalPlugins() {
               ? `Instrument branché sur la piste ${track?.name ?? ''} : le scheduler le joue en temps réel (famille ${INSTRUMENT_PLUGIN_FAMILIES[selectedId] ?? plugin.family}, paramètres/automation/verrous ci-dessous).`
               : `Instrument non branché : attache-le à la piste ${track?.name ?? ''} pour qu'elle le joue${attachedInstrument ? ` (remplacera « ${INTERNAL_PLUGINS.find((x) => x.id === attachedInstrument.pluginId)?.name ?? attachedInstrument.pluginId} », un seul instrument par piste)` : ''}.`
             : attached
-              ? `Branché en temps réel sur ${plugin.kind === 'mastering' ? 'le bus master' : `la piste ${track?.name ?? ''}`} (live + export, automation au step, bypass, verrous).`
-              : `Non branché : attache-le à ${plugin.kind === 'mastering' ? 'le bus master' : `la piste ${track?.name ?? ''}`} pour l'entendre en temps réel.`}
+              ? `Branché en temps réel sur ${target === 'master' ? 'le bus master' : `la piste ${track?.name ?? ''}`} (live + export, automation au step, bypass, verrous).`
+              : `Non branché : attache-le à ${target === 'master' ? 'le bus master' : `la piste ${track?.name ?? ''}`} pour l'entendre en temps réel.`}
         </p>
-        {plugin.kind !== 'mastering' && (
-          <div className="row wrap" style={{ alignItems: 'center', gap: 8 }}>
-            <label htmlFor="plugin-track">Piste cible</label>
-            <select id="plugin-track" value={track?.id ?? ''}
-              onChange={(e) => useStore.getState().selectTrack(e.target.value)}>
-              {project.tracks.map((t) => (
-                <option key={t.id} value={t.id}>{t.name} · {t.kind}</option>
-              ))}
-            </select>
-          </div>
-        )}
+        <p role="status">Placement : {placement.note} {PLUGIN_CONFLICT_RULE}</p>
+        <div className="row wrap" style={{ alignItems: 'center', gap: 8 }}>
+          <span>Destination</span>
+          <button type="button" className={target === 'track' ? 'chip on' : 'chip'}
+            aria-pressed={target === 'track'} disabled={!placement.track}
+            title={placement.track ? undefined : placement.note}
+            onClick={() => setTargetChoice('track')}>
+            Piste{placement.track ? '' : ' (impossible)'}
+          </button>
+          <button type="button" className={target === 'master' ? 'chip on' : 'chip'}
+            aria-pressed={target === 'master'} disabled={!placement.master}
+            title={placement.master ? undefined : placement.note}
+            onClick={() => setTargetChoice('master')}>
+            Master{placement.master ? '' : ' (impossible)'}
+          </button>
+          {target === 'track' && (
+            <>
+              <label htmlFor="plugin-track">Piste cible</label>
+              <select id="plugin-track" value={track?.id ?? ''}
+                onChange={(e) => useStore.getState().selectTrack(e.target.value)}>
+                {project.tracks.map((t) => (
+                  <option key={t.id} value={t.id}>{t.name} · {t.kind}</option>
+                ))}
+              </select>
+            </>
+          )}
+        </div>
         {compat.warning && (
           <p role={compat.ok ? 'status' : 'alert'}>{compat.ok ? '⚠ ' : '⛔ '}{compat.warning}</p>
         )}
@@ -222,12 +243,16 @@ export function InternalPlugins() {
             onClick={() => update(recallPluginSnapshot(inst, 'B'))}>Rappeler B</button>
         </div>
         {midiNote && <p role="status">{midiNote}</p>}
-        {plugin.params.map((spec) => (
+        {plugin.params.map((spec) => {
+          const wired = isPluginParamWired(selectedId, spec.id);
+          return (
           <div key={spec.id} className="row" style={{ alignItems: 'center', gap: 8 }}>
             <label className="grow">
               {spec.label} : {inst.params[spec.id]} {spec.unit}
+              {!wired && <span> — non branché (conservé dans le projet, sans effet sonore)</span>}
               <input type="range" min={spec.min} max={spec.max} step={(spec.max - spec.min) / 200}
-                value={inst.params[spec.id]} aria-label={spec.label}
+                value={inst.params[spec.id]} aria-label={spec.label} disabled={!wired}
+                title={wired ? undefined : 'Paramètre non branché sur le moteur : conservé, sans effet sonore'}
                 onChange={(e) => update(setPluginParam(inst, spec.id, Number(e.target.value), 'manuel'), `plugin:${stateKey}:${spec.id}`)} />
             </label>
             <button type="button" className={inst.locked.includes(spec.id) ? 'chip on' : 'chip'}
@@ -255,7 +280,8 @@ export function InternalPlugins() {
                 }}>✕ CC</button>
             )}
           </div>
-        ))}
+          );
+        })}
         {quality && (
           <p role="status">
             Qualité mesurée (proxy) : {quality.verdict}, peak {quality.peakDb.toFixed(1)} dB,

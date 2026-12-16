@@ -30,7 +30,7 @@ describe('free-provider-ui', () => {
       providerId: 'groq', model: 'llama-3.3-70b-versatile', keyRef: keyRefFor('groq'), quotaLeft: 5,
     }]);
     expect(excluded[0]?.providerId).toBe('gemini');
-    expect(excluded[0]?.reason).toContain('quota non suivi');
+    expect(excluded[0]?.reason).toContain('non documenté');
   });
 
   it('chat 0 € : clé AI Gateway réutilisée via keyref, quota décrémenté après réponse', async () => {

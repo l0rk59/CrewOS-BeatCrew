@@ -15,7 +15,7 @@
 // - Budget strictement 0 € : runFreeProviderChat refuse tout le reste.
 
 import {
-  consumeFreeQuota, runFreeProviderChat,
+  consumeFreeQuota, runFreeProviderChat, seedDocumentedQuota, syncQuotaFromHeaders,
   WIRED_FREE_ENDPOINTS, type FreeProviderCandidate, type FreeProviderChatResult,
   type FreeQuotaLedgerEntry,
 } from '../../integration/free-provider-gateway';
@@ -217,18 +217,28 @@ export function buildCandidates(
   configs: FreeCandidateConfig[],
   ledger: FreeQuotaLedgerEntry[],
   now = new Date(),
-): { candidates: FreeProviderCandidate[]; excluded: Array<{ providerId: string; reason: string }> } {
+): {
+  candidates: FreeProviderCandidate[];
+  excluded: Array<{ providerId: string; reason: string }>;
+  /** Registre après amorçage automatique des quotas documentés. */
+  ledger: FreeQuotaLedgerEntry[];
+} {
   const candidates: FreeProviderCandidate[] = [];
   const excluded: Array<{ providerId: string; reason: string }> = [];
+  let working = ledger;
   for (const config of configs) {
     if (!config.enabled) continue;
     if (!config.model.trim()) {
       excluded.push({ providerId: config.providerId, reason: 'modèle non renseigné' });
       continue;
     }
-    const entry = ledger.find((e) => e.providerId === config.providerId);
+    // Zéro saisie : quota documenté amorcé automatiquement (Groq,
+    // OpenRouter :free…) ; sans quota documenté, refus honnête.
+    const seeded = seedDocumentedQuota(working, config.providerId, now);
+    if (seeded.seeded) working = seeded.ledger;
+    const entry = working.find((e) => e.providerId === config.providerId);
     if (!entry) {
-      excluded.push({ providerId: config.providerId, reason: 'quota non suivi : renseigne appels restants + date de reset avant tout appel' });
+      excluded.push({ providerId: config.providerId, reason: seeded.reason });
       continue;
     }
     if (Date.parse(entry.resetAt) <= now.getTime()) {
@@ -247,7 +257,7 @@ export function buildCandidates(
       quotaLeft: entry.left,
     });
   }
-  return { candidates, excluded };
+  return { candidates, excluded, ledger: working };
 }
 
 export interface FreeChatOutcome {
@@ -283,7 +293,12 @@ export async function runFreeChatFromSettings(input: {
   fetchFn?: (input: string, init: RequestInit) => Promise<Response>;
   now?: Date;
 }): Promise<FreeChatOutcome> {
-  const { candidates, excluded } = buildCandidates(input.configs, input.ledger, input.now);
+  const built = buildCandidates(input.configs, input.ledger, input.now);
+  const { candidates, excluded } = built;
+  if (built.ledger !== input.ledger) {
+    input.ledger.splice(0, input.ledger.length, ...built.ledger);
+    saveFreeQuotaLedger(built.ledger);
+  }
   let workingLedger = input.ledger;
   const quotaNotes: string[] = [];
   const reserveQuota = (providerId: string): Promise<boolean> => {
@@ -324,6 +339,15 @@ export async function runFreeChatFromSettings(input: {
     fetchFn: input.fetchFn,
     now: input.now ? () => input.now! : undefined,
     reserveQuota,
+    onRateLimit: (providerId, info) => {
+      const synced = syncQuotaFromHeaders(workingLedger, providerId, info, input.now);
+      if (synced.synced) {
+        workingLedger = synced.ledger;
+        input.ledger.splice(0, input.ledger.length, ...synced.ledger);
+        saveFreeQuotaLedger(synced.ledger);
+        quotaNotes.push(synced.reason);
+      }
+    },
   });
   // Les exclusions locales (quota/modèle) font partie du journal honnête.
   result.attempts.unshift(...excluded.map((e) => ({ providerId: e.providerId, ok: false, detail: e.reason })));
