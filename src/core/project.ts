@@ -15,7 +15,7 @@ import {
   synthPreset,
 } from './presets';
 import { SCALE_NAMES } from './theory';
-import type {
+import type { InternalPluginInstance,
   ArtDirection,
   AutoParam,
   AutomationLane,
@@ -493,6 +493,42 @@ function cleanFx(x: unknown): FxReturns {
   };
 }
 
+
+function cleanPlugins(x: unknown): InternalPluginInstance[] | undefined {
+  if (!Array.isArray(x)) return undefined;
+  const out: InternalPluginInstance[] = [];
+  for (const item of x.slice(0, 8)) {
+    if (!isRecord(item) || typeof item.pluginId !== 'string' || !item.pluginId) continue;
+    const params: Record<string, number> = {};
+    if (isRecord(item.params)) {
+      for (const [k, v] of Object.entries(item.params).slice(0, 32)) {
+        if (typeof v === 'number' && Number.isFinite(v)) params[k.slice(0, 40)] = Math.max(-100000, Math.min(100000, v));
+      }
+    }
+    const midiLearn: Record<string, number> = {};
+    if (isRecord(item.midiLearn)) {
+      for (const [k, v] of Object.entries(item.midiLearn).slice(0, 16)) {
+        if (typeof v === 'number' && Number.isFinite(v)) midiLearn[k.slice(0, 40)] = int(v, 0, 0, 127);
+      }
+    }
+    const automation = Array.isArray(item.automation) ? item.automation.slice(0, 8).flatMap((lane) => {
+      if (!isRecord(lane) || typeof lane.param !== 'string' || !Array.isArray(lane.points)) return [];
+      const points = lane.points.slice(0, 64).flatMap((pt) =>
+        isRecord(pt) && typeof pt.step === 'number' && Number.isFinite(pt.step) && typeof pt.value === 'number' && Number.isFinite(pt.value)
+          ? [{ step: Math.max(0, Math.min(100000, pt.step)), value: Math.max(-100000, Math.min(100000, pt.value)) }] : []);
+      return points.length ? [{ param: lane.param.slice(0, 40), points }] : [];
+    }) : [];
+    out.push({
+      pluginId: item.pluginId.slice(0, 60), params,
+      bypass: item.bypass === true,
+      mode: item.mode === 'auto' || item.mode === 'manuel' ? item.mode : 'assisté',
+      locked: Array.isArray(item.locked) ? item.locked.filter((v): v is string => typeof v === 'string').slice(0, 32).map((v) => v.slice(0, 40)) : [],
+      midiLearn, automation,
+    });
+  }
+  return out.length ? out : undefined;
+}
+
 function cleanTrack(x: unknown, seen: Set<string>): Track | null {
   if (!isRecord(x)) return null;
   const kind: TrackKind = (TRACK_KINDS as readonly string[]).includes(x.kind as string)
@@ -524,6 +560,7 @@ function cleanTrack(x: unknown, seen: Set<string>): Track | null {
     ...(sampleId ? { sampleId } : {}),
     ...(chokeGroup !== undefined ? { chokeGroup } : {}),
     mixer: cleanChannel(x.mixer),
+    ...(cleanPlugins(x.plugins) ? { plugins: cleanPlugins(x.plugins) } : {}),
   };
 }
 
@@ -922,6 +959,7 @@ export function normalizeProject(raw: unknown): Project {
     patterns,
     sections,
     master: cleanMaster(p.master),
+    ...(cleanPlugins(p.masterPlugins) ? { masterPlugins: cleanPlugins(p.masterPlugins) } : {}),
     fx: cleanFx(p.fx),
     chords: cleanChords(p.chords, patternIds),
     ...(crew ? { crew } : {}),

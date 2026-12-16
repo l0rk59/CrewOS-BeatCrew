@@ -229,6 +229,16 @@ export class Scheduler {
       if (t) this.graph.strip(t).resetAutomation(Math.max(this.ctx.currentTime, toTime(from)));
     }
     this.automated = now;
+    // Automation des plugins internes : évaluée au début de chaque fenêtre
+    // (live : fenêtres fréquentes ; offline : valeur de fenêtre, documenté).
+    for (const track of project.tracks) {
+      if (track.plugins?.some((pl) => pl.automation.length)) {
+        this.graph.strip(track).applyPlugins(track.plugins, from);
+      }
+    }
+    if (project.masterPlugins?.some((pl) => pl.automation.length)) {
+      this.graph.master.applyPlugins(project.masterPlugins, from);
+    }
     if (!now.size) return;
     let spans: Array<{ pattern: Project['patterns'][number] | undefined; start: number; end: number }>;
     if (mode === 'pattern') {

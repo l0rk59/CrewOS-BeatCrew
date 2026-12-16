@@ -285,6 +285,19 @@ export interface ChannelSettings {
   fxBypass?: boolean;
 }
 
+/** Instance sérialisable d'un plugin interne (effet sur piste, mastering sur master). */
+export interface InternalPluginInstance {
+  pluginId: string;
+  params: Record<string, number>;
+  bypass: boolean;
+  mode: 'auto' | 'assisté' | 'manuel';
+  locked: string[];
+  midiLearn: Record<string, number>;
+  automation: { param: string; points: { step: number; value: number }[] }[];
+  snapshotA?: Record<string, number>;
+  snapshotB?: Record<string, number>;
+}
+
 export interface Track {
   id: string;
   name: string;
@@ -300,6 +313,8 @@ export interface Track {
   /** tracks of the same choke group cut each other (closed / open hat) */
   chokeGroup?: number;
   mixer: ChannelSettings;
+  /** effets internes branchés au moteur temps réel */
+  plugins?: InternalPluginInstance[];
 }
 
 export interface Note {
@@ -596,6 +611,8 @@ export interface Project {
   patterns: Pattern[];
   sections: Section[];
   master: MasterSettings;
+  /** chaîne mastering interne branchée au bus master */
+  masterPlugins?: InternalPluginInstance[];
   fx: FxReturns;
   /** progression per pattern id, written by the harmony agent */
   chords: Record<string, ChordInfo[]>;

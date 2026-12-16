@@ -208,7 +208,12 @@ export function convolveIr(input: Float32Array, ir: Float32Array, wet = 0.35): F
   const bRe = new Float64Array(size);
   const bIm = new Float64Array(size);
   aRe.set(input.subarray(0, size));
-  bRe.set(ir.subarray(0, size));
+  // Normalisation d'énergie de l'IR : sans elle, une IR longue explose le
+  // gain (mesuré +13 dB de crête sur la reverb noyau).
+  let irEnergy = 0;
+  for (let i = 0; i < Math.min(ir.length, size); i++) irEnergy += ir[i]! * ir[i]!;
+  const irScale = irEnergy > 0 ? 1 / Math.sqrt(irEnergy) : 1;
+  for (let i = 0; i < Math.min(ir.length, size); i++) bRe[i] = ir[i]! * irScale;
   fft(aRe, aIm, false);
   fft(bRe, bIm, false);
   for (let i = 0; i < size; i++) {

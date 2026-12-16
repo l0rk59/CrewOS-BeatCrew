@@ -18,17 +18,18 @@
 // futur code mutait un mixer en place, le prochain Play resynchroniserait le
 // graphe en entier ; seule l'édition en cours de lecture pourrait attendre.
 
-import type { ChannelSettings, FxReturns, MasterSettings, Project } from '../../core/types';
+import type { ChannelSettings, FxReturns, InternalPluginInstance, MasterSettings, Project } from '../../core/types';
 
 export interface AppliedStrip {
   mixer: ChannelSettings;
   audible: boolean;
+  plugins?: InternalPluginInstance[];
 }
 
 /** Ce que le graphe a déjà appliqué, pour comparer à la prochaine sync. */
 export interface SyncSnapshot {
   strips: Map<string, AppliedStrip>;
-  master: { settings: MasterSettings; neutral: boolean } | null;
+  master: { settings: MasterSettings; neutral: boolean; plugins?: InternalPluginInstance[] } | null;
   fx: { settings: FxReturns; bpm: number; reverbUsed: boolean } | null;
 }
 
@@ -71,14 +72,14 @@ export function planSync(previous: SyncSnapshot | null, project: Project, heard:
     }
     if (audible && track.mixer.reverb > 0.001) reverbUsed = true;
     const applied = previous?.strips.get(track.id);
-    if (options.immediate || !applied || applied.mixer !== track.mixer || applied.audible !== audible) {
+    if (options.immediate || !applied || applied.mixer !== track.mixer || applied.audible !== audible || applied.plugins !== track.plugins) {
       applyTracks.add(track.id);
     }
-    strips.set(track.id, { mixer: track.mixer, audible });
+    strips.set(track.id, { mixer: track.mixer, audible, plugins: track.plugins });
   }
   const neutral = !!options.neutralMaster;
   const applyMaster =
-    !!options.immediate || !previous?.master || previous.master.settings !== project.master || previous.master.neutral !== neutral;
+    !!options.immediate || !previous?.master || previous.master.settings !== project.master || previous.master.neutral !== neutral || previous.master.plugins !== project.masterPlugins;
   const applyFx =
     !!options.immediate ||
     !previous?.fx ||
@@ -92,7 +93,7 @@ export function planSync(previous: SyncSnapshot | null, project: Project, heard:
     reverbUsed,
     snapshot: {
       strips,
-      master: { settings: project.master, neutral },
+      master: { settings: project.master, neutral, plugins: project.masterPlugins },
       fx: { settings: project.fx, bpm: project.bpm, reverbUsed },
     },
   };

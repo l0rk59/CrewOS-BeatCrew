@@ -3,7 +3,7 @@
 // Costly stages (saturation, compression, chorus, reverb) are only wired in
 // when they are used, which keeps phones and offline renders light.
 
-import type { AudioData, ChannelSettings, FxReturns, MasterSettings, Project, Track } from '../../core/types';
+import type { AudioData, ChannelSettings, FxReturns, InternalPluginInstance, MasterSettings, Project, Track } from '../../core/types';
 import { dbToGain } from '../../core/theory';
 import { audibleTracks, stepSeconds } from '../../core/project';
 import { LruCache } from '../../core/lru';
@@ -150,6 +150,23 @@ function impulse(sampleRate: number, size: number, tone: number): AudioData {
   }
   return ir;
 }
+
+
+/** Valeur d'un paramètre de plugin à un step (automation linéaire). */
+export function pluginParamAt(inst: InternalPluginInstance, param: string, step = 0): number {
+  const lane = inst.automation.find((a) => a.param === param);
+  if (!lane?.points.length) return inst.params[param] ?? 0;
+  const pts = [...lane.points].sort((a, b) => a.step - b.step);
+  if (step <= pts[0]!.step) return pts[0]!.value;
+  for (let i = 1; i < pts.length; i++) {
+    if (step <= pts[i]!.step) {
+      const a = pts[i - 1]!, b = pts[i]!;
+      return a.value + (b.value - a.value) * ((step - a.step) / Math.max(1, b.step - a.step));
+    }
+  }
+  return pts[pts.length - 1]!.value;
+}
+const clamp = (v: number, lo: number, hi: number) => Math.max(lo, Math.min(hi, v));
 
 export class ChannelStrip {
   readonly input: GainNode;
@@ -436,6 +453,72 @@ export class ChannelStrip {
     this.reverbSend = audible && !bypass ? s.reverb : 0;
   }
 
+  /**
+   * Branche les effets internes de la piste sur les nœuds temps réel du strip
+   * (même graphe live/offline). Bypass = aucun effet. Les familles sans nœud
+   * dédié (gate/de-esser/restauration/pitch-formant) agissent via leurs
+   * noyaux purs hors-ligne et restent partielles en temps réel (documenté).
+   */
+  applyPlugins(instances: InternalPluginInstance[] | undefined, step = 0): void {
+    if (!instances?.length) return;
+    const c = this.ctx;
+    for (const inst of instances) {
+      if (inst.bypass) continue;
+      const v = (param: string, fallback: number) => {
+        const value = pluginParamAt(inst, param, step);
+        return Number.isFinite(value) ? value : fallback;
+      };
+      switch (inst.pluginId) {
+        case 'dynamic-eq':
+          setSmooth(this.mid.frequency, clamp(v('freq', 300), 40, 16000), c, false);
+          setSmooth(this.mid.Q, clamp(v('q', 1.2), 0.3, 12), c, false);
+          setSmooth(this.mid.gain, clamp(v('gain', -3), -18, 18), c, false);
+          break;
+        case 'compressor':
+          this.rewire(this.wiredDrive, true, this.wiredCrush);
+          setSmooth(this.comp.threshold, clamp(v('threshold', -16), -60, 0), c, false);
+          setSmooth(this.comp.ratio, clamp(v('ratio', 3), 1, 20), c, false);
+          setSmooth(this.comp.attack, clamp(v('attack', 18) / 1000, 0.0001, 0.5), c, false);
+          setSmooth(this.comp.release, clamp(v('release', 180) / 1000, 0.01, 1), c, false);
+          setSmooth(this.makeup.gain, dbToGain(clamp(v('makeup', 2), 0, 24)), c, false);
+          break;
+        case 'saturation': {
+          const drive = clamp(v('drive', 0.3), 0, 1) * clamp(v('mix', 0.3), 0, 1) * 2;
+          this.rewire(drive > 0.001, this.wiredComp, this.wiredCrush);
+          this.shaper.curve = drive > 0.001 ? driveCurve(Math.min(1, drive) * 0.8) : null;
+          this.shaper.oversample = drive > 0.001 ? '4x' : 'none';
+          break;
+        }
+        case 'exciter':
+          setSmooth(this.high.frequency, clamp(v('freq', 8000), 2000, 16000), c, false);
+          setSmooth(this.high.gain, clamp(v('amount', 0.25), 0, 1) * 6, c, false);
+          break;
+        case 'modulation':
+          setSmooth(this.ensureChorus().gain, clamp(v('mix', 0.3), 0, 1) * 0.8, c, false);
+          if (this.chorusLfo) setSmooth(this.chorusLfo.frequency, clamp(v('rate', 0.3), 0.01, 8), c, false);
+          break;
+        case 'spatial':
+          setSmooth(this.ensureSide().gain, clamp((v('width', 1) - 0.5), 0, 1.5) * 0.6, c, false);
+          break;
+        case 'transient':
+          setSmooth(this.comp.attack, clamp(0.006 - v('attack', 0.25) * 0.004, 0.0005, 0.05), c, false);
+          break;
+        case 'sidechain':
+          this.sidechain = clamp(Math.abs(v('amountDb', -5)) / 24, 0, 1);
+          break;
+        case 'reverb':
+          setSmooth(this.sendRev.gain, clamp(v('mix', 0.3), 0, 1), c, false);
+          this.reverbSend = clamp(v('mix', 0.3), 0, 1);
+          break;
+        case 'delay':
+          setSmooth(this.sendDel.gain, clamp(v('mix', 0.3), 0, 1), c, false);
+          break;
+        default:
+          break; // instruments + familles noyau pur : pas de nœud strip dédié
+      }
+    }
+  }
+
   /** Ducks the channel at time t (sidechain from the kick). */
   duckAt(t: number, releaseSec: number): void {
     if (this.sidechain <= 0.001) return;
@@ -601,6 +684,42 @@ export class MasterBus {
     this.lofi = m.lofi;
   }
 
+  /** Chaîne mastering interne sur le bus master (glue, largeur, ceiling). */
+  applyPlugins(instances: InternalPluginInstance[] | undefined, step = 0): void {
+    if (!instances?.length) return;
+    const c = this.ctx;
+    for (const inst of instances) {
+      if (inst.bypass) continue;
+      const v = (param: string, fallback: number) => {
+        const value = pluginParamAt(inst, param, step);
+        return Number.isFinite(value) ? value : fallback;
+      };
+      if (inst.pluginId === 'mastering') {
+        const glue = clamp(v('glue', 0.4), 0, 1);
+        setSmooth(this.glue.threshold, -glue * 22, c, false);
+        setSmooth(this.glue.ratio, 1 + glue * 2.5, c, false);
+        const w = clamp(v('width', 0.95), 0, 1.5);
+        setSmooth(this.widthLL.gain, (1 + w) / 2, c, false);
+        setSmooth(this.widthRR.gain, (1 + w) / 2, c, false);
+        setSmooth(this.widthLR.gain, (1 - w) / 2, c, false);
+        setSmooth(this.widthRL.gain, (1 - w) / 2, c, false);
+        const ceiling = clamp(v('ceiling', -1), -6, 0);
+        setSmooth(this.limiter.threshold, ceiling - 2, c, false);
+        this.clip.curve = clipCurve(dbToGain(ceiling));
+        this.lastCeiling = ceiling;
+      } else if (inst.pluginId === 'saturation') {
+        const amount = clamp(v('drive', 0.3), 0, 1);
+        this.sat.curve = amount > 0.001 ? tapeCurve(amount) : null;
+        this.sat.oversample = amount > 0.001 ? '4x' : 'none';
+        this.satIn.gain.value = amount > 0.001 ? 0.5 : 1;
+        this.lastSat = amount;
+      } else if (inst.pluginId === 'compressor') {
+        setSmooth(this.glue.threshold, clamp(v('threshold', -16), -60, 0), c, false);
+        setSmooth(this.glue.ratio, clamp(v('ratio', 3), 1, 20), c, false);
+      }
+    }
+  }
+
   /** Starts the vinyl crackle loop (only heard when lofi > 0). */
   startVinyl(at: number): void {
     if (this.lofi <= 0.001 || this.vinylSource) return;
@@ -753,13 +872,14 @@ export class MixGraph {
     for (const t of project.tracks) {
       if (opts.onlyAudible && !heard.has(t.id)) continue;
       const strip = this.strip(t);
-      if (plan.applyTracks.has(t.id)) strip.apply(t.mixer, heard.has(t.id), opts.immediate);
+      if (plan.applyTracks.has(t.id)) { strip.apply(t.mixer, heard.has(t.id), opts.immediate); strip.applyPlugins(t.plugins); }
     }
     if (plan.applyMaster) {
       const master = opts.neutralMaster
         ? { ...project.master, glue: 0, drive: 0, saturation: 0, lofi: 0, eqLow: 0, eqHigh: 0, width: 1 }
         : project.master;
       this.master.apply(master, opts.immediate);
+      if (!opts.neutralMaster) this.master.applyPlugins(project.masterPlugins);
     }
     if (plan.applyFx) this.fx.apply(project.fx, project.bpm, !!opts.immediate, plan.reverbUsed);
     this.lastSync = plan.snapshot;

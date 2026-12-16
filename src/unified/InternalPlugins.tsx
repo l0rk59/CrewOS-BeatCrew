@@ -1,4 +1,5 @@
 import { useMemo, useState } from 'react';
+import { useStore } from '../state/store';
 import {
   INTERNAL_PLUGINS, instantiatePlugin, measurePluginQuality, setPluginParam,
   suiteReport, type PluginInstance,
@@ -9,12 +10,45 @@ export function InternalPlugins() {
   const report = suiteReport();
   const [selectedId, setSelectedId] = useState('reverb');
   const [instances, setInstances] = useState<Record<string, PluginInstance>>({});
+  const project = useStore((s) => s.project);
+  const selectedTrackId = useStore((s) => s.selectedTrackId);
+  const track = project.tracks.find((t) => t.id === selectedTrackId) ?? project.tracks[0];
   const plugin = INTERNAL_PLUGINS.find((p) => p.id === selectedId) ?? INTERNAL_PLUGINS[0]!;
-  const inst = instances[selectedId] ?? instantiatePlugin(selectedId);
+  const attached = plugin.kind === 'mastering'
+    ? project.masterPlugins?.find((x) => x.pluginId === selectedId)
+    : track?.plugins?.find((x) => x.pluginId === selectedId);
+  const inst = attached ?? instances[selectedId] ?? instantiatePlugin(selectedId);
   const quality = useMemo(() => {
     try { return measurePluginQuality(selectedId); } catch { return null; }
   }, [selectedId]);
-  const update = (next: PluginInstance) => setInstances((m) => ({ ...m, [selectedId]: next }));
+  const update = (next: PluginInstance) => {
+    setInstances((m) => ({ ...m, [selectedId]: next }));
+    if (!attached) return;
+    useStore.getState().update((draft) => {
+      const list = plugin.kind === 'mastering' ? draft.masterPlugins : draft.tracks.find((t) => t.id === track?.id)?.plugins;
+      const i = list?.findIndex((x) => x.pluginId === selectedId) ?? -1;
+      if (list && i >= 0) list[i] = next;
+    });
+  };
+  const attach = () => {
+    useStore.getState().update((draft) => {
+      if (plugin.kind === 'mastering') {
+        draft.masterPlugins = [...(draft.masterPlugins ?? []).filter((x) => x.pluginId !== selectedId), inst];
+      } else {
+        const t = draft.tracks.find((x) => x.id === track?.id);
+        if (t) t.plugins = [...(t.plugins ?? []).filter((x) => x.pluginId !== selectedId), inst];
+      }
+    });
+  };
+  const detach = () => {
+    useStore.getState().update((draft) => {
+      if (plugin.kind === 'mastering') draft.masterPlugins = (draft.masterPlugins ?? []).filter((x) => x.pluginId !== selectedId);
+      else {
+        const t = draft.tracks.find((x) => x.id === track?.id);
+        if (t) t.plugins = (t.plugins ?? []).filter((x) => x.pluginId !== selectedId);
+      }
+    });
+  };
 
   return (
     <section aria-label="Suite de plugins internes">
@@ -40,6 +74,20 @@ export function InternalPlugins() {
           oversampling {plugin.oversampling}x
           {plugin.articulations.length ? ` · articulations : ${plugin.articulations.join(', ')}` : ''}
         </p>
+        <p role="status">
+          {plugin.kind === 'instrument'
+            ? 'Instrument : noyau DSP mesuré + presets blueprints ; le jeu passe par les pistes synth/sampler du studio.'
+            : attached
+              ? `Branché en temps réel sur ${plugin.kind === 'mastering' ? 'le bus master' : `la piste ${track?.name ?? ''}`} (live + export, automation au step, bypass, verrous).`
+              : `Non branché : attache-le à ${plugin.kind === 'mastering' ? 'le bus master' : `la piste ${track?.name ?? ''}`} pour l'entendre en temps réel.`}
+        </p>
+        {plugin.kind !== 'instrument' && (
+          <div className="row wrap">
+            {attached
+              ? <button type="button" className="chip" onClick={detach}>Détacher</button>
+              : <button type="button" className="chip on" onClick={attach}>Attacher en temps réel</button>}
+          </div>
+        )}
         <div className="row wrap">
           {(['auto', 'assisté', 'manuel'] as const).map((m) => (
             <button key={m} type="button" className={inst.mode === m ? 'chip on' : 'chip'}

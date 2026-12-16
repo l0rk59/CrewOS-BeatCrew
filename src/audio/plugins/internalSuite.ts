@@ -12,6 +12,7 @@
 import { oscillatorSample, oversampledSaturation, audioQc, translationAudit } from '../dsp/excellence';
 import { renderPluckedString, renderMembrane, convolveIr, syntheticImpulseResponse, midiToFreq } from '../dsp/realistic';
 import { WORLD_BLUEPRINTS_DEEP, type WorldBlueprint } from '../../crewos/core/worldMusic';
+import type { InternalPluginInstance } from '../../core/types';
 
 export type PluginKind = 'instrument' | 'effect' | 'mastering';
 export type PluginFamily =
@@ -74,17 +75,7 @@ export const INTERNAL_PLUGINS: InternalPlugin[] = [
 
 export const pluginById = (id: string) => INTERNAL_PLUGINS.find((p) => p.id === id);
 
-export interface PluginInstance {
-  pluginId: string;
-  params: Record<string, number>;
-  bypass: boolean;
-  mode: 'auto' | 'assisté' | 'manuel';
-  locked: string[];
-  midiLearn: Record<string, number>;
-  automation: { param: string; points: { step: number; value: number }[] }[];
-  snapshotA?: Record<string, number>;
-  snapshotB?: Record<string, number>;
-}
+export type PluginInstance = InternalPluginInstance;
 export function instantiatePlugin(id: string): PluginInstance {
   const p = pluginById(id);
   if (!p) throw new Error(`Plugin interne inconnu : ${id}`);

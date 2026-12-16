@@ -53,3 +53,30 @@ describe('suite plugins internes', () => {
     expect(q.clipped).toBe(0);
   });
 });
+
+describe('plugins branchés temps réel (round 3)', () => {
+  it('automation évaluée au step + persistance projet bornée', async () => {
+    const { pluginParamAt } = await import('../engine/graph');
+    const { normalizeProject, newProject } = await import('../../core/project');
+    const inst = instantiatePlugin('reverb');
+    inst.automation = [{ param: 'mix', points: [{ step: 0, value: 0.1 }, { step: 16, value: 0.5 }] }];
+    expect(pluginParamAt(inst, 'mix', 8)).toBeCloseTo(0.3);
+    expect(pluginParamAt(inst, 'mix', 99)).toBe(0.5);
+    const project = newProject('test plugins');
+    project.tracks[0]!.plugins = [inst];
+    project.masterPlugins = [instantiatePlugin('mastering')];
+    const roundTrip = normalizeProject(JSON.parse(JSON.stringify(project)));
+    expect(roundTrip.tracks[0]!.plugins?.[0]?.pluginId).toBe('reverb');
+    expect(roundTrip.tracks[0]!.plugins?.[0]?.automation[0]?.points).toHaveLength(2);
+    expect(roundTrip.masterPlugins?.[0]?.pluginId).toBe('mastering');
+  });
+
+  it('exemples rendus mesurés pour les 29 plugins', () => {
+    for (const p of INTERNAL_PLUGINS) {
+      const q = measurePluginQuality(p.id);
+      expect(q.samples).toBeGreaterThan(0);
+      expect(q.clipped).toBe(0);
+      expect(q.latencyMs).toBeGreaterThanOrEqual(0);
+    }
+  });
+});
