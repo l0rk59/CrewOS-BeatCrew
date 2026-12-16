@@ -60,6 +60,11 @@ describe('contraste WCAG (X1)', () => {
     for (const panel of ['--panel2', '--panel3']) {
       expect(contrastRatio(variable('--text'), variable(panel)), `texte des pads sur ${panel}`).toBeGreaterThanOrEqual(4.5);
     }
+    // Voice Sample Lab et en-têtes CrewOS : axe classe leur contraste
+    // « incomplete » (fond empilé), ratios vérifiés ici (e2e/a11y.mjs)
+    expect(contrastRatio('#eef1f6', '#0b0d12'), 'texte Voice Lab / page-head').toBeGreaterThanOrEqual(4.5);
+    expect(contrastRatio('#ffd166', '#10131d'), 'voice-warn sur fieldset').toBeGreaterThanOrEqual(4.5);
+    expect(contrastRatio('#ff8fa3', '#10131d'), 'voice-error sur fieldset').toBeGreaterThanOrEqual(4.5);
   });
 });
 

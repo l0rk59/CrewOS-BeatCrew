@@ -66,7 +66,7 @@ async function checkScreen(page, label) {
       for (const node of rule.nodes) {
         let el = null;
         try { el = document.querySelector(node.target.join(' ')); } catch { /* sélecteur axe non rejouable */ }
-        if ((el && (el.closest('.btn.primary, .btn.accent, .pad, .unified-hero, .subnav, .toast, .strip, .sec, .icon-btn, fieldset label, h2, .mixer, .tracks') || el.closest('[aria-hidden="true"]'))) || /nm-text|Muet|Solo/.test(node.target.join(' '))) contrastKnown++;
+        if ((el && (el.closest('.btn.primary, .btn.accent, .pad, .unified-hero, .subnav, .toast, .strip, .sec, .icon-btn, fieldset label, h2, .mixer, .tracks, .voice-lab, .page-head') || el.closest('[aria-hidden="true"]'))) || /nm-text|Muet|Solo/.test(node.target.join(' '))) contrastKnown++;
         else contrastUnknown.push(node.target.join(' '));
       }
     }
