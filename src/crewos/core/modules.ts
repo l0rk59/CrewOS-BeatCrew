@@ -1,11 +1,63 @@
 import type { AppId, ModuleCollection } from './types';
 
+export type ModuleReality = 'réel' | 'partiel' | 'aperçu';
+
 export interface ModuleDef {
   id: AppId; collection: ModuleCollection; emoji: string; family: string;
   tagline: string; phase: 2 | 3 | 4 | 5 | 6 | 7; defaultStatus: string; agentId: string;
+  /**
+   * Honnêteté du module (vague 5), affichée dans l'en-tête :
+   * réel = moteur branché sur le projet/les données ; partiel = réel
+   * mais borné (matériel, compte, transport absent…) ; aperçu =
+   * approximation étiquetée. Aucun module ne simule une mesure.
+   */
+  reality: ModuleReality;
+  realityNote: string;
 }
+const PARTIAL: Partial<Record<AppId, string>> = {
+  stemvault: 'versions et import réels ; séparation de stems par modèle non embarquée',
+  collabroom: 'retours asynchrones locaux ; pas de temps réel sans relais',
+  beatstore: 'catalogue et licences réels ; aucun paiement dans l’app',
+  referencedna: 'structure de référence déclarée, jamais copiée',
+  versionbattle: 'A/B sur aperçus sonores ; versions du projet à comparer dans le Studio',
+  pluginvault: 'registre et licences ; plugins externes non hébergés (suite interne à la place)',
+  texturelab: 'patchs auditionnés et sauvegardés ; génération de textures par agents dans Créer',
+  repairlab: 'normalisation/gate réels ; pas de restauration professionnelle',
+  metadataforge: 'métadonnées depuis la release réelle',
+  agentos: 'missions locales bornées ; pas un LLM frontière',
+  lansync: 'deep links et file offline réels ; transport LAN à valider sur appareils',
+  dawbridge: 'packs et guides réels ; VST3/CLAP spécification seulement',
+  midicontrol: 'Web MIDI réel si le navigateur et le contrôleur le permettent',
+  nativehub: 'capacités détectées sur cet appareil ; natif à valider Xiaomi/PC',
+  audiomodels: 'registre et routage ; modèles seulement si configurés et consentis',
+  automationstudio: 'règles et dry-run réels ; exécution bornée aux actions locales',
+  realtimecollab: 'asynchrone réel ; relais temps réel non déployé',
+  synclicensing: 'catalogue pitch local ; aucun placement automatique',
+  voiceassistant: 'commandes texte et Web Speech si disponible',
+  livemode: 'setlist verrouillée locale ; live à valider sur scène',
+  sdk: 'validation de manifeste réelle ; modules tiers non exécutés',
+  tastebridge: 'OAuth PKCE réel avec ton Client ID ; seed corrigeable sans compte',
+  signaturelab: 'signature calculée depuis le projet ouvert',
+  originalityguard: 'similarité locale à ton catalogue ; pas un avis juridique',
+  xiaomicontrol: 'capacités et pads de cet appareil ; surface distante à valider sur Xiaomi',
+  careeros: 'compteurs du workspace ; aucun revenu inventé',
+  audiencelab: 'stats importées par CSV ; aucune audience inventée',
+  distributedrender: 'stems réels en local ; cluster seulement si appairé (Studio OS)',
+  legacyvault: 'archive ouverte exportable ; chiffrement via BackupMesh',
+  controllerlab: 'MIDI Learn réel si Web MIDI disponible',
+  opencrew: 'manifeste et checklist ; aucune contribution envoyée automatiquement',
+  modellab: 'routage et benchmarks mesurés ; modèles externes opt-in seulement',
+};
+const PREVIEW: Partial<Record<AppId, string>> = {
+  vinyllab: 'caractère vinyle approché en prévisualisation',
+  listeningworlds: 'filtres d’écoute approchés (voiture/téléphone/club), étiquetés',
+};
 const d = (id: AppId, collection: ModuleCollection, emoji: string, family: string, tagline: string, phase: 2|3|4|5|6|7, agentId='production'): ModuleDef =>
-  ({ id, collection, emoji, family, tagline, phase, defaultStatus: 'en cours', agentId });
+  ({
+    id, collection, emoji, family, tagline, phase, defaultStatus: 'en cours', agentId,
+    reality: PREVIEW[id] ? 'aperçu' : PARTIAL[id] ? 'partiel' : 'réel',
+    realityNote: PREVIEW[id] ?? PARTIAL[id] ?? 'moteur branché sur le projet et les données réels',
+  });
 
 export const PHASE_MODULES: ModuleDef[] = [
   d('mixcheck','mixChecks','🎚️','Finition','Comparer mix et référence',2,'mix'),

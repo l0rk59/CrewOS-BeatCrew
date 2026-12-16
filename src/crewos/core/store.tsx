@@ -23,6 +23,7 @@ import {
 import type { PersistenceStatus, WorkspacePersistence } from './persistence';
 import { createInitialState, reducer, type Action } from './workspace';
 import type { AppId, WorkspaceState } from './types';
+import { LEARNING_TASTE_KEY } from '../../integration/taste-keys';
 
 export interface Route {
   app: AppId;
@@ -146,6 +147,23 @@ export function StoreProvider({ children }: { children: ReactNode }) {
     if (!ready || !persistence) return;
     void persistence.save(state);
   }, [state, ready, persistence]);
+
+  // Pont goût (vague 2) : learning.taste miroité en localStorage pour
+  // que la génération BeatCrew lise le même système de goût effectif
+  // (affinités genre/blueprint/ambiance), sans ouvrir IndexedDB.
+  useEffect(() => {
+    if (!ready) return;
+    try {
+      const taste = state.learning?.taste ?? {};
+      if (Object.keys(taste).length) {
+        window.localStorage.setItem(LEARNING_TASTE_KEY, JSON.stringify(taste));
+      } else {
+        window.localStorage.removeItem(LEARNING_TASTE_KEY);
+      }
+    } catch {
+      // Quota/indisponible : le workspace reste la source, pont dégradé dit.
+    }
+  }, [state.learning?.taste, ready]);
 
   // Crash/fermeture : vider la file d'écriture dès que la page se cache.
   useEffect(() => {
