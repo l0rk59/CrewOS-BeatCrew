@@ -23,7 +23,10 @@
     "icons": "node scripts/icons.mjs",
     "eval": "jiti scripts/eval/dump.ts . eval-apres.json 6",
     "lint": "eslint .",
-    "test:coverage": "vitest run --coverage --testTimeout=180000 --maxWorkers=2"
+    "test:coverage": "vitest run --coverage --testTimeout=180000 --maxWorkers=2",
+    "bundle:budget": "node scripts/bundle-budget.mjs",
+    "secret:scan": "node scripts/secret-scan.mjs",
+    "check:prepush": "npm run secret:scan && npm run typecheck && npm run lint && npm test && npm run build && npm run bundle:budget"
   },
   "devDependencies": {
     "@capacitor/android": "^9.1.0",
