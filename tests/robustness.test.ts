@@ -461,6 +461,7 @@ describe('préviews coupées par stop (R9)', () => {
       strip: () => ({ input: dest }),
       strips: new Map(),
       master: { sweep: { frequency: new FakeParam() } },
+      fx: { resetDelayDuck: () => undefined },
     };
     const fakeBuffer = { duration: 10, length: 80000, sampleRate: 8000 } as unknown as AudioBuffer;
     const cache = { sample: () => fakeBuffer, drum: () => fakeBuffer };
