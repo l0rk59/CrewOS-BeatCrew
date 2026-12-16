@@ -24,6 +24,7 @@ import { APP_VERSION, DEMO, sendReport } from '../../platform';
 import { AgentAvatar, CrewPresence, CrewStrip } from './CrewPresence';
 import './agents-crew.css';
 import { PlayerB } from './PlayerB';
+import { AutoCrewBanner } from './AutoCrewBanner';
 
 const QUICK: Array<{ id: Parameters<typeof quickAction>[0]; label: string }> = [
   { id: 'drums', label: 'Nouvelle batterie' },
@@ -114,6 +115,35 @@ function EnergyStrip({ energy, sections }: { energy: number[]; sections: number[
         <line key={b} x1={b * w} x2={b * w} y1={0} y2={24} />
       ))}
     </svg>
+  );
+}
+
+
+/**
+ * Pipeline complet automatique, visible étape par étape : un geste (ou
+ * zéro, en autonome) et tout s'enchaîne sans étape manuelle obligatoire.
+ * État dérivé uniquement du fil d'activité réel.
+ */
+function PipelineSteps({ log, busy }: { log: AgentEvent[]; busy: boolean }) {
+  const has = (agent: string, kind: string, match?: string) =>
+    log.some((e) => e.agent === agent && e.kind === kind && (!match || e.text.includes(match)));
+  const steps: Array<{ label: string; done: boolean }> = [
+    { label: 'Composition 12 agents', done: has('arranger', 'done') || has('mix', 'done') },
+    { label: 'Arrangement', done: has('arranger', 'done') },
+    { label: 'Mix auto', done: has('mix', 'done', 'Mix réglé') },
+    { label: 'Mastering / QC', done: has('master', 'done') },
+    { label: 'Effets auto (reverb, delay, EQ…)', done: log.some((e) => e.agent === 'mix' && e.text.startsWith('Effets réglés automatiquement')) },
+    { label: 'Lecteur + exports prêts', done: !busy && log.some((e) => e.agent === 'producer' && e.kind === 'done') },
+  ];
+  if (!busy && !steps.some((s) => s.done)) return null;
+  return (
+    <ol className="cv-pipeline" aria-label="Pipeline automatique de génération">
+      {steps.map((s) => (
+        <li key={s.label} className={s.done ? 'done' : busy ? 'doing' : ''} aria-current={!s.done && busy ? 'step' : undefined}>
+          {s.done ? '✓ ' : busy ? '… ' : ''}{s.label}
+        </li>
+      ))}
+    </ol>
   );
 }
 
@@ -269,12 +299,13 @@ export function AgentsView() {
 
   return (
     <div className="view cv">
+      <AutoCrewBanner />
       <div className="cv-layout">
         {/* ---------- Brief : primaire visible, secondaire en accordéons ---------- */}
         <section className="card cv-brief">
           <div className="cv-brief-head">
             <h2>Nouveau beat</h2>
-            <p>Décris, choisis un style, lance l’équipe : le morceau naît sous tes yeux.</p>
+            <p>Un seul geste — ou même zéro : la crew crée aussi toute seule à l’ouverture. Quand tu lances l’équipe, tout est automatique : composition des 12 agents → arrangement → effets auto → mix → mastering/QC → lecteur et exports prêts.</p>
           </div>
 
           {/* Crew vivante dès le premier écran mobile (sur PC : grille latérale) */}
@@ -520,6 +551,8 @@ export function AgentsView() {
             </span>
             {log.length > 0 && !busy && <button className="btn small ghost" onClick={() => useStore.getState().clearLog()}>Effacer</button>}
           </div>
+
+          <PipelineSteps log={log} busy={busy} />
 
           {generated && (
             <PlayerB compact />
