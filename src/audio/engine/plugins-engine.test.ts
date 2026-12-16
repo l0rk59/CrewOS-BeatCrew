@@ -293,7 +293,8 @@ describe('moteur : instruments internes jouables', () => {
     ctx.bufferSources = [];
     const samplerVoice = scheduler.playNote(project, samplerTrack, 60, 0.9, 0, 0.5);
     expect(samplerVoice).not.toBeNull();
-    // +12 demi-tons / stretch 2 = taux 1
-    expect(ctx.bufferSources[0]!.playbackRate.value).toBeCloseTo(1, 5);
+    // +12 demi-tons / stretch 2 = taux 1, à la variante round-robin près
+    // (rr=4 par défaut : micro-désaccord déterministe de quelques cents)
+    expect(ctx.bufferSources[0]!.playbackRate.value).toBeCloseTo(1, 2);
   });
 });

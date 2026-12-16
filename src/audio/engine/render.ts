@@ -2,8 +2,8 @@
 // agents (the mix and mastering engineers listen to renders).
 
 import type { AudioData, Project, Track } from '../../core/types';
-import { stepSeconds } from '../../core/project';
-import { collectEvents, playLength, type PlayMode } from '../../core/timeline';
+import { collectAudioSegments, collectEvents, playLength, type PlayMode } from '../../core/timeline';
+import { stepToSeconds } from '../../core/tempo-map';
 import { BufferCache, fromAudioBuffer, warmInstruments } from './buffers';
 import { MixGraph } from './graph';
 import { Scheduler } from './scheduler';
@@ -54,9 +54,14 @@ export async function renderProject(project: Project, opts: RenderOptions): Prom
   const total = opts.mode === 'pattern' ? base * Math.max(1, opts.loops ?? 1) : base;
   const from = Math.max(0, opts.fromStep ?? 0);
   const to = Math.min(total, opts.toStep ?? total);
-  const stepSec = stepSeconds(project.bpm);
   const tail = opts.tail ?? 2;
-  const seconds = Math.max(0.1, (to - from) * stepSec + tail);
+  // carte tempo intégrée (pattern bouclé : la carte se répète par boucle)
+  const absSec = (step: number) => {
+    if (opts.mode === 'song') return stepToSeconds(project, step);
+    const loops = Math.floor(step / Math.max(1, base));
+    return loops * stepToSeconds(project, base) + stepToSeconds(project, step - loops * base);
+  };
+  const seconds = Math.max(0.1, absSec(to) - absSec(from) + tail);
   if (!Number.isFinite(seconds) || seconds > 1800) {
     throw new Error(`Rendu trop long (${Math.round(seconds / 60)} min, maximum 30 min) : raccourcis le morceau ou exporte par sections.`);
   }
@@ -77,7 +82,7 @@ export async function renderProject(project: Project, opts: RenderOptions): Prom
   await banks.warm(project);
   const scheduler = new Scheduler(ctx, graph, new BufferCache(ctx, opts.samples));
   const start = 0.005;
-  const toTime = (s: number) => start + (s - from) * stepSec;
+  const toTime = (s: number) => start + (absSec(s) - absSec(from));
   const events = collectEvents(project, {
     mode: opts.mode,
     patternId: opts.patternId,
@@ -110,6 +115,12 @@ export async function renderProject(project: Project, opts: RenderOptions): Prom
   } else {
     scheduleUntil(Infinity);
   }
+  // clips audio/voix/gel : planifiés en une fois (sources longues, peu
+  // nombreuses), chevauchement du début de plage inclus (offset avancé)
+  const clipSegs = collectAudioSegments(project, {
+    mode: opts.mode, patternId: opts.patternId, from, to, tracks: opts.tracks,
+  });
+  if (clipSegs.length) scheduler.scheduleClips(project, clipSegs, from, toTime);
   scheduler.scheduleSections(project, opts.mode, from, to, toTime);
   scheduler.scheduleAutomation(project, opts.mode, opts.patternId, from, to, toTime, true);
   if (!opts.neutralMaster) graph.master.startVinyl(start);
@@ -134,7 +145,8 @@ export async function renderStems(
   const relevant = opts.mode === 'pattern'
     ? project.patterns.filter((p) => p.id === (opts.patternId ?? project.patterns[0]?.id))
     : project.patterns.filter((p) => project.sections.some((sec) => sec.patternId === p.id));
-  const withNotes = project.tracks.filter((t) => relevant.some((p) => (p.notes[t.id]?.length ?? 0) > 0));
+  const withNotes = project.tracks.filter((t) => relevant.some((p) => (p.notes[t.id]?.length ?? 0) > 0)
+    || (t.kind === 'audio' && (t.audio?.clips.length ?? 0) > 0) || !!t.frozen);
   const out: Stem[] = [];
   let i = 0;
   let warned = false;

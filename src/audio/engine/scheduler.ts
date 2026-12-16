@@ -6,6 +6,7 @@ import { effectiveParamValue, INSTRUMENT_PLUGIN_FAMILIES } from '../plugins/real
 import { drumSound } from '../../core/presets';
 import { stepSeconds } from '../../core/project';
 import { sectionSpans, type PlayMode, type TimelineEvent } from '../../core/timeline';
+import type { ClipSegment } from '../../core/audio-track';
 import { AUTO_PARAM_LIST, AUTO_PARAMS, autoToAudio, autoValueAt, automatedTracks } from '../../core/automation';
 import { sliceEnd } from '../dsp/edit';
 import { drumVariant, hitVariant } from '../dsp/drums';
@@ -16,6 +17,7 @@ import { playBass, playBuffer, playModel, playPluginInstrument, playSynth, playZ
 import { banks } from '../banks';
 import { zonesFor } from '../soundfont';
 import { modelLayer, modelRoot } from '../dsp/instruments';
+import { planOrnament } from './ornaments';
 
 /** Premier instrument interne non bypassé attaché à la piste, s'il existe. */
 export function pluginInstrumentFor(track: Track): InternalPluginInstance | undefined {
@@ -57,15 +59,71 @@ export class Scheduler {
   schedule(project: Project, events: TimelineEvent[], toTime: (step: number) => number): void {
     const now = this.ctx.currentTime;
     const duckRelease = Math.min(0.32, stepSeconds(project.bpm) * 2.5);
+    // rasgueado : les notes d'un même accord (même piste, même pas) sont
+    // balayées par rang de hauteur, comme les cordes sous les ongles
+    const staggerOf = new Map<TimelineEvent, number>();
+    const groups = new Map<string, TimelineEvent[]>();
     for (const e of events) {
-      const when = Math.max(toTime(e.step), now);
-      const end = Math.max(when + 0.01, toTime(e.end));
+      if (!e.ornament) continue;
+      const plan = planOrnament(e.ornament, Math.max(0.05, toTime(e.end) - toTime(e.step)));
+      if (!plan.stagger) continue;
+      const key = `${e.track.id}|${Math.round(e.step * 4)}`;
+      const list = groups.get(key) ?? [];
+      list.push(e);
+      groups.set(key, list);
+    }
+    for (const list of groups.values()) {
+      const sorted = [...list].sort((a, b) => a.pitch - b.pitch);
+      sorted.forEach((e, i) => {
+        const plan = planOrnament(e.ornament, 0.5);
+        staggerOf.set(e, i * plan.stagger);
+      });
+    }
+    for (const e of events) {
+      const delay = staggerOf.get(e) ?? 0;
+      const when = Math.max(toTime(e.step) + delay, now);
+      const end = Math.max(when + 0.01, toTime(e.end) + delay);
       const v = this.trigger(project, e.track, e, when, end, toTime);
       if (v) this.active.add(v);
       if (e.track.role === 'kick' && e.vel > 0.2) this.graph.duckAll(when, duckRelease);
+      if (e.vel > 0.2) this.graph.duckFrom(e.track.id, when, duckRelease);
     }
     if (this.active.size > 256) {
       for (const v of this.active) if (v.end < now) this.active.delete(v);
+    }
+  }
+
+  /**
+   * Clips audio/voix (+ gel) : segments déjà résolus (comping inclus).
+   * Un segment commencé avant la fenêtre (seek au milieu d'un clip)
+   * démarre à `fromStep` avec l'offset avancé — jamais de silence
+   * jusqu'au prochain clip.
+   */
+  scheduleClips(project: Project, segments: ClipSegment[], fromStep: number, toTime: (step: number) => number): void {
+    const now = this.ctx.currentTime;
+    for (const seg of segments) {
+      const track = project.tracks.find((t) => t.id === seg.trackId);
+      if (!track) continue;
+      const buf = this.cache.sample(seg.sampleId);
+      if (!buf) continue;
+      const segEnd = seg.startStep + seg.lenSteps;
+      const startStep = Math.max(seg.startStep, fromStep);
+      if (segEnd <= startStep) continue;
+      const when = Math.max(now, toTime(startStep));
+      const skippedSteps = startStep - seg.startStep;
+      const stepSec = Math.max(0.01, toTime(seg.startStep + 1) - toTime(seg.startStep));
+      const offset = seg.offsetSec + skippedSteps * stepSec * seg.rate;
+      if (offset >= buf.duration - 0.005) continue;
+      const endAt = toTime(segEnd);
+      const voice = playBuffer(this.ctx, this.graph.strip(track).input, buf, {
+        when, rate: seg.rate, gain: dbToGain(seg.gainDb), offset,
+        endAt: Math.max(when + 0.01, endAt),
+        attack: 0.003, release: 0.01,
+        fadeInSec: skippedSteps > 0 ? 0.01 : seg.fadeInSteps * stepSec,
+        fadeOutSec: seg.fadeOutSteps * stepSec,
+      });
+      this.active.add(voice);
+      this.graph.duckFrom(seg.trackId, when, 0.25);
     }
   }
 
@@ -136,11 +194,21 @@ export class Scheduler {
       const pluginRoot = samplerPlugin && 'root' in samplerPlugin.params ? sp('root', s.rootNote) : s.rootNote;
       const pluginAttack = samplerPlugin && 'attack' in samplerPlugin.params ? Math.max(0.0008, sp('attack', s.attack)) : s.attack;
       const pluginRelease = samplerPlugin && 'release' in samplerPlugin.params ? Math.max(0.01, sp('release', s.release)) : s.release;
+      const pluginDecay = samplerPlugin && 'decay' in samplerPlugin.params ? sp('decay', 0.4) : undefined;
+      const pluginSustain = samplerPlugin && 'sustain' in samplerPlugin.params ? sp('sustain', 0.6) : undefined;
       const buf = this.cache.sample(track.sampleId, s.reverse);
       if (!buf) return null;
       const dur = buf.duration;
+      // round-robin sampler (plugin rr) : variantes déterministes de
+      // lecture d'un même sample — micro-désaccord, niveau, départ —
+      // honnête : ce n'est pas un multisample enregistré différent.
+      const rrCount = Math.max(1, Math.min(8, Math.round(sp('rr', 1))));
+      const rrIndex = rrCount > 1 ? hitVariant(track.id, e.step) % rrCount : 0;
+      const rrCents = [0, 6, -6, 3, -3, 9, -9, 5][rrIndex] * (rrCount / 8);
+      const rrGain = [1, 0.97, 0.985, 0.96, 0.99, 0.95, 0.975, 0.965][rrIndex];
+      const rrOffset = rrIndex * 0.0015;
       const tempoRate = s.sampleBpm && s.mode !== 'slices' && s.loop ? project.bpm / s.sampleBpm : 1;
-      const gain = velGain * dbToGain(s.gain);
+      const gain = velGain * dbToGain(s.gain) * rrGain;
       if (s.choke) this.mono.get(track.id)?.choke(when);
       if (s.mode === 'slices') {
         const idx = Math.round(e.pitch) - 60;
@@ -152,12 +220,12 @@ export class Scheduler {
         const sliceTime = (stop - start) / rate;
         const endAt = Math.min(end, when + sliceTime - s.release);
         voice = playBuffer(this.ctx, dest, buf, {
-          when, rate, gain, offset, endAt: Math.max(when + 0.005, endAt), attack: pluginAttack, release: pluginRelease,
+          when, rate, gain, offset, endAt: Math.max(when + 0.005, endAt), attack: pluginAttack, release: pluginRelease, decay: pluginDecay, sustain: pluginSustain,
         });
       } else {
         const regionStart = (s.reverse ? 1 - s.end : s.start) * dur;
         const regionEnd = (s.reverse ? 1 - s.start : s.end) * dur;
-        const semis = (s.mode === 'chromatic' ? e.pitch - pluginRoot + s.pitch + pluginPitch : e.pitch - 60 + s.pitch + pluginPitch) + (e.cents ?? 0) / 100;
+        const semis = (s.mode === 'chromatic' ? e.pitch - pluginRoot + s.pitch + pluginPitch : e.pitch - 60 + s.pitch + pluginPitch) + ((e.cents ?? 0) + rrCents) / 100;
         const rate = (Math.pow(2, semis / 12) * tempoRate) / pluginStretch;
         const regionTime = (regionEnd - regionStart) / rate;
         let endAt: number;
@@ -165,9 +233,9 @@ export class Scheduler {
         else if (s.mode === 'chromatic') endAt = Math.min(end, when + regionTime - s.release);
         else endAt = when + regionTime - s.release;
         voice = playBuffer(this.ctx, dest, buf, {
-          when, rate, gain, offset: regionStart,
+          when, rate, gain, offset: Math.min(regionEnd - 0.01, regionStart + rrOffset),
           endAt: Math.max(when + 0.005, endAt),
-          attack: pluginAttack, release: pluginRelease,
+          attack: pluginAttack, release: pluginRelease, decay: pluginDecay, sustain: pluginSustain,
           loop: s.loop, loopStart: regionStart, loopEnd: regionEnd,
         });
       }
@@ -177,6 +245,22 @@ export class Scheduler {
 
     const chain = e.chain?.map((c) => ({ when: Math.max(when, toTime(c.step)), end: toTime(c.end), pitch: c.pitch + (c.cents ?? 0) / 100, vel: c.vel }));
     const tunedPitch = e.pitch + (e.cents ?? 0) / 100;
+    // ornement rendu (vague 4) : notes de grâce + courbe/tremolo/vibrato
+    const ornament = planOrnament(e.ornament, Math.max(0.05, end - when));
+    for (const g of ornament.grace) {
+      const gWhen = Math.max(this.ctx.currentTime, when + g.offset);
+      const graceEvent: TimelineEvent = {
+        ...e, pitch: e.pitch + g.semis, vel: Math.min(1, e.vel * g.velScale),
+        ornament: undefined, chain: undefined,
+      };
+      const gv = this.trigger(project, track, graceEvent, gWhen, gWhen + g.len, toTime, variant);
+      if (gv) this.active.add(gv);
+    }
+    const orn = {
+      pitchCurve: ornament.pitchCurve.length ? ornament.pitchCurve : undefined,
+      tremolo: ornament.tremolo,
+      lateVibrato: ornament.lateVibrato,
+    };
     // Instrument interne attaché à la piste : il devient la voix de la piste
     // (synth/bass), paramètres/automation/verrous/microtons/glide respectés.
     // Sampler/drums/world-perc sont traités dans leurs branches ci-dessus.
@@ -187,7 +271,7 @@ export class Scheduler {
       if (mono) this.mono.get(track.id)?.choke(when);
       const pluginVoice = playPluginInstrument(
         this.ctx, dest, instrument,
-        { when, end, pitch: tunedPitch, vel: e.vel, chain },
+        { when, end, pitch: tunedPitch, vel: e.vel, chain, ...orn },
         this.cache.noise(),
         { step: e.step, endStep: e.end, stepToTime: toTime },
       );
@@ -205,7 +289,7 @@ export class Scheduler {
         const voices: Voice[] = [];
         for (const z of zones) {
           const buf = this.cache.bank(track.synth.bank.id, z.sample);
-          if (buf) voices.push(playZone(this.ctx, dest, track.synth, { when, end, pitch: tunedPitch, vel: e.vel }, buf, z));
+          if (buf) voices.push(playZone(this.ctx, dest, track.synth, { when, end, pitch: tunedPitch, vel: e.vel, ...orn }, buf, z));
           else banks.ensure(project);
         }
         if (voices.length) return combine(voices);
@@ -214,18 +298,18 @@ export class Scheduler {
     if (track.kind === 'synth' && track.synth?.model) {
       const root = modelRoot(tunedPitch);
       const buf = this.cache.model(track.synth.model, root, modelLayer(e.vel));
-      return playModel(this.ctx, dest, track.synth, { when, end, pitch: tunedPitch, vel: e.vel }, buf, root);
+      return playModel(this.ctx, dest, track.synth, { when, end, pitch: tunedPitch, vel: e.vel, ...orn }, buf, root);
     }
     if (track.kind === 'synth' && track.synth) {
       if (track.synth.mono) this.mono.get(track.id)?.choke(when);
-      voice = playSynth(this.ctx, dest, track.synth, { when, end, pitch: tunedPitch, vel: e.vel, chain }, this.cache.noise());
+      voice = playSynth(this.ctx, dest, track.synth, { when, end, pitch: tunedPitch, vel: e.vel, chain, ...orn }, this.cache.noise());
       if (track.synth.mono) this.mono.set(track.id, voice);
       return voice;
     }
 
     if (track.kind === 'bass' && track.bass) {
       this.mono.get(track.id)?.choke(when);
-      voice = playBass(this.ctx, dest, track.bass, { when, end, pitch: tunedPitch, vel: e.vel, chain }, this.cache.noise());
+      voice = playBass(this.ctx, dest, track.bass, { when, end, pitch: tunedPitch, vel: e.vel, chain, ...orn }, this.cache.noise());
       this.mono.set(track.id, voice);
       return voice;
     }
@@ -293,6 +377,38 @@ export class Scheduler {
     }
     if (project.masterPlugins?.length) {
       this.graph.master.schedulePluginAutomation(project.masterPlugins, from, to, toTime);
+    }
+    // automation master dessinée (timeline morceau ; pattern = bouclée)
+    const masterLanes = (project.masterAutomation ?? []).filter((l) => l.points.length);
+    if (masterLanes.length) {
+      const totalLen = mode === 'pattern'
+        ? Math.max(1, (project.patterns.find((p) => p.id === patternId) ?? project.patterns[0])?.length ?? 16)
+        : Math.max(1, sectionSpans(project).reduce((m, sp) => Math.max(m, sp.end), 0));
+      for (const param of ['volume', 'pan', 'filter'] as const) {
+        const lane = masterLanes.find((l) => l.param === param);
+        const p = this.graph.master.automation(param);
+        const value = (step: number) => autoToAudio(param, lane
+          ? autoValueAt(lane.points, ((step % totalLen) + totalLen) % totalLen)
+          : AUTO_PARAMS[param].neutral);
+        const ta = Math.max(this.ctx.currentTime, toTime(from));
+        if (fresh) p.cancelScheduledValues(ta);
+        p.setValueAtTime(value(from), ta);
+        if (!lane) continue;
+        const ramp = (v: number, t: number) => (param === 'filter'
+          ? p.exponentialRampToValueAtTime(Math.max(20, v), t)
+          : p.linearRampToValueAtTime(v, t));
+        // points dans la fenêtre, boucles comprises
+        const firstLoop = Math.floor(from / totalLen);
+        for (let loop = firstLoop; loop * totalLen < to; loop++) {
+          for (const pt of lane.points) {
+            const sStep = loop * totalLen + pt.step;
+            if (sStep > from && sStep < to) ramp(value(sStep), toTime(sStep));
+          }
+        }
+        ramp(value(to), toTime(to));
+      }
+    } else if (fresh) {
+      this.graph.master.resetAutomation(Math.max(this.ctx.currentTime, toTime(from)));
     }
     if (!now.size) return;
     let spans: Array<{ pattern: Project['patterns'][number] | undefined; start: number; end: number }>;
