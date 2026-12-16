@@ -1,7 +1,10 @@
 import { Component, Suspense, lazy, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { useStore as useBeatCrewStore } from '../state/store';
 import { StoreProvider, useStore as useCrewStore } from '../crewos/core/store';
-import { AiProvider } from '../crewos/core/aiStore';
+// AiProvider (réglages/clés AI Gateway, ~22 Ko) en chunk paresseux : ses
+// seuls consommateurs useAi vivent dans les apps CrewOS déjà lazy, le shell
+// n'en a pas besoin pour peindre. Chargé dès le premier rendu, en parallèle.
+const AiProvider = lazy(() => import('../crewos/core/aiStore').then((m) => ({ default: m.AiProvider })));
 import { newId } from '../crewos/core/workspace';
 import { DESTINATIONS, PRIMARY_MOBILE, unifiedSearch, type SearchHit, type Surface } from './navigation';
 import { altDestinationIndex, isTypingTarget, parseQuickIdea } from './shortcuts';
@@ -62,8 +65,10 @@ class SurfaceBoundary extends Component<
           {/* Réessayer recrée les composants lazy : un import() rejeté est
               mis en cache par React.lazy, réafficher le même échouerait
               indéfiniment sans jamais retenter le chargement du chunk. */}
-          <button type="button" onClick={() => { this.setState({ error: null }); this.props.onRetry(); }}>Réessayer</button>{' '}
-          <button type="button" onClick={() => window.location.reload()}>Recharger l’app</button>
+          <div className="unified-state-actions">
+            <button type="button" onClick={() => { this.setState({ error: null }); this.props.onRetry(); }}>Réessayer</button>
+            <button type="button" className="ghost" onClick={() => window.location.reload()}>Recharger l’app</button>
+          </div>
         </section>
       );
     }
@@ -72,7 +77,12 @@ class SurfaceBoundary extends Component<
 }
 
 function Loading({ label }: { label: string }) {
-  return <p className="unified-state" role="status" aria-live="polite">Chargement de {label}…</p>;
+  return (
+    <div className="unified-state unified-loading" role="status" aria-live="polite">
+      <p>Chargement de {label}…</p>
+      <div className="unified-skeleton" aria-hidden="true"><i /><i /><i /></div>
+    </div>
+  );
 }
 
 function Shell() {
@@ -258,7 +268,7 @@ function Shell() {
     });
     setCaptureText('');
     setCaptureOpen(false);
-    setNotice(`Idée capturée : « ${parsed.title} »${parsed.bpm ? ` · ${parsed.bpm} BPM` : ''}. Retrouve-la dans Idées → IdeaCatcher.`);
+    setNotice(`Idée capturée : « ${parsed.title} »${parsed.bpm ? ` · ${parsed.bpm} BPM` : ''}. Retrouve-la dans Idées → Capturer une idée.`);
   };
 
   const onSearchKey = (e: React.KeyboardEvent) => {
@@ -272,11 +282,6 @@ function Shell() {
     <div className={`unified-shell${a11y.large ? ' a11y-large' : ''}${a11y.motion ? ' a11y-reduce-motion' : ''}${a11y.contrast ? ' a11y-contrast' : ''}`}>
       <a className="unified-skip" href="#unified-main">Aller au contenu</a>
       <div className="unified-top" role="region" aria-label="Barre CrewOS BeatCrew">
-        <div className="unified-brand unified-desktop-only">
-          <span aria-hidden="true">🎛️</span>
-          <strong>CrewOS BeatCrew</strong>
-          <span>une seule app · studio + cerveau</span>
-        </div>
         <div className="unified-mobile-brand">
           <span aria-hidden="true">🎛️</span>
           <strong>{MOBILE_TITLE[dest.id] ?? dest.label}</strong>
@@ -304,9 +309,17 @@ function Shell() {
                   ))}
                 </ul>
               ) : (
-                <p className="unified-hits unified-empty" role="status">
-                  Aucun résultat pour « {query.trim()} ». Essaie un nom de sample, de piste ou de module — les accents sont facultatifs.
-                </p>
+                <div className="unified-hits unified-empty" role="status">
+                  <p>Aucun résultat pour « {query.trim()} ». Les accents sont facultatifs, essaie :</p>
+                  <div className="unified-search-suggest">
+                    {['samples', 'idée', 'droits', 'mix', 'agents'].map((w) => (
+                      <button key={w} type="button" onClick={() => { setQuery(w); setActiveHit(0); searchRef.current?.focus(); }}>{w}</button>
+                    ))}
+                  </div>
+                </div>
+              )}
+              {hits.length > 0 && (
+                <p className="unified-search-foot" aria-hidden="true">↑ ↓ choisir · Entrée ouvrir · Échap fermer</p>
               )}
             </div>
           )}
@@ -341,30 +354,73 @@ function Shell() {
         </Suspense>
       )}
 
-      {notice && <p className="unified-notice" role="status" aria-live="polite">{notice}</p>}
+      {notice && (
+        <p className="unified-notice" role="status" aria-live="polite">
+          <span>{notice}</span>
+          <button type="button" aria-label="Fermer ce message" onClick={() => setNotice('')}>×</button>
+        </p>
+      )}
 
+      {/* Navigation unique PC : rail latéral hiérarchisé (destinations
+          FR + sous-écrans de la destination active, dépliés dans le
+          rail). Fini l'empilement nav 10 pills + subnav 5 pills +
+          transport interne (retour terrain PC). En mobile le rail est
+          masqué : bottom nav + chips de sous-écrans ci-dessous. */}
       <nav className="unified-nav" aria-label="Navigation unifiée CrewOS BeatCrew">
+        <div className="unified-rail-brand">
+          <span aria-hidden="true">🎛️</span>
+          <span className="unified-rail-brand-text">
+            <strong>CrewOS BeatCrew</strong>
+            <small>Studio + crew, en local</small>
+          </span>
+        </div>
         {DESTINATIONS.map((d, i) => {
           const blocked = !sessionReady && d.surfaces[0]!.surface.kind === 'beatcrew';
+          const active = d.id === destId;
           return (
-            <button key={d.id} type="button" className={d.id === destId ? 'on' : ''}
-              aria-current={d.id === destId ? 'page' : undefined}
-              disabled={blocked}
-              title={blocked ? 'Restauration du dernier projet en cours…' : `${d.label} (Alt+${i === 9 ? 0 : i + 1})`}
-              onClick={() => go(d.surfaces[0]!.surface, d.id)}>
-              <span aria-hidden="true">{d.icon}</span>{d.label}
-            </button>
+            <div key={d.id} className="unified-rail-group">
+              <button type="button" className={active ? 'on' : ''}
+                aria-current={active ? 'page' : undefined}
+                aria-expanded={active}
+                disabled={blocked}
+                title={blocked ? 'Restauration du dernier projet en cours…' : `${d.label} (Alt+${i === 9 ? 0 : i + 1})`}
+                onClick={() => go(d.surfaces[0]!.surface, d.id)}>
+                <span className="unified-rail-icon" aria-hidden="true">{d.icon}</span>
+                <span className="unified-rail-text">
+                  <span className="unified-rail-label">{d.label}</span>
+                  <small>{d.sub}</small>
+                </span>
+              </button>
+              {active && (
+                <div className="unified-subnav unified-subnav-rail" role="group" aria-label={d.label}>
+                  {d.surfaces.map((sf) => {
+                    const on = JSON.stringify(sf.surface) === JSON.stringify(surface);
+                    return (
+                      <button key={sf.label} type="button" className={on ? 'on' : ''}
+                        aria-current={on ? 'page' : undefined}
+                        disabled={!sessionReady && sf.surface.kind === 'beatcrew'}
+                        onClick={() => go(sf.surface, d.id)}>
+                        <span className="unified-sub-label">{sf.label}</span>
+                        <small>{sf.sub}</small>
+                      </button>
+                    );
+                  })}
+                </div>
+              )}
+            </div>
           );
         })}
       </nav>
 
-      <nav className="unified-subnav" aria-label={dest.label} ref={subnavRef}>
-        {dest.surfaces.map((s) => {
-          const active = JSON.stringify(s.surface) === JSON.stringify(surface);
+      {/* Mobile : chips de sous-écrans (le rail PC porte les mêmes
+          boutons ; un seul des deux est visible selon la largeur). */}
+      <nav className="unified-subnav unified-subnav-chips" aria-label={dest.label} ref={subnavRef}>
+        {dest.surfaces.map((sf) => {
+          const active = JSON.stringify(sf.surface) === JSON.stringify(surface);
           return (
-            <button key={s.label} type="button" className={active ? 'on' : ''}
-              aria-current={active ? 'page' : undefined} disabled={!sessionReady && s.surface.kind === 'beatcrew'} onClick={() => go(s.surface, dest.id)}>
-              {s.label}
+            <button key={sf.label} type="button" className={active ? 'on' : ''}
+              aria-current={active ? 'page' : undefined} disabled={!sessionReady && sf.surface.kind === 'beatcrew'} onClick={() => go(sf.surface, dest.id)}>
+              {sf.label}
             </button>
           );
         })}
@@ -383,7 +439,7 @@ function Shell() {
           <button type="submit">Capturer</button>
           <button type="button" className="ghost" onClick={() => setCaptureOpen(false)}>Annuler</button>
           <p id="unified-capture-hint" className="unified-capture-hint">
-            Entrée pour enregistrer dans IdeaCatcher. « 92bpm » et « #sombre » sont reconnus et retirés du titre ; le reste est gardé tel quel.
+            Entrée pour enregistrer dans Idées. « 92bpm » et « #sombre » sont reconnus et retirés du titre ; le reste est gardé tel quel.
           </p>
           {captureError && <p className="unified-capture-error" role="alert">{captureError}</p>}
         </form>
@@ -393,14 +449,21 @@ function Shell() {
         <section className="unified-help" aria-label="Aide rapide">
           <h2>Aide rapide</h2>
           <ul>
-            <li className="unified-help-touch"><strong>Au doigt</strong> : barre du bas pour Accueil, Agents, Studio et Mix ; « Plus » pour Bibliothèque, Idées, Release / Droits, Spotify, Runtime et Réglages. Recherche en haut, « ⋯ » pour l’idée express et l’accessibilité, lecture/stop et BPM dans le transport au-dessus de la barre du bas.</li>
+            <li className="unified-help-touch"><strong>Au doigt</strong> : barre du bas pour Accueil, Agents, Studio et Mix ; « Plus » pour Bibliothèque, Idées, Sorties et droits, Spotify, Modèles et appareils et Réglages. Recherche en haut, « ⋯ » pour l’idée express et l’accessibilité, lecture/stop et BPM dans le transport au-dessus de la barre du bas.</li>
             <li className="unified-help-keys"><strong>Ctrl+K</strong> : recherche globale (↑/↓ + Entrée pour ouvrir). <strong>Alt+I</strong> : capture express d’idée. <strong>Alt+1…9, Alt+0</strong> : changer de section. <strong>Échap</strong> : fermer recherche/aide/capture.</li>
             <li className="unified-help-keys"><strong>Dans le Studio</strong> : Espace = lecture/pause, Ctrl+Z / Ctrl+Shift+Z = annuler/rétablir le projet. <strong>Dans CrewOS</strong> : Ctrl+Z = annuler la dernière action du workspace.</li>
-            <li><strong>Studio BeatCrew</strong> : composer, séquenceur, piano roll, pads, sampler.</li>
-            <li><strong>Agents / THE Brain</strong> : missions autonomes, explications et garde-fous.</li>
-            <li><strong>Mix / Effets</strong> : auto, assisté ou manuel ; tes verrous ne sont jamais écrasés.</li>
-            <li><strong>Bibliothèque → Voice Sample Lab</strong> : voix TTS originales, micro, chop et droits.</li>
-            <li><strong>Runtime / Cluster / Cloud</strong> : modèles locaux, PC + téléphones même réseau, cloud gratuit consenti.</li>
+            <li><strong>Studio</strong> : composer, séquenceur, piano roll, pads, sampler.</li>
+            <li><strong>Agents</strong> : créer avec la crew, missions autonomes, cerveau et modèles (THE Brain).</li>
+            <li><strong>Mix et effets</strong> : auto, assisté ou manuel ; tes verrous ne sont jamais écrasés.</li>
+            <li><strong>Bibliothèque → Voix et tags</strong> : voix originales, micro, découpe et droits.</li>
+            <li><strong>Modèles et appareils</strong> : modèles locaux, PC + téléphones même réseau (cluster), cloud gratuit consenti.</li>
+          </ul>
+          <h3>Où trouver quoi</h3>
+          <ul>
+            <li><strong>Un son</strong> : Bibliothèque → Samples. <strong>Une voix</strong> : Bibliothèque → Voix et tags.</li>
+            <li><strong>Publier</strong> : Sorties et droits → Préparer une sortie, puis Droits et licences.</li>
+            <li><strong>Ton goût</strong> : Spotify et ressources → Ton goût Spotify.</li>
+            <li><strong>Sauvegarder</strong> : Réglages → Sauvegardes, ou Accueil → Projet et exports.</li>
           </ul>
           <button type="button" onClick={() => setShowHelp(false)}>Fermer l’aide</button>
         </section>
@@ -410,7 +473,12 @@ function Shell() {
         <section className="unified-onboarding" aria-label="Bienvenue">
           <div>
             <h2>Bienvenue dans ton studio fusionné</h2>
-            <p>Rien n’est prérempli à ta place : décris ton morceau en une phrase (ou laisse le champ vide et laisse les agents proposer), capture une idée brute, ou explore le studio. Tu gardes toujours la main sur les effets verrouillés, les droits et les publications.</p>
+            <p>Rien n’est prérempli à ta place. Tu gardes toujours la main sur les effets verrouillés, les droits et les publications.</p>
+            <ol className="unified-onboarding-steps">
+              <li><strong>1 · Décris</strong> ton morceau en une phrase, ou laisse les agents proposer.</li>
+              <li><strong>2 · Écoute</strong> le lecteur, demande des retouches à la crew.</li>
+              <li><strong>3 · Exporte</strong> en WAV/MP3 quand il te plaît.</li>
+            </ol>
           </div>
           <div className="unified-onboarding-actions">
             <button type="button" onClick={() => { if (go({ kind: 'beatcrew', view: 'agents' }, 'agents')) dismissOnboarding(); }}>Créer mon premier morceau</button>
@@ -490,9 +558,15 @@ function Shell() {
 export function UnifiedApp() {
   return (
     <StoreProvider>
-      <AiProvider>
-        <Shell />
-      </AiProvider>
+      {/* Boundary indispensable : un chunk AiProvider illisible ne doit pas
+          laisser un écran blanc sans message (recharger reste proposé). */}
+      <SurfaceBoundary onRetry={() => {}}>
+        <Suspense fallback={null}>
+          <AiProvider>
+            <Shell />
+          </AiProvider>
+        </Suspense>
+      </SurfaceBoundary>
     </StoreProvider>
   );
 }
