@@ -36,6 +36,7 @@ import {
   type FreeCandidateConfig,
 } from './free-provider-ui';
 import { readAutonomyFlags, writeAutonomyFlags } from '../../integration/autonomy-source';
+import { PacksPanel } from '../../packs/PacksPanel';
 
 const EFFORTS: Array<{ id: Effort; label: string }> = [
   { id: 'low', label: 'Rapide' },
@@ -131,7 +132,7 @@ function Banks() {
         </div>
       )}
       <p className="small muted">
-        Où en trouver : FluidR3_GM et MuseScore General (licence MIT, environ 140 Mo et 40 Mo), GeneralUser GS (libre pour ta musique, même commerciale), Salamander Grand Piano (CC BY 3.0). Vérifie la licence d’une banque avant de publier un morceau fait avec. Sur téléphone, préfère des banques de moins de 300 Mo.
+        Où en trouver : les packs ci-dessous (MuseScore General MIT en 1 tap), GeneralUser GS (libre pour ta musique, même commerciale, à héberger/importer toi-même), Salamander Grand Piano (CC BY 3.0, attribution Alexander Holm). FluidR3_GM : licence contestée, ne pas redistribuer. Vérifie la licence d’une banque avant de publier un morceau fait avec.
       </p>
     </div>
   );
@@ -584,7 +585,7 @@ function FreeProvidersSettings() {
             setConsent(e.target.checked);
             useStore.getState().setSettings({ freeCloudReinforcement: e.target.checked });
           }} style={{ marginTop: 3 }} />
-          <span className="small">Renfort cloud gratuit consenti (hybride par défaut, budget 0 €) : quotas documentés amorcés et synchronisés par en-têtes automatiquement, fallback entre fournisseurs distincts, sensible toujours local. Décoche pour tout garder en local.</span>
+          <span className="small">Renfort cloud gratuit (hybride, budget 0 €) — coche pour consentir à l’envoi de briefs non sensibles : quotas documentés amorcés et synchronisés par en-têtes automatiquement, fallback entre fournisseurs distincts, sensible toujours local. Décoche pour tout garder en local.</span>
         </label>
       </div>
       <div className="row wrap">
@@ -804,6 +805,7 @@ export function SettingsView() {
         <FreeProvidersSettings />
 
         <Banks />
+        <PacksPanel />
 
         <div className="card col" style={{ gap: 12 }} id="set-prefs">
           <h2 className="h3">Préférences</h2>
