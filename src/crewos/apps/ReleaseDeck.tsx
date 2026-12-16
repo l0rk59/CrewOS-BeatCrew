@@ -3,7 +3,8 @@ import { useMemo, useState } from 'react';
 import { useStore } from '../core/store';
 import { defaultChecklist, newId, refOf } from '../core/workspace';
 import type { Release, ReleaseStatus } from '../core/types';
-import { CrossActions, EmptyState, RelationsList, SendToBeatCrew } from './shared';
+import { CrewProposalCard, CrossActions, EmptyState, RelationsList, SendToBeatCrew } from './shared';
+import { crewIdeaProposal } from '../core/crewDefaults';
 import { DATASET_PROVENANCE, datasetCommercialGate } from '../../unified/datasetProvenance';
 import { confirmAction } from '../../platform';
 
@@ -14,6 +15,11 @@ export default function ReleaseDeck() {
   const { state, dispatch, route } = useStore();
   const [editing, setEditing] = useState<Release | null>(null);
   const [creating, setCreating] = useState(false);
+  const [proposalHidden, setProposalHidden] = useState(false);
+  const crewRelease = crewIdeaProposal(state);
+  const focusIdea = [...state.ideas].filter((i) => i.status !== 'abandonnée').sort((a, b) => b.updatedAt - a.updatedAt)[0];
+  const releaseTitle = focusIdea ? focusIdea.title : crewRelease.title;
+  const [releaseDate] = useState(() => new Date(Date.now() + 21 * 86400000).toISOString().slice(0, 10));
 
   const releases = useMemo(() => {
     const list = [...state.releases].sort((a, b) => b.updatedAt - a.updatedAt);
@@ -28,9 +34,30 @@ export default function ReleaseDeck() {
         <p className="subtitle">Pilote tes sorties, de l’idée promue depuis IdeaCatcher au projet importé de BeatCrew.</p>
       </header>
 
+      {!proposalHidden && (
+        <CrewProposalCard
+          title={`Release prête — « ${releaseTitle} »`}
+          notes={`La crew a tout paramétré : artiste Lorenzo, statut production, sortie visée le ${new Date(`${releaseDate}T00:00:00`).toLocaleDateString('fr-FR')}, plateformes Spotify/Apple Music/YouTube/Bandcamp, checklist complète. Rien n’est publié : tu valides chaque étape.`}
+          rationale={focusIdea ? `Ancrée sur ton idée « ${focusIdea.title} ».` : 'Ancrée sur la proposition du moment de la crew.'}
+          agentLabel="Visio (direction artistique)"
+          keepLabel="Garder la release préparée"
+          onKeep={() => {
+            const now = Date.now();
+            dispatch({ type: 'release/add', release: {
+              id: newId('release'), title: releaseTitle, artist: 'Lorenzo', status: 'production',
+              releaseDate, platforms: ['Spotify', 'Apple Music', 'YouTube', 'Bandcamp'],
+              checklist: defaultChecklist(), ideaId: focusIdea?.id, commercial: false,
+              sourceApp: 'releasedeck', createdAt: now, updatedAt: now,
+            }});
+            setProposalHidden(true);
+          }}
+          onDiscard={() => setProposalHidden(true)}
+        />
+      )}
+
       <div className="toolbar">
         <button type="button" className="btn primary" onClick={() => { setCreating(true); setEditing(null); }}>
-          + Nouvelle release
+          + Nouvelle release (personnaliser)
         </button>
       </div>
 
@@ -42,7 +69,7 @@ export default function ReleaseDeck() {
         />
       )}
 
-      {releases.length === 0 && <EmptyState>Aucune release. Promouvois une idée ou crée-en une.</EmptyState>}
+      {releases.length === 0 && <EmptyState>Aucune release — garde celle préparée par la crew ci-dessus en 1 tap.</EmptyState>}
 
       <ul className="cards">
         {releases.map((r) => {
