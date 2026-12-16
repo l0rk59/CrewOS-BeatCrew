@@ -7,14 +7,15 @@ import { ALL_MUSIC_BLUEPRINTS, visualizerBars } from './musicBlueprints';
  * prefers-reduced-motion ou onglet masqué. Décoratif (aria-hidden),
  * l'information utile est en texte à côté.
  */
-export function HeroVisualizer({ bpm, onPick }: { bpm?: number; onPick?: (name: string, bpm: number, worldBlueprintId: string) => void }) {
+export function HeroVisualizer({ bpm, onPick, onCreate }: { bpm?: number; onPick?: (name: string, bpm: number, worldBlueprintId: string) => void; onCreate?: () => void }) {
   const ref = useRef<HTMLCanvasElement>(null);
   useEffect(() => {
     const canvas = ref.current;
     if (!canvas) return;
     const ctx = canvas.getContext('2d');
     if (!ctx) return;
-    const reduced = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+    const reduced = window.matchMedia('(prefers-reduced-motion: reduce)').matches
+      || window.matchMedia('(max-width: 820px)').matches;
     let raf = 0;
     const draw = (t: number) => {
       const { width, height } = canvas;
@@ -41,8 +42,9 @@ export function HeroVisualizer({ bpm, onPick }: { bpm?: number; onPick?: (name: 
     <section className="unified-hero" aria-label="Ton studio, ton cerveau, une seule application">
       <div>
         <h1>Ton studio, ton cerveau, une seule application.</h1>
-        <p>BeatCrew compose, CrewOS se souvient, THE Brain propose — tu décides.
-          Local-first sur Xiaomi et PC, cluster même réseau, cloud gratuit seulement en renfort consenti.</p>
+        <p className="unified-hero-desc">BeatCrew compose, CrewOS se souvient, THE Brain propose — tu décides.
+          <span className="unified-hero-desc-long"> Local-first sur Xiaomi et PC, cluster même réseau, cloud gratuit seulement en renfort consenti.</span></p>
+        {onCreate && <button type="button" className="unified-hero-cta" onClick={onCreate}>Créer un morceau</button>}
         <ul className="unified-hero-tags" aria-label="Gabarits musique du monde et rap FR">
           {ALL_MUSIC_BLUEPRINTS.map((b) => (
             <li key={b.id}><button type="button" onClick={() => onPick?.(b.name, Math.round((b.bpm[0] + b.bpm[1]) / 2), b.id)}>{b.name} · {b.bpm[0]}–{b.bpm[1]} BPM</button></li>

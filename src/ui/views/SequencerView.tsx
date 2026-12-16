@@ -211,8 +211,12 @@ export function SequencerView() {
   const selectedId = useStore((s) => s.selectedTrackId);
   const [tool, setTool] = useState<Tool>('note');
   const [wide, setWide] = useState(() => window.innerWidth >= 1300);
+  // Mobile (lot C) : 8 pas par page, la grille tient sans scroll
+  // horizontal. Les cycles monde ne sont jamais coupés (voir perPage).
+  const [narrow, setNarrow] = useState(() => window.innerWidth <= 820);
+  const [editorOpen, setEditorOpen] = useState(() => window.innerWidth > 820);
   useEffect(() => {
-    const on = () => setWide(window.innerWidth >= 1300);
+    const on = () => { setWide(window.innerWidth >= 1300); setNarrow(window.innerWidth <= 820); };
     window.addEventListener('resize', on);
     return () => window.removeEventListener('resize', on);
   }, []);
@@ -221,7 +225,7 @@ export function SequencerView() {
   // coupait le cycle en plein milieu et faussait la lecture des accents.
   const perPage = cycle
     ? (wide && cycle.cycleSteps * 2 <= 64 && pattern.length >= cycle.cycleSteps * 2 ? cycle.cycleSteps * 2 : cycle.cycleSteps)
-    : (wide && pattern.length >= 32 ? 32 : 16);
+    : (wide && pattern.length >= 32 ? 32 : narrow ? 8 : 16);
   const pages = Math.max(1, Math.ceil(pattern.length / perPage));
   const curPage = Math.min(page, pages - 1);
   const start = curPage * perPage;
@@ -316,7 +320,7 @@ export function SequencerView() {
 
   return (
     <div className="view">
-      <div className="row wrap">
+      <div className="row seq-toolbar">
         <input className="input" value={pattern.name} onChange={(e) => renamePattern(e.target.value)} style={{ width: 150 }} aria-label="Nom du pattern" />
         <select value={pattern.length} onChange={(e) => setLength(+e.target.value)} aria-label="Longueur">
           {cycle
@@ -331,7 +335,7 @@ export function SequencerView() {
         <div className="spacer" />
         <AddTrack />
       </div>
-      <div className="row wrap">
+      <div className="row seq-toolbar">
         <div className="seg" role="group" aria-label="Outil">
           {TOOLS.map((t) => (
             <button key={t.id} className={tool === t.id ? 'on' : ''} aria-pressed={tool === t.id} onClick={() => setTool(t.id)}>{t.label}</button>
@@ -343,7 +347,9 @@ export function SequencerView() {
           <span className="small muted">
             {cycle
               ? `Cycle${perPage > cycle.cycleSteps ? 's' : ''} ${start / cycle.cycleSteps + 1}${perPage > cycle.cycleSteps ? `–${(start + count) / cycle.cycleSteps}` : ''} / ${pattern.length / cycle.cycleSteps}`
-              : `Mesure${perPage > 16 ? 's' : ''} ${start / 16 + 1}${perPage > 16 ? `–${(start + count) / 16}` : ''} / ${pattern.length / 16}`}
+              : perPage < 16
+                ? `Pas ${start + 1}–${start + count} / ${pattern.length}`
+                : `Mesure${perPage > 16 ? 's' : ''} ${start / 16 + 1}${perPage > 16 ? `–${(start + count) / 16}` : ''} / ${pattern.length / 16}`}
           </span>
           <button className="btn icon small" disabled={curPage >= pages - 1} onClick={() => useStore.getState().setPage(curPage + 1)} aria-label={cycle ? 'Cycles suivants' : 'Mesures suivantes'}><Icon name="chevronR" /></button>
         </div>
@@ -381,7 +387,12 @@ export function SequencerView() {
             <span className="small muted grow">Piste sélectionnée : réglages du son et du mixage. Les pistes mélodiques s’éditent dans le piano roll.</span>
             <button className="btn small" onClick={clearTrack}><Icon name="eraser" /> Vider dans ce pattern</button>
           </div>
-          <TrackEditor track={selected} />
+          {/* replié en mobile : la grille reste l'écran principal,
+              l'éditeur s'ouvre d'un tap sans long scroll pour l'atteindre */}
+          <details className="track-editor-fold" open={editorOpen} onToggle={(e) => setEditorOpen(e.currentTarget.open)}>
+            <summary>Réglages de la piste {selected.name}</summary>
+            <TrackEditor track={selected} />
+          </details>
         </>
       )}
     </div>
