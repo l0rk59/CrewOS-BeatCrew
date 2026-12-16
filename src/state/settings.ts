@@ -2,6 +2,7 @@ import { CLAUDE_MODELS, DEFAULT_MAX_COST_PER_REQUEST_USD, DEFAULT_MODEL, sanitiz
 import { secretGet, secretSet, secretStoreKind } from '../platform';
 import { planKeyStorage } from './secret-storage';
 import { DEFAULT_AI_GATEWAY, type AiPolicy, type AiProviderId } from '../integration/ai-gateway';
+import { quarantineRaw } from './quarantine';
 
 export type AgentMode = 'local' | 'claude' | 'gateway';
 
@@ -152,8 +153,9 @@ export function normalizeSettings(raw: unknown): Settings {
 }
 
 export function loadSettings(): Settings {
+  let raw: string | null = null;
   try {
-    const raw = localStorage.getItem(KEY);
+    raw = localStorage.getItem(KEY);
     if (!raw) return { ...DEFAULT_SETTINGS };
     const settings = normalizeSettings(JSON.parse(raw) as unknown);
     // Migration douce (audit S4) : une clé déjà gardée en clair par une
@@ -164,6 +166,14 @@ export function loadSettings(): Settings {
     if (settings.apiKey && settings.clearKeyConsent === undefined) settings.clearKeyConsent = true;
     return settings;
   } catch {
+    // Réglages illisibles : quarantaine (clés API expurgées — la copie ne
+    // doit jamais dupliquer un secret) avant que le prochain saveSettings
+    // n'écrase l'original avec les valeurs par défaut.
+    if (raw) {
+      quarantineRaw(KEY, raw, 'Réglages illisibles (JSON corrompu), repartis sur les valeurs par défaut.', (text) =>
+        text.replace(/"(apiKey|aiApiKey)"\s*:\s*"[^"]*"/g, '"$1":"[expurgé]"'),
+      );
+    }
     return { ...DEFAULT_SETTINGS };
   }
 }
@@ -178,7 +188,15 @@ export function setSecretSaveErrorHandler(fn: (() => void) | null): void {
   onSecretSaveError = fn;
 }
 
-export function saveSettings(s: Settings): void {
+let onSettingsSaveError: (() => void) | null = null;
+
+/** Prévenu quand le localStorage refuse les réglages (quota plein) : jamais silencieux. */
+export function setSettingsSaveErrorHandler(fn: (() => void) | null): void {
+  onSettingsSaveError = fn;
+}
+
+/** Renvoie false si l'écriture localStorage a échoué (quota) — l'appelant peut le signaler. */
+export function saveSettings(s: Settings): boolean {
   // Même validation qu'à la relecture : ce qui est écrit est déjà propre,
   // plafond de coût et consentements compris.
   const clean = normalizeSettings(s);
@@ -198,7 +216,8 @@ export function saveSettings(s: Settings): void {
       }),
     );
   } catch {
-    /* storage full or disabled */
+    onSettingsSaveError?.();
+    return false;
   }
   const persist = (name: string, value: string, keyPlan: ReturnType<typeof planKeyStorage>) => {
     if (keyPlan === 'vault' || keyPlan === 'basic-vault') {
@@ -218,6 +237,7 @@ export function saveSettings(s: Settings): void {
   };
   persist(SECRET, clean.apiKey, plan);
   persist(AI_SECRET, clean.aiApiKey, aiPlan);
+  return true;
 }
 
 /** The API key from the system's encrypted store (desktop app, Android), if any. */

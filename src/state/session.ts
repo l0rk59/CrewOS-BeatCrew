@@ -24,6 +24,7 @@ import { loadSecretAiKey, loadSecretKey, setSecretSaveErrorHandler } from './set
 import { initSecureStore, secretStoreKind } from '../platform';
 import { describeReference } from '../audio/reference';
 import { normalizeEffectsRackState, restoreLockedEffects } from '../integration/effects-rack';
+import { quarantineRaw } from './quarantine';
 
 let saveTimer: ReturnType<typeof setTimeout> | null = null;
 const savedSampleVersions = new Map<string, number>();
@@ -562,19 +563,36 @@ async function withRun(label: string, fn: (ctx: AgentContext) => Promise<void>):
 const TASTE_KEY = 'beatcrew.taste';
 
 export function loadTaste(): Taste {
+  let raw: string | null = null;
   try {
-    const raw = localStorage.getItem(TASTE_KEY);
-    return raw ? normalizeTaste(JSON.parse(raw) as unknown) : emptyTaste();
+    raw = localStorage.getItem(TASTE_KEY);
+    if (!raw) return emptyTaste();
+    const parsed = JSON.parse(raw) as unknown;
+    const taste = normalizeTaste(parsed);
+    // JSON valide mais forme méconnaissable alors qu'il y avait du contenu :
+    // quarantaine avant que la prochaine sauvegarde n'écrase l'original.
+    const hadGenres =
+      typeof parsed === 'object' && parsed !== null &&
+      typeof (parsed as { genres?: unknown }).genres === 'object' &&
+      (parsed as { genres?: object }).genres !== null &&
+      Object.keys((parsed as { genres: object }).genres).length > 0;
+    if (hadGenres && Object.keys(taste.genres).length === 0) {
+      quarantineRaw(TASTE_KEY, raw, 'Goût stocké illisible (forme inattendue), reparti à zéro.');
+    }
+    return taste;
   } catch {
+    if (raw) quarantineRaw(TASTE_KEY, raw, 'Goût stocké illisible (JSON corrompu), reparti à zéro.');
     return emptyTaste();
   }
 }
 
-function saveTaste(t: Taste): void {
+/** false = quota plein/indisponible : l'appelant doit le dire, pas l'avaler. */
+function saveTaste(t: Taste): boolean {
   try {
     localStorage.setItem(TASTE_KEY, JSON.stringify(t));
+    return true;
   } catch {
-    /* storage full or disabled */
+    return false;
   }
 }
 
@@ -583,7 +601,10 @@ export function rateBeat(liked: boolean): void {
   const st = useStore.getState();
   const p = st.project;
   const t = recordFeedback(loadTaste(), p, liked);
-  saveTaste(t);
+  if (!saveTaste(t)) {
+    st.toast('⚠️ Stockage plein : ton avis de goût n’a pas pu être sauvegardé sur l’appareil.', 'error');
+    return;
+  }
   const g = t.genres[p.genre ?? ''];
   st.toast(liked
     ? `Noté : Visio penchera vers « ${p.crew?.vision?.lane ?? 'cette direction'} » pour tes prochains beats (${g?.likes ?? 1} j’aime sur ce style).`
@@ -635,10 +656,13 @@ const RECENT = 'beatcrew.recent-progressions';
 
 /** The progressions of the last beats of a style (kept on the device), so the next beat takes another one. */
 function recentProgressions(genreId: string): string[] {
+  const raw = (() => { try { return localStorage.getItem(RECENT); } catch { return null; } })();
+  if (!raw) return [];
   try {
-    const all = JSON.parse(localStorage.getItem(RECENT) ?? '{}') as Record<string, string[]>;
-    return all[genreId] ?? [];
+    const all = JSON.parse(raw) as Record<string, string[]>;
+    return Array.isArray(all[genreId]) ? all[genreId] : [];
   } catch {
+    quarantineRaw(RECENT, raw, 'Progressions récentes illisibles (JSON corrompu).');
     return [];
   }
 }
@@ -646,12 +670,18 @@ function recentProgressions(genreId: string): string[] {
 function rememberProgression(p: Project): void {
   const prog = p.crew?.progression;
   if (!prog || !p.genre) return;
+  let raw: string | null = null;
   try {
-    const all = JSON.parse(localStorage.getItem(RECENT) ?? '{}') as Record<string, string[]>;
-    all[p.genre] = [prog, ...(all[p.genre] ?? []).filter((x) => x !== prog)].slice(0, 4);
+    raw = localStorage.getItem(RECENT);
+    const all = JSON.parse(raw ?? '{}') as Record<string, string[]>;
+    all[p.genre] = [prog, ...(Array.isArray(all[p.genre]) ? all[p.genre] : []).filter((x) => x !== prog)].slice(0, 4);
     localStorage.setItem(RECENT, JSON.stringify(all));
   } catch {
-    /* private browsing: no memory, no harm */
+    // Corrompu : quarantaine avant écrasement. Quota/navigation privée :
+    // donnée de confort, l'échec reste sans gravité mais n'écrase rien.
+    if (raw) {
+      try { JSON.parse(raw); } catch { quarantineRaw(RECENT, raw, 'Progressions récentes illisibles (JSON corrompu).'); }
+    }
   }
 }
 
@@ -714,14 +744,17 @@ export async function generateBeat(brief: Brief, autoplay = true): Promise<void>
 
 /** A change request in plain words, to the local crew or to Claude. */
 function restoreManualEffects(before: Project): void {
+  let rackRaw: string | null = null;
   try {
-    const raw = localStorage.getItem('beatcrew.effects-rack.v1');
-    const rack = normalizeEffectsRackState(raw ? JSON.parse(raw) as unknown : null);
+    rackRaw = localStorage.getItem('beatcrew.effects-rack.v1');
+    const rack = normalizeEffectsRackState(rackRaw ? JSON.parse(rackRaw) as unknown : null);
     const current = useStore.getState().project;
     const restored = restoreLockedEffects(before, current, rack);
     if (restored !== current) useStore.getState().replaceProject(restored, { history: false });
   } catch {
-    /* verrous illisibles : ne pas casser l'action agent */
+    // Verrous illisibles : ne pas casser l'action agent, mais garder une
+    // copie en quarantaine au lieu de laisser le prochain save écraser.
+    if (rackRaw) quarantineRaw('beatcrew.effects-rack.v1', rackRaw, 'Rack d’effets illisible (JSON corrompu).');
   }
 }
 

@@ -4,7 +4,10 @@ import { analyzeAudioFile } from '../core/audio';
 import {
   exportCrewLink, mergeCrewLink, parseBeatcrewZip, validateCrewLink,
 } from '../core/crewlink';
-import { putBlob } from '../core/idb';
+import { getBlob, putBlob } from '../core/idb';
+import {
+  createFullBackup, parseFullBackup, restoreFullBackup, storageEstimate,
+} from '../core/persistence';
 import { useStore } from '../core/store';
 import { exportBundle, newId, validateBundle } from '../core/workspace';
 import type { Sample } from '../core/types';
@@ -18,12 +21,84 @@ function base64ToBlob(base64: string, mime: string): Blob {
 }
 
 export default function SyncBridge() {
-  const { state, dispatch, navigate } = useStore();
+  const { state, dispatch, navigate, persistence, persistenceStatus } = useStore();
   const [msg, setMsg] = useState('');
   const [report, setReport] = useState<string[]>([]);
   const bundleRef = useRef<HTMLInputElement>(null);
   const crewlinkRef = useRef<HTMLInputElement>(null);
   const beatcrewRef = useRef<HTMLInputElement>(null);
+  const backupRef = useRef<HTMLInputElement>(null);
+  const [quotaInfo, setQuotaInfo] = useState('');
+
+  const exportFullBackup = async () => {
+    try {
+      const backup = await createFullBackup(state, getBlob);
+      downloadFile('crewos-backup-complet.json', backup.json);
+      dispatch({
+        type: 'file/register',
+        file: {
+          id: newId('file'), name: 'crewos-backup-complet.json', kind: 'bundle',
+          sizeBytes: backup.chars, sourceApp: 'syncbridge',
+          createdAt: Date.now(), updatedAt: Date.now(),
+        },
+      });
+      setMsg(
+        `Backup complet exporté : workspace + ${backup.includedBlobKeys.length} fichier(s) audio` +
+          (backup.missingBlobKeys.length
+            ? ` — ⚠️ ${backup.missingBlobKeys.length} fichier(s) référencé(s) introuvable(s) sur l’appareil, listés dans le backup.`
+            : '.'),
+      );
+    } catch (e) {
+      setMsg(`Export du backup impossible : ${e instanceof Error ? e.message : String(e)}`);
+    }
+  };
+
+  const importFullBackup = async (file: File) => {
+    if (!persistence) { setMsg('Persistance pas encore prête, réessaie dans un instant.'); return; }
+    const text = await file.text();
+    // Validation totale avant confirmation et avant la moindre écriture.
+    const parsed = parseFullBackup(text);
+    if (!parsed.ok) { setMsg(`Restauration refusée : ${parsed.error}`); return; }
+    if (!window.confirm(
+      `Restaurer ce backup ?\nContenu : ${parsed.summary}\n` +
+        'Un snapshot de l’état actuel sera conservé avant restauration.',
+    )) return;
+    const result = await restoreFullBackup(text, {
+      currentState: state, persistence, putBlobFn: putBlob,
+    });
+    if (!result.ok) { setMsg(`Restauration interrompue : ${result.error}`); return; }
+    dispatch({ type: 'workspace/replace', state: result.state, message: 'Backup complet restauré.' });
+    setMsg(
+      `Backup restauré : ${result.summary}` +
+        (result.legacyWithoutAudio
+          ? ' ⚠️ Ancien format : les fichiers audio n’étaient pas dans le fichier.'
+          : ''),
+    );
+  };
+
+  const showQuota = async () => {
+    const estimate = await storageEstimate();
+    setQuotaInfo(
+      estimate
+        ? `Stockage de l’app : ${formatBytes(estimate.usageBytes)} / ${formatBytes(estimate.quotaBytes)} ` +
+            `(${Math.round(estimate.ratio * 100)} %)${estimate.persisted ? ', persistant ✓' : ', non persistant (le navigateur peut évincer)'}. ` +
+            `Backend workspace : ${persistenceStatus?.backend ?? '?'}.`
+        : 'Estimation de quota non disponible sur cette plateforme.',
+    );
+  };
+
+  const exportQuarantine = async () => {
+    if (!persistence) return;
+    downloadFile('crewos-quarantaine.json', await persistence.exportQuarantine());
+    setMsg('Quarantaine exportée : contenus illisibles mis de côté, rien n’a été jeté.');
+  };
+
+  const purgeQuarantine = async () => {
+    if (!persistence) return;
+    if (!window.confirm('Purger définitivement la quarantaine ? Exporte-la d’abord si tu veux garder une trace.')) return;
+    const removed = await persistence.pruneQuarantine(0);
+    setMsg(`Quarantaine purgée (${removed} entrée(s)).`);
+  };
 
   const exportWorkspace = () => {
     const bundle = exportBundle(state);
@@ -198,6 +273,60 @@ export default function SyncBridge() {
           Chaque fiche (sample, idée, note, tâche, release) a aussi son bouton
           « Envoyer à BeatCrew » pour un export ciblé.
         </p>
+      </section>
+
+      <section className="panel" aria-label="Backup complet et stockage">
+        <h2>💾 Backup complet (workspace + audio)</h2>
+        <p>
+          Le workspace vit dans IndexedDB avec sauvegarde précédente et
+          quarantaine des données corrompues — plus d’échec quota silencieux
+          en localStorage. Le backup complet embarque aussi les fichiers
+          audio ; sa restauration est validée (checksum) avant toute écriture
+          et conserve un snapshot de l’état actuel.
+        </p>
+        {persistenceStatus && (
+          <p className="muted small" role="status">
+            État du stockage : {persistenceStatus.message}
+            {persistenceStatus.dirty ? ' (modifications en attente de sauvegarde)' : ''}
+            {persistenceStatus.quarantineCount > 0
+              ? ` — ${persistenceStatus.quarantineCount} entrée(s) en quarantaine.`
+              : ''}
+          </p>
+        )}
+        {quotaInfo && <p className="muted small">{quotaInfo}</p>}
+        <div className="card-actions">
+          <button type="button" className="btn primary" onClick={() => void exportFullBackup()}>
+            ⬆ Exporter le backup complet
+          </button>
+          <button type="button" className="btn" onClick={() => backupRef.current?.click()}>
+            ⬇ Restaurer un backup
+          </button>
+          <input
+            ref={backupRef} type="file" accept=".json,application/json" className="sr-only"
+            aria-label="Choisir un backup complet à restaurer"
+            onChange={(e) => { const f = e.target.files?.[0]; if (f) void importFullBackup(f); e.target.value = ''; }}
+          />
+          <button type="button" className="btn" onClick={() => void showQuota()}>Quota de stockage</button>
+          {(persistenceStatus?.quarantineCount ?? 0) > 0 && (
+            <>
+              <button type="button" className="btn" onClick={() => void exportQuarantine()}>Exporter la quarantaine</button>
+              <button type="button" className="btn danger" onClick={() => void purgeQuarantine()}>Purger la quarantaine</button>
+            </>
+          )}
+          {persistenceStatus?.phase === 'readonly-future' && (
+            <button
+              type="button" className="btn danger"
+              onClick={async () => {
+                if (!persistence) return;
+                if (!window.confirm('Les données stockées viennent d’une version plus récente. Les écraser définitivement (copie en quarantaine d’abord) ?')) return;
+                await persistence.forceOverwriteFuture();
+                setMsg('Écrasement autorisé : la prochaine modification sauvegardera le workspace actuel.');
+              }}
+            >
+              Forcer l’écrasement (version future)
+            </button>
+          )}
+        </div>
       </section>
 
       <section className="panel" aria-label="Bundle du workspace">

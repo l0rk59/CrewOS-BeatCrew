@@ -1,15 +1,25 @@
 /**
  * CrewOS — store central React : contexte + reducer du noyau,
- * persistance locale (localStorage) et navigation entre modules.
+ * persistance locale (IndexedDB via persistence.ts, repli localStorage
+ * explicite) et navigation entre modules.
+ *
+ * Le chargement est asynchrone et bloque l'affichage le temps de lire
+ * IndexedDB (quelques ms en local) : afficher la démo puis la remplacer
+ * risquerait d'écraser les vraies données si l'utilisateur touchait à
+ * quoi que ce soit entre les deux, ou si la sauvegarde partait avant la
+ * fin du chargement. Un échec de sauvegarde n'est plus jamais silencieux :
+ * bandeau visible + statut exposé dans le contexte.
  */
 import {
-  createContext, useCallback, useContext, useEffect, useMemo, useReducer, useState,
+  createContext, useCallback, useContext, useEffect, useMemo, useReducer, useRef, useState,
   type ReactNode,
 } from 'react';
-import { createInitialState, reducer, validateBundle, exportBundle, type Action } from './workspace';
+import {
+  createWorkspacePersistence, requestPersistentStorage, storageEstimate,
+  type PersistenceStatus, type WorkspacePersistence,
+} from './persistence';
+import { createInitialState, reducer, type Action } from './workspace';
 import type { AppId, WorkspaceState } from './types';
-
-const STORAGE_KEY = 'crewos-workspace-v1';
 
 export interface Route {
   app: AppId;
@@ -23,38 +33,86 @@ interface StoreValue {
   navigate: (app: AppId, focusId?: string) => void;
   undo: () => void;
   canUndo: boolean;
+  /** Persistance workspace (backup, quarantaine, snapshot) pour SyncBridge. */
+  persistence: WorkspacePersistence | null;
+  persistenceStatus: PersistenceStatus | null;
 }
 
 const StoreContext = createContext<StoreValue | null>(null);
 
-function loadInitial(): WorkspaceState {
-  try {
-    const raw = localStorage.getItem(STORAGE_KEY);
-    if (raw) {
-      // Réutilise la validation stricte du bundle pour ne jamais charger
-      // un état corrompu ou d'une autre version.
-      const wrapped = JSON.stringify({ ...exportBundle(JSON.parse(raw) as WorkspaceState) });
-      const result = validateBundle(wrapped);
-      if (result.ok) return result.state;
-    }
-  } catch {
-    /* stockage indisponible ou corrompu : repartir sur la démo */
-  }
-  return createInitialState();
-}
+const ALERT_PHASES = new Set(['quota', 'error', 'recovered', 'readonly-future', 'degraded']);
 
 export function StoreProvider({ children }: { children: ReactNode }) {
-  const [state, dispatchBase] = useReducer(reducer, undefined, loadInitial);
+  const [state, dispatchBase] = useReducer(reducer, undefined, createInitialState);
   const [route, setRoute] = useState<Route>({ app: 'hub' });
   const [past, setPast] = useState<WorkspaceState[]>([]);
-
+  const [ready, setReady] = useState(false);
+  const [persistence, setPersistence] = useState<WorkspacePersistence | null>(null);
+  const [status, setStatus] = useState<PersistenceStatus | null>(null);
+  const [dismissed, setDismissed] = useState<string | null>(null);
+  const stateRef = useRef(state);
   useEffect(() => {
-    try {
-      localStorage.setItem(STORAGE_KEY, JSON.stringify(state));
-    } catch {
-      /* quota plein : l'app continue en mémoire, SyncBridge permet l'export */
-    }
+    stateRef.current = state;
   }, [state]);
+
+  // Chargement initial : slots IndexedDB → reprise previous → migration
+  // legacy localStorage → quarantaine si corrompu (voir persistence.ts).
+  useEffect(() => {
+    let cancelled = false;
+    let unsubscribe: (() => void) | undefined;
+    void (async () => {
+      const instance = await createWorkspacePersistence();
+      if (cancelled) return;
+      unsubscribe = instance.subscribe(setStatus);
+      setPersistence(instance);
+      setStatus(instance.getStatus());
+      const outcome = await instance.load();
+      if (cancelled) return;
+      if (outcome.state) {
+        dispatchBase({
+          type: 'workspace/replace',
+          state: outcome.state,
+          message: outcome.message,
+        });
+      }
+      setReady(true);
+      void requestPersistentStorage();
+      // Alerte quota proactive : prévenir avant le mur, pas après.
+      const estimate = await storageEstimate();
+      if (!cancelled && estimate && estimate.ratio > 0.9) {
+        console.warn(
+          `Stockage CrewOS à ${Math.round(estimate.ratio * 100)} % du quota ` +
+            `(${(estimate.usageBytes / 1024 / 1024).toFixed(0)} Mo / ${(estimate.quotaBytes / 1024 / 1024).toFixed(0)} Mo).`,
+        );
+      }
+    })();
+    return () => {
+      cancelled = true;
+      unsubscribe?.();
+    };
+  }, []);
+
+  // Sauvegarde coalescée par la couche persistance ; jamais avant la fin
+  // du chargement (on écraserait les données pas encore lues).
+  useEffect(() => {
+    if (!ready || !persistence) return;
+    void persistence.save(state);
+  }, [state, ready, persistence]);
+
+  // Crash/fermeture : vider la file d'écriture dès que la page se cache.
+  useEffect(() => {
+    if (!persistence) return;
+    const flush = () => void persistence.save(stateRef.current);
+    const onVisibility = () => {
+      if (document.visibilityState === 'hidden') flush();
+    };
+    window.addEventListener('pagehide', flush);
+    document.addEventListener('visibilitychange', onVisibility);
+    return () => {
+      window.removeEventListener('pagehide', flush);
+      document.removeEventListener('visibilitychange', onVisibility);
+    };
+  }, [persistence]);
 
   const dispatch = useCallback((action: Action) => {
     setPast((p) => [...p.slice(-29), state]);
@@ -73,10 +131,50 @@ export function StoreProvider({ children }: { children: ReactNode }) {
   }, []);
 
   const value = useMemo(
-    () => ({ state, dispatch, route, navigate, undo, canUndo: past.length > 0 }),
-    [state, dispatch, route, navigate, undo, past.length],
+    () => ({
+      state, dispatch, route, navigate, undo,
+      canUndo: past.length > 0, persistence, persistenceStatus: status,
+    }),
+    [state, dispatch, route, navigate, undo, past.length, persistence, status],
   );
-  return <StoreContext.Provider value={value}>{children}</StoreContext.Provider>;
+
+  if (!ready) {
+    return (
+      <div role="status" aria-live="polite" style={{ padding: '2rem', textAlign: 'center' }}>
+        Chargement du workspace CrewOS…
+      </div>
+    );
+  }
+
+  const showAlert = status !== null && ALERT_PHASES.has(status.phase) && dismissed !== status.message;
+
+  return (
+    <StoreContext.Provider value={value}>
+      {showAlert && (
+        <div
+          role="alert"
+          style={{
+            display: 'flex', gap: '0.75rem', alignItems: 'flex-start',
+            padding: '0.75rem 1rem', margin: '0.5rem',
+            border: '1px solid currentColor', borderRadius: '0.5rem',
+          }}
+        >
+          <span style={{ flex: 1 }}>
+            {status.phase === 'quota' || status.phase === 'error' ? '⚠️ ' : 'ℹ️ '}
+            {status.message}
+            {status.quarantineCount > 0 &&
+              ` (${status.quarantineCount} entrée(s) en quarantaine, exportables depuis SyncBridge.)`}
+          </span>
+          {status.phase !== 'quota' && status.phase !== 'readonly-future' && (
+            <button type="button" onClick={() => setDismissed(status.message)} aria-label="Masquer l’alerte de stockage">
+              ✕
+            </button>
+          )}
+        </div>
+      )}
+      {children}
+    </StoreContext.Provider>
+  );
 }
 
 export function useStore(): StoreValue {
