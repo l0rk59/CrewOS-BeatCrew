@@ -32,6 +32,7 @@ import { COMPLETENESS_MATRIX, HELP_FR, ONBOARDING_STEPS, offlinePlan, onboarding
 import { CrewProposalCard, CrossActions, EmptyState, RelationsList, SendToBeatCrew, TagList, downloadFile, formatDate } from './shared';
 import { crewProposalForModule } from '../core/crewDefaults';
 import { validateLanWebSocketUrl } from '../../integration/cluster-transport';
+import { LocalAiPanel } from '../../localai/LocalAiPanel';
 // Panneaux exécuteurs en chunk paresseux : les moteurs agents partagés
 // avec la session ne sont embarqués qu'une fois (budget bundle).
 const GenerationPanel = lazy(() => import('./ExecutorPanels').then((m) => ({ default: m.GenerationPanel })));
@@ -563,7 +564,7 @@ function LocalIntelPanel({saveData}:{saveData:(data:Record<string,unknown>,title
     stereoWidth:{mode:effectMode,locked:effectLocks.stereoWidth,params:{width:manualEffects.width}},
   },'projet','master + pistes mélodie/drums/basse');
   const shownEffectPlan=effectAB==='auto'?autoEffectPlan:manualEffectPlan;
-  return <><section className="panel"><h3>THE Brain CrewOS</h3>
+  return <><section className="panel"><LocalAiPanel/></section><section className="panel"><h3>THE Brain CrewOS</h3>
     <p><strong>Cerveau complet intégré et léger :</strong> perception, mémoires, modèle du monde, raisonnement, créativité, critique, apprentissage, action permissionnée, langage FR et méta-cognition. Sans Hugging Face/Ollama/LM Studio requis. Trace explicable, pas fausse conscience.</p>
     <div className="form-row">
       <label>Brief / objectif<input value={brainBrief} onChange={e=>setBrainBrief(e.target.value)} /></label>
