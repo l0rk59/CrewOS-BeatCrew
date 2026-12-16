@@ -24,6 +24,17 @@ export function SongView() {
   const [selId, setSelId] = useState<string | null>(project.sections[0]?.id ?? null);
   const pos = usePlayhead();
   const sel = project.sections.find((s) => s.id === selId) ?? project.sections[0];
+  const selPattern = project.patterns.find((p) => p.id === sel?.patternId);
+  const selCycle = sel?.cycles && selPattern?.cycle ? selPattern.cycle : undefined;
+  const hasCycles = project.sections.some((sec) => sec.cycles
+    && project.patterns.find((p) => p.id === sec.patternId)?.cycle);
+  const sectionLabel = (sec: Section): string => {
+    const pattern = project.patterns.find((p) => p.id === sec.patternId);
+    if (sec.cycles && pattern?.cycle) {
+      return `${sec.cycles} cycle${sec.cycles > 1 ? 's' : ''} ${pattern.cycle.name} (${sectionSteps(sec, pattern)} pas)`;
+    }
+    return `${sec.bars} mes.`;
+  };
   const total = project.sections.reduce((a, s) => a + sectionSteps(s, project.patterns.find((p) => p.id === s.patternId)), 0);
   const starts: number[] = [];
   project.sections.reduce((acc, s) => {
@@ -80,7 +91,7 @@ export function SongView() {
     <div className="view">
       <div className="row wrap">
         <h2 className="grow">Structure du morceau</h2>
-        <span className="small muted">{project.sections.length} sections · {total / 16} mesures · {fmtTime(total, project.bpm)}</span>
+        <span className="small muted">{project.sections.length} sections · {hasCycles ? `${total} pas (cycles monde)` : `${total / 16} mesures`} · {fmtTime(total, project.bpm)}</span>
         <button className="btn small accent" onClick={() => void quickAction('song')}><Icon name="wand" /> Structure auto</button>
         <button className="btn small" onClick={add}><Icon name="plus" /> Section</button>
       </div>
@@ -89,9 +100,9 @@ export function SongView() {
           const pattern = project.patterns.find((p) => p.id === s.patternId);
           const here = playMode === 'song' && pos >= starts[i] && pos < starts[i] + sectionSteps(s, pattern);
           return (
-            <button type="button" key={s.id} className={`sec ${s.id === sel?.id ? 'sel' : ''}`} style={{ width: Math.max(80, s.bars * 9) }} aria-pressed={s.id === sel?.id} aria-label={`${s.name}${s.bars} mes. · ${pattern?.name ?? "?"}, section`} onClick={() => setSelId(s.id)}>
+            <button type="button" key={s.id} className={`sec ${s.id === sel?.id ? 'sel' : ''}`} style={{ width: Math.max(80, sectionSteps(s, pattern) * 9 / 16) }} aria-pressed={s.id === sel?.id} aria-label={`${s.name}, ${sectionLabel(s)} · ${pattern?.name ?? "?"}, section`} onClick={() => setSelId(s.id)}>
               <b>{s.name}</b>
-              <span>{s.bars} mes. · {pattern?.name ?? '?'}</span>
+              <span>{sectionLabel(s)} · {pattern?.name ?? '?'}</span>
               {s.muted.length > 0 && <span>{s.muted.length} piste{s.muted.length > 1 ? 's' : ''} coupée{s.muted.length > 1 ? 's' : ''}</span>}
               {here && <span className="fill" style={{ width: `${((pos - starts[i]) / sectionSteps(s, pattern)) * 100}%` }} />}
             </button>
@@ -105,9 +116,17 @@ export function SongView() {
             <select value={sel.patternId} onChange={(e) => edit((s) => { s.patternId = e.target.value; })} aria-label="Pattern">
               {project.patterns.map((p) => <option key={p.id} value={p.id}>{p.name}</option>)}
             </select>
-            <select value={sel.bars} onChange={(e) => edit((s) => { s.bars = +e.target.value; })} aria-label="Mesures">
-              {[1, 2, 4, 8, 12, 16, 24, 32].map((n) => <option key={n} value={n}>{n} mesure{n > 1 ? 's' : ''}</option>)}
-            </select>
+            {selCycle ? (
+              // Section en cycles monde : sectionSteps lit cycles, pas bars —
+              // le sélecteur doit piloter cycles, sinon il est décoratif.
+              <select value={sel.cycles} onChange={(e) => edit((s) => { s.cycles = +e.target.value; })} aria-label={`Cycles ${selCycle.name}`}>
+                {[1, 2, 3, 4, 6, 8, 12, 16, 24, 32].map((n) => <option key={n} value={n}>{n} cycle{n > 1 ? 's' : ''} ({n * selCycle.cycleSteps} pas)</option>)}
+              </select>
+            ) : (
+              <select value={sel.bars} onChange={(e) => edit((s) => { s.bars = +e.target.value; })} aria-label="Mesures">
+                {[1, 2, 4, 8, 12, 16, 24, 32].map((n) => <option key={n} value={n}>{n} mesure{n > 1 ? 's' : ''}</option>)}
+              </select>
+            )}
             <div className="spacer" />
             <button className="btn small" onClick={() => playFrom(project.sections.indexOf(sel))}><Icon name="play" /> Jouer d’ici</button>
             <button className="btn icon small" onClick={() => move(-1)} aria-label={`Déplacer la section ${sel.name} vers la gauche`}><Icon name="chevronL" /></button>

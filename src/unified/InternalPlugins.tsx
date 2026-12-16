@@ -1,9 +1,11 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { useStore } from '../state/store';
 import {
-  INTERNAL_PLUGINS, instantiatePlugin, measurePluginQuality, setPluginParam,
-  suiteReport, type PluginInstance,
+  INTERNAL_PLUGINS, instantiatePlugin, instrumentTrackCompatibility,
+  measurePluginQuality, midiLearnValue, recallPluginSnapshot, setPluginParam,
+  suiteReport, togglePluginLock, type PluginInstance,
 } from '../audio/plugins/internalSuite';
+import { enableMidi, onMidiMessage } from '../audio/midi-input';
 import { engine } from '../audio/engine/engine';
 import { INSTRUMENT_PLUGIN_FAMILIES } from '../audio/plugins/realtime';
 
@@ -32,14 +34,14 @@ export function InternalPlugins() {
   const quality = useMemo(() => {
     try { return measurePluginQuality(selectedId); } catch { return null; }
   }, [selectedId]);
-  const update = (next: PluginInstance) => {
+  const update = (next: PluginInstance, coalesce?: string) => {
     setInstances((m) => ({ ...m, [selectedId]: next }));
     if (!attached) return;
     useStore.getState().update((draft) => {
       const list = plugin.kind === 'mastering' ? draft.masterPlugins : draft.tracks.find((t) => t.id === track?.id)?.plugins;
       const i = list?.findIndex((x) => x.pluginId === selectedId) ?? -1;
       if (list && i >= 0) list[i] = next;
-    });
+    }, coalesce ? { coalesce } : undefined);
   };
   const [workletStatus, setWorkletStatus] = useState<WorkletStatus>('no-context');
   useEffect(() => {
@@ -61,6 +63,37 @@ export function InternalPlugins() {
   const attachedInstrument = track?.plugins?.find(
     (x) => !x.bypass && x.pluginId in INSTRUMENT_PLUGIN_FAMILIES,
   );
+  // MIDI Learn branché : armer un paramètre, bouger un CC -> assignation
+  // persistée dans l'instance ; ensuite chaque CC pilote le paramètre
+  // (midiLearnValue, verrou manuel comme un geste à la main).
+  const [learnArmed, setLearnArmed] = useState<string | null>(null);
+  const [midiNote, setMidiNote] = useState('');
+  const liveRef = useRef({ inst, update, learnArmed, selectedId });
+  useEffect(() => { liveRef.current = { inst, update, learnArmed, selectedId }; });
+  useEffect(() => onMidiMessage((msg) => {
+    if (msg.kind !== 'cc') return;
+    const live = liveRef.current;
+    if (live.learnArmed) {
+      live.update({ ...live.inst, midiLearn: { ...live.inst.midiLearn, [live.learnArmed]: msg.number } });
+      setMidiNote(`MIDI Learn : CC ${msg.number} assigné à ${live.learnArmed}. Bouge le contrôleur pour piloter le paramètre.`);
+      setLearnArmed(null);
+      return;
+    }
+    if (Object.values(live.inst.midiLearn).includes(msg.number)) {
+      live.update(midiLearnValue(live.inst, msg.number, msg.value), `plugin-midi:${live.selectedId}:${msg.number}`);
+    }
+  }), []);
+  const armLearn = async (param: string) => {
+    if (learnArmed === param) { setLearnArmed(null); setMidiNote(''); return; }
+    const state = await enableMidi();
+    if (!state.ok) {
+      setMidiNote(`MIDI Learn indisponible : ${state.reason ?? 'pas de contrôleur'} (Web MIDI : Windows/Chrome/Edge).`);
+      return;
+    }
+    setLearnArmed(param);
+    setMidiNote(`MIDI Learn armé pour ${param} : bouge un contrôleur CC${state.inputs.length ? ` (${state.inputs.join(', ')})` : ''}.`);
+  };
+  const compat = track ? instrumentTrackCompatibility(selectedId, track.kind) : { ok: true as boolean, warning: undefined as string | undefined };
   const attach = () => {
     useStore.getState().update((draft) => {
       if (plugin.kind === 'mastering') {
@@ -108,7 +141,8 @@ export function InternalPlugins() {
         <h3>{plugin.name}</h3>
         <p>{plugin.description}</p>
         <p>
-          CPU estimé {plugin.cpuPercentEstimate} % · latence {plugin.latencySamples} échantillons ·
+          CPU estimé {plugin.cpuPercentEstimate} % · latence {plugin.latencySamples} échantillons
+          {plugin.latencySamples > 0 ? ' (compensée entre pistes par le graphe, PDC)' : ''} ·
           oversampling {plugin.oversampling}x
           {plugin.articulations.length ? ` · articulations : ${plugin.articulations.join(', ')}` : ''}
         </p>
@@ -121,10 +155,25 @@ export function InternalPlugins() {
               ? `Branché en temps réel sur ${plugin.kind === 'mastering' ? 'le bus master' : `la piste ${track?.name ?? ''}`} (live + export, automation au step, bypass, verrous).`
               : `Non branché : attache-le à ${plugin.kind === 'mastering' ? 'le bus master' : `la piste ${track?.name ?? ''}`} pour l'entendre en temps réel.`}
         </p>
+        {plugin.kind !== 'mastering' && (
+          <div className="row wrap" style={{ alignItems: 'center', gap: 8 }}>
+            <label htmlFor="plugin-track">Piste cible</label>
+            <select id="plugin-track" value={track?.id ?? ''}
+              onChange={(e) => useStore.getState().selectTrack(e.target.value)}>
+              {project.tracks.map((t) => (
+                <option key={t.id} value={t.id}>{t.name} · {t.kind}</option>
+              ))}
+            </select>
+          </div>
+        )}
+        {compat.warning && (
+          <p role={compat.ok ? 'status' : 'alert'}>{compat.ok ? '⚠ ' : '⛔ '}{compat.warning}</p>
+        )}
         <div className="row wrap">
           {attached
             ? <button type="button" className="chip" onClick={detach}>Détacher</button>
-            : <button type="button" className="chip on" onClick={attach}>
+            : <button type="button" className="chip on" onClick={attach} disabled={!compat.ok}
+                title={compat.ok ? undefined : compat.warning}>
                 {plugin.kind === 'instrument' ? `Attacher l’instrument à ${track?.name ?? 'la piste'}` : 'Attacher en temps réel'}
               </button>}
         </div>
@@ -140,17 +189,47 @@ export function InternalPlugins() {
           <button type="button" className={inst.bypass ? 'chip on' : 'chip'} aria-pressed={inst.bypass}
             onClick={() => update({ ...inst, bypass: !inst.bypass })}>Bypass</button>
           <button type="button" className="chip" onClick={() => update({ ...inst, snapshotA: { ...inst.params } })}>Snapshot A</button>
+          <button type="button" className="chip" disabled={!inst.snapshotA}
+            title={inst.snapshotA ? 'Réappliquer les paramètres du snapshot A (verrouillés)' : 'Aucun snapshot A enregistré'}
+            onClick={() => update(recallPluginSnapshot(inst, 'A'))}>Rappeler A</button>
           <button type="button" className="chip" onClick={() => update({ ...inst, snapshotB: { ...inst.params } })}>Snapshot B</button>
+          <button type="button" className="chip" disabled={!inst.snapshotB}
+            title={inst.snapshotB ? 'Réappliquer les paramètres du snapshot B (verrouillés)' : 'Aucun snapshot B enregistré'}
+            onClick={() => update(recallPluginSnapshot(inst, 'B'))}>Rappeler B</button>
         </div>
+        {midiNote && <p role="status">{midiNote}</p>}
         {plugin.params.map((spec) => (
           <div key={spec.id} className="row" style={{ alignItems: 'center', gap: 8 }}>
             <label className="grow">
               {spec.label} : {inst.params[spec.id]} {spec.unit}
               <input type="range" min={spec.min} max={spec.max} step={(spec.max - spec.min) / 200}
                 value={inst.params[spec.id]} aria-label={spec.label}
-                onChange={(e) => update(setPluginParam(inst, spec.id, Number(e.target.value), 'manuel'))} />
+                onChange={(e) => update(setPluginParam(inst, spec.id, Number(e.target.value), 'manuel'), `plugin:${selectedId}:${spec.id}`)} />
             </label>
-            <span>{inst.locked.includes(spec.id) ? '🔒 verrouillé' : 'automation + MIDI Learn'}</span>
+            <button type="button" className={inst.locked.includes(spec.id) ? 'chip on' : 'chip'}
+              aria-pressed={inst.locked.includes(spec.id)}
+              aria-label={`${inst.locked.includes(spec.id) ? 'Déverrouiller' : 'Verrouiller'} ${spec.label}`}
+              title={inst.locked.includes(spec.id)
+                ? 'Déverrouiller : automation et agents reprennent la main sur ce paramètre'
+                : 'Verrouiller : ni agent ni automation ne toucheront ce paramètre'}
+              onClick={() => update(togglePluginLock(inst, spec.id))}>
+              {inst.locked.includes(spec.id) ? '🔒 déverrouiller' : '🔓 verrouiller'}
+            </button>
+            <button type="button" className={learnArmed === spec.id ? 'chip on' : 'chip'}
+              aria-pressed={learnArmed === spec.id}
+              aria-label={`MIDI Learn pour ${spec.label}`}
+              title="MIDI Learn : arme, puis bouge un contrôleur CC"
+              onClick={() => void armLearn(spec.id)}>
+              {learnArmed === spec.id ? 'MIDI Learn… bouge un CC' : inst.midiLearn[spec.id] !== undefined ? `MIDI CC ${inst.midiLearn[spec.id]}` : 'MIDI Learn'}
+            </button>
+            {inst.midiLearn[spec.id] !== undefined && (
+              <button type="button" className="chip" aria-label={`Effacer l’assignation MIDI de ${spec.label}`}
+                onClick={() => {
+                  const midiLearn = { ...inst.midiLearn };
+                  delete midiLearn[spec.id];
+                  update({ ...inst, midiLearn });
+                }}>✕ CC</button>
+            )}
           </div>
         ))}
         {quality && (

@@ -20,7 +20,19 @@ export interface AiGatewayConfig {
   provider: AiProviderId;
   baseUrl: string;
   model: string;
+  /**
+   * Hôte exact auquel la clé est épinglée quand le fournisseur nommé est
+   * transporté en 'custom' (Gemini, Cloudflare côté CrewOS) : la clé ne
+   * part jamais vers un autre hôte, même si l'URL a été modifiée.
+   */
+  pinnedHost?: string;
 }
+
+/** Hôtes exacts des fournisseurs nommés à clé : pinning non négociable. */
+export const AI_PROVIDER_PINNED_HOSTS: Partial<Record<AiProviderId, string>> = {
+  groq: 'api.groq.com',
+  openrouter: 'openrouter.ai',
+};
 
 export interface AiProviderPreset {
   id: AiProviderId;
@@ -126,7 +138,7 @@ export function routeAiTask(req: AiRouteRequest): AiRoute {
     if (req.localAvailable) return { target: 'local', reason: 'Notes privées/audio brut : IA locale uniquement, sans exception.' };
     return { target: 'rules', reason: 'Notes privées/audio brut et pas d’IA locale : règles locales, aucun envoi cloud.' };
   }
-  if (sensitive && !req.userApprovedCloud) {
+  if (sensitive && req.userApprovedCloud !== true) {
     if (req.localAvailable) return { target: 'local', reason: 'Données sensibles : IA locale uniquement.' };
     return { target: 'rules', reason: 'Données sensibles et pas d’IA locale : règles locales, aucun envoi cloud.' };
   }
@@ -135,15 +147,15 @@ export function routeAiTask(req: AiRouteRequest): AiRoute {
       ? { target: 'local', reason: 'Politique locale uniquement.' }
       : { target: 'rules', reason: 'Politique locale et pas d’IA locale joignable : règles locales.' };
   }
-  if (req.policy === 'ask' && !req.userApprovedCloud) {
+  if (req.policy === 'ask' && req.userApprovedCloud !== true) {
     if (req.localAvailable && !req.heavy) return { target: 'local', reason: 'Tâche légère traitée en local sans déranger.' };
     if (req.cloudAvailable) return { target: 'ask', reason: 'Politique « demander » : autorisation requise avant le cloud gratuit.' };
     return req.localAvailable
       ? { target: 'local', reason: 'Pas de cloud configuré : IA locale.' }
       : { target: 'rules', reason: 'Aucun moteur IA configuré : règles locales.' };
   }
-  if (req.policy === 'cloud' || req.userApprovedCloud) {
-    if (req.cloudAvailable) return { target: 'cloud', reason: req.userApprovedCloud ? 'Envoi cloud autorisé explicitement.' : 'Politique cloud gratuit en priorité.' };
+  if (req.policy === 'cloud' || req.userApprovedCloud === true) {
+    if (req.cloudAvailable) return { target: 'cloud', reason: req.userApprovedCloud === true ? 'Envoi cloud autorisé explicitement.' : 'Politique cloud gratuit en priorité.' };
     return req.localAvailable
       ? { target: 'local', reason: 'Cloud indisponible : repli sur l’IA locale.' }
       : { target: 'rules', reason: 'Cloud indisponible : règles locales.' };
@@ -226,7 +238,90 @@ function endpoint(config: AiGatewayConfig, apiKey = ''): { baseUrl: string; mode
   if ((config.provider === 'groq' || config.provider === 'openrouter') && !apiKey.trim()) {
     throw new AiGatewayError('config', 'Clé personnelle requise pour ce fournisseur cloud gratuit (coffre système).');
   }
+  // Host pinning : une clé de fournisseur nommé ne part que vers son hôte
+  // officiel (ou l'hôte épinglé explicite pour Gemini/Cloudflare en
+  // 'custom'). Modifier l'URL ne doit jamais détourner la clé.
+  const pinnedHost = (config.pinnedHost?.trim().toLowerCase() || AI_PROVIDER_PINNED_HOSTS[config.provider] || '');
+  if (pinnedHost) {
+    let host: string;
+    try { host = new URL(baseUrl).hostname.toLowerCase(); } catch { host = ''; }
+    if (host !== pinnedHost) {
+      throw new AiGatewayError('config', `Hôte ${host || 'inconnu'} refusé : la clé de ce fournisseur ne part que vers ${pinnedHost}.`);
+    }
+  }
+  // Fournisseur local nommé (Ollama/LM Studio) + URL externe : l'appel est
+  // reclassé cloud par la provenance, mais une clé saisie pour le local ne
+  // doit jamais suivre vers l'extérieur.
+  if ((config.provider === 'ollama' || config.provider === 'lmstudio') && apiKey.trim() && !isLocalAiEndpoint(baseUrl)) {
+    throw new AiGatewayError('config', 'URL externe pour un fournisseur local : clé refusée (reclassé cloud, sans la clé locale). Retire la clé ou choisis le fournisseur cloud correspondant.');
+  }
   return { baseUrl, model };
+}
+
+const MAX_JSON_BYTES = 1024 * 1024;
+
+/**
+ * Lit un corps de réponse en flux, plafond dur en octets : un fournisseur
+ * (ou un MITM local) ne peut ni épuiser la mémoire ni faire durer la
+ * lecture au-delà du timeout de l'appel (le timer couvre les en-têtes ET
+ * le corps). Repli text() borné pour les mocks sans ReadableStream.
+ */
+export async function readBoundedBody(
+  response: Response,
+  maxBytes: number,
+  signal?: AbortSignal,
+): Promise<Uint8Array> {
+  const declared = Number(response.headers?.get?.('content-length'));
+  if (Number.isFinite(declared) && declared > maxBytes) {
+    try { await response.body?.cancel(); } catch { /* déjà fermé */ }
+    throw new AiGatewayError('shape', 'Réponse anormalement grosse : refusée avant lecture.');
+  }
+  const reader = response.body?.getReader?.();
+  if (!reader) {
+    if (typeof response.text !== 'function') return new Uint8Array();
+    const text = await new Promise<string>((resolve, reject) => {
+      const onAbort = () => reject(Object.assign(new Error('aborted'), { name: 'AbortError' }));
+      if (signal?.aborted) { onAbort(); return; }
+      signal?.addEventListener('abort', onAbort, { once: true });
+      response.text().then(
+        (t) => { signal?.removeEventListener('abort', onAbort); resolve(t); },
+        (e) => { signal?.removeEventListener('abort', onAbort); reject(e); },
+      );
+    });
+    const bytes = new TextEncoder().encode(text);
+    if (bytes.length > maxBytes) throw new AiGatewayError('shape', 'Réponse anormalement grosse : refusée.');
+    return bytes;
+  }
+  const chunks: Uint8Array[] = [];
+  let total = 0;
+  for (;;) {
+    // Course contre l'abandon : un flux qui ignore le signal (serveur qui
+    // goutte indéfiniment) ne doit pas dépasser le timeout de l'appel.
+    const { done, value } = await new Promise<{ done: boolean; value?: Uint8Array }>((resolve, reject) => {
+      const onAbort = () => {
+        reader.cancel().catch(() => undefined);
+        reject(Object.assign(new Error('aborted'), { name: 'AbortError' }));
+      };
+      if (signal?.aborted) { onAbort(); return; }
+      signal?.addEventListener('abort', onAbort, { once: true });
+      reader.read().then(
+        (r) => { signal?.removeEventListener('abort', onAbort); resolve(r); },
+        (e) => { signal?.removeEventListener('abort', onAbort); reject(e); },
+      );
+    });
+    if (done) break;
+    if (!value) continue;
+    total += value.length;
+    if (total > maxBytes) {
+      try { await reader.cancel(); } catch { /* déjà fermé */ }
+      throw new AiGatewayError('shape', 'Réponse anormalement grosse : lecture interrompue au plafond.');
+    }
+    chunks.push(value);
+  }
+  const out = new Uint8Array(total);
+  let offset = 0;
+  for (const chunk of chunks) { out.set(chunk, offset); offset += chunk.length; }
+  return out;
 }
 
 async function callJson(
@@ -242,47 +337,73 @@ async function callJson(
   if (externalSignal?.aborted) controller.abort();
   else externalSignal?.addEventListener('abort', onExternalAbort, { once: true });
   const timer = setTimeout(() => { timedOut = true; controller.abort(); }, Math.max(1000, Math.min(120000, timeoutMs)));
-  let response: Response;
+  const abortError = () => (!timedOut && externalSignal?.aborted
+    ? new AiGatewayError('aborted', 'Appel IA arrêté avant la réponse du fournisseur.')
+    : new AiGatewayError('timeout', 'Le fournisseur IA n’a pas répondu à temps (en-têtes ou corps).'));
   try {
-    response = await fetchFn(url, { ...init, signal: controller.signal });
-  } catch (e) {
-    if ((e as Error)?.name === 'AbortError') {
-      // Distinguer l'arrêt demandé par Lorenzo du vrai timeout fournisseur.
-      if (!timedOut && externalSignal?.aborted) {
-        throw new AiGatewayError('aborted', 'Appel IA arrêté avant la réponse du fournisseur.');
+    // Redirections suivies à la main, même hôte uniquement : un 30x vers un
+    // autre hôte ne doit jamais emporter l'en-tête Authorization (clé
+    // épinglée) ni changer silencieusement de provenance.
+    let currentUrl = url;
+    let response: Response | null = null;
+    for (let hop = 0; hop <= 3; hop++) {
+      try {
+        response = await fetchFn(currentUrl, { ...init, redirect: 'manual', signal: controller.signal });
+      } catch (e) {
+        if ((e as Error)?.name === 'AbortError') throw abortError();
+        throw new AiGatewayError('network', 'Fournisseur IA injoignable (réseau ou serveur arrêté).');
       }
-      throw new AiGatewayError('timeout', 'Le fournisseur IA n’a pas répondu à temps.');
+      if (response.status < 300 || response.status >= 400) break;
+      const location = response.headers?.get?.('location') ?? '';
+      try { await response.body?.cancel(); } catch { /* déjà fermé */ }
+      if (hop === 3 || !location) {
+        throw new AiGatewayError('provider', 'Redirection du fournisseur IA refusée (boucle ou sans destination).');
+      }
+      let next: URL;
+      try { next = new URL(location, currentUrl); } catch {
+        throw new AiGatewayError('provider', 'Redirection du fournisseur IA illisible : refusée.');
+      }
+      const current = new URL(currentUrl);
+      if (next.origin !== current.origin || next.username || next.password) {
+        throw new AiGatewayError('provider', `Redirection vers ${next.host} refusée : la clé et les données restent sur ${current.host}.`);
+      }
+      currentUrl = next.href;
+      response = null;
     }
-    throw new AiGatewayError('network', 'Fournisseur IA injoignable (réseau ou serveur arrêté).');
+    if (!response) throw new AiGatewayError('provider', 'Redirection du fournisseur IA refusée.');
+    if (response.status === 401 || response.status === 403) {
+      try { await response.body?.cancel(); } catch { /* déjà fermé */ }
+      throw new AiGatewayError('auth', 'Clé IA refusée par le fournisseur. Vérifie-la dans les réglages.');
+    }
+    if (response.status === 429) {
+      const retry = Number(response.headers?.get?.('retry-after'));
+      try { await response.body?.cancel(); } catch { /* déjà fermé */ }
+      throw new AiGatewayError(
+        'rate-limit',
+        'Quota gratuit du fournisseur atteint pour le moment. Réessaie plus tard ou bascule en local.',
+        Number.isFinite(retry) && retry > 0 ? Math.min(86400, Math.round(retry)) : undefined,
+      );
+    }
+    if (!response.ok) {
+      try { await response.body?.cancel(); } catch { /* déjà fermé */ }
+      throw new AiGatewayError('provider', `Le fournisseur IA a répondu ${response.status}.`);
+    }
+    let bytes: Uint8Array;
+    try {
+      bytes = await readBoundedBody(response, MAX_JSON_BYTES, controller.signal);
+    } catch (e) {
+      if (e instanceof AiGatewayError) throw e;
+      if ((e as Error)?.name === 'AbortError' || controller.signal.aborted) throw abortError();
+      throw new AiGatewayError('network', 'Réponse du fournisseur IA interrompue pendant la lecture.');
+    }
+    try {
+      return JSON.parse(new TextDecoder().decode(bytes)) as unknown;
+    } catch {
+      throw new AiGatewayError('shape', 'Réponse du fournisseur IA illisible.');
+    }
   } finally {
     clearTimeout(timer);
     externalSignal?.removeEventListener('abort', onExternalAbort);
-  }
-  if (response.status === 401 || response.status === 403) {
-    throw new AiGatewayError('auth', 'Clé IA refusée par le fournisseur. Vérifie-la dans les réglages.');
-  }
-  if (response.status === 429) {
-    const retry = Number(response.headers?.get?.('retry-after'));
-    throw new AiGatewayError(
-      'rate-limit',
-      'Quota gratuit du fournisseur atteint pour le moment. Réessaie plus tard ou bascule en local.',
-      Number.isFinite(retry) && retry > 0 ? Math.min(86400, Math.round(retry)) : undefined,
-    );
-  }
-  if (!response.ok) {
-    throw new AiGatewayError('provider', `Le fournisseur IA a répondu ${response.status}.`);
-  }
-  let text: string;
-  try {
-    text = await response.text();
-  } catch {
-    throw new AiGatewayError('network', 'Réponse du fournisseur IA interrompue pendant la lecture.');
-  }
-  if (text.length > 1024 * 1024) throw new AiGatewayError('shape', 'Réponse du fournisseur IA anormalement grosse : refusée.');
-  try {
-    return JSON.parse(text) as unknown;
-  } catch {
-    throw new AiGatewayError('shape', 'Réponse du fournisseur IA illisible.');
   }
 }
 
@@ -453,8 +574,11 @@ export async function testAiConnection(
   apiKey: string,
   opts: { fetchFn?: FetchLike; timeoutMs?: number } = {},
 ): Promise<AiConnectionTest> {
-  const baseUrl = normalizeAiBaseUrl(config.baseUrl);
-  if (!baseUrl) throw new AiGatewayError('config', 'Adresse du fournisseur IA invalide (https requis hors réseau local).');
+  // Même validation que les appels réels (pinning d'hôte de la clé, budget
+  // 0 € OpenRouter, clé requise) : le test de connexion ne doit pas être le
+  // chemin qui envoie la clé vers un hôte arbitraire. Modèle optionnel ici
+  // (le test sert justement à lister les modèles), d'où le repli.
+  const { baseUrl } = endpoint({ ...config, model: config.model.trim() || 'test-connexion:free' }, apiKey);
   const data = await callJson(
     `${baseUrl}/models`,
     { method: 'GET', headers: headers(apiKey) },

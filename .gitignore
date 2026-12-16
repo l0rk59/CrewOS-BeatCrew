@@ -25,3 +25,20 @@ eval-*.json
 coverage/
 
 test-results/
+
+# Secrets et signature : jamais dans l'arbre, même non suivis
+.env
+.env.*
+!.env.example
+*.keystore
+*.jks
+*.p12
+*.pfx
+*.pem
+*.key
+key.properties
+android/key.properties
+*.mobileprovision
+*.provisionprofile
+google-services.json
+GoogleService-Info.plist

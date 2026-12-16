@@ -202,7 +202,7 @@ describe('THE Brain : critique adverse bornée, score calibré, goût unifié', 
     } as ProjectCrew;
     let taste = emptyTaste();
     taste = recordFeedback(taste, project, true);
-    taste = recordFeedback(taste, project, true);
+    taste = recordFeedback(taste, { ...project, id: `${project.id}-2` }, true);
     const synced = syncBrainWithTasteAndAgents(defaultBrainMemory(), {
       taste,
       agentScores: { drums: { wins: 2, losses: 1, missions: 5 } },
@@ -291,7 +291,7 @@ describe('fournisseurs gratuits branchés au gateway réel', () => {
     const result = await runFreeProviderChat({
       candidates: [
         { providerId: 'groq', model: 'llama-test', keyRef: 'keyref://groq', quotaLeft: 0 },
-        { providerId: 'openrouter-free', model: 'meta/test:free', keyRef: 'keyref://openrouter', quotaLeft: 10 },
+        { providerId: 'openrouter-free', model: 'meta/test:free', keyRef: 'keyref://openrouter-free', quotaLeft: 10 },
       ],
       messages: [{ role: 'user', content: 'Structure générique ?' }],
       sensitivity: 'public',

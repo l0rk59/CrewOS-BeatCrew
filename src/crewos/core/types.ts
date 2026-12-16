@@ -129,7 +129,7 @@ export type IdeaStatus = 'brute' | 'en cours' | 'arrangée' | 'abandonnée';
 export interface Idea extends BaseEntity {
   title: string;
   description: string;
-  /** Champ historique conservé hors UI pour ne pas perdre les anciens imports. */
+  /** Champ historique hors UI ; CrewLink ne le transporte plus (strip validate/merge/export). */
   lyrics?: string;
   chords: string;
   bpm?: number;

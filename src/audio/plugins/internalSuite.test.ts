@@ -1,8 +1,9 @@
 import { describe, expect, it } from 'vitest';
 import {
   ALL_BLUEPRINT_PRESETS, INTERNAL_PLUGINS, automationValue, instantiatePlugin,
-  measurePluginQuality, midiLearnValue, processEffect, renderSynthNote,
-  setPluginParam, suiteReport,
+  instrumentTrackCompatibility, measurePluginQuality, midiLearnValue,
+  processEffect, recallPluginSnapshot, renderSynthNote,
+  setPluginParam, suiteReport, togglePluginLock,
 } from './internalSuite';
 
 describe('suite plugins internes', () => {
@@ -29,6 +30,48 @@ describe('suite plugins internes', () => {
     expect(automationValue(inst, 'decay', 8)).toBeCloseTo(2);
     inst = { ...inst, midiLearn: { decay: 74 } };
     expect(midiLearnValue(inst, 74, 127).params.decay).toBeCloseTo(12);
+  });
+
+  it('verrou déverrouillable : agents et automation reprennent la main', () => {
+    let inst = setPluginParam(instantiatePlugin('reverb'), 'mix', 0.42, 'manuel');
+    expect(inst.locked).toContain('mix');
+    expect(inst.mode).toBe('manuel');
+    inst = togglePluginLock(inst, 'mix');
+    expect(inst.locked).not.toContain('mix');
+    expect(inst.mode).toBe('assisté'); // déverrouillage non cosmétique
+    expect(setPluginParam(inst, 'mix', 0.9, 'agent').params.mix).toBe(0.9);
+    // Re-verrouiller puis déverrouiller un paramètre inconnu : sans effet.
+    inst = togglePluginLock(inst, 'decay');
+    expect(inst.locked).toContain('decay');
+    expect(togglePluginLock(inst, 'inconnu')).toBe(inst);
+  });
+
+  it('snapshot A/B : rappel exact, borné, verrouillé ; absent = inchangé', () => {
+    let inst = instantiatePlugin('reverb');
+    expect(recallPluginSnapshot(inst, 'A')).toBe(inst);
+    inst = { ...inst, params: { ...inst.params, mix: 0.2, decay: 2 }, snapshotA: { mix: 0.8, decay: 999, inconnu: 1 } };
+    inst = { ...inst, params: { ...inst.params, mix: 0.1 }, snapshotB: { mix: 0.5 } };
+    const a = recallPluginSnapshot(inst, 'A');
+    expect(a.params.mix).toBe(0.8);
+    expect(a.params.decay).toBe(12); // borné au registre
+    expect(a.locked).toEqual(expect.arrayContaining(['mix', 'decay']));
+    expect(setPluginParam(a, 'mix', 0.1, 'agent').params.mix).toBe(0.8);
+    expect(recallPluginSnapshot(a, 'B').params.mix).toBe(0.5);
+  });
+
+  it('instrument attachable restreint/averti selon track.kind (fidèle scheduler)', () => {
+    expect(instrumentTrackCompatibility('drums', 'drum').ok).toBe(true);
+    expect(instrumentTrackCompatibility('drums', 'synth').ok).toBe(false);
+    expect(instrumentTrackCompatibility('world-perc', 'sampler').ok).toBe(false);
+    expect(instrumentTrackCompatibility('sampler', 'sampler').ok).toBe(true);
+    expect(instrumentTrackCompatibility('sampler', 'synth').ok).toBe(false);
+    expect(instrumentTrackCompatibility('sub-synth', 'synth').ok).toBe(true);
+    expect(instrumentTrackCompatibility('sub-synth', 'drum').ok).toBe(false);
+    expect(instrumentTrackCompatibility('keys-strings', 'sampler').ok).toBe(false);
+    const bassOnSynth = instrumentTrackCompatibility('bass', 'synth');
+    expect(bassOnSynth.ok).toBe(true);
+    expect(bassOnSynth.warning).toMatch(/mono/);
+    expect(instrumentTrackCompatibility('reverb', 'drum').ok).toBe(true); // effet partout
   });
 
   it('presets blueprint paramétrés depuis le mix du blueprint', () => {

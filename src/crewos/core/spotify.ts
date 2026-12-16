@@ -1,30 +1,61 @@
-export const SPOTIFY_SCOPES=['user-library-read','playlist-read-private','user-top-read','user-read-recently-played','user-read-playback-state'];
+import { sanitizeImportedText } from '../../unified/trustGuards';
+import { readBoundedBody } from '../../integration/ai-gateway';
+/**
+ * Scopes minimaux : seuls les endpoints réellement appelés
+ * (/me/top/tracks, /me/player/recently-played). Pas de bibliothèque, pas
+ * de playlists privées, pas d'état de lecture.
+ */
+export const SPOTIFY_SCOPES=['user-top-read','user-read-recently-played'];
 const b64url=(u:Uint8Array)=>btoa(String.fromCharCode(...u)).replace(/\+/g,'-').replace(/\//g,'_').replace(/=+$/,'');
 export async function pkcePair(){
  const verifier=b64url(crypto.getRandomValues(new Uint8Array(32)));
  const digest=await crypto.subtle.digest('SHA-256',new TextEncoder().encode(verifier));
  return{verifier,challenge:b64url(new Uint8Array(digest))};
 }
-export function spotifyAuthUrl(clientId:string,redirectUri:string,challenge:string,state:string){
- if(!clientId.trim()||!challenge.trim()||state.length<8)throw new Error('Spotify OAuth : clientId, challenge PKCE et state (8+ caractères) requis.');
+/** State OAuth cryptographique (256 bits), jamais Math.random. */
+export function spotifyOAuthState():string{
+ return b64url(crypto.getRandomValues(new Uint8Array(32)));
+}
+/**
+ * Redirect URI acceptée : https public, http loopback uniquement
+ * (localhost/127.0.0.1, exigence Spotify), ou schéma d'app exact
+ * beatcrew://spotify-callback / crewos://spotify. Jamais d'identifiants,
+ * jamais de fragment, jamais un autre schéma.
+ */
+export function validateSpotifyRedirectUri(redirectUri:string):string{
  let redirect:URL;try{redirect=new URL(redirectUri);}catch{throw new Error('Spotify OAuth : redirectUri invalide.');}
- if(redirect.protocol!=='https:'&&redirect.hostname!=='localhost'&&redirect.protocol!=='crewos:')
-  throw new Error('Spotify OAuth : redirectUri HTTPS (ou localhost/app) requis, jamais HTTP public.');
+ if(redirect.username||redirect.password||redirect.hash)
+  throw new Error('Spotify OAuth : redirectUri sans identifiants ni fragment requis.');
+ const loopback=redirect.hostname==='localhost'||redirect.hostname==='127.0.0.1'||redirect.hostname==='[::1]';
+ if(redirect.protocol==='https:'&&!loopback)return redirectUri;
+ if(redirect.protocol==='http:'&&loopback)return redirectUri;
+ if(redirect.protocol==='beatcrew:'&&redirect.hostname==='spotify-callback')return redirectUri;
+ if(redirect.protocol==='crewos:'&&redirect.hostname==='spotify')return redirectUri;
+ throw new Error('Spotify OAuth : redirectUri HTTPS (ou loopback/app beatcrew://spotify-callback) requis, jamais HTTP public.');
+}
+export function spotifyAuthUrl(clientId:string,redirectUri:string,challenge:string,state:string){
+ if(!clientId.trim()||clientId.length>128||!challenge.trim()||state.length<16)throw new Error('Spotify OAuth : clientId, challenge PKCE et state crypto (16+ caractères) requis.');
+ validateSpotifyRedirectUri(redirectUri);
  const u=new URL('https://accounts.spotify.com/authorize');
- u.searchParams.set('client_id',clientId);u.searchParams.set('response_type','code');u.searchParams.set('redirect_uri',redirectUri);
+ u.searchParams.set('client_id',clientId.trim());u.searchParams.set('response_type','code');u.searchParams.set('redirect_uri',redirectUri);
  u.searchParams.set('code_challenge_method','S256');u.searchParams.set('code_challenge',challenge);u.searchParams.set('state',state);
  u.searchParams.set('scope',SPOTIFY_SCOPES.join(' '));return u.toString();
 }
 export function parseSpotifyCallback(url:string,expectedState:string){
- if(expectedState.length<8)return{ok:false,error:'State OAuth absent ou trop court : callback refusé'};
+ if(expectedState.length<16)return{ok:false,error:'State OAuth absent ou trop court : callback refusé'};
+ if(url.length>4096)return{ok:false,error:'Callback Spotify trop long : refusé'};
  let u:URL;try{u=new URL(url);}catch{return{ok:false,error:'Callback Spotify illisible'};}
  const code=u.searchParams.get('code');const state=u.searchParams.get('state');const error=u.searchParams.get('error');
- if(error)return{ok:false,error};if(!code||state!==expectedState)return{ok:false,error:'Code ou state invalide'};return{ok:true,code};
+ if(error)return{ok:false,error:'Spotify a refusé l’autorisation'};if(!code||code.length>1024||state!==expectedState)return{ok:false,error:'Code ou state invalide'};return{ok:true,code};
 }
 export interface SpotifyTrackMeta{name:string;artists:string[];album?:string;genres?:string[];url?:string;image?:string}
 export function tasteProfileFromSpotify(tracks:SpotifyTrackMeta[]){
+ // Métadonnées externes = données importées : sanitizeImportedText avant
+ // tout affichage/réinjection dans un prompt (injection, bidi, zero-width).
+ const clean=(v:string)=>sanitizeImportedText(v,120).text;
+ const safeTracks=tracks.slice(0,200).map(t=>({...t,artists:t.artists.map(clean).filter(a=>a&&!a.includes('métadonnée suspecte')),genres:(t.genres??[]).map(clean).filter(g=>g&&!g.includes('métadonnée suspecte'))}));
  const count=(vals:string[]):Record<string,number>=>Object.fromEntries([...new Set(vals)].map(v=>[v,vals.filter(x=>x===v).length] as [string,number]).sort((a,b)=>b[1]-a[1]));
- return{artists:count(tracks.flatMap(t=>t.artists)),genres:count(tracks.flatMap(t=>t.genres??[])),tracks:tracks.length,
+ return{artists:count(safeTracks.flatMap(t=>t.artists)),genres:count(safeTracks.flatMap(t=>t.genres??[])),tracks:safeTracks.length,
   note:'Métadonnées autorisées uniquement; aucun audio Spotify, aucune ingestion ML du contenu Spotify.'};
 }
 export const FREE_SOURCES=[
@@ -95,54 +126,121 @@ export const SEED_TASTE_PROFILE={
 };
 
 export interface SpotifyTokenResponse { access_token: string; token_type: string; expires_in: number; scope?: string }
+
+/**
+ * Fetch Spotify borné : hôte épinglé par l'URL codée en dur, redirects
+ * refusés (le token/code ne suit aucun 30x), timeout couvrant en-têtes +
+ * corps, corps streamé plafonné à 512 Kio.
+ */
+async function spotifyJson(
+  url: string, init: RequestInit, fetchImpl: typeof fetch, timeoutMs = 15000,
+): Promise<{ status: number; headers: Headers; data: Record<string, unknown> }> {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), Math.max(1000, Math.min(60000, timeoutMs)));
+  try {
+    const res = await fetchImpl(url, { ...init, redirect: 'manual', signal: controller.signal });
+    if (res.status >= 300 && res.status < 400) {
+      try { await res.body?.cancel(); } catch { /* déjà fermé */ }
+      throw new Error(`Spotify redirection refusée (HTTP ${res.status}) : le token reste sur l’hôte Spotify épinglé.`);
+    }
+    // Mocks historiques sans body/headers : repli json() borné par le timer.
+    if (!res.body && typeof res.json === 'function' && typeof res.text !== 'function') {
+      const data = await res.json() as Record<string, unknown>;
+      return { status: res.status, headers: res.headers, data };
+    }
+    const bytes = await readBoundedBody(res, 512 * 1024, controller.signal);
+    let data: Record<string, unknown> = {};
+    if (bytes.length) {
+      try { data = JSON.parse(new TextDecoder().decode(bytes)) as Record<string, unknown>; }
+      catch (e) { throw new Error('Spotify réponse illisible.', { cause: e }); }
+    }
+    return { status: res.status, headers: res.headers, data };
+  } catch (e) {
+    if (controller.signal.aborted) throw new Error('Spotify délai dépassé (en-têtes ou corps) : réessaie.', { cause: e });
+    throw e;
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 export async function exchangeSpotifyCode(
   clientId: string, code: string, redirectUri: string, verifier: string,
   fetchImpl: typeof fetch = fetch,
 ): Promise<SpotifyTokenResponse> {
+  if (!clientId.trim() || clientId.length > 128) throw new Error('Spotify OAuth : clientId invalide.');
+  if (!code || code.length > 1024) throw new Error('Spotify OAuth : code absent ou trop long.');
+  if (!verifier || verifier.length < 43 || verifier.length > 128) throw new Error('Spotify OAuth : verifier PKCE invalide.');
+  // Le redirect d'échange doit être exactement celui validé à l'autorisation.
+  validateSpotifyRedirectUri(redirectUri);
   const body = new URLSearchParams({
     grant_type: 'authorization_code', code, redirect_uri: redirectUri,
-    client_id: clientId, code_verifier: verifier,
+    client_id: clientId.trim(), code_verifier: verifier,
   });
-  const res = await fetchImpl('https://accounts.spotify.com/api/token', {
+  const { status, data } = await spotifyJson('https://accounts.spotify.com/api/token', {
     method: 'POST', headers: { 'Content-Type': 'application/x-www-form-urlencoded' }, body,
-  });
-  if (!res.ok) throw new Error(`Spotify token HTTP ${res.status}`);
-  const data = await res.json() as SpotifyTokenResponse;
-  if (!data.access_token) throw new Error('Spotify token absent');
-  return data;
+  }, fetchImpl);
+  if (status < 200 || status >= 300) throw new Error(`Spotify token HTTP ${status}`);
+  const token = data as unknown as SpotifyTokenResponse;
+  if (typeof token.access_token !== 'string' || !token.access_token || token.access_token.length > 4096) {
+    throw new Error('Spotify token absent');
+  }
+  if (typeof token.token_type !== 'string' || token.token_type.toLowerCase() !== 'bearer') {
+    throw new Error('Spotify token_type inattendu');
+  }
+  return {
+    access_token: token.access_token,
+    token_type: token.token_type,
+    expires_in: typeof token.expires_in === 'number' && Number.isFinite(token.expires_in)
+      ? Math.max(0, Math.min(86400, Math.floor(token.expires_in))) : 0,
+    scope: typeof token.scope === 'string' ? token.scope.slice(0, 512) : undefined,
+  };
 }
 
 interface SpotifyApiTrack { name?: string; artists?: { name?: string }[]; album?: { name?: string }; external_urls?: { spotify?: string } }
 export async function fetchSpotifyTasteMetadata(
   accessToken: string, fetchImpl: typeof fetch = fetch,
 ): Promise<SpotifyTrackMeta[]> {
+  if (!accessToken || accessToken.length > 4096) throw new Error('Spotify token absent : reconnecter Spotify.');
   const get = async (path: string) => {
-    const res = await fetchImpl(`https://api.spotify.com/v1${path}`, {
+    const { status, headers, data } = await spotifyJson(`https://api.spotify.com/v1${path}`, {
       headers: { Authorization: `Bearer ${accessToken}` },
-    });
-    if (!res.ok) {
+    }, fetchImpl);
+    if (status < 200 || status >= 300) {
       // 401 (token expiré) et 429 (quota) ne doivent pas ressembler à une
       // bibliothèque vide : l’appelant doit re-authentifier ou attendre.
-      const retryAfter = typeof res.headers?.get === 'function' ? res.headers.get('retry-after') : null;
-      throw new Error(`Spotify HTTP ${res.status}${res.status === 429 && retryAfter ? ` (retry-after ${retryAfter}s)` : ''}${res.status === 401 ? ' : token expiré, reconnecter Spotify' : ''}`);
+      const retryAfter = typeof headers?.get === 'function' ? headers.get('retry-after') : null;
+      const retry = retryAfter && /^\d{1,6}$/.test(retryAfter) ? retryAfter : null;
+      throw new Error(`Spotify HTTP ${status}${status === 429 && retry ? ` (retry-after ${retry}s)` : ''}${status === 401 ? ' : token expiré, reconnecter Spotify' : ''}`);
     }
-    return res.json() as Promise<Record<string, unknown>>;
+    return data;
   };
   const [top, recent] = await Promise.all([
     get('/me/top/tracks?limit=30&time_range=medium_term'),
     get('/me/player/recently-played?limit=30'),
   ]);
   const tracks: SpotifyTrackMeta[] = [];
+  const clean = (v: unknown, max = 200) => typeof v === 'string'
+    ? sanitizeImportedText(v, max).text : '';
   const pushTrack = (t: SpotifyApiTrack | undefined) => {
-    if (!t?.name) return;
+    const name = clean(t?.name);
+    if (!name || name.includes('métadonnée suspecte')) return;
+    let url: string | undefined;
+    const rawUrl = t?.external_urls?.spotify;
+    if (typeof rawUrl === 'string' && rawUrl.length <= 512) {
+      try {
+        const parsed = new URL(rawUrl);
+        if (parsed.protocol === 'https:' && parsed.hostname === 'open.spotify.com') url = parsed.href;
+      } catch { url = undefined; }
+    }
     tracks.push({
-      name: t.name,
-      artists: (t.artists ?? []).map((a) => a.name ?? '').filter(Boolean),
-      album: t.album?.name,
-      url: t.external_urls?.spotify,
+      name,
+      artists: (t?.artists ?? []).slice(0, 10).map((a) => clean(a.name, 120))
+        .filter((a) => a && !a.includes('métadonnée suspecte')),
+      album: clean(t?.album?.name) || undefined,
+      url,
     });
   };
-  for (const item of ((top?.items as SpotifyApiTrack[] | undefined) ?? [])) pushTrack(item);
-  for (const item of ((recent?.items as { track?: SpotifyApiTrack }[] | undefined) ?? [])) pushTrack(item.track);
-  return tracks;
+  for (const item of ((top?.items as SpotifyApiTrack[] | undefined) ?? []).slice(0, 50)) pushTrack(item);
+  for (const item of ((recent?.items as { track?: SpotifyApiTrack }[] | undefined) ?? []).slice(0, 50)) pushTrack(item.track);
+  return tracks.slice(0, 100);
 }

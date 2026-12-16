@@ -64,13 +64,15 @@ interface RowProps {
   selected: boolean;
   low: number;
   high: number;
+  /** cycle monde du pattern : accents qui marquent les temps, pas c % 4 */
+  cycle?: { cycleSteps: number; accents: number[]; name: string };
   /** position of the row in the grid (keyboard navigation) */
   rowIndex: number;
   /** the grid's single tab stop: the first cell of the first row */
   tabStop: boolean;
 }
 
-const Row = memo(function Row({ track, notes, start, count, tool, selected, low, high, rowIndex, tabStop }: RowProps) {
+const Row = memo(function Row({ track, notes, start, count, tool, selected, low, high, cycle, rowIndex, tabStop }: RowProps) {
   const cells = Array.from({ length: count }, (_, i) => start + i);
   const isDrum = track.kind === 'drum';
   const byCell = new Map<number, Note[]>();
@@ -101,7 +103,7 @@ const Row = memo(function Row({ track, notes, start, count, tool, selected, low,
       <div className="steps" style={{ gridTemplateColumns: `repeat(${count}, 1fr)`, ['--cells' as string]: count }} role="group" aria-label={`Pas de ${track.name}`}>
         {cells.map((c) => {
           const list = byCell.get(c) ?? [];
-          const beat = c % 4 === 0;
+          const beat = cycle ? cycle.accents.includes(c % cycle.cycleSteps) : c % 4 === 0;
           if (isDrum) {
             const on = list.length > 0;
             const vel = on ? Math.max(...list.map((n) => n.vel)) : 0;
@@ -111,7 +113,7 @@ const Row = memo(function Row({ track, notes, start, count, tool, selected, low,
                 className={`step ${beat ? 'beat' : ''} ${on ? 'on' : ''}`}
                 style={{ ['--c' as string]: track.color }}
                 onClick={() => toggleDrum(track.id, c, tool)}
-                aria-label={`${track.name}, pas ${c + 1}`}
+                aria-label={`${track.name}, pas ${c + 1}${cycle && beat ? `, accent du cycle ${cycle.name}` : ''}`}
                 aria-pressed={on}
                 data-r={rowIndex}
                 data-c={c}
@@ -214,7 +216,12 @@ export function SequencerView() {
     window.addEventListener('resize', on);
     return () => window.removeEventListener('resize', on);
   }, []);
-  const perPage = wide && pattern.length >= 32 ? 32 : 16;
+  const cycle = pattern.cycle;
+  // Page = un cycle entier (compás 24, aksak 14…) : paginer par 16
+  // coupait le cycle en plein milieu et faussait la lecture des accents.
+  const perPage = cycle
+    ? (wide && cycle.cycleSteps * 2 <= 64 && pattern.length >= cycle.cycleSteps * 2 ? cycle.cycleSteps * 2 : cycle.cycleSteps)
+    : (wide && pattern.length >= 32 ? 32 : 16);
   const pages = Math.max(1, Math.ceil(pattern.length / perPage));
   const curPage = Math.min(page, pages - 1);
   const start = curPage * perPage;
@@ -244,7 +251,14 @@ export function SequencerView() {
       const src = p.patterns.find((x) => x.id === pattern.id)!;
       const notes: Record<string, Note[]> = {};
       for (const t of p.tracks) notes[t.id] = copy ? JSON.parse(JSON.stringify(src.notes[t.id] ?? [])) : [];
-      p.patterns.push({ id, name: `${copy ? src.name + ' (copie)' : 'Pattern ' + String.fromCharCode(65 + p.patterns.length)}`, length: src.length, notes });
+      p.patterns.push({
+        id,
+        name: `${copy ? src.name + ' (copie)' : 'Pattern ' + String.fromCharCode(65 + p.patterns.length)}`,
+        length: src.length, notes,
+        // la copie garde le cycle monde (sinon signature/accents perdus)
+        ...(copy && src.cycle ? { cycle: JSON.parse(JSON.stringify(src.cycle)) } : {}),
+        ...(copy && src.automation ? { automation: JSON.parse(JSON.stringify(src.automation)) } : {}),
+      });
       if (copy && p.chords[src.id]) p.chords[id] = JSON.parse(JSON.stringify(p.chords[src.id]));
     });
     useStore.getState().selectPattern(id);
@@ -305,8 +319,13 @@ export function SequencerView() {
       <div className="row wrap">
         <input className="input" value={pattern.name} onChange={(e) => renamePattern(e.target.value)} style={{ width: 150 }} aria-label="Nom du pattern" />
         <select value={pattern.length} onChange={(e) => setLength(+e.target.value)} aria-label="Longueur">
-          {[16, 32, 64, 128].map((n) => <option key={n} value={n}>{n / 16} mesure{n > 16 ? 's' : ''}</option>)}
+          {cycle
+            ? [...new Set([cycle.cycleSteps, cycle.cycleSteps * 2, cycle.cycleSteps * 4, cycle.cycleSteps * 8, pattern.length])]
+                .sort((a, b) => a - b)
+                .map((n) => <option key={n} value={n}>{n / cycle.cycleSteps} cycle{n > cycle.cycleSteps ? 's' : ''} {cycle.name} ({n} pas)</option>)
+            : [16, 32, 64, 128].map((n) => <option key={n} value={n}>{n / 16} mesure{n > 16 ? 's' : ''}</option>)}
         </select>
+        {cycle && <span className="small muted">Cycle {cycle.name} · {cycle.cycleSteps} pas · accents {cycle.accents.map((a) => a + 1).join('-')}</span>}
         <button className="btn small" onClick={() => newPattern(false)}><Icon name="plus" /> Pattern</button>
         <button className="btn small" onClick={() => newPattern(true)}><Icon name="copy" /> Dupliquer</button>
         <div className="spacer" />
@@ -320,11 +339,13 @@ export function SequencerView() {
         </div>
         <div className="spacer" />
         <div className="pager">
-          <button className="btn icon small" disabled={curPage === 0} onClick={() => useStore.getState().setPage(curPage - 1)} aria-label="Mesures précédentes"><Icon name="chevronL" /></button>
+          <button className="btn icon small" disabled={curPage === 0} onClick={() => useStore.getState().setPage(curPage - 1)} aria-label={cycle ? 'Cycles précédents' : 'Mesures précédentes'}><Icon name="chevronL" /></button>
           <span className="small muted">
-            Mesure{perPage > 16 ? 's' : ''} {start / 16 + 1}{perPage > 16 ? `–${(start + count) / 16}` : ''} / {pattern.length / 16}
+            {cycle
+              ? `Cycle${perPage > cycle.cycleSteps ? 's' : ''} ${start / cycle.cycleSteps + 1}${perPage > cycle.cycleSteps ? `–${(start + count) / cycle.cycleSteps}` : ''} / ${pattern.length / cycle.cycleSteps}`
+              : `Mesure${perPage > 16 ? 's' : ''} ${start / 16 + 1}${perPage > 16 ? `–${(start + count) / 16}` : ''} / ${pattern.length / 16}`}
           </span>
-          <button className="btn icon small" disabled={curPage >= pages - 1} onClick={() => useStore.getState().setPage(curPage + 1)} aria-label="Mesures suivantes"><Icon name="chevronR" /></button>
+          <button className="btn icon small" disabled={curPage >= pages - 1} onClick={() => useStore.getState().setPage(curPage + 1)} aria-label={cycle ? 'Cycles suivants' : 'Mesures suivantes'}><Icon name="chevronR" /></button>
         </div>
       </div>
       <div className="seq-scroll">
@@ -338,6 +359,7 @@ export function SequencerView() {
             count={count}
             tool={tool}
             selected={t.id === selectedId}
+            cycle={cycle}
             low={ranges.get(t.id)?.[0] ?? 48}
             high={ranges.get(t.id)?.[1] ?? 72}
             rowIndex={i}

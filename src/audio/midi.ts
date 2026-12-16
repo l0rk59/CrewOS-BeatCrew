@@ -99,6 +99,19 @@ export function automationControllers(project: Project, trackId: string, mode: P
   return out;
 }
 
+/**
+ * Signature MIDI d'une mesure de `stepsPerBar` doubles-croches.
+ * 16 pas = 4/4, 12 = 3/4 (compás), 14 = 7/8 (aksak 2+2+3 : l'ancien
+ * arrondi stepsPerBar/4 donnait 4/4 et décalait toutes les mesures dans
+ * le DAW), 7 = 7/16. Le dénominateur MIDI est une puissance de 2 (2^n).
+ */
+export function timeSignatureForStepsPerBar(stepsPerBar: number): { numerator: number; denominatorPower: number } {
+  const steps = Math.max(1, Math.min(64, Math.round(stepsPerBar) || 16));
+  if (steps % 4 === 0) return { numerator: steps / 4, denominatorPower: 2 };
+  if (steps % 2 === 0) return { numerator: steps / 2, denominatorPower: 3 };
+  return { numerator: steps, denominatorPower: 4 };
+}
+
 export function projectToMidi(project: Project, mode: PlayMode, patternId?: string): Uint8Array {
   const total = playLength(project, mode, patternId);
   const events = collectEvents(project, {
@@ -111,16 +124,39 @@ export function projectToMidi(project: Project, mode: PlayMode, patternId?: stri
   });
   const tracks: number[][] = [];
   const tempo = Math.round(60000000 / project.bpm);
-  const cycle = project.patterns.find((p) => p.cycle)?.cycle;
-  const beats = cycle ? Math.max(1, Math.round(cycle.stepsPerBar / 4)) : 4;
-  tracks.push(
-    chunk('MTrk', [
-      0, ...textMeta(0x03, project.name),
-      0, 0xff, 0x51, 0x03, (tempo >> 16) & 0xff, (tempo >> 8) & 0xff, tempo & 0xff,
-      0, 0xff, 0x58, 0x04, beats, 2, 24, 8,
-      0, 0xff, 0x2f, 0x00,
-    ]),
-  );
+  // Signatures par section : un morceau peut enchaîner des cycles
+  // différents (compás 3/4 puis aksak 7/8) ; chaque changement est émis
+  // au tick de la section, avec un marqueur nommant le cycle. En mode
+  // pattern, la signature vient du pattern exporté, pas du premier cycle
+  // trouvé dans le projet.
+  const sigEvents: Array<{ tick: number; stepsPerBar: number; cycleName?: string }> = [];
+  if (mode === 'pattern') {
+    const pattern = project.patterns.find((p) => p.id === patternId) ?? project.patterns[0];
+    sigEvents.push({ tick: 0, stepsPerBar: pattern?.cycle?.stepsPerBar ?? 16, cycleName: pattern?.cycle?.name });
+  } else {
+    for (const span of sectionSpans(project)) {
+      const pattern = project.patterns.find((p) => p.id === span.section.patternId);
+      const stepsPerBar = pattern?.cycle?.stepsPerBar ?? 16;
+      const last = sigEvents[sigEvents.length - 1];
+      if (!last || last.stepsPerBar !== stepsPerBar) {
+        sigEvents.push({ tick: Math.round(span.start * TICKS_PER_STEP), stepsPerBar, cycleName: pattern?.cycle?.name });
+      }
+    }
+    if (!sigEvents.length) sigEvents.push({ tick: 0, stepsPerBar: 16 });
+  }
+  const conductor: number[] = [
+    0, ...textMeta(0x03, project.name),
+    0, 0xff, 0x51, 0x03, (tempo >> 16) & 0xff, (tempo >> 8) & 0xff, tempo & 0xff,
+  ];
+  let lastTick = 0;
+  for (const sig of sigEvents) {
+    const { numerator, denominatorPower } = timeSignatureForStepsPerBar(sig.stepsPerBar);
+    conductor.push(...vlq(sig.tick - lastTick), 0xff, 0x58, 0x04, numerator, denominatorPower, 24, 8);
+    lastTick = sig.tick;
+    if (sig.cycleName) conductor.push(0, ...textMeta(0x06, `Cycle : ${sig.cycleName}`));
+  }
+  conductor.push(0, 0xff, 0x2f, 0x00);
+  tracks.push(chunk('MTrk', conductor));
   let melodicChannel = 0;
   for (const track of project.tracks) {
     const evs = events.filter((e) => e.track.id === track.id);

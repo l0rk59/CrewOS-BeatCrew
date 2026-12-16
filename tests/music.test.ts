@@ -254,7 +254,8 @@ describe('learning the user taste', () => {
     const base = await produceBeat({ genre: 'trap', mood: 'sombre', structure: 'loop', sampling: 'off', complexity: 0.5, energy: 0.5, seed: 21 }, ctx());
     const lane = base.crew!.vision!.lane;
     let taste = emptyTaste();
-    for (let i = 0; i < 6; i++) taste = recordFeedback(taste, base, true);
+    // 6 beats distincts aimés (le même beat revoté ne compte qu'une fois)
+    for (let i = 0; i < 6; i++) taste = recordFeedback(taste, { ...base, id: `${base.id}-${i}` }, true);
     const bias = biasFor(taste, 'trap')!;
     expect(bias.lanes[lane]).toBeGreaterThan(5);
     expect(bias.bpm).toBe(base.bpm);

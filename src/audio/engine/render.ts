@@ -108,7 +108,12 @@ export async function renderStems(
   opts: Omit<RenderOptions, 'tracks' | 'neutralMaster'>,
   onProgress?: (done: number, total: number) => void,
 ): Promise<Stem[]> {
-  const withNotes = project.tracks.filter((t) => project.patterns.some((p) => (p.notes[t.id]?.length ?? 0) > 0));
+  // Pistes réellement entendues dans l'export demandé : avant, une piste
+  // avec des notes dans un autre pattern produisait un stem silencieux.
+  const relevant = opts.mode === 'pattern'
+    ? project.patterns.filter((p) => p.id === (opts.patternId ?? project.patterns[0]?.id))
+    : project.patterns.filter((p) => project.sections.some((sec) => sec.patternId === p.id));
+  const withNotes = project.tracks.filter((t) => relevant.some((p) => (p.notes[t.id]?.length ?? 0) > 0));
   const out: Stem[] = [];
   let i = 0;
   for (const track of withNotes) {

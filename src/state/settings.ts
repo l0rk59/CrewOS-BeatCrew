@@ -227,12 +227,16 @@ export function saveSettings(s: Settings): boolean {
       void secretSet(name, value).then((ok) => {
         if (!ok) onSecretSaveError?.();
       });
-    } else if (keyPlan === 'erase' && kind !== 'none') {
-      void secretSet(name, '');
-    } else if (keyPlan === 'memory-only' && kind === 'basic') {
-      // Une ancienne copie obfusquée ne doit pas ressusciter au prochain
-      // démarrage alors que l'utilisateur n'a pas consenti à la garder.
-      void secretSet(name, '');
+    } else if ((keyPlan === 'erase' && kind !== 'none') || (keyPlan === 'memory-only' && kind === 'basic')) {
+      // Effacement vérifié par relecture : une ancienne copie ne doit pas
+      // ressusciter au prochain démarrage. Échec = alerte, jamais un
+      // « effacé » de façade.
+      void secretSet(name, '')
+        .then(async (ok) => {
+          const remaining = ok ? await secretGet(name) : 'inconnu';
+          if (!ok || (remaining !== null && remaining !== '')) onSecretSaveError?.();
+        })
+        .catch(() => onSecretSaveError?.());
     }
   };
   persist(SECRET, clean.apiKey, plan);

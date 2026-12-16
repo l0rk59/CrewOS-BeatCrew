@@ -14,7 +14,7 @@ export const AUTONOMY_LEVELS: Array<{ level: AutonomyLevel; label: string; descr
   { level: 1, label: 'Suggestions', description: 'Les agents proposent des missions, Lorenzo valide avant exécution.' },
   { level: 2, label: 'Supervisé', description: 'Missions créatives enchaînées, approbation avant tout effet externe.' },
   { level: 3, label: 'Autonome borné', description: 'Cycles complets production → critique → QC, budgets stricts, rollback.' },
-  { level: 4, label: 'Studio autonome', description: 'Objectifs persistants poursuivis en continu quand l’app est ouverte, garde-fous inchangés.' },
+  { level: 4, label: 'Studio autonome', description: 'Boucles de cycles bornées (budget itérations) lancées par toi, app ouverte, arrêt à tout moment, approbations et garde-fous inchangés. Pas de travail en arrière-plan app fermée.' },
 ];
 
 export interface AutonomousGoal {
@@ -39,6 +39,17 @@ export interface AutonomousState {
   agentScores: Partial<Record<AgentId, { wins: number; losses: number; missions: number }>>;
   /** Clés de feedback déjà comptées (anti double-comptage, borné). */
   feedbackLedger?: string[];
+  /**
+   * Détail du dernier vote par clé du ledger : permet de CHANGER d'avis
+   * (défaire l'ancien vote, appliquer le nouveau) au lieu de cumuler ou
+   * d'ignorer. Les anciens votes sans détail restent non modifiables,
+   * et l'UI le dit honnêtement.
+   */
+  feedbackRecords?: Record<string, {
+    liked: boolean;
+    weight: number;
+    shares: Array<{ agent: AgentId; share: number }>;
+  }>;
   budget: { maxMissionsPerCycle: number; maxIterations: number; maxAiCalls: number; maxMinutes: number };
   updatedAt: string;
 }
@@ -57,7 +68,7 @@ export const DEFAULT_AUTONOMOUS_GOALS: AutonomousGoal[] = [
   {
     id: 'goal-catalogue-signature',
     title: 'Construire un catalogue signature personnel',
-    genre: 'trap',
+    genre: '', // neutre : aucun genre imposé avant goût/projet explicite
     mood: 'à définir par le goût appris',
     targetBeats: 12,
     completedBeats: 0,
@@ -68,7 +79,7 @@ export const DEFAULT_AUTONOMOUS_GOALS: AutonomousGoal[] = [
   {
     id: 'goal-versions-pretes',
     title: 'Préparer des versions propres, stems et packs prêts à placer',
-    genre: 'trap',
+    genre: '', // neutre : aucun genre imposé avant goût/projet explicite
     mood: 'à définir par le goût appris',
     targetBeats: 6,
     completedBeats: 0,
@@ -110,7 +121,7 @@ export function normalizeAutonomousState(raw: unknown, now = new Date()): Autono
     return [{
       id: clean(g.id, 80, `goal-${i + 1}`),
       title: clean(g.title, 180, 'Objectif studio'),
-      genre: clean(g.genre, 40, 'trap'),
+      genre: clean(g.genre, 40, ''),
       mood: clean(g.mood, 60, 'à définir par le goût appris'),
       targetBeats: clampInt(g.targetBeats, 1, 500, 12),
       completedBeats: clampInt(g.completedBeats, 0, 500, 0),
@@ -160,6 +171,7 @@ export function normalizeAutonomousState(raw: unknown, now = new Date()): Autono
     feedbackLedger: Array.isArray(r.feedbackLedger)
       ? [...new Set(r.feedbackLedger.filter((x): x is string => typeof x === 'string' && x.length > 0 && x.length <= 160))].slice(-500)
       : [],
+    feedbackRecords: normalizeFeedbackRecords(r.feedbackRecords),
     budget: {
       maxMissionsPerCycle: clampInt(budgetRaw.maxMissionsPerCycle, 1, 24, base.budget.maxMissionsPerCycle),
       maxIterations: clampInt(budgetRaw.maxIterations, 1, 8, base.budget.maxIterations),
@@ -168,6 +180,27 @@ export function normalizeAutonomousState(raw: unknown, now = new Date()): Autono
     },
     updatedAt: clean(r.updatedAt, 40, now.toISOString()),
   };
+}
+
+function normalizeFeedbackRecords(raw: unknown): AutonomousState['feedbackRecords'] {
+  if (typeof raw !== 'object' || raw === null || Array.isArray(raw)) return {};
+  const out: NonNullable<AutonomousState['feedbackRecords']> = {};
+  for (const [key, value] of Object.entries(raw as Record<string, unknown>)) {
+    if (Object.keys(out).length >= 500) break;
+    if (!key || key.length > 160 || typeof value !== 'object' || value === null || Array.isArray(value)) continue;
+    const v = value as Record<string, unknown>;
+    if (typeof v.liked !== 'boolean' || typeof v.weight !== 'number' || !Number.isFinite(v.weight)) continue;
+    const shares = (Array.isArray(v.shares) ? v.shares : []).flatMap((item) => {
+      if (typeof item !== 'object' || item === null || Array.isArray(item)) return [];
+      const c = item as Record<string, unknown>;
+      const agent = (Object.keys(CREW) as AgentId[]).includes(c.agent as AgentId) ? c.agent as AgentId : null;
+      const share = typeof c.share === 'number' && Number.isFinite(c.share) ? Math.max(0, Math.min(1, c.share)) : 0;
+      return agent && share > 0 ? [{ agent, share }] : [];
+    }).slice(0, 24);
+    if (!shares.length) continue;
+    out[key] = { liked: v.liked, weight: Math.max(0, Math.min(1, v.weight)), shares };
+  }
+  return out;
 }
 
 export type GuardedAction =
@@ -263,12 +296,13 @@ function mission(
 export function planAutonomousCycle(state: AutonomousState, ctx: AutonomousContext): AutonomousMission[] {
   if (state.killSwitch || state.paused || state.level === 0) return [];
   const goal = state.goals.find((g) => g.enabled && g.completedBeats < g.targetBeats) ?? state.goals.find((g) => g.enabled);
-  const genre = goal?.genre ?? ctx.project.genre ?? 'trap';
+  const genre = goal?.genre || ctx.project.genre || '';
+  const genreLabel = genre || 'genre à définir par le goût appris / musique du monde';
   const mood = goal?.mood ?? ctx.project.mood ?? 'à définir par le goût appris';
   // Signature/goût appris ou fournis, jamais codés en dur (musique du monde) :
   // sans référence explicite, on dit honnêtement qu'elle reste à apprendre.
   const taste = (ctx.tasteArtists ?? []).slice(0, 6).join(', ');
-  const signature = ctx.signature?.trim() || `signature personnelle ${genre} / ${mood}, à affiner par les feedbacks de Lorenzo`;
+  const signature = ctx.signature?.trim() || `signature personnelle ${genreLabel} / ${mood}, à affiner par les feedbacks de Lorenzo`;
   const notes = projectNoteCount(ctx.project);
   const quality = ctx.qualityScore ?? (notes > 80 ? 76 : notes > 0 ? 62 : 0);
   const aiRemaining = Math.max(0, Math.min(state.budget.maxAiCalls, ctx.aiCallsRemaining ?? state.budget.maxAiCalls));
@@ -278,7 +312,7 @@ export function planAutonomousCycle(state: AutonomousState, ctx: AutonomousConte
     'director',
     'Fixer la direction du cycle',
     `Objectif « ${goal?.title ?? 'catalogue signature'} » ; ${taste ? `goût de référence : ${taste}. ` : 'aucune référence de goût fournie : ne pas en inventer. '}Signature visée : ${signature}.`,
-    `Direction autonome : ${genre} ${mood}, signature ${signature}, sans copier un artiste de référence.`,
+    `Direction autonome : ${genreLabel} ${mood}, signature ${signature}, sans copier un artiste de référence.`,
     100,
   ));
 
@@ -287,7 +321,7 @@ export function planAutonomousCycle(state: AutonomousState, ctx: AutonomousConte
       'producer',
       'Créer un nouveau beat complet',
       'Le projet courant est vide ou trop léger pour atteindre l’objectif.',
-      `Nouveau beat ${genre} ${mood}, structure morceau, drums/basse/harmonie/mélodie/arrangement/mix/master, signature ${signature}.`,
+      `Nouveau beat ${genreLabel} ${mood}, structure morceau, drums/basse/harmonie/mélodie/arrangement/mix/master, signature ${signature}.`,
       95,
       {
         iterations: Math.min(2, state.budget.maxIterations),
@@ -306,7 +340,7 @@ export function planAutonomousCycle(state: AutonomousState, ctx: AutonomousConte
   } else if (quality < (goal?.minQuality ?? 78)) {
     missions.push(
       mission('drums', 'Renforcer le groove', `Qualité estimée ${quality}/100, sous le seuil ${goal?.minQuality ?? 78}.`, 'refais la batterie avec plus de pocket, ghost notes et rolls contrôlés', 90),
-      mission('bass', 'Verrouiller le bas', 'Le bas doit porter le morceau sans masquer le kick, dans le langage du genre visé.', `refais la basse ${genre}, accordée à la tonalité, espace pour le kick`, 88),
+      mission('bass', 'Verrouiller le bas', 'Le bas doit porter le morceau sans masquer le kick, dans le langage du genre visé.', `refais la basse (${genreLabel}), accordée à la tonalité, espace pour le kick`, 88),
       mission('melody', 'Rendre le motif mémorable', 'La signature a besoin d’un motif simple et identifiable.', `nouvelle mélodie ${mood} mémorable, peu de notes, beaucoup d’espace`, 86),
       mission('arranger', 'Créer de la respiration', 'Éviter la boucle statique : intro, hook, break et outro doivent raconter quelque chose.', 'fais-en un morceau complet avec une structure, transitions et respiration', 82),
     );
@@ -520,6 +554,70 @@ export async function runAutonomousCycle(input: {
   return { completed, blocked, journal };
 }
 
+export interface AutonomousLoopResult extends AutonomousRunResult {
+  cycles: number;
+}
+
+/**
+ * Niveau 4 : boucle de cycles SÉRIALISÉE et bornée. Chaque cycle est
+ * re-planifié depuis l'état frais (onCycle persiste journal/objectifs et
+ * renvoie l'état à jour), exécuté jusqu'au bout avant le suivant — jamais
+ * deux cycles en parallèle. Arrêts : signal, pause/kill/niveau<4 relus à
+ * chaque cycle, plan vide, cycle sans aucune mission terminée (évite de
+ * re-planifier éternellement le même blocage), plafond maxCycles
+ * (défaut : budget.maxIterations, borné 1..8). Niveaux 0-3 : un seul cycle.
+ */
+export async function runAutonomousLoop(input: {
+  state: AutonomousState;
+  plan: (state: AutonomousState, cycle: number) => AutonomousMission[];
+  execute: (mission: AutonomousMission, signal: AbortSignal) => Promise<string>;
+  approve?: (mission: AutonomousMission, signal: AbortSignal) => Promise<boolean> | boolean;
+  onCycle?: (result: AutonomousRunResult, cycle: number) => AutonomousState | void;
+  signal?: AbortSignal;
+  maxCycles?: number;
+  missionTimeoutMs?: number;
+  now?: () => number;
+}): Promise<AutonomousLoopResult> {
+  const cap = input.state.level === 4
+    ? Math.max(1, Math.min(8, Math.round(input.maxCycles ?? input.state.budget.maxIterations)))
+    : 1;
+  let state = input.state;
+  const completed: AutonomousMission[] = [];
+  const blocked: AutonomousMission[] = [];
+  const journal: AutonomousJournalEntry[] = [];
+  let cycles = 0;
+  let stoppedReason: string | undefined;
+  while (cycles < cap) {
+    if (input.signal?.aborted) { stoppedReason = 'Arrêté par Lorenzo.'; break; }
+    if (state.killSwitch || state.paused || state.level === 0) {
+      stoppedReason = state.killSwitch ? 'Kill switch actif.' : state.paused ? 'Mode autonome en pause.' : 'Niveau manuel.';
+      break;
+    }
+    const missions = input.plan(state, cycles);
+    if (!missions.length) { stoppedReason = 'Aucune mission à planifier (objectif atteint ou garde-fou).'; break; }
+    const result = await runAutonomousCycle({
+      state, missions, execute: input.execute, approve: input.approve,
+      signal: input.signal, missionTimeoutMs: input.missionTimeoutMs, now: input.now,
+    });
+    cycles += 1;
+    completed.push(...result.completed);
+    blocked.push(...result.blocked);
+    journal.push(...result.journal);
+    const next = input.onCycle?.(result, cycles - 1);
+    if (next) state = next;
+    if (result.stoppedReason) { stoppedReason = result.stoppedReason; break; }
+    if (!result.completed.length) {
+      stoppedReason = 'Cycle sans mission terminée : boucle arrêtée plutôt que re-planifier le même blocage.';
+      break;
+    }
+    if (state.level !== 4) break;
+  }
+  if (!stoppedReason && cycles >= cap && state.level === 4) {
+    stoppedReason = `Plafond de ${cap} cycle(s) atteint (budget itérations) : relance pour continuer.`;
+  }
+  return { cycles, completed, blocked, journal, stoppedReason };
+}
+
 /**
  * Apprentissage historique (compatibilité) : votes directs par agent.
  * Préférer recordAttributedFeedback, qui sait d'où vient le signal et ne
@@ -571,34 +669,58 @@ export function recordAttributedFeedback(
   if (!eventId) return { state, counted: false, reason: 'eventId manquant : feedback non attribuable, ignoré.' };
   const key = `${feedback.source}:${eventId}`;
   const ledger = state.feedbackLedger ?? [];
-  if (ledger.includes(key)) return { state, counted: false, reason: 'Feedback déjà compté pour cet événement.' };
+  const records = state.feedbackRecords ?? {};
+  const previous = records[key];
+  if (ledger.includes(key) && !previous) {
+    return { state, counted: false, reason: 'Feedback déjà compté pour cet événement (ancien vote sans détail : avis non modifiable dans les scores).' };
+  }
+  if (previous && previous.liked === feedback.liked) {
+    return { state, counted: false, reason: 'Même avis déjà compté pour cet événement : aucun double comptage.' };
+  }
   const valid = feedback.contributions.filter(
     (c) => (Object.keys(CREW) as AgentId[]).includes(c.agent) && Number.isFinite(c.share) && c.share > 0,
   );
   if (!valid.length) return { state, counted: false, reason: 'Aucune contribution valide : rien à attribuer.' };
   const totalShare = valid.reduce((sum, c) => sum + c.share, 0);
   const weight = feedback.source === 'user' ? 1 : feedback.source === 'critic' ? 0.25 : 0;
+  const shares = valid.map((c) => ({ agent: c.agent, share: Math.round((c.share / totalShare) * 1000) / 1000 }));
   const agentScores = { ...state.agentScores };
-  for (const c of valid) {
-    const share = c.share / totalShare;
-    const current = agentScores[c.agent] ?? { wins: 0, losses: 0, missions: 0 };
-    agentScores[c.agent] = {
-      wins: Math.round((current.wins + (feedback.liked ? weight * share : 0)) * 1000) / 1000,
-      losses: Math.round((current.losses + (feedback.liked ? 0 : weight * share)) * 1000) / 1000,
-      missions: current.missions + (feedback.source === 'mission-completed' ? 1 : 0),
-    };
+  const applyVote = (liked: boolean, voteWeight: number, voteShares: typeof shares, sign: 1 | -1) => {
+    for (const c of voteShares) {
+      const current = agentScores[c.agent] ?? { wins: 0, losses: 0, missions: 0 };
+      agentScores[c.agent] = {
+        wins: Math.max(0, Math.round((current.wins + sign * (liked ? voteWeight * c.share : 0)) * 1000) / 1000),
+        losses: Math.max(0, Math.round((current.losses + sign * (liked ? 0 : voteWeight * c.share)) * 1000) / 1000),
+        missions: current.missions,
+      };
+    }
+  };
+  // Changer d'avis : défaire exactement l'ancien vote, puis le nouveau.
+  if (previous) applyVote(previous.liked, previous.weight, previous.shares, -1);
+  applyVote(feedback.liked, weight, shares, 1);
+  if (feedback.source === 'mission-completed' && !previous) {
+    for (const c of shares) {
+      const current = agentScores[c.agent] ?? { wins: 0, losses: 0, missions: 0 };
+      agentScores[c.agent] = { ...current, missions: current.missions + 1 };
+    }
   }
+  const nextRecords = { ...records, [key]: { liked: feedback.liked, weight, shares } };
+  const recordKeys = Object.keys(nextRecords);
+  for (const stale of recordKeys.slice(0, Math.max(0, recordKeys.length - 500))) delete nextRecords[stale];
   return {
     state: {
       ...state,
       agentScores,
-      feedbackLedger: [...ledger, key].slice(-500),
+      feedbackLedger: [...new Set([...ledger, key])].slice(-500),
+      feedbackRecords: nextRecords,
       updatedAt: now.toISOString(),
     },
     counted: true,
-    reason: feedback.source === 'mission-completed'
-      ? 'Mission comptée, sans vote : terminer n’est pas être aimé.'
-      : `Vote ${feedback.source} réparti entre ${valid.length} contributeur(s), total borné à ${weight}.`,
+    reason: previous
+      ? `Avis remplacé : ancien vote défait, nouveau vote ${feedback.liked ? 'positif' : 'négatif'} réparti entre ${valid.length} contributeur(s).`
+      : feedback.source === 'mission-completed'
+        ? 'Mission comptée, sans vote : terminer n’est pas être aimé.'
+        : `Vote ${feedback.source} réparti entre ${valid.length} contributeur(s), total borné à ${weight}.`,
   };
 }
 

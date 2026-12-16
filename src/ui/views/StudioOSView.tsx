@@ -10,7 +10,8 @@ import {
   normalizeAutonomousState,
   planAutonomousCycle,
   recordAttributedFeedback,
-  runAutonomousCycle,
+  runAutonomousLoop,
+  type AutonomousRunResult,
   type AutonomousMission,
   type AutonomousState,
 } from '../../integration/autonomous';
@@ -170,6 +171,10 @@ export function StudioOSView() {
     return Array.isArray(loaded) ? loaded as MixerSnapshot[] : [];
   });
   const beforeCycle = useRef<typeof project | null>(null);
+  // Cycle autonome sérialisé : un seul à la fois, arrêt propagé par signal.
+  const cycleAbort = useRef<AbortController | null>(null);
+  const autonomousRef = useRef(autonomous);
+  useEffect(() => { autonomousRef.current = autonomous; }, [autonomous]);
   const [deviceBenchmark, setDeviceBenchmark] = useState<ReturnType<typeof benchmarkDevice> | null>(null);
   // Transport LAN réel (distinct de la simulation CrewMesh ci-dessous).
   const meshClientRef = useRef<CrewMeshLanClient | null>(null);
@@ -206,11 +211,12 @@ export function StudioOSView() {
   const signature = useMemo(() => signatureProfile(spotifyProfile?.artists.map((a) => a.name)), [spotifyProfile]);
   const originality = useMemo(() => originalityCheck(project), [project]);
   const ragDocs = useMemo<RagDocument[]>(() => [
-    {
-      id: 'taste-spotify-seed', kind: 'taste', title: 'Goût Spotify de Lorenzo',
-      text: `${SPOTIFY_TASTE_SEED.artists.join(' ')} ${SPOTIFY_TASTE_SEED.genres.join(' ')} ${SPOTIFY_TASTE_SEED.moods.join(' ')}`,
+    // Seed Spotify seulement si un profil réel est chargé, jamais par défaut
+    ...(spotifyProfile ? [{
+      id: 'taste-spotify-seed', kind: 'taste' as const, title: 'Goût Spotify de Lorenzo',
+      text: `${spotifyProfile.artists.map((a) => a.name).join(' ')} ${SPOTIFY_TASTE_SEED.genres.join(' ')} ${SPOTIFY_TASTE_SEED.moods.join(' ')}`,
       tags: ['rap-fr', 'melancolique', 'signature'], updatedAt: new Date().toISOString(),
-    },
+    }] : []),
     {
       id: project.id, kind: 'project', title: project.name,
       text: `${project.genre ?? ''} ${project.mood ?? ''} ${project.bpm} BPM ${project.tracks.map((t) => `${t.name} ${t.role}`).join(' ')} ${project.crew?.vision?.signature ?? ''}`,
@@ -220,7 +226,7 @@ export function StudioOSView() {
       id: s.id, kind: 'sample' as const, title: s.name,
       text: `${s.source} ${s.bpm ?? ''} ${s.key ?? ''}`, tags: [s.source], updatedAt: new Date(s.createdAt).toISOString(),
     })),
-  ], [project, library]);
+  ], [project, library, spotifyProfile]);
   const ragResults = useMemo(() => searchRag(ragDocs, ragQuery), [ragDocs, ragQuery]);
   const route = routeIntelligence({
     sensitivity: 'personal',
@@ -284,62 +290,54 @@ export function StudioOSView() {
       project,
       qualityScore: qc?.score,
       sampleCount: library.length,
-      tasteArtists: spotifyProfile?.artists.map((a) => a.name) ?? SPOTIFY_TASTE_SEED.artists,
+      // Seed non appliqué par défaut : sans profil Spotify réel, aucun artiste inventé
+      tasteArtists: spotifyProfile?.artists.map((a) => a.name) ?? [],
       signature: signature.descriptors.join(', '),
     });
     setMissions(planned);
     toast(planned.length ? `${planned.length} mission(s) autonome(s) planifiée(s), avec raisons.` : 'Aucune mission : niveau manuel, pause ou kill switch actif.');
   };
 
-  const executeMission = async (mission: AutonomousMission): Promise<string> => {
+  const executeMission = async (mission: AutonomousMission, signal: AbortSignal): Promise<string> => {
+    if (signal.aborted) throw new DOMException('Arrêté', 'AbortError');
     if (mission.brief) {
-      await generateBeat(mission.brief, false);
+      await generateBeat(mission.brief, false, signal);
       return 'Nouveau beat créé par l’équipe locale, critique et QC à suivre dans le cycle.';
     }
     if (mission.action === 'export-local') {
-      await downloadJson(`${safeName(project.name)}-daw-manifest.json`, dawPackManifest(useStore.getState().project));
+      await downloadJson(`${safeName(useStore.getState().project.name)}-daw-manifest.json`, dawPackManifest(useStore.getState().project));
+      if (signal.aborted) throw new DOMException('Arrêté', 'AbortError');
       return 'Manifest DAW local préparé ; stems exportables depuis cette vue, aucune publication.';
     }
-    if (mission.agent === 'mix') { await quickAction('mix'); return 'Mix refait par Mixo.'; }
-    if (mission.agent === 'master') { await quickAction('master'); return 'Master refait par Masta.'; }
-    if (mission.agent === 'drums') { await quickAction('drums'); return 'Batterie refaite par Kicko.'; }
-    if (mission.agent === 'bass') { await quickAction('bass'); return 'Basse refaite par Subby.'; }
-    if (mission.agent === 'melody') { await quickAction('melody'); return 'Mélodie refaite par Mélo.'; }
-    if (mission.agent === 'harmony') { await quickAction('harmony'); return 'Harmonie refaite par Harmo.'; }
-    await askCrew(mission.instruction);
+    if (mission.agent === 'mix') { await quickAction('mix', signal); return 'Mix refait par Mixo.'; }
+    if (mission.agent === 'master') { await quickAction('master', signal); return 'Master refait par Masta.'; }
+    if (mission.agent === 'drums') { await quickAction('drums', signal); return 'Batterie refaite par Kicko.'; }
+    if (mission.agent === 'bass') { await quickAction('bass', signal); return 'Basse refaite par Subby.'; }
+    if (mission.agent === 'melody') { await quickAction('melody', signal); return 'Mélodie refaite par Mélo.'; }
+    if (mission.agent === 'harmony') { await quickAction('harmony', signal); return 'Harmonie refaite par Harmo.'; }
+    await askCrew(mission.instruction, signal);
     return `${CREW[mission.agent].name} a exécuté : ${mission.title}`;
   };
 
   const runCycle = async () => {
-    const planned = missions.length ? missions : planAutonomousCycle(autonomous, {
-      project,
-      qualityScore: qc?.score,
-      sampleCount: library.length,
-      tasteArtists: SPOTIFY_TASTE_SEED.artists,
-      signature: signature.descriptors.join(', '),
-    });
-    if (!planned.length) { toast('Cycle bloqué : niveau manuel, pause ou kill switch.', 'error'); return; }
+    // Sérialisé : jamais deux cycles/boucles en parallèle.
+    if (cycleAbort.current) { toast('Un cycle autonome est déjà en cours : arrête-le avant d’en lancer un autre.', 'error'); return; }
+    const controller = new AbortController();
+    cycleAbort.current = controller;
     beforeCycle.current = useStore.getState().project;
-    setBusy('Cycle autonome en cours…');
-    try {
-      const result = await runAutonomousCycle({
-        state: autonomous,
-        missions: planned,
-        execute: executeMission,
-        approve: (mission) => confirmAction(
-          `Mission protégée : ${mission.title}\n${mission.reason}\n\nApprouver cette action précise ?`,
-        ),
-      });
+    setBusy(autonomous.level === 4 ? 'Boucle autonome niveau 4 en cours (bornée, arrêt possible)…' : 'Cycle autonome en cours…');
+    // État frais à chaque cycle : pause/kill/niveau relus, journal persisté.
+    let state = autonomousRef.current;
+    const applyResult = (result: AutonomousRunResult): AutonomousState => {
       const next = {
-        ...autonomous,
-        journal: [...autonomous.journal, ...result.journal].slice(-200),
-        goals: autonomous.goals.map((goal, i) => i === 0 && result.completed.some((m) => m.brief)
+        ...state,
+        journal: [...state.journal, ...result.journal].slice(-200),
+        goals: state.goals.map((goal, i) => i === 0 && result.completed.some((m) => m.brief)
           ? { ...goal, completedBeats: Math.min(goal.targetBeats, goal.completedBeats + 1), updatedAt: new Date().toISOString() }
           : goal),
         updatedAt: new Date().toISOString(),
       };
       // Terminé ≠ aimé : chaque mission compte comme mission, sans vote.
-      // Seul le « J’aime / Pas pour moi » de Lorenzo déplace les scores.
       let attributed = next;
       for (const event of missionCompletedEvents(result.completed, result.journal)) {
         attributed = recordAttributedFeedback(attributed, {
@@ -347,11 +345,48 @@ export function StudioOSView() {
           contributions: event.contributions,
         }).state;
       }
-      updateAutonomous(attributed);
-      toast(`Cycle terminé : ${result.completed.length} mission(s), ${result.blocked.length} bloquée(s)${result.stoppedReason ? ` — ${result.stoppedReason}` : ''}.`);
+      // Pause/kill/niveau changés pendant le cycle priment sur le snapshot.
+      const live = autonomousRef.current;
+      state = { ...attributed, paused: live.paused, killSwitch: live.killSwitch, level: live.level };
+      updateAutonomous(state);
+      return state;
+    };
+    try {
+      const result = await runAutonomousLoop({
+        state,
+        signal: controller.signal,
+        plan: (cycleState, cycle) => {
+          // Premier cycle : plan affiché si présent ; ensuite re-planifié
+          // depuis le projet frais (niveau 4).
+          const planned = cycle === 0 && missions.length ? missions : planAutonomousCycle(cycleState, {
+            project: useStore.getState().project,
+            qualityScore: qc?.score,
+            sampleCount: library.length,
+            tasteArtists: SPOTIFY_TASTE_SEED.artists,
+            signature: signature.descriptors.join(', '),
+          });
+          setMissions(planned);
+          return planned;
+        },
+        execute: executeMission,
+        approve: (mission, signal) => !signal.aborted && confirmAction(
+          `Mission protégée : ${mission.title}\n${mission.reason}\n\nApprouver cette action précise ?`,
+        ),
+        onCycle: applyResult,
+      });
+      toast(result.cycles
+        ? `${result.cycles} cycle(s) : ${result.completed.length} mission(s) terminée(s), ${result.blocked.length} bloquée(s)${result.stoppedReason ? ` — ${result.stoppedReason}` : ''}.`
+        : `Cycle bloqué : ${result.stoppedReason ?? 'niveau manuel, pause ou kill switch.'}`,
+      result.cycles ? 'info' : 'error');
     } finally {
+      cycleAbort.current = null;
       setBusy('');
     }
+  };
+
+  const stopCycle = () => {
+    cycleAbort.current?.abort(new DOMException('Arrêté par Lorenzo', 'AbortError'));
+    setBusy('Arrêt du cycle en cours…');
   };
 
   const rollbackCycle = () => {
@@ -677,7 +712,10 @@ export function StudioOSView() {
           </p>
           <div className="row wrap">
             <button className="btn small" onClick={plan}>Planifier sans direction</button>
-            <button className="btn small primary" disabled={!!busy} onClick={() => void runCycle()}>Lancer le cycle autonome</button>
+            <button className="btn small primary" disabled={!!busy} onClick={() => void runCycle()}>
+              {autonomous.level === 4 ? `Lancer la boucle niveau 4 (max ${autonomous.budget.maxIterations} cycles)` : 'Lancer le cycle autonome'}
+            </button>
+            {busy && <button className="btn small danger" onClick={stopCycle}>Arrêter le cycle</button>}
             <button className="btn small ghost" onClick={() => updateAutonomous({ ...autonomous, paused: !autonomous.paused })}>
               {autonomous.paused ? 'Reprendre' : 'Pause'}
             </button>

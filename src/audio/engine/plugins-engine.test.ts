@@ -3,7 +3,7 @@ import { newProject } from '../../core/project';
 import type { InternalPluginInstance, Track } from '../../core/types';
 import { instantiatePlugin } from '../plugins/internalSuite';
 import { ensureInsertWorklet } from '../plugins/worklet';
-import { ChannelStrip, MasterBus } from './graph';
+import { ChannelStrip, MasterBus, MixGraph } from './graph';
 import { Scheduler, pluginInstrumentFor } from './scheduler';
 import { playPluginInstrument } from './voices';
 
@@ -183,6 +183,46 @@ describe('moteur : inserts worklet + automation en rampes', () => {
     expect(limiter.threshold.events).toContainEqual({ kind: 'set', value: -5, time: 0 });
     expect(limiter.threshold.events).toContainEqual({ kind: 'linear', value: -3, time: 2 });
     expect(FakeWorkletNode.instances.map((n) => n.pluginId)).toContain('deesser');
+  });
+});
+
+describe('moteur : insert ajouté en cours de lecture', () => {
+  it('worklet chargé après coup : re-sync immédiate, insert audible sans relancer Play', async () => {
+    const ctx = new FakeCtx();
+    let releaseModule!: () => void;
+    ctx.audioWorklet = {
+      addModule: () => new Promise<undefined>((resolve) => { releaseModule = () => resolve(undefined); }),
+    };
+    // URL.createObjectURL absent en node : le chargeur l'utilise avant addModule.
+    const url = URL as unknown as Record<string, unknown>;
+    const hadCreate = 'createObjectURL' in url;
+    if (!hadCreate) { url.createObjectURL = () => 'blob:fake'; url.revokeObjectURL = () => undefined; }
+    try {
+      const graph = new MixGraph(asCtx(ctx));
+      const project = newProject('lecture en cours');
+      graph.sync(project, { immediate: true }); // lecture démarrée, aucun insert
+      FakeWorkletNode.instances = [];
+      // L'utilisateur attache un gate pendant la lecture (nouveau tableau plugins).
+      const track = project.tracks[0]!;
+      const withGate = {
+        ...project,
+        tracks: project.tracks.map((t) => (t.id === track.id
+          ? { ...t, plugins: [instantiatePlugin('gate')] } : t)),
+      };
+      graph.sync(withGate);
+      expect(FakeWorkletNode.instances).toHaveLength(0); // sec, en attente du module
+      expect(graph.pluginWorkletStatus).toBe('pending');
+      releaseModule();
+      // Laisse preparePlugins terminer + re-synchroniser.
+      await new Promise((r) => setTimeout(r, 0));
+      await new Promise((r) => setTimeout(r, 0));
+      expect(graph.pluginWorkletStatus).toBe('ready');
+      expect(FakeWorkletNode.instances.map((n) => n.pluginId)).toEqual(['gate']);
+      // Le nœud est bien chaîné (entrée -> gate -> sortie), pas orphelin.
+      expect(FakeWorkletNode.instances[0]!.connections.length).toBeGreaterThan(0);
+    } finally {
+      if (!hadCreate) { delete url.createObjectURL; delete url.revokeObjectURL; }
+    }
   });
 });
 

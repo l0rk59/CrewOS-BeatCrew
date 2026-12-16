@@ -13,7 +13,7 @@ import { toAudioBuffer } from './buffers';
 import { disconnectWhenEnded } from './disconnect';
 import { planSync, type SyncSnapshot } from './sync-diff';
 import {
-  automationSegments, effectiveParamValue, isInsertPlugin, type InsertPluginId,
+  automationSegments, effectiveParamValue, insertLatencySamples, isInsertPlugin, type InsertPluginId,
 } from '../plugins/realtime';
 import {
   INSERT_PARAM_DEFAULTS, INSERT_WORKLET_PARAMS, createInsertNode,
@@ -310,6 +310,15 @@ export class ChannelStrip {
   private muteGain: GainNode;
   private sendRev: GainNode;
   private sendDel: GainNode;
+  /** gain de sortie des plugins strip (paramètre output), neutre sinon */
+  private pluginGain: GainNode;
+  /** compensation de latence des inserts (PDC) : retarde cette piste
+   *  pour l'aligner sur la piste la plus lente du projet */
+  private compDelay: DelayNode;
+  private chorusDepthL: GainNode | null = null;
+  private chorusDepthR: GainNode | null = null;
+  sidechainAttackSec = 0.004;
+  sidechainReleaseSec: number | null = null;
   private lastDrive = -1;
   private wiredDrive = false;
   private wiredComp = false;
@@ -360,17 +369,23 @@ export class ChannelStrip {
     this.analyser.fftSize = 512;
     this.sendRev = c.createGain();
     this.sendDel = c.createGain();
+    this.pluginGain = c.createGain();
+    this.compDelay = c.createDelay(0.25);
+    this.compDelay.delayTime.value = 0;
 
     this.inserts.output.connect(this.duck);
     this.duck.connect(this.pan);
     this.pan.connect(this.fader);
     // the curves act after the fader, so the sends follow a fade like the dry sound
     this.fader.connect(this.autoFilter).connect(this.autoPan).connect(this.autoGain).connect(this.muteGain);
-    this.muteGain.connect(master);
-    if (!(ctx instanceof OfflineAudioContext)) this.muteGain.connect(this.analyser);
+    // sortie plugin + compensation de latence avant master ET envois :
+    // le sec et ses retours restent alignés entre pistes
+    this.muteGain.connect(this.pluginGain).connect(this.compDelay);
+    this.compDelay.connect(master);
+    if (!(ctx instanceof OfflineAudioContext)) this.compDelay.connect(this.analyser);
     // drawn send curves (delay throws, reverb swells) multiply the mixed sends
-    this.muteGain.connect(this.autoRev).connect(this.sendRev).connect(reverb);
-    this.muteGain.connect(this.autoDel).connect(this.sendDel).connect(delay);
+    this.compDelay.connect(this.autoRev).connect(this.sendRev).connect(reverb);
+    this.compDelay.connect(this.autoDel).connect(this.sendDel).connect(delay);
   }
 
   /** Wires the insert chain, skipping saturation / crusher / compression when off. */
@@ -477,6 +492,8 @@ export class ChannelStrip {
     const depthR = c.createGain();
     depthL.gain.value = 0.0025;
     depthR.gain.value = -0.0025;
+    this.chorusDepthL = depthL;
+    this.chorusDepthR = depthR;
     this.chorusLfo.connect(depthL).connect(dl.delayTime);
     this.chorusLfo.connect(depthR).connect(dr.delayTime);
     this.chorusLfo.start();
@@ -641,24 +658,36 @@ export class ChannelStrip {
           this.lastDrive = -1; // le mixer reprendra la main au détachement
           bind(inst, 'drive', this.satIn.gain, (x) => 0.25 + clamp(x, 0, 1) * mix * 2.2, 0.3);
           bind(inst, 'mix', this.satIn.gain, (x) => 0.25 + drive * clamp(x, 0, 1) * 2.2, 0.3);
+          bind(inst, 'tone', this.lp.frequency, (x) => 800 * Math.pow(18000 / 800, clamp(x, 0, 1)), 0.5, true);
+          bind(inst, 'output', this.pluginGain.gain, (x) => dbToGain(clamp(x, -24, 12)), 0);
           break;
         }
         case 'exciter':
           bind(inst, 'freq', this.high.frequency, (x) => clamp(x, 2000, 16000), 8000, true);
           bind(inst, 'amount', this.high.gain, (x) => clamp(x, 0, 1) * 6, 0.25);
+          bind(inst, 'output', this.pluginGain.gain, (x) => dbToGain(clamp(x, -24, 12)), 0);
           break;
         case 'modulation':
           bind(inst, 'mix', this.ensureChorus().gain, (x) => clamp(x, 0, 1) * 0.8, 0.3);
           if (this.chorusLfo) bind(inst, 'rate', this.chorusLfo.frequency, (x) => clamp(x, 0.01, 8), 0.3, true);
+          if (this.chorusDepthL) bind(inst, 'depth', this.chorusDepthL.gain, (x) => clamp(x, 0, 1) * 0.006, 0.4);
+          if (this.chorusDepthR) bind(inst, 'depth', this.chorusDepthR.gain, (x) => -clamp(x, 0, 1) * 0.006, 0.4);
+          bind(inst, 'output', this.pluginGain.gain, (x) => dbToGain(clamp(x, -24, 12)), 0);
           break;
         case 'spatial':
           bind(inst, 'width', this.ensureSide().gain, (x) => clamp(x - 0.5, 0, 1.5) * 0.6, 1);
           break;
         case 'transient':
           bind(inst, 'attack', this.comp.attack, (x) => clamp(0.006 - x * 0.004, 0.0005, 0.05), 0.25);
+          // sustain : release du compresseur (plus long = corps entretenu)
+          bind(inst, 'sustain', this.comp.release, (x) => clamp(0.14 + x * 0.3, 0.02, 0.8), -0.1);
+          // sensibilité : seuil de détection du compresseur
+          bind(inst, 'sensitivity', this.comp.threshold, (x) => -6 - clamp(x, 0, 1) * 30, 0.55);
           break;
         case 'sidechain':
           this.sidechain = clamp(Math.abs(v('amountDb', -5)) / 24, 0, 1);
+          this.sidechainAttackSec = clamp(v('attack', 4), 0.1, 100) / 1000;
+          this.sidechainReleaseSec = clamp(v('release', 160), 10, 800) / 1000;
           break;
         case 'reverb':
           bind(inst, 'mix', this.sendRev.gain, (x) => clamp(x, 0, 1), 0.3);
@@ -690,7 +719,14 @@ export class ChannelStrip {
         setSmooth(this.comp.release, 0.14, c, false);
         setSmooth(this.makeup.gain, dbToGain(s.comp * 9 - s.drive * 3 + (s.transient ?? 0) * 1.5), c, false);
       }
-      if (!has('saturation')) this.satIn.gain.value = 1;
+      if (!has('saturation')) {
+        this.satIn.gain.value = 1;
+        setSmooth(this.lp.frequency, Math.min(20000, Math.max(200, s.highCut)), c, false);
+      }
+      if (!has('saturation') && !has('exciter') && !has('modulation')) {
+        setSmooth(this.pluginGain.gain, 1, c, false);
+      }
+      if (!has('sidechain')) { this.sidechainAttackSec = 0.004; this.sidechainReleaseSec = null; }
       if (!has('reverb')) {
         setSmooth(this.sendRev.gain, s.fxBypass ? 0 : s.reverb, c, false);
         this.reverbSend = this.lastAudible && !s.fxBypass ? s.reverb : 0;
@@ -719,8 +755,16 @@ export class ChannelStrip {
   duckAt(t: number, releaseSec: number): void {
     if (this.sidechain <= 0.001) return;
     const g = this.duck.gain;
-    g.setTargetAtTime(1 - this.sidechain * 0.9, t, 0.003);
-    g.setTargetAtTime(1, t + 0.03, releaseSec / 3);
+    g.setTargetAtTime(1 - this.sidechain * 0.9, t, Math.max(0.0005, this.sidechainAttackSec / 3));
+    g.setTargetAtTime(1, t + 0.03, (this.sidechainReleaseSec ?? releaseSec) / 3);
+  }
+
+  /** Compensation de latence (PDC) en échantillons, bornée à 0,25 s. */
+  setLatencyCompensation(samples: number): void {
+    const seconds = Math.max(0, Math.min(0.25, samples / this.ctx.sampleRate));
+    if (Math.abs(this.compDelay.delayTime.value - seconds) > 1e-6) {
+      this.compDelay.delayTime.value = seconds;
+    }
   }
 
   resetDuck(): void {
@@ -1166,6 +1210,15 @@ export class MixGraph {
     this.pluginWorkletStatus = 'pending';
     const ok = await ensureInsertWorklet(this.ctx);
     this.pluginWorkletStatus = ok ? 'ready' : 'unavailable';
+    // Insert ajouté en cours de lecture : le premier sync (worklet pas
+    // encore prêt) a enregistré le snapshot du diff par référence, donc
+    // un re-sync ordinaire ne réappliquerait RIEN et l'insert resterait
+    // sec jusqu'au prochain Play. Re-sync immédiate (live seulement :
+    // l'offline prépare avant de rendre, avec ses propres options).
+    if (ok && this.lastProject
+      && !(typeof OfflineAudioContext !== 'undefined' && this.ctx instanceof OfflineAudioContext)) {
+      this.sync(this.lastProject, { immediate: true });
+    }
     return ok;
   }
 
@@ -1193,9 +1246,9 @@ export class MixGraph {
       && !(typeof OfflineAudioContext !== 'undefined' && this.ctx instanceof OfflineAudioContext)
     ) {
       this.workletPending = true;
-      void this.preparePlugins(project).then((ok) => {
+      // preparePlugins re-synchronise en immédiat dès le module prêt.
+      void this.preparePlugins(project).then(() => {
         this.workletPending = false;
-        if (ok && this.lastProject) this.sync(this.lastProject);
       });
     }
     const heard = opts.audible ?? audibleTracks(project);
@@ -1210,9 +1263,22 @@ export class MixGraph {
     // seule la piste touchée est réappliquée, pas les ~20 paramètres de
     // toutes les pistes. `immediate` réapplique toujours tout.
     const plan = planSync(this.lastSync, project, heard, opts);
+    // Compensation de latence des inserts (gate 128, pitch-formant 1024
+    // échantillons…) : chaque piste audible est retardée de
+    // (max - sa latence) pour rester alignée, live comme export.
+    // Sans worklet prêt les inserts sonnent secs (latence 0) : pas de PDC.
+    const workletReady = insertWorkletReady(this.ctx);
+    const trackLatency = new Map<string, number>();
+    let maxLatency = 0;
+    for (const t of project.tracks) {
+      const latency = workletReady && heard.has(t.id) ? insertLatencySamples(t.plugins) : 0;
+      trackLatency.set(t.id, latency);
+      if (latency > maxLatency) maxLatency = latency;
+    }
     for (const t of project.tracks) {
       if (opts.onlyAudible && !heard.has(t.id)) continue;
       const strip = this.strip(t);
+      strip.setLatencyCompensation(maxLatency - (trackLatency.get(t.id) ?? 0));
       if (plan.applyTracks.has(t.id)) { strip.apply(t.mixer, heard.has(t.id), opts.immediate); strip.applyPlugins(t.plugins); }
     }
     if (plan.applyMaster) {

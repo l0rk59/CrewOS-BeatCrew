@@ -8,6 +8,7 @@ import { askCrew, generateBeat, quickAction, rateBeat, stopCrew } from '../../st
 import { useStore } from '../../state/store';
 import { modelInfo } from '../../agents/claude/models';
 import { Icon } from '../Icon';
+import { ALL_MUSIC_BLUEPRINTS } from '../../unified/musicBlueprints';
 import { APP_VERSION, DEMO, sendReport } from '../../platform';
 
 const QUICK: Array<{ id: Parameters<typeof quickAction>[0]; label: string }> = [
@@ -105,7 +106,7 @@ export function AgentsView() {
   const settings = useStore((s) => s.settings);
   const usage = useStore((s) => s.usage);
   const project = useStore((s) => s.project);
-  const [rated, setRated] = useState<string | null>(null);
+  const [rated, setRated] = useState<{ id: string; liked: boolean } | null>(null);
   // Brief prérempli depuis CrewOS : lu une fois au montage, puis consommé.
   const [pending] = useState(() => useStore.getState().pendingBrief);
   useEffect(() => {
@@ -123,6 +124,12 @@ export function AgentsView() {
   const [autoKey, setAutoKey] = useState(!pending?.key);
   const [keyRoot, setKeyRoot] = useState(pending?.key?.root ?? 5);
   const [keyScale, setKeyScale] = useState<ScaleName>(pending?.key?.scale ?? 'minor');
+  // Blueprint monde profond : prérempli par héros/templates de l'accueil
+  // (pendingBrief.worldBlueprintId), modifiable ici, transmis au Brief.
+  const [worldBlueprintId, setWorldBlueprintId] = useState(
+    pending?.worldBlueprintId && ALL_MUSIC_BLUEPRINTS.some((b) => b.id === pending.worldBlueprintId)
+      ? pending.worldBlueprintId : '',
+  );
   const [chat, setChat] = useState('');
   const [reference, setReference] = useState<ReferenceTrack | null>(null);
   const [refState, setRefState] = useState<{ busy: boolean; error: string }>({ busy: false, error: '' });
@@ -175,6 +182,8 @@ export function AgentsView() {
       bpm: autoBpm ? undefined : bpm,
       key: autoKey ? undefined : { root: keyRoot, scale: keyScale },
       reference: reference ?? undefined,
+      worldBlueprintId: worldBlueprintId || undefined,
+      worldDeep: !!worldBlueprintId,
     };
     void generateBeat(brief);
     // on a phone the studio is below the brief: show the crew at work
@@ -283,6 +292,26 @@ export function AgentsView() {
               </div>
             </div>
             <div className="field">
+              <label htmlFor="world-blueprint">Blueprint musique du monde (profond)</label>
+              <select id="world-blueprint" value={worldBlueprintId} onChange={(e) => {
+                const id = e.target.value;
+                setWorldBlueprintId(id);
+                const bp = ALL_MUSIC_BLUEPRINTS.find((b) => b.id === id);
+                if (bp) { setAutoBpm(false); setBpm(Math.round((bp.bpm[0] + bp.bpm[1]) / 2)); }
+              }}>
+                <option value="">Aucun (détection par mots-clés du brief)</option>
+                {ALL_MUSIC_BLUEPRINTS.map((b) => (
+                  <option key={b.id} value={b.id}>{b.name} · {b.bpm[0]}–{b.bpm[1]} BPM</option>
+                ))}
+              </select>
+              {worldBlueprintId && (
+                <p className="tiny muted">
+                  {ALL_MUSIC_BLUEPRINTS.find((b) => b.id === worldBlueprintId)?.culture} — cycle, échelle
+                  (microtons inclus), motif et palette du blueprint profond seront appliqués au beat.
+                </p>
+              )}
+            </div>
+            <div className="field">
               <label>Morceau de référence</label>
               {reference ? (
                 <div className="refcard">
@@ -371,11 +400,17 @@ export function AgentsView() {
               )}
               {log.map((e) => <Message key={e.id} e={e} />)}
             </div>
-            {project.crew?.vision && !busy && rated !== project.id && log.some((e) => e.agent === 'producer' && e.kind === 'done') && (
+            {project.crew?.vision && !busy && log.some((e) => e.agent === 'producer' && e.kind === 'done') && (
               <div className="row wrap taste">
-                <span className="small muted">Cette direction ({project.crew.vision.lane}) te plaît ?</span>
-                <button className="chip" onClick={() => { rateBeat(true); setRated(project.id); }}>J’aime</button>
-                <button className="chip" onClick={() => { rateBeat(false); setRated(project.id); }}>Pas pour moi</button>
+                <span className="small muted">
+                  {rated?.id === project.id
+                    ? `Ton avis : ${rated.liked ? 'j’aime' : 'pas pour moi'} — tu peux changer, l’ancien vote sera défait.`
+                    : `Cette direction (${project.crew.vision.lane}) te plaît ?`}
+                </span>
+                <button className="chip" aria-pressed={rated?.id === project.id && rated.liked} disabled={rated?.id === project.id && rated.liked}
+                  onClick={() => { rateBeat(true); setRated({ id: project.id, liked: true }); }}>J’aime</button>
+                <button className="chip" aria-pressed={rated?.id === project.id && !rated.liked} disabled={rated?.id === project.id && !rated.liked}
+                  onClick={() => { rateBeat(false); setRated({ id: project.id, liked: false }); }}>Pas pour moi</button>
               </div>
             )}
             <div className="row wrap">

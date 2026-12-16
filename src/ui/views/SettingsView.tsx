@@ -24,8 +24,9 @@ import { FreeProviderError, WIRED_FREE_ENDPOINTS, type FreeQuotaLedgerEntry } fr
 import type { FreeProviderPurpose } from '../../unified/freeProviders';
 import { datasetCommercialGate } from '../../unified/datasetProvenance';
 import {
-  hasSessionFreeProviderKey, loadCandidateConfigs, loadQuotaLedger, providerLabel,
-  runFreeChatFromSettings, saveCandidateConfigs, saveQuotaLedger, storeFreeProviderKey,
+  hasSessionFreeProviderKey, loadCandidateConfigs, loadFreeProviderPurpose, loadQuotaLedger,
+  providerLabel, runFreeChatFromSettings, saveCandidateConfigs, saveFreeProviderPurpose,
+  saveQuotaLedger, storeFreeProviderKey,
   type FreeCandidateConfig,
 } from './free-provider-ui';
 
@@ -318,7 +319,7 @@ function FreeProvidersSettings() {
   const [keyNotes, setKeyNotes] = useState<Record<string, string>>({});
   const [prompt, setPrompt] = useState('');
   const [sensitivity, setSensitivity] = useState<'public' | 'personal' | 'private-notes' | 'raw-audio'>('public');
-  const [purpose, setPurpose] = useState<FreeProviderPurpose>('prototype');
+  const [purpose, setPurpose] = useState<FreeProviderPurpose>(loadFreeProviderPurpose);
   const [consent, setConsent] = useState(false);
   const [busy, setBusy] = useState(false);
   const [outcome, setOutcome] = useState<{
@@ -350,9 +351,9 @@ function FreeProvidersSettings() {
       [providerId]: outcomeKey === 'vault'
         ? 'Clé rangée dans le coffre système (keyref://' + providerId + '), jamais dans les réglages ni CrewLink.'
         : outcomeKey === 'erased'
-          ? 'Clé effacée du coffre et de la session.'
+          ? 'Clé effacée du coffre (vérifié par relecture) et de la session.'
           : outcomeKey === 'vault-failed'
-            ? '⚠ Coffre en échec : clé gardée en mémoire de session seulement, pas en clair.'
+            ? '⚠ Coffre en échec ou non confirmé par relecture : enregistrement/effacement non garanti, réessaie. Jamais de repli en clair.'
             : 'Pas de coffre chiffré : clé gardée en mémoire de session seulement (perdue à la fermeture), jamais en clair.',
     }));
   };
@@ -444,7 +445,7 @@ function FreeProvidersSettings() {
                   autoComplete="off" spellCheck={false} placeholder="coller puis ranger au coffre" />
               </div>
               <button className="btn small" onClick={() => void saveKey(config.providerId)}>Ranger la clé</button>
-              <button className="btn small ghost" onClick={() => { setKeyInputs((m) => ({ ...m, [config.providerId]: '' })); void storeFreeProviderKey(config.providerId, '', false).then(() => setKeyNotes((m) => ({ ...m, [config.providerId]: 'Clé effacée du coffre et de la session.' }))); }}>Effacer</button>
+              <button className="btn small ghost" onClick={() => { setKeyInputs((m) => ({ ...m, [config.providerId]: '' })); void storeFreeProviderKey(config.providerId, '', false).then(() => setKeyNotes((m) => ({ ...m, [config.providerId]: 'Clé effacée du coffre (vérifié par relecture) et de la session.' }))); }}>Effacer</button>
             </div>
             {keyNotes[config.providerId] && <p className="tiny muted">{keyNotes[config.providerId]}</p>}
             {!entry && <p className="tiny muted">Quota non suivi : ce candidat sera refusé tant que restants + reset ne sont pas renseignés (aucun appel deviné).</p>}
@@ -469,7 +470,11 @@ function FreeProvidersSettings() {
         </div>
         <div className="field">
           <label htmlFor="free-purpose">Usage</label>
-          <select id="free-purpose" value={purpose} onChange={(e) => setPurpose(e.target.value as FreeProviderPurpose)}>
+          <select id="free-purpose" value={purpose} onChange={(e) => {
+            const next = e.target.value as FreeProviderPurpose;
+            setPurpose(next);
+            saveFreeProviderPurpose(next); // partagé AgentHub/SampleVault/CrewOSView
+          }}>
             <option value="prototype">Prototype</option>
             <option value="production">Production</option>
             <option value="commercial">Commercial</option>
@@ -710,7 +715,7 @@ export function SettingsView() {
           </p>
           {platform.isAndroid && (
             <p className="small muted">
-              Sauvegarde Android : tes projets, samples et banques importées sont inclus dans la sauvegarde automatique d’Android (cloud et transfert vers un nouveau téléphone), pour ne pas perdre ton travail en changeant d’appareil. Ta clé API n’y est jamais : elle reste chiffrée sur ce téléphone. Tu peux couper la sauvegarde de l’app dans les réglages Android.
+              Sauvegarde Android (choix explicite) : tes projets, samples, banques importées et ton workspace CrewOS (IndexedDB) sont inclus dans la sauvegarde automatique d’Android (cloud et transfert vers un nouveau téléphone), pour ne pas perdre ton travail en changeant d’appareil. En revanche, ta clé API, tes réglages et ta session (stockage local du navigateur intégré) n’y sont jamais : sur un nouveau téléphone, il faudra ressaisir ta clé et refaire tes réglages. Tu peux couper la sauvegarde de l’app dans les réglages Android si tu ne veux pas de ce transfert.
             </p>
           )}
           <p className="small muted">Raccourcis : espace = lecture, Ctrl+Z / Ctrl+Y = annuler / rétablir, touches 1-4, A-R, Q-F, W-V = pads.</p>

@@ -862,7 +862,8 @@ export function playPluginInstrument(
       if (family === 'keys-strings') {
         const hammer = addNoise(param('hammer') * 0.18 * n.vel, 'bandpass', 2400, 1.2);
         hammer.gain.setTargetAtTime(0, when, 0.012);
-        decaySec = Math.max(decaySec, 0.6 + param('pedal'));
+        // archet : sustain entretenu (decay allongé), pédale : résonance
+        decaySec = Math.max(decaySec, 0.6 + param('pedal') + param('bow') * 1.5);
       }
       break;
     }
@@ -872,7 +873,8 @@ export function playPluginInstrument(
       // grains approchés : modulation d'amplitude de l'enveloppe au taux densité
       const lfo = ctx.createOscillator();
       lfo.type = 'sine';
-      lfo.frequency.value = Math.max(1, Math.min(80, param('density')));
+      // grainMs borne le taux : un grain de 400 ms ne peut pas se répéter 80×/s
+      lfo.frequency.value = Math.max(1, Math.min(80, param('density'), 1000 / Math.max(10, param('grainMs') || 90)));
       const depth = ctx.createGain();
       depth.gain.setValueAtTime(param('spray') * 0.2, when);
       depth.gain.linearRampToValueAtTime(0, end);
@@ -913,6 +915,10 @@ export function playPluginInstrument(
       burstFilter.type = 'lowpass';
       burstFilter.frequency.value = 1200 + pick * 6000;
       burst.connect(burstFilter).connect(burstGain).connect(delay);
+      // souffle (physical) : bruit d'excitation continu proportionnel
+      if (family === 'synth-physical' && param('breath') > 0.02) {
+        addNoise(param('breath') * 0.12, 'bandpass', Math.max(600, f * 2), 1.2);
+      }
       nodes.push(delay, loopFilter, feedback, body, burst, burstGain, burstFilter);
       sources.push(burst);
       break;
@@ -1015,7 +1021,9 @@ export function playPluginInstrument(
   const relTau = Math.max(0.01, release / 3);
   env.gain.setTargetAtTime(0, end, relTau);
 
-  const glideMs = inst.params.glideMs !== undefined ? param('glideMs') : family === 'bass' ? 40 : 30;
+  const glideMs = inst.params.glideMs !== undefined ? param('glideMs')
+    : family === 'guitar' ? param('slide') * 120
+    : family === 'bass' ? 40 : 30;
   glideChain(oscs, n, Math.max(0.01, glideMs / 1000));
 
   const stopAt = Math.max(end, when + decaySec) + release * 1.2 + 0.05;

@@ -72,3 +72,14 @@ export function validateUpc(upc: string): boolean {
   const sum = [...d].reduce((a, c, i) => a + Number(c) * (i % 2 === 0 ? 3 : 1), 0);
   return sum % 10 === 0;
 }
+
+/** Brief prérempli d'un template : blueprint profond + BPM branchés UI. */
+export function templatePendingBrief(t: ProjectTemplate): {
+  prompt: string; bpm?: number; worldBlueprintId: string;
+} {
+  return {
+    prompt: `${t.name} (${t.world}) — pistes : ${t.tracks.join(', ')}. Premiers pas : ${t.firstSteps.join(' ; ')}.`,
+    bpm: t.bpm > 0 ? t.bpm : undefined,
+    worldBlueprintId: t.blueprintId,
+  };
+}

@@ -14,7 +14,7 @@
 // - Budget strictement 0 € : runFreeProviderChat refuse tout le reste.
 
 import {
-  consumeFreeQuota, normalizeFreeQuotaLedger, runFreeProviderChat,
+  consumeFreeQuota, runFreeProviderChat,
   WIRED_FREE_ENDPOINTS, type FreeProviderCandidate, type FreeProviderChatResult,
   type FreeQuotaLedgerEntry,
 } from '../../integration/free-provider-gateway';
@@ -23,9 +23,15 @@ import type { FreeProviderPurpose } from '../../unified/freeProviders';
 import { FREE_PROVIDERS } from '../../unified/freeProviders';
 import { secretGet, secretSet, secretStoreKind } from '../../platform';
 import { loadLocalJson, persistLocalJson } from '../../state/storage-alerts';
+import {
+  FREE_QUOTA_KEY as SHARED_FREE_QUOTA_KEY, loadFreeQuotaLedger, saveFreeQuotaLedger,
+} from '../../integration/free-quota-ledger';
+export {
+  loadFreeProviderPurpose, saveFreeProviderPurpose,
+} from '../../integration/free-quota-ledger';
 
 export const FREE_CANDIDATES_KEY = 'beatcrew.free-providers.v1';
-export const FREE_QUOTA_KEY = 'beatcrew.free-quota-ledger.v1';
+export const FREE_QUOTA_KEY = SHARED_FREE_QUOTA_KEY;
 
 export interface FreeCandidateConfig {
   providerId: string;
@@ -77,14 +83,11 @@ export function saveCandidateConfigs(configs: FreeCandidateConfig[]): boolean {
 }
 
 export function loadQuotaLedger(): FreeQuotaLedgerEntry[] {
-  return normalizeFreeQuotaLedger(loadLocalJson(FREE_QUOTA_KEY, null, {
-    label: 'le registre de quotas gratuits',
-  }));
+  return loadFreeQuotaLedger();
 }
 
 export function saveQuotaLedger(ledger: FreeQuotaLedgerEntry[]): boolean {
-  return persistLocalJson(FREE_QUOTA_KEY, normalizeFreeQuotaLedger(ledger),
-    'le registre de quotas gratuits');
+  return saveFreeQuotaLedger(ledger);
 }
 
 /** Nom du secret coffre pour un fournisseur (jamais la clé elle-même). */
@@ -115,13 +118,23 @@ export async function storeFreeProviderKey(
   const clean = key.trim();
   if (!clean) {
     sessionKeys.delete(providerId);
-    if (secretStoreKind() !== 'none') await secretSet(freeProviderSecretName(providerId), '');
+    if (secretStoreKind() !== 'none') {
+      // Effacement VÉRIFIÉ : écriture vide puis relecture du coffre. Si la
+      // clé est toujours là (ou le coffre refuse), on le dit au lieu de
+      // prétendre « effacée ».
+      const ok = await secretSet(freeProviderSecretName(providerId), '');
+      const remaining = ok ? await secretGet(freeProviderSecretName(providerId)) : 'inconnu';
+      if (!ok || (remaining !== null && remaining !== '')) return 'vault-failed';
+    }
     return 'erased';
   }
   const kind = secretStoreKind();
-  if (kind === 'secure' || (kind === 'basic' && clearConsent)) {
+  if (kind === 'secure' || (kind === 'basic' && clearConsent === true)) {
     const ok = await secretSet(freeProviderSecretName(providerId), clean);
-    if (ok) {
+    // Readback : le coffre doit relire exactement ce qui vient d'être écrit
+    // (allowlist native, écriture atomique) avant d'annoncer « coffre ».
+    const readBack = ok ? await secretGet(freeProviderSecretName(providerId)) : null;
+    if (ok && readBack === clean) {
       sessionKeys.delete(providerId);
       return 'vault';
     }

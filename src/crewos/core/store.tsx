@@ -43,7 +43,7 @@ interface StoreValue {
 
 const StoreContext = createContext<StoreValue | null>(null);
 
-const ALERT_PHASES = new Set(['quota', 'error', 'recovered', 'readonly-future', 'degraded']);
+const ALERT_PHASES = new Set(['quota', 'error', 'recovered', 'readonly-future', 'degraded', 'conflict']);
 
 export function StoreProvider({ children }: { children: ReactNode }) {
   const [state, dispatchBase] = useReducer(reducer, undefined, createInitialState);
@@ -86,6 +86,17 @@ export function StoreProvider({ children }: { children: ReactNode }) {
       unsubscribe = instance.subscribe(setStatus);
       setPersistence(instance);
       setStatus(instance.getStatus());
+      // Multi-onglet : un autre onglet a sauvegardé et cet onglet n'a rien
+      // de non sauvegardé (la persistance ne nous appelle que dans ce cas) :
+      // adopter son état silencieusement plutôt que travailler sur une base
+      // périmée qui serait refusée à la prochaine sauvegarde.
+      instance.setExternalChangeHandler(() => {
+        void (async () => {
+          const fresh = await instance.load();
+          if (cancelled || !fresh.state) return;
+          dispatchBase({ type: 'workspace/sync', state: fresh.state });
+        })();
+      });
       const outcome = await instance.load();
       if (cancelled) return;
       if (outcome.state) {
@@ -180,12 +191,12 @@ export function StoreProvider({ children }: { children: ReactNode }) {
           }}
         >
           <span style={{ flex: 1 }}>
-            {status.phase === 'quota' || status.phase === 'error' ? '⚠️ ' : 'ℹ️ '}
+            {status.phase === 'quota' || status.phase === 'error' || status.phase === 'conflict' ? '⚠️ ' : 'ℹ️ '}
             {status.message}
             {status.quarantineCount > 0 &&
               ` (${status.quarantineCount} entrée(s) en quarantaine, exportables depuis SyncBridge.)`}
           </span>
-          {status.phase !== 'quota' && status.phase !== 'readonly-future' && (
+          {status.phase !== 'quota' && status.phase !== 'readonly-future' && status.phase !== 'conflict' && (
             <button type="button" onClick={() => setDismissed(status.message)} aria-label="Masquer l’alerte de stockage">
               ✕
             </button>

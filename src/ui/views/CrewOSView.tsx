@@ -477,13 +477,48 @@ export function CrewOSView() {
         });
         return;
       }
-      const result = await aiChat(aiConfig, settings.aiApiKey, [
-        { role: 'system', content: 'Tu es l’assistant de brief de BeatCrew, connecté à l’écosystème CrewOS. Réponds en français, concret et musical : direction, tempo, tonalité, sons, structure, prochaines actions pour les agents. Ne prétends pas avoir modifié le projet.' },
-        { role: 'user', content: `Projet actuel : ${project.name}, ${Math.round(project.bpm)} BPM${project.genre ? `, style ${project.genre}` : ''}.\n\nDemande : ${prompt}` },
-      ]);
+      const messages = [
+        { role: 'system' as const, content: 'Tu es l’assistant de brief de BeatCrew, connecté à l’écosystème CrewOS. Réponds en français, concret et musical : direction, tempo, tonalité, sons, structure, prochaines actions pour les agents. Ne prétends pas avoir modifié le projet.' },
+        { role: 'user' as const, content: `Projet actuel : ${project.name}, ${Math.round(project.bpm)} BPM${project.genre ? `, style ${project.genre}` : ''}.\n\nDemande : ${prompt}` },
+      ];
+      // Chemin unique cloud gratuit : Groq/OpenRouter non sensibles passent
+      // par free-provider-gateway + registre de quotas partagé + purpose
+      // partagé (mêmes règles que Réglages/AgentHub/SampleVault). Le
+      // sensible consenti et le fournisseur custom restent en aiChat
+      // direct, étiquetés honnêtement (jamais « gratuit vérifié »).
+      const freeId = decision.target === 'cloud' && aiSensitivity === 'public'
+        ? ({ groq: 'groq', openrouter: 'openrouter-free' } as Record<string, string>)[settings.aiProvider]
+        : undefined;
+      if (freeId) {
+        const [{ runFreeProviderChat }, ledgerModule] = await Promise.all([
+          import('../../integration/free-provider-gateway'),
+          import('../../integration/free-quota-ledger'),
+        ]);
+        const quota = ledgerModule.checkFreeQuota(ledgerModule.loadFreeQuotaLedger(), freeId);
+        if (!quota.allowed) throw new Error(quota.reason);
+        const purpose = ledgerModule.loadFreeProviderPurpose();
+        const result = await runFreeProviderChat({
+          candidates: [{
+            providerId: freeId, model: settings.aiModel,
+            keyRef: `keyref://${freeId}`, baseUrl: settings.aiBaseUrl || undefined,
+            quotaLeft: quota.left,
+          }],
+          messages, sensitivity: 'public', consentCloud: true, budgetEur: 0, purpose,
+          resolveKeyRef: () => settings.aiApiKey || null,
+        });
+        const quotaNote = ledgerModule.consumeSharedFreeQuota(freeId);
+        setAiResult({
+          text: result.text,
+          provenance: `Cloud gratuit vérifié (budget 0 €, hôte épinglé, usage ${purpose}, ${quotaNote}) · ${result.providerId} · ${result.model} — ${decision.reason}`,
+        });
+        return;
+      }
+      const result = await aiChat(aiConfig, settings.aiApiKey, messages);
       setAiResult({
         text: result.text,
-        provenance: `${result.provenance === 'local' ? 'IA locale gratuite' : 'Cloud gratuit'} · ${result.model} — ${decision.reason}`,
+        provenance: `${result.provenance === 'local'
+          ? 'IA locale'
+          : 'Cloud (fournisseur personnalisé ou sensible consenti : quota/licence non vérifiés par le registre gratuit)'} · ${result.model} — ${decision.reason}`,
       });
     });
   };

@@ -57,7 +57,7 @@ export const WORLD_MUSIC_BLUEPRINTS: MusicBlueprint[] = [
     groove:'tala cyclique (teental/keherwa), tabla', harmony:'bourdon tanpura, mélodie ornementée',
     palette:['sitar/sarod','bansuri','tabla','tanpura'], arrangement:['alap','jor','gat','jhala'],
     mixNotes:['ornements préservés','bourdon stable'], avoid:['raga réduit à une “gamme exotique”'] },
-  { id:'asie-est', name:'Asie de l’Est', bpm:[70,110], mode:'pentatonique/modes locaux, micro-intervalles selon tradition',
+  { id:'asie-est', name:'Asie de l’Est / gamelan', bpm:[70,110], mode:'pentatonique/modes locaux, micro-intervalles selon tradition',
     groove:'respiration libre ou pulse discret', harmony:'hétérophonie, silences expressifs',
     palette:['koto/guzheng','shakuhachi','erhu','percussions douces'], arrangement:['espace','motif','variation','retour'],
     mixNotes:['réverbération naturelle','dynamique préservée'], avoid:['cliché pentatonique générique'] },
@@ -77,6 +77,29 @@ export const WORLD_MUSIC_BLUEPRINTS: MusicBlueprint[] = [
     groove:'four-on-floor, breakbeat, half-time ou groove R&B', harmony:'boucles I–V–vi–IV et variantes',
     palette:['synthés','guitares','basse','batterie','voix tags'], arrangement:['intro','couplet','pré-refrain','refrain','pont','final'],
     mixNotes:['sidechain mesuré','hook devant'], avoid:['copie de production identifiable'] },
+  // Blueprints profonds séparés (mêmes id/noms/BPM que worldMusic.ts,
+  // verrouillés par test croisé : le héros ne promet jamais un nom que
+  // le moteur profond ne connaît pas).
+  { id:'amapiano', name:'Amapiano', bpm:[108,116], mode:'mineur, accords m9 jazzy, log drum mélodique',
+    groove:'shaker continu, kick souple, log drum accordé', harmony:'boucles m9, basse log drum',
+    palette:['log drum','piano jazzy','shaker','percussions'], arrangement:['accords boucle','shaker','log drum','break','final'],
+    mixNotes:['log drum mono grave','shaker large mais doux'], avoid:['confondre avec afrobeat générique'] },
+  { id:'gamelan', name:'Gamelan (Java/Bali)', bpm:[60,120], mode:'pelog/slendro approchés, accord d’ensemble',
+    groove:'cycle colotomique, kenong/kempul, gong ageng final', harmony:'hétérophonie, silences respectés',
+    palette:['métallophones','kenong','gong'], arrangement:['cycle','variation','gong final'],
+    mixNotes:['dynamique naturelle','espace'], avoid:['répertoire cérémoniel sans autorisation','quantification 12-TET forcée'] },
+  { id:'celtique', name:'Celtique (reel/jig)', bpm:[100,140], mode:'dorien/mixolydien, bourdon',
+    groove:'reel 6/8 ou jig, bodhrán', harmony:'bourdon tonique/quinte, thème A/B',
+    palette:['fiddle','flûte','bodhrán','bourdon'], arrangement:['thème A','thème B','variations','final'],
+    mixNotes:['attaques naturelles'], avoid:['réduire à un preset générique'] },
+  { id:'balkan-aksak', name:'Balkan aksak', bpm:[110,160], mode:'mineur harmonique / hijaz',
+    groove:'aksak 7/8 (2+2+3), 9/8, 11/8', harmony:'thème hijaz, cuivres',
+    palette:['cuivres','accordéon','tapan','basse'], arrangement:['accents aksak','thème','break','final'],
+    mixNotes:['accents lisibles'], avoid:['aplatir en 4/4'] },
+  { id:'cinematique', name:'Cinématique / orchestral moderne', bpm:[60,120], mode:'mineur, harmonie fonctionnelle',
+    groove:'ostinato, swells, impacts synchronisés', harmony:'pédales, cadences suspendues',
+    palette:['cordes','cuivres graves','piano','impacts'], arrangement:['ostinato','montée','climax','coda'],
+    mixNotes:['dynamique large','ceiling prudent'], avoid:['compression qui écrase la dynamique'] },
 ];
 const CULTURE: Record<string, [string, string]> = {
   'piano-nuit': ['Rap FR mélancolique (traits abstraits)', 'Aucune copie de mélodie/production d’artiste identifiable.'],
@@ -90,6 +113,11 @@ const CULTURE: Record<string, [string, string]> = {
   'flamenco-celtique-balkan': ['Andalousie (flamenco) — celtique et balkan aksak = blueprints profonds séparés', 'Compás exact ; ne pas réduire une tradition à un preset.'],
   'jazz-classique': ['Jazz et harmonie fonctionnelle — cinématique = blueprint profond séparé', 'Standards protégés non copiés : traits harmoniques génériques seulement.'],
   'electro-rock-pop': ['Pop/électro/rock/R&B mondial contemporain', 'Aucune copie de production ou hook identifiable.'],
+  amapiano: ['Afrique du Sud (townships, house/deep house locale)', 'Log drum = système mélodique accordé, pas un effet exotique.'],
+  gamelan: ['Indonésie — ensembles gamelan javanais et balinais (distincts)', 'Répertoire cérémoniel hors périmètre sans autorisation ; accord d’ensemble respecté.'],
+  celtique: ['Irlande, Écosse, Bretagne (traditions distinctes)', 'Ornements et bourdon selon tradition choisie, pas de fusion générique.'],
+  'balkan-aksak': ['Balkans (Bulgarie, Macédoine, Serbie, Roumanie — répertoires distincts)', 'Aksak structurant : ne pas aplatir en 4/4.'],
+  cinematique: ['Musique de film contemporaine (hybride orchestral/électronique)', 'Aucun thème de film identifiable copié.'],
 };
 for (const b of [...RAP_FR_MELANCHOLIC_BLUEPRINTS, ...WORLD_MUSIC_BLUEPRINTS]) {
   const [culture, sensitivity] = CULTURE[b.id] ?? ['Contexte à préciser', 'Vérifier contexte et droits avant usage.'];

@@ -6,6 +6,7 @@ import { newId } from '../crewos/core/workspace';
 import { DESTINATIONS, unifiedSearch, type SearchHit, type Surface } from './navigation';
 import { altDestinationIndex, isTypingTarget, parseQuickIdea } from './shortcuts';
 import { HeroVisualizer } from './HeroVisualizer';
+import { FIRST_TRACK_5_MIN, PROJECT_TEMPLATES, templatePendingBrief } from './templates';
 import { setSettingsSaveErrorHandler } from '../state/settings';
 import {
   loadLocalJson, loadLocalText, persistLocal, persistLocalJson, setStorageAlertHandler,
@@ -16,10 +17,14 @@ import './unified.css';
 // Surfaces lourdes chargées à la demande : l'accueil reste léger sur
 // Xiaomi et PC faible. Le studio, CrewOS et le Voice Lab arrivent en
 // chunks séparés, mis en cache par la WebView/Electron après 1er usage.
-const BeatCrewApp = lazy(() => import('../ui/App').then((m) => ({ default: m.App })));
-const CrewOSApp = lazy(() => import('../crewos/App'));
-const VoiceSampleLab = lazy(() => import('./VoiceSampleLab').then((m) => ({ default: m.VoiceSampleLab })));
-const InternalPlugins = lazy(() => import('./InternalPlugins').then((m) => ({ default: m.InternalPlugins })));
+function makeSurfaces() {
+  return {
+    BeatCrewApp: lazy(() => import('../ui/App').then((m) => ({ default: m.App }))),
+    CrewOSApp: lazy(() => import('../crewos/App')),
+    VoiceSampleLab: lazy(() => import('./VoiceSampleLab').then((m) => ({ default: m.VoiceSampleLab }))),
+    InternalPlugins: lazy(() => import('./InternalPlugins').then((m) => ({ default: m.InternalPlugins }))),
+  };
+}
 
 const ONBOARDING_KEY = 'crewos-beatcrew-onboarding-v1';
 /** Même clé que CrewOS : les réglages a11y suivent dans toute la coquille. */
@@ -32,7 +37,10 @@ function loadA11y(): A11yPrefs {
   return { large: r.large === true, motion: r.motion === true, contrast: r.contrast === true };
 }
 
-class SurfaceBoundary extends Component<{ children: ReactNode }, { error: string | null }> {
+class SurfaceBoundary extends Component<
+  { children: ReactNode; onRetry: () => void },
+  { error: string | null }
+> {
   state = { error: null as string | null };
   static getDerivedStateFromError(e: unknown) {
     return { error: e instanceof Error ? e.message : 'Erreur inconnue' };
@@ -44,7 +52,10 @@ class SurfaceBoundary extends Component<{ children: ReactNode }, { error: string
           <h2>Ce module n’a pas pu s’ouvrir</h2>
           <p>{this.state.error}</p>
           <p>Tes projets locaux ne sont pas effacés. Réessaie, recharge l’app, ou reviens à l’accueil.</p>
-          <button type="button" onClick={() => this.setState({ error: null })}>Réessayer</button>{' '}
+          {/* Réessayer recrée les composants lazy : un import() rejeté est
+              mis en cache par React.lazy, réafficher le même échouerait
+              indéfiniment sans jamais retenter le chargement du chunk. */}
+          <button type="button" onClick={() => { this.setState({ error: null }); this.props.onRetry(); }}>Réessayer</button>{' '}
           <button type="button" onClick={() => window.location.reload()}>Recharger l’app</button>
         </section>
       );
@@ -67,12 +78,14 @@ function Shell() {
   const [captureText, setCaptureText] = useState('');
   const [captureError, setCaptureError] = useState('');
   const [notice, setNotice] = useState('');
+  const [surfaces, setSurfaces] = useState(makeSurfaces);
+  const pendingGoRef = useRef<{ surface: Surface; destId?: string } | null>(null);
   const [onboarded, setOnboarded] = useState(() =>
     loadLocalText(ONBOARDING_KEY, '', 'l’onboarding unifié') === 'done');
   const [a11y, setA11y] = useState<A11yPrefs>(loadA11y);
   const searchRef = useRef<HTMLInputElement>(null);
   const captureRef = useRef<HTMLInputElement>(null);
-  const goRef = useRef<(s: Surface, d?: string, hit?: SearchHit) => void>(() => {});
+  const goRef = useRef<(s: Surface, d?: string, hit?: SearchHit) => boolean>(() => false);
   const openCaptureRef = useRef<() => void>(() => {});
   const crew = useCrewStore();
   const project = useBeatCrewStore((s) => s.project);
@@ -119,10 +132,18 @@ function Shell() {
     return () => window.removeEventListener('keydown', onKey);
   }, [captureOpen, showHelp, query]);
 
-  const go = (next: Surface, nextDest?: string, hit?: SearchHit) => {
+  const dismissOnboarding = () => {
+    setOnboarded(true);
+    persistLocal(ONBOARDING_KEY, 'done', 'l’onboarding unifié');
+  };
+
+  const go = (next: Surface, nextDest?: string, hit?: SearchHit): boolean => {
     if (!sessionReady && next.kind === 'beatcrew') {
+      // Mémoriser la destination : elle s'ouvrira dès la restauration
+      // terminée, au lieu d'être perdue (onboarding consommé pour rien).
+      pendingGoRef.current = { surface: next, destId: nextDest };
       setNotice('Restauration de ton dernier projet en cours : le Studio s’ouvre dès qu’il est prêt.');
-      return;
+      return false;
     }
     if (nextDest) setDestId(nextDest);
     else {
@@ -137,7 +158,17 @@ function Shell() {
     setQuery('');
     setNotice('');
     document.getElementById('unified-main')?.focus({ preventScroll: true });
+    return true;
   };
+
+  // Destination demandée pendant la restauration : l'ouvrir dès que prêt.
+  useEffect(() => {
+    if (sessionReady && pendingGoRef.current) {
+      const pending = pendingGoRef.current;
+      pendingGoRef.current = null;
+      if (goRef.current(pending.surface, pending.destId)) dismissOnboarding();
+    }
+  }, [sessionReady]);
 
   useEffect(() => { goRef.current = go; });
 
@@ -191,11 +222,6 @@ function Shell() {
     setCaptureText('');
     setCaptureOpen(false);
     setNotice(`Idée capturée : « ${parsed.title} »${parsed.bpm ? ` · ${parsed.bpm} BPM` : ''}. Retrouve-la dans Idées → IdeaCatcher.`);
-  };
-
-  const dismissOnboarding = () => {
-    setOnboarded(true);
-    persistLocal(ONBOARDING_KEY, 'done', 'l’onboarding unifié');
   };
 
   const onSearchKey = (e: React.KeyboardEvent) => {
@@ -305,9 +331,9 @@ function Shell() {
             <p>Rien n’est prérempli à ta place : décris ton morceau en une phrase (ou laisse le champ vide et laisse les agents proposer), capture une idée brute, ou explore le studio. Tu gardes toujours la main sur les effets verrouillés, les droits et les publications.</p>
           </div>
           <div className="unified-onboarding-actions">
-            <button type="button" onClick={() => { dismissOnboarding(); go({ kind: 'beatcrew', view: 'agents' }, 'agents'); }}>Créer mon premier morceau</button>
+            <button type="button" onClick={() => { if (go({ kind: 'beatcrew', view: 'agents' }, 'agents')) dismissOnboarding(); }}>Créer mon premier morceau</button>
             <button type="button" onClick={() => { dismissOnboarding(); openCapture(); }}>Capturer une idée</button>
-            <button type="button" onClick={() => { dismissOnboarding(); go({ kind: 'beatcrew', view: 'sequencer' }, 'studio'); }}>Ouvrir le studio</button>
+            <button type="button" onClick={() => { if (go({ kind: 'beatcrew', view: 'sequencer' }, 'studio')) dismissOnboarding(); }}>Ouvrir le studio</button>
             <button type="button" onClick={dismissOnboarding}>J’ai compris</button>
           </div>
         </section>
@@ -341,17 +367,40 @@ function Shell() {
       </nav>
 
       {!sessionReady && <p className="unified-state" role="status" aria-live="polite">Restauration de ton dernier projet… les surfaces Studio s’ouvrent dès qu’il est prêt.</p>}
-      {destId === 'accueil' && <HeroVisualizer bpm={project.bpm} onPick={(name, bpm) => { setPendingBrief({ prompt: name, bpm }); go({ kind: 'beatcrew', view: 'agents' }, 'agents'); }} />}
+      {destId === 'accueil' && <HeroVisualizer bpm={project.bpm} onPick={(name, bpm, worldBlueprintId) => { setPendingBrief({ prompt: name, bpm, worldBlueprintId }); go({ kind: 'beatcrew', view: 'agents' }, 'agents'); }} />}
+      {destId === 'accueil' && (
+        <section className="unified-templates" aria-label="Templates de projets musique du monde">
+          <h2>Templates monde — premier morceau en 5 minutes</h2>
+          <p>Chaque template branche son blueprint profond et son BPM dans le brief des agents (modifiable avant lancement).</p>
+          <ul className="unified-hero-tags">
+            {PROJECT_TEMPLATES.map((t) => (
+              <li key={t.id}>
+                <button type="button" title={`${t.world} · ${t.keyHint} · pistes : ${t.tracks.join(', ')}`}
+                  onClick={() => {
+                    setPendingBrief(templatePendingBrief(t));
+                    go({ kind: 'beatcrew', view: 'agents' }, 'agents');
+                  }}>
+                  {t.name} · {t.world}{t.bpm > 0 ? ` · ${t.bpm} BPM` : ''}
+                </button>
+              </li>
+            ))}
+          </ul>
+          <details>
+            <summary>Parcours premier morceau en 5 minutes</summary>
+            <ol>{FIRST_TRACK_5_MIN.map((step) => <li key={step}>{step}</li>)}</ol>
+          </details>
+        </section>
+      )}
       <div id="unified-main" className="unified-main" tabIndex={-1}>
-        <SurfaceBoundary key={JSON.stringify(surface)}>
+        <SurfaceBoundary key={JSON.stringify(surface)} onRetry={() => setSurfaces(makeSurfaces())}>
           <Suspense fallback={<Loading label={dest.label} />}>
             {surface.kind === 'unified'
-              ? (surface.id === 'plugin-suite' ? <InternalPlugins /> : <VoiceSampleLab />)
+              ? (surface.id === 'plugin-suite' ? <surfaces.InternalPlugins /> : <surfaces.VoiceSampleLab />)
               : surface.kind === 'beatcrew'
-              ? <BeatCrewApp embedded />
+              ? <surfaces.BeatCrewApp embedded />
               : (
                 <div className="crewos-scope">
-                  <CrewOSApp embeddedRoute={surface.app} hideSidebar />
+                  <surfaces.CrewOSApp embeddedRoute={surface.app} hideSidebar />
                 </div>
               )}
           </Suspense>

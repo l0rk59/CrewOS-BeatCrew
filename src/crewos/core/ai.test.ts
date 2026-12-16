@@ -18,6 +18,11 @@ function settingsWith(patch: Partial<AiSettings> = {}): AiSettings {
   return { ...s, ...patch };
 }
 const hasKey = (id: string) => id === 'groq';
+/** Registre quotas partagé injecté : quota suivi obligatoire en cloud gratuit. */
+const freeLedger = () => [
+  { providerId: 'groq', left: 10, resetAt: new Date(Date.now() + 86_400_000).toISOString() },
+  { providerId: 'openrouter-free', left: 10, resetAt: new Date(Date.now() + 86_400_000).toISOString() },
+];
 
 describe('politique hybride (défaut)', () => {
   it('le mode par défaut est hybride', () => {
@@ -181,7 +186,7 @@ describe('executeChat : chaîne de repli et cache', () => {
       hasKey, getKey: () => 'k',
       onCloudCall: () => { cloudCalls += 1; },
       rulesFallback: () => 'règles',
-      fetchImpl,
+      fetchImpl, freeQuotaLedger: freeLedger(),
     });
     expect(text).toBe('Réponse cloud');
     expect(provenance.mode).toBe('cloud');
@@ -197,7 +202,7 @@ describe('executeChat : chaîne de repli et cache', () => {
       messages: [{ role: 'user', content: 'test règles' }],
       hasKey, getKey: () => 'k',
       rulesFallback: () => 'réponse règles',
-      fetchImpl,
+      fetchImpl, freeQuotaLedger: freeLedger(),
     });
     expect(text).toBe('réponse règles');
     expect(provenance.mode).toBe('rules');
@@ -213,7 +218,7 @@ describe('executeChat : chaîne de repli et cache', () => {
       messages: [{ role: 'user', content: 'note privée' }],
       hasKey, getKey: () => 'k',
       rulesFallback: () => 'règles',
-      fetchImpl,
+      fetchImpl, freeQuotaLedger: freeLedger(),
     });
     expect(provenance.mode).toBe('rules');
     expect(fetchImpl).not.toHaveBeenCalled();
@@ -226,7 +231,7 @@ describe('executeChat : chaîne de repli et cache', () => {
       settings: settingsWith(), capability: 'texte' as const,
       sensitivity: 'non-sensible' as const,
       messages: [{ role: 'user' as const, content: 'même question' }],
-      hasKey, getKey: () => 'k', rulesFallback: () => 'règles', fetchImpl,
+      hasKey, getKey: () => 'k', rulesFallback: () => 'règles', fetchImpl, freeQuotaLedger: freeLedger(),
     };
     const first = await executeChat(input);
     const second = await executeChat(input);
@@ -270,7 +275,7 @@ describe('unification gateway : ai.ts délègue à ai-gateway / free-provider', 
     const { text, provenance } = await executeChat({
       settings: s, capability: 'texte', sensitivity: 'non-sensible',
       messages: [{ role: 'user', content: 'question publique unification' }],
-      hasKey, getKey: () => 'k', rulesFallback: () => 'règles', fetchImpl,
+      hasKey, getKey: () => 'k', rulesFallback: () => 'règles', fetchImpl, freeQuotaLedger: freeLedger(),
     });
     expect(text).toBe('via free gateway');
     expect(provenance.mode).toBe('cloud');
@@ -290,7 +295,7 @@ describe('unification gateway : ai.ts délègue à ai-gateway / free-provider', 
     const { text, provenance } = await executeChat({
       settings: s, capability: 'texte', sensitivity: 'non-sensible',
       messages: [{ role: 'user', content: 'question publique hote' }],
-      hasKey, getKey: () => 'k', rulesFallback: () => 'règles', fetchImpl,
+      hasKey, getKey: () => 'k', rulesFallback: () => 'règles', fetchImpl, freeQuotaLedger: freeLedger(),
     });
     expect(text).toBe('règles');
     expect(provenance.mode).toBe('rules');
@@ -309,7 +314,7 @@ describe('unification gateway : ai.ts délègue à ai-gateway / free-provider', 
     const { provenance } = await executeChat({
       settings: s, capability: 'texte', sensitivity: 'non-sensible',
       messages: [{ role: 'user', content: 'question publique openrouter' }],
-      hasKey: () => true, getKey: () => 'k', rulesFallback: () => 'règles', fetchImpl,
+      hasKey: () => true, getKey: () => 'k', rulesFallback: () => 'règles', fetchImpl, freeQuotaLedger: freeLedger(),
     });
     expect(provenance.mode).toBe('rules');
     expect(fetchImpl).not.toHaveBeenCalled();
@@ -335,7 +340,7 @@ describe('unification gateway : ai.ts délègue à ai-gateway / free-provider', 
     const { text, provenance } = await executeChat({
       settings: s, capability: 'texte', sensitivity: 'sensible',
       messages: [{ role: 'user', content: 'note sensible consentie' }],
-      hasKey, getKey: () => 'k', rulesFallback: () => 'règles', fetchImpl,
+      hasKey, getKey: () => 'k', rulesFallback: () => 'règles', fetchImpl, freeQuotaLedger: freeLedger(),
     });
     expect(text).toBe('consenti');
     expect(provenance.mode).toBe('cloud');
@@ -353,6 +358,33 @@ describe('unification gateway : ai.ts délègue à ai-gateway / free-provider', 
     expect(String(url)).toContain('/embeddings');
   });
 
+  it('quota partagé : non suivi = aucun fetch ; suivi = décrémenté, provenance honnête', async () => {
+    clearAiCache();
+    const s = settingsWith();
+    s.capabilities.texte.local = { providerId: '', baseUrl: '', model: '' };
+    const fetchImpl = mockFetch(200, { choices: [{ message: { content: 'quota ok' } }] });
+    const refused = await executeChat({
+      settings: s, capability: 'texte', sensitivity: 'non-sensible',
+      messages: [{ role: 'user', content: 'question quota non suivi' }],
+      hasKey, getKey: () => 'k', rulesFallback: () => 'règles', fetchImpl,
+      freeQuotaLedger: [],
+    });
+    expect(refused.text).toBe('règles');
+    expect(refused.provenance.reason).toMatch(/quota groq non suivi/);
+    expect(fetchImpl).not.toHaveBeenCalled();
+    const ledger = freeLedger();
+    const ok = await executeChat({
+      settings: s, capability: 'texte', sensitivity: 'non-sensible',
+      messages: [{ role: 'user', content: 'question quota suivi' }],
+      hasKey, getKey: () => 'k', rulesFallback: () => 'règles', fetchImpl,
+      freeQuotaLedger: ledger,
+    });
+    expect(ok.text).toBe('quota ok');
+    expect(ledger.find((e) => e.providerId === 'groq')!.left).toBe(9);
+    expect(ok.provenance.reason).toMatch(/usage prototype/);
+    expect(ok.provenance.reason).toMatch(/9 appel/);
+  });
+
   it('purpose commercial des réglages CrewOS : palier prototype-only refusé, aucun fetch', async () => {
     clearAiCache();
     expect(defaultAiSettings().freeProviderPurpose).toBe('prototype');
@@ -366,7 +398,7 @@ describe('unification gateway : ai.ts délègue à ai-gateway / free-provider', 
     const { text, provenance } = await executeChat({
       settings: s, capability: 'texte', sensitivity: 'non-sensible',
       messages: [{ role: 'user', content: 'question publique purpose commercial' }],
-      hasKey: () => true, getKey: () => 'k', rulesFallback: () => 'règles', fetchImpl,
+      hasKey: () => true, getKey: () => 'k', rulesFallback: () => 'règles', fetchImpl, freeQuotaLedger: freeLedger(),
     });
     expect(text).toBe('règles');
     expect(provenance.mode).toBe('rules');

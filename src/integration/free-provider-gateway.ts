@@ -26,6 +26,7 @@ import {
   routeFreeProvider,
   type FreeProviderPurpose,
 } from '../unified/freeProviders';
+import { sanitizeImportedText } from '../unified/trustGuards';
 
 interface WiredEndpoint {
   gatewayProvider: AiProviderId;
@@ -114,7 +115,7 @@ function distill(
     verified: meta?.verified ?? now.toISOString().slice(0, 10),
     at: now.toISOString(),
     responseChars: text.length,
-    summary: text.replace(/\s+/g, ' ').trim().slice(0, 280),
+    summary: sanitizeImportedText(text.replace(/\s+/g, ' ').trim(), 280).text,
   };
 }
 
@@ -169,9 +170,12 @@ export async function runFreeProviderChat(input: {
   if (input.budgetEur !== 0) {
     return local(`Budget ${input.budgetEur} € refusé : chemin strictement 0 €.`);
   }
+  // Consentement strict : seule la valeur booléenne true autorise le cloud
+  // (une valeur hostile truthy relue d'un stockage ne vaut pas accord).
+  const consentCloud = input.consentCloud === true;
 
   const seen = new Set<string>();
-  for (const candidate of input.candidates) {
+  for (const candidate of input.candidates.slice(0, 16)) {
     const dedupeKey = `${candidate.providerId}|${candidate.keyRef}`;
     if (seen.has(dedupeKey)) {
       attempts.push({ providerId: candidate.providerId, ok: false, detail: 'doublon fournisseur+clé ignoré (aucun contournement de quota)' });
@@ -179,9 +183,22 @@ export async function runFreeProviderChat(input: {
     }
     seen.add(dedupeKey);
 
+    // La référence coffre doit désigner CE fournisseur : sinon la clé d'un
+    // fournisseur partirait vers l'hôte d'un autre (fuite inter-fournisseurs).
+    if (candidate.keyRef !== `keyref://${candidate.providerId}`) {
+      attempts.push({ providerId: candidate.providerId, ok: false, detail: `keyref ${candidate.keyRef} refusée : elle doit valoir keyref://${candidate.providerId}` });
+      continue;
+    }
+    // Quota suivi obligatoire : tous les chemins (Réglages, AgentHub,
+    // SampleVault, CrewOSView) passent par le registre partagé
+    // (free-quota-ledger) ; un candidat sans quotaLeft ne part jamais.
+    if (candidate.quotaLeft === undefined) {
+      attempts.push({ providerId: candidate.providerId, ok: false, detail: `quota ${candidate.providerId} non suivi : registre partagé requis avant tout appel (Réglages › Fournisseurs gratuits)` });
+      continue;
+    }
     const route = routeFreeProvider({
       sensitive: false,
-      consentCloud: input.consentCloud,
+      consentCloud,
       budgetEur: input.budgetEur,
       providerId: candidate.providerId,
       keyRef: candidate.keyRef,
@@ -219,7 +236,7 @@ export async function runFreeProviderChat(input: {
       heavy: true,
       localAvailable: false,
       cloudAvailable: true,
-      userApprovedCloud: input.consentCloud,
+      userApprovedCloud: consentCloud,
     });
     if (gatewayRoute.target !== 'cloud') {
       attempts.push({ providerId: candidate.providerId, ok: false, detail: gatewayRoute.reason });
@@ -242,6 +259,8 @@ export async function runFreeProviderChat(input: {
       provider: wired.gatewayProvider,
       baseUrl,
       model: candidate.model,
+      // Défense en profondeur : le gateway re-vérifie le pinning d'hôte.
+      pinnedHost: wired.host,
     };
     try {
       const result = await aiChat(config, apiKey, input.messages, {

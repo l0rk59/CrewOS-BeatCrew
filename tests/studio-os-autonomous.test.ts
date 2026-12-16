@@ -19,6 +19,8 @@ import {
   planAutonomousCycle,
   recordAgentFeedback,
   runAutonomousCycle,
+  runAutonomousLoop,
+  type AutonomousMission,
 } from '../src/integration/autonomous';
 import { AGENT_TOOL_PERMISSIONS, createAgentToolExecutor, toolDefinitionsForAgent } from '../src/integration/agent-tools';
 import {
@@ -123,6 +125,57 @@ describe('Autonomous Studio Mode', () => {
     expect(result.completed.length).toBeGreaterThan(0);
     expect(result.blocked.some((m) => m.needsApproval)).toBe(true);
     expect(result.journal.length).toBeGreaterThan(0);
+  });
+
+  it('niveau 4 : boucle sérialisée bornée, re-planifiée, signal propagé', async () => {
+    const project = newProject('Boucle');
+    const state = { ...defaultAutonomousState(), level: 4 as const };
+    state.budget = { ...state.budget, maxIterations: 3 };
+    let running = 0;
+    let maxRunning = 0;
+    const signals: AbortSignal[] = [];
+    const result = await runAutonomousLoop({
+      state,
+      plan: (cycleState) => planAutonomousCycle(cycleState, { project, qualityScore: 45, sampleCount: 20 })
+        .filter((m) => !m.needsApproval),
+      execute: async (mission, signal) => {
+        signals.push(signal);
+        running += 1; maxRunning = Math.max(maxRunning, running);
+        await new Promise((r) => setTimeout(r, 1));
+        running -= 1;
+        return `fait ${mission.id}`;
+      },
+      approve: () => false,
+    });
+    expect(result.cycles).toBe(3);
+    expect(result.stoppedReason).toMatch(/Plafond de 3/);
+    expect(maxRunning).toBe(1); // sérialisé, jamais parallèle
+    expect(signals.length).toBe(result.completed.length);
+    expect(signals.every((sig) => sig instanceof AbortSignal)).toBe(true);
+  });
+
+  it('boucle : arrêt par signal et blocage total stoppent sans re-planifier', async () => {
+    const project = newProject('Arrêt boucle');
+    const state = { ...defaultAutonomousState(), level: 4 as const };
+    const controller = new AbortController();
+    let plans = 0;
+    const stopped = await runAutonomousLoop({
+      state,
+      signal: controller.signal,
+      plan: (cycleState) => { plans += 1; return planAutonomousCycle(cycleState, { project, qualityScore: 45, sampleCount: 20 }).filter((m) => !m.needsApproval); },
+      execute: async () => { controller.abort(); throw new DOMException('Arrêté', 'AbortError'); },
+    });
+    expect(stopped.cycles).toBe(1);
+    expect(plans).toBe(1);
+    expect(stopped.completed).toHaveLength(0);
+    expect(stopped.journal.some((j) => j.outcome === 'blocked')).toBe(true);
+    // Niveau 3 : un seul cycle même si tout réussit.
+    const once = await runAutonomousLoop({
+      state: { ...state, level: 3 as const },
+      plan: (cycleState) => planAutonomousCycle(cycleState, { project, qualityScore: 45, sampleCount: 20 }).filter((m) => !m.needsApproval),
+      execute: async (m: AutonomousMission) => `fait ${m.id}`,
+    });
+    expect(once.cycles).toBe(1);
   });
 
   it('respecte pause, kill switch, normalisation et apprentissage', async () => {

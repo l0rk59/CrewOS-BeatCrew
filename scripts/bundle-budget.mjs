@@ -8,28 +8,79 @@
 // ~125 Ko ; les plafonds ci-dessous gardent ~8 % de marge pour du vrai
 // code d'entrée, et tout dépassement doit se justifier par un nouveau
 // split, pas par un relèvement silencieux.
-import { readdirSync, readFileSync, statSync } from 'node:fs';
+//
+// Vague 4 : le budget couvre aussi le GRAPHE INITIAL (entrée + imports
+// statiques transitifs + CSS d'entrée + modulepreload de index.html —
+// ce que le premier écran télécharge vraiment, pas seulement le chunk
+// index) et le TOTAL JS+CSS de dist/assets (ce que l'APK/installateur
+// embarque). Un split qui déplace du poids de l'entrée vers un import
+// statique ne peut plus contourner le budget.
+import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs';
 import { gzipSync } from 'node:zlib';
-import { join } from 'node:path';
-const assets = join(process.cwd(), 'dist', 'assets');
-const files = readdirSync(assets).filter((f) => f.endsWith('.js'));
+import { basename, join } from 'node:path';
+
+const dist = join(process.cwd(), 'dist');
+const assets = join(dist, 'assets');
+if (!existsSync(assets)) { console.error('dist/assets introuvable : lance npm run build avant.'); process.exit(1); }
+const files = readdirSync(assets).filter((f) => /\.(js|css)$/.test(f));
 const rows = files.map((f) => {
   const buf = readFileSync(join(assets, f));
-  return { f, bytes: statSync(join(assets, f)).size, gzip: gzipSync(buf).length };
+  return { f, bytes: statSync(join(assets, f)).size, gzip: gzipSync(buf).length, text: f.endsWith('.js') ? buf.toString('utf8') : '' };
 }).sort((a, b) => b.bytes - a.bytes);
 for (const r of rows.slice(0, 12)) console.log(`${r.f}\t${Math.round(r.bytes / 1024)} Ko\tgzip ${Math.round(r.gzip / 1024)} Ko`);
+
+const byName = new Map(rows.map((r) => [r.f, r]));
 const entry = rows.find((r) => /^index-.*\.js$/.test(r.f));
 if (!entry) { console.error('Chunk entrée introuvable : lance npm run build avant.'); process.exit(1); }
+
+// Graphe initial : fermeture des imports statiques depuis l'entrée
+// (import ... from "./x.js" / import "./x.js"), hors import() dynamique,
+// + assets référencés par index.html (script, CSS, modulepreload).
+const initial = new Set([entry.f]);
+const queue = [entry.f];
+const staticImport = /(?:^|[;\n])\s*import\s*(?:[^('"]*?\sfrom\s*)?["']\.\/([^"']+\.js)["']/g;
+while (queue.length) {
+  const current = byName.get(queue.pop());
+  if (!current) continue;
+  for (const match of current.text.matchAll(staticImport)) {
+    const name = basename(match[1]);
+    if (byName.has(name) && !initial.has(name)) { initial.add(name); queue.push(name); }
+  }
+}
+const indexHtml = existsSync(join(dist, 'index.html')) ? readFileSync(join(dist, 'index.html'), 'utf8') : '';
+for (const match of indexHtml.matchAll(/(?:src|href)="\.\/assets\/([^"]+\.(?:js|css))"/g)) {
+  if (byName.has(match[1])) initial.add(match[1]);
+}
+const sum = (list) => list.reduce(
+  (acc, r) => ({ bytes: acc.bytes + r.bytes, gzip: acc.gzip + r.gzip }),
+  { bytes: 0, gzip: 0 },
+);
+const initialRows = rows.filter((r) => initial.has(r.f));
+const initialTotal = sum(initialRows);
+const grandTotal = sum(rows);
+console.log(`Graphe initial (${initialRows.length} fichiers) : ${Math.round(initialTotal.bytes / 1024)} Ko, gzip ${Math.round(initialTotal.gzip / 1024)} Ko — ${initialRows.map((r) => r.f).join(', ')}`);
+console.log(`Total JS+CSS (${rows.length} fichiers) : ${Math.round(grandTotal.bytes / 1024)} Ko, gzip ${Math.round(grandTotal.gzip / 1024)} Ko.`);
+
 const ENTRY_MAX = 420_000, ENTRY_GZIP_MAX = 140_000, ANY_MAX = 550_000, ENTRY_CSS_MAX = 90_000;
+// Plafonds vague 4, mesurés sur le build du 2026-12-16 : graphe initial
+// 441 Ko / gzip 138 Ko, total 2 662 Ko / gzip 819 Ko (voir README).
+// ~10 % de marge, ratchet ensuite.
+const INITIAL_MAX = 490_000, INITIAL_GZIP_MAX = 155_000;
+const TOTAL_MAX = 2_950_000, TOTAL_GZIP_MAX = 910_000;
 let fail = false;
-if (entry.bytes > ENTRY_MAX) { console.error(`Entrée trop lourde : ${entry.bytes} > ${ENTRY_MAX}. Split lazy requis avant de relever le plafond.`); fail = true; }
-if (entry.gzip > ENTRY_GZIP_MAX) { console.error(`Entrée gzip trop lourde : ${entry.gzip} > ${ENTRY_GZIP_MAX}. Split lazy requis avant de relever le plafond.`); fail = true; }
+const check = (label, value, max, hint) => {
+  if (value > max) { console.error(`${label} trop lourd : ${value} > ${max}. ${hint}`); fail = true; }
+};
+check('Entrée', entry.bytes, ENTRY_MAX, 'Split lazy requis avant de relever le plafond.');
+check('Entrée gzip', entry.gzip, ENTRY_GZIP_MAX, 'Split lazy requis avant de relever le plafond.');
+check('Graphe initial', initialTotal.bytes, INITIAL_MAX, 'Un import statique a grossi le premier écran : repasser en lazy.');
+check('Graphe initial gzip', initialTotal.gzip, INITIAL_GZIP_MAX, 'Un import statique a grossi le premier écran : repasser en lazy.');
+check('Total JS+CSS', grandTotal.bytes, TOTAL_MAX, 'Le poids embarqué (APK/installateur) dérive : auditer les chunks paresseux.');
+check('Total JS+CSS gzip', grandTotal.gzip, TOTAL_GZIP_MAX, 'Le poids embarqué (APK/installateur) dérive : auditer les chunks paresseux.');
 for (const r of rows) if (r.bytes > ANY_MAX) { console.error(`Chunk trop lourd : ${r.f} ${r.bytes} > ${ANY_MAX}`); fail = true; }
-const entryCss = readdirSync(assets).filter((f) => /^index-.*\.css$/.test(f));
-for (const f of entryCss) {
-  const bytes = statSync(join(assets, f)).size;
-  console.log(`${f}\t${Math.round(bytes / 1024)} Ko (CSS entrée)`);
-  if (bytes > ENTRY_CSS_MAX) { console.error(`CSS d'entrée trop lourd : ${f} ${bytes} > ${ENTRY_CSS_MAX}`); fail = true; }
+for (const r of rows.filter((x) => /^index-.*\.css$/.test(x.f))) {
+  console.log(`${r.f}\t${Math.round(r.bytes / 1024)} Ko (CSS entrée)`);
+  check('CSS d’entrée', r.bytes, ENTRY_CSS_MAX, 'Split CSS requis.');
 }
 if (fail) process.exit(1);
-console.log(`Budget OK : entrée ${Math.round(entry.bytes / 1024)} Ko, gzip ${Math.round(entry.gzip / 1024)} Ko.`);
+console.log(`Budget OK : entrée ${Math.round(entry.bytes / 1024)} Ko (gzip ${Math.round(entry.gzip / 1024)} Ko), graphe initial ${Math.round(initialTotal.bytes / 1024)} Ko (gzip ${Math.round(initialTotal.gzip / 1024)} Ko), total ${Math.round(grandTotal.bytes / 1024)} Ko (gzip ${Math.round(grandTotal.gzip / 1024)} Ko).`);

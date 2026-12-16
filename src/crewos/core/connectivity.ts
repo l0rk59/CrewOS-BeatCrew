@@ -10,6 +10,22 @@ import { AGENTS } from './agents';
 import { MODULE_COLLECTIONS, PHASE_MODULES, moduleByCollection } from './modules';
 import { duplicateKey, encodeMidi, type MidiNote } from './phase';
 import { SEED_TASTE_PROFILE } from './spotify';
+
+/**
+ * Le seed Spotify de Lorenzo n'est un goût que s'il a été appliqué
+ * explicitement (bouton TasteBridge/GenreAtlas -> learning.taste).
+ * Avant, il était injecté dans chaque workflow/mission/mémoire comme
+ * s'il était déjà appris : défaut non neutre pour tout nouvel état.
+ */
+export function appliedSeedTaste(state: WorkspaceState): Record<string, number> {
+  const taste = state.learning?.taste ?? {};
+  const applied = [...Object.keys(SEED_TASTE_PROFILE.genres), ...Object.keys(SEED_TASTE_PROFILE.artists)]
+    .some((key) => key in taste);
+  return applied ? SEED_TASTE_PROFILE.genres : {};
+}
+export function seedTasteApplied(state: WorkspaceState): boolean {
+  return Object.keys(appliedSeedTaste(state)).length > 0;
+}
 import type {
   AppId, EntityRef, ModuleCollection, ModuleRecord, Relation, WorkspaceState,
 } from './types';
@@ -274,7 +290,7 @@ export function buildWorkflowState(state: WorkspaceState, templateId: string): W
   const ideaId = newId('idea');
   const releaseId = newId('release');
   const noteId = newId('note');
-  const records = template.collections.map((c) => moduleRecord(c, `${template.title} — ${moduleByCollection(c)?.id ?? c}`, template.description, [ideaId, releaseId], { workflow: template.id, seedTaste: SEED_TASTE_PROFILE.genres }));
+  const records = template.collections.map((c) => moduleRecord(c, `${template.title} — ${moduleByCollection(c)?.id ?? c}`, template.description, [ideaId, releaseId], { workflow: template.id, seedTaste: appliedSeedTaste(state) }));
   const patch: Partial<WorkspaceState> = {};
   for (const record of records) {
     const existing = state[record.collection] ?? [];
@@ -287,7 +303,7 @@ export function buildWorkflowState(state: WorkspaceState, templateId: string): W
   return {
     ...state,
     ...patch,
-    ideas: [{ id: ideaId, title: template.title, description: template.description, chords: 'Am – F – C – G', bpm: 140, musicalKey: 'La mineur', mood: 'rap FR mélodique', status: 'en cours', sampleIds: [], sourceApp: 'ideacatcher', createdAt: t, updatedAt: t }, ...state.ideas],
+    ideas: [{ id: ideaId, title: template.title, description: template.description, chords: '', musicalKey: '', mood: 'à définir par le goût appris', status: 'en cours', sampleIds: [], sourceApp: 'ideacatcher', createdAt: t, updatedAt: t }, ...state.ideas],
     releases: [{ id: releaseId, title: template.title, artist: 'Lorenzo', status: 'production', releaseDate: '', platforms: ['Spotify'], checklist: defaultChecklist(), ideaId, sourceApp: 'releasedeck', createdAt: t, updatedAt: t }, ...state.releases],
     notes: [{ id: noteId, title: `Workflow : ${template.title}`, body: `${template.description}\nModules : ${template.collections.join(', ')}`, tags: ['workflow'], sourceApp: 'mindcrew', createdAt: t, updatedAt: t }, ...state.notes],
     relations: [...relations, ...state.relations],
@@ -316,7 +332,9 @@ export function explainMemory(state: WorkspaceState, query = '') {
     ...state.notes.map((n) => ({ title: n.title, source: 'MindCrew', reason: 'note explicite de Lorenzo', text: n.body, ref: { kind: 'note' as const, id: n.id, label: n.title } })),
     ...state.samples.map((s) => ({ title: s.name, source: 'SampleVault', reason: `tags/type : ${s.type}, ${s.tags.join(', ')}`, text: s.tags.join(' '), ref: { kind: 'sample' as const, id: s.id, label: s.name } })),
     ...Object.entries(state.learning.taste).map(([tag, weight]) => ({ title: tag, source: 'Profil de goût', reason: `poids ${weight} issu de favoris/feedback/corrections`, text: tag, ref: undefined })),
-    ...Object.entries(SEED_TASTE_PROFILE.artists).map(([artist, weight]) => ({ title: artist, source: 'Seed Spotify', reason: `pondération initiale ${weight}, corrigeable`, text: artist, ref: undefined })),
+    ...(seedTasteApplied(state)
+      ? Object.entries(SEED_TASTE_PROFILE.artists).map(([artist, weight]) => ({ title: artist, source: 'Seed Spotify appliqué', reason: `pondération ${weight}, corrigeable`, text: artist, ref: undefined }))
+      : []),
   ];
   return items.filter((i) => !q || `${i.title} ${i.text} ${i.reason}`.toLowerCase().includes(q)).slice(0, 40);
 }
@@ -479,7 +497,7 @@ export function executeMissionState(state: WorkspaceState, brief: string, profil
     if (!collection || step.status !== 'faite') continue;
     deliverables.push(moduleRecord(collection, `${step.title} — ${brief}`, step.result ?? '', [missionRecord.id], {
       missionId: missionRecord.id, agentId: step.agentId, tool: step.tool, brief,
-      seedTaste: SEED_TASTE_PROFILE.genres,
+      seedTaste: appliedSeedTaste(state),
     }));
   }
   missionRecord.linkedIds = deliverables.map((r) => r.id);
@@ -687,7 +705,7 @@ export function runAutonomousStudio(state: WorkspaceState, ctx: AutonomousContex
   const deliverables = plan.steps
     .filter((step) => !step.approvalRequired)
     .map((step) => moduleRecord(step.collection, `${step.title} — ${plan.focusTitle}`, `Étape autonome ${step.id} THE Brain : ${plan.candidate.bpm} BPM, ${plan.candidate.musicalKey}, ${plan.candidate.chords.join(' – ')}, score ${plan.candidate.scores.total}.`, [runRecord.id, ...(plan.focusIdeaId ? [plan.focusIdeaId] : [])], {
-      autonomousRunId: runRecord.id, step: step.id, goal: plan.goal, seedTaste: SEED_TASTE_PROFILE.genres,
+      autonomousRunId: runRecord.id, step: step.id, goal: plan.goal, seedTaste: appliedSeedTaste(state),
       intelligentStep: plan.intelligentPlan.steps.find((s) => s.id === step.id || (step.id === 'resources' && s.id === 'retrieve') || (step.id === 'chords' && s.id === 'generate') || (step.id === 'mix' && s.id === 'mixqc')),
       candidate: step.id === 'kit' ? { drums: plan.candidate.drums, groove: plan.candidate.groove }
         : step.id === 'chords' ? { chords: plan.candidate.chords, chordMidi: plan.candidate.chordMidi, melody: plan.candidate.melody }

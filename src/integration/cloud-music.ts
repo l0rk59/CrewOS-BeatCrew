@@ -4,6 +4,32 @@
 // (licence non commerciale des poids), licences/quotas/provenance/Rights
 // Ledger avant tout usage. Les offres gratuites changent : les conditions
 // du fournisseur au moment de l'usage font foi.
+import { isLocalAiHost, normalizeAiBaseUrl, readBoundedBody } from './ai-gateway';
+
+/** Hôtes officiels épinglés pour les fournisseurs nommés à clé. */
+export const CLOUD_MUSIC_PINNED_HOSTS: Partial<Record<CloudMusicProviderId, string>> = {
+  'stable-audio': 'api.stability.ai',
+  elevenlabs: 'api.elevenlabs.io',
+};
+
+/** Endpoint normalisé (https, ou http local/LAN ; ni identifiants ni query). */
+export function normalizeCloudMusicEndpoint(raw: unknown): string | null {
+  return normalizeAiBaseUrl(raw);
+}
+
+/**
+ * URL audio renvoyée par l'endpoint : https public uniquement, sans
+ * identifiants, jamais un hôte local/privé (un endpoint compromis ne doit
+ * pas faire télécharger l'app depuis le LAN). Elle reste en quarantaine.
+ */
+export function validateCloudAudioUrl(raw: unknown): string | null {
+  if (typeof raw !== 'string' || raw.length > 2048) return null;
+  let url: URL;
+  try { url = new URL(raw); } catch { return null; }
+  if (url.protocol !== 'https:' || url.username || url.password) return null;
+  if (isLocalAiHost(url.hostname)) return null;
+  return url.href;
+}
 
 export type CloudMusicProviderId =
   | 'ace-step' | 'stable-audio' | 'elevenlabs' | 'hf-endpoint'
@@ -93,30 +119,44 @@ export interface CloudMusicDecision {
 
 export function cloudMusicDecision(config: CloudMusicConfig, units = 1): CloudMusicDecision {
   const provider = CLOUD_MUSIC_PROVIDERS.find((p) => p.id === config.providerId);
-  const remainingUnits = Math.max(0, config.monthlyQuotaUnits - config.usedUnits);
+  // Quotas normalisés fail-closed : illisible/négatif = 0 restant.
+  const quota = typeof config.monthlyQuotaUnits === 'number' && Number.isFinite(config.monthlyQuotaUnits)
+    ? Math.max(0, Math.floor(config.monthlyQuotaUnits)) : 0;
+  const used = typeof config.usedUnits === 'number' && Number.isFinite(config.usedUnits)
+    ? Math.max(0, Math.floor(config.usedUnits)) : quota;
+  const remainingUnits = Math.max(0, quota - used);
+  const wanted = typeof units === 'number' && Number.isFinite(units) && units > 0 ? Math.ceil(units) : 1;
+  // Consentements/licence stricts ; commercial inconnu = traité commercial.
+  const licenseConfirmed = config.licenseConfirmed === true;
+  const commercialRelease = config.commercialRelease !== false;
   if (!provider) return { allowed: false, route: 'blocked', reasons: ['Fournisseur inconnu.'], remainingUnits };
   const reasons: string[] = [provider.licenseNote, provider.warning];
-  if (provider.mode === 'blocked-commercial' && config.commercialRelease) {
+  if (provider.mode === 'blocked-commercial' && commercialRelease) {
     return { allowed: false, route: 'blocked', reasons: [...reasons, 'Bloqué : licence non commerciale pour une release monétisée.'], remainingUnits };
   }
   if (provider.mode === 'manual-import') {
     return {
-      allowed: config.licenseConfirmed,
+      allowed: licenseConfirmed,
       route: 'manual-import',
-      reasons: [...reasons, config.licenseConfirmed ? 'Import manuel autorisé, droits confirmés.' : 'Confirmer les droits du plan avant import.'],
+      reasons: [...reasons, licenseConfirmed ? 'Import manuel autorisé, droits confirmés.' : 'Confirmer les droits du plan avant import.'],
       remainingUnits,
     };
   }
-  if (!config.endpointUrl || !/^https:\/\//i.test(config.endpointUrl)) {
-    return { allowed: false, route: 'local-fallback', reasons: [...reasons, 'Endpoint HTTPS personnel non configuré : fallback local/cluster.'], remainingUnits };
+  const endpoint = normalizeCloudMusicEndpoint(config.endpointUrl);
+  if (!endpoint) {
+    return { allowed: false, route: 'local-fallback', reasons: [...reasons, 'Endpoint personnel invalide ou non configuré (https requis hors réseau local, sans identifiants ni query) : fallback local/cluster.'], remainingUnits };
   }
-  if (!config.hasApiKey) {
+  const pinnedHost = CLOUD_MUSIC_PINNED_HOSTS[config.providerId];
+  if (pinnedHost && new URL(endpoint).hostname.toLowerCase() !== pinnedHost) {
+    return { allowed: false, route: 'blocked', reasons: [...reasons, `Hôte refusé : la clé ${provider.label} ne part que vers ${pinnedHost} (host pinning).`], remainingUnits };
+  }
+  if (config.hasApiKey !== true) {
     return { allowed: false, route: 'local-fallback', reasons: [...reasons, 'Clé API absente du coffre : fallback local/cluster.'], remainingUnits };
   }
-  if (remainingUnits < units) {
+  if (remainingUnits < wanted) {
     return { allowed: false, route: 'cluster-fallback', reasons: [...reasons, 'Quota gratuit épuisé : fallback cluster/local, aucun contournement.'], remainingUnits };
   }
-  if (config.commercialRelease && !config.licenseConfirmed) {
+  if (commercialRelease && !licenseConfirmed) {
     return { allowed: false, route: 'blocked', reasons: [...reasons, 'Licence commerciale non confirmée : génération bloquée pour release monétisée.'], remainingUnits };
   }
   return { allowed: true, route: 'cloud', reasons, remainingUnits };
@@ -200,52 +240,102 @@ export async function runCloudMusicJob(input: {
   if (!decision.allowed || decision.route !== 'cloud') {
     return { status: 'failed', message: decision.reasons.join(' '), rightsLedgerEntry };
   }
+  if (!input.apiKey?.trim()) {
+    return { status: 'failed', message: 'Clé API absente au moment de l’appel : aucun envoi. Fallback local/cluster.', rightsLedgerEntry };
+  }
+  const endpoint = normalizeCloudMusicEndpoint(input.config.endpointUrl)!;
   const fetchImpl = input.fetchImpl ?? fetch;
   const controller = new AbortController();
+  // Le timeout couvre les en-têtes ET la lecture du corps (streamé, plafonné).
   const timer = setTimeout(() => controller.abort(), Math.max(1000, Math.min(180000, input.timeoutMs ?? 120000)));
   try {
-    const response = await fetchImpl(input.config.endpointUrl!, {
-      method: 'POST',
-      headers: {
-        'content-type': 'application/json',
-        authorization: `Bearer ${input.apiKey}`,
-      },
-      body: JSON.stringify({
-        inputs: input.job.prompt,
-        prompt: input.job.prompt,
-        model: input.config.model,
-        bpm: input.job.bpm,
-        key: input.job.key,
-        duration_seconds: input.job.seconds,
-        output: input.job.output,
-        instrumental: true,
-      }),
-      signal: controller.signal,
+    const body = JSON.stringify({
+      inputs: input.job.prompt,
+      prompt: input.job.prompt,
+      model: input.config.model,
+      bpm: input.job.bpm,
+      key: input.job.key,
+      duration_seconds: input.job.seconds,
+      output: input.job.output,
+      instrumental: true,
     });
+    // Redirections même origine uniquement : la clé ne suit jamais un 30x
+    // vers un autre hôte.
+    let currentUrl = endpoint;
+    let response: Response | null = null;
+    for (let hop = 0; hop <= 3; hop++) {
+      response = await fetchImpl(currentUrl, {
+        method: 'POST',
+        headers: {
+          'content-type': 'application/json',
+          authorization: `Bearer ${input.apiKey.trim()}`,
+        },
+        body,
+        redirect: 'manual',
+        signal: controller.signal,
+      });
+      if (response.status < 300 || response.status >= 400) break;
+      const location = response.headers?.get?.('location') ?? '';
+      try { await response.body?.cancel(); } catch { /* déjà fermé */ }
+      if (hop === 3 || !location) {
+        return { status: 'failed', message: 'Redirection de l’endpoint cloud refusée (boucle ou sans destination). Fallback local/cluster.', rightsLedgerEntry };
+      }
+      let next: URL;
+      try { next = new URL(location, currentUrl); } catch {
+        return { status: 'failed', message: 'Redirection de l’endpoint cloud illisible : refusée.', rightsLedgerEntry };
+      }
+      if (next.origin !== new URL(currentUrl).origin || next.username || next.password) {
+        return { status: 'failed', message: `Redirection vers ${next.host} refusée : la clé reste sur ${new URL(currentUrl).host}. Fallback local/cluster.`, rightsLedgerEntry };
+      }
+      currentUrl = next.href;
+      response = null;
+    }
+    if (!response) return { status: 'failed', message: 'Redirection de l’endpoint cloud refusée.', rightsLedgerEntry };
     if (!response.ok) {
+      try { await response.body?.cancel(); } catch { /* déjà fermé */ }
       return { status: 'failed', message: `Endpoint cloud : HTTP ${response.status}. Fallback local/cluster.`, rightsLedgerEntry };
     }
     const contentType = response.headers.get('content-type') ?? '';
     if (contentType.includes('audio/')) {
-      const bytes = new Uint8Array(await response.arrayBuffer());
-      if (bytes.length > 64 * 1024 * 1024) return { status: 'failed', message: 'Audio cloud trop volumineux (>64 Mo), refusé.', rightsLedgerEntry };
+      const bytes = await readBoundedBody(response, 64 * 1024 * 1024, controller.signal);
+      if (!bytes.length) return { status: 'failed', message: 'Audio cloud vide, refusé.', rightsLedgerEntry };
       let binary = '';
       for (let i = 0; i < bytes.length; i += 8192) binary += String.fromCharCode(...bytes.subarray(i, i + 8192));
       return { status: 'quarantine', audioBase64: btoa(binary), message: 'Audio reçu en quarantaine : QC, droits et écoute avant import.', rightsLedgerEntry };
     }
-    const json = (await response.json()) as Record<string, unknown>;
-    const audioUrl = typeof json.audio_url === 'string' ? json.audio_url
+    const jsonBytes = await readBoundedBody(response, 96 * 1024 * 1024, controller.signal);
+    let json: Record<string, unknown>;
+    try {
+      json = JSON.parse(new TextDecoder().decode(jsonBytes)) as Record<string, unknown>;
+    } catch {
+      return { status: 'failed', message: 'Réponse cloud illisible. Fallback local/cluster.', rightsLedgerEntry };
+    }
+    const rawAudioUrl = typeof json.audio_url === 'string' ? json.audio_url
       : typeof json.url === 'string' ? json.url : undefined;
-    const audioBase64 = typeof json.audio_base64 === 'string' && json.audio_base64.length < 90_000_000
-      ? json.audio_base64 : undefined;
+    const audioUrl = rawAudioUrl ? validateCloudAudioUrl(rawAudioUrl) ?? undefined : undefined;
+    if (rawAudioUrl && !audioUrl) {
+      return { status: 'failed', message: 'audio_url refusée (https public sans identifiants ni hôte local/privé requis). Fallback local/cluster.', rightsLedgerEntry };
+    }
+    const rawBase64 = typeof json.audio_base64 === 'string' ? json.audio_base64 : undefined;
+    const audioBase64 = rawBase64 && rawBase64.length <= 90_000_000
+      && /^[A-Za-z0-9+/]+={0,2}$/.test(rawBase64) ? rawBase64 : undefined;
+    if (rawBase64 && !audioBase64) {
+      return { status: 'failed', message: 'audio_base64 refusé (format ou taille). Fallback local/cluster.', rightsLedgerEntry };
+    }
     if (!audioUrl && !audioBase64) {
       return { status: 'failed', message: 'Réponse cloud sans audio exploitable. Fallback local/cluster.', rightsLedgerEntry };
     }
     return { status: 'quarantine', audioUrl, audioBase64, message: 'Résultat cloud en quarantaine : QC, droits et écoute avant import.', rightsLedgerEntry };
   } catch (error) {
+    // Message générique : ni clé, ni URL d'endpoint, ni corps fournisseur.
+    const detail = controller.signal.aborted
+      ? 'délai dépassé (en-têtes ou corps)'
+      : error instanceof Error && /anormalement grosse|plafond/.test(error.message)
+        ? 'réponse trop volumineuse, lecture interrompue au plafond'
+        : 'endpoint injoignable ou réponse interrompue';
     return {
       status: 'failed',
-      message: `Échec cloud (${error instanceof Error ? error.message : String(error)}). Fallback local/cluster.`,
+      message: `Échec cloud (${detail}). Fallback local/cluster.`,
       rightsLedgerEntry,
     };
   } finally {

@@ -65,13 +65,18 @@ export async function sendReport(subject: string, body: string): Promise<'mail' 
   }
 }
 
-/** confirm() is refused inside sandboxed frames: the demo asks nothing. */
+/**
+ * Approbation explicite, fail-closed : en démo (confirm() refusé dans les
+ * frames sandboxées) et en cas d'exception, la réponse est NON. Une action
+ * destructive/cloud ne doit jamais être approuvée par défaut parce que la
+ * boîte de confirmation n'a pas pu s'afficher.
+ */
 export function confirmAction(message: string): boolean {
-  if (DEMO) return true;
+  if (DEMO) return false;
   try {
-    return window.confirm(message);
+    return window.confirm(message) === true;
   } catch {
-    return true;
+    return false;
   }
 }
 

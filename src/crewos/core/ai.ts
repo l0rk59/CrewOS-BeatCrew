@@ -16,9 +16,10 @@
  */
 import type { Sample, WorkspaceState } from './types';
 import {
-  aiChat, aiEmbedding, AiGatewayError, normalizeAiBaseUrl, testAiConnection,
+  aiChat, aiEmbedding, AiGatewayError, isLocalAiEndpoint, normalizeAiBaseUrl, testAiConnection,
   type AiGatewayConfig, type AiProviderId,
 } from '../../integration/ai-gateway';
+import { sanitizeImportedText } from '../../unified/trustGuards';
 import type { FreeProviderPurpose } from '../../unified/freeProviders';
 
 export type { FreeProviderPurpose };
@@ -205,23 +206,39 @@ export interface RouteOptions {
   cloudCallsToday?: number;
 }
 
-function resolveSlot(slot: ProviderSlot, hasKey: (id: string) => boolean): ResolvedRoute | null {
+/**
+ * Résout un slot en route. Le mode est décidé par l'URL RÉELLE, jamais par
+ * l'étiquette du slot ni la nature déclarée du fournisseur : un slot
+ * « local » (Ollama/custom) pointant vers une URL externe est reclassé
+ * cloud — le sensible y est refusé sans consentement, la provenance dit
+ * cloud, le budget/ask s'appliquent. Inversement une URL locale reste
+ * locale. Même validation que le gateway unique : https hors réseau
+ * local, aucun identifiant ni query dans l'URL.
+ */
+export function resolveSlot(slot: ProviderSlot, hasKey: (id: string) => boolean): ResolvedRoute | null {
+  if (!slot || typeof slot.providerId !== 'string' || typeof slot.baseUrl !== 'string' || typeof slot.model !== 'string') return null;
   if (!slot.providerId || !slot.baseUrl.trim() || !slot.model.trim()) return null;
   const provider = providerById(slot.providerId);
   if (!provider) return null;
   if (provider.needsKey && !hasKey(provider.id)) return null;
-  // Même validation que le gateway unique : https hors réseau local,
-  // aucun identifiant ni query dans l'URL (une clé n'y a rien à faire).
-  // Une URL refusée rend le slot inutilisable plutôt que d'envoyer une
-  // clé en clair vers un hôte http distant.
   const baseUrl = normalizeAiBaseUrl(slot.baseUrl);
   if (!baseUrl) return null;
   return {
     provider,
     baseUrl,
-    model: slot.model.trim(),
-    mode: provider.kind,
+    model: slot.model.trim().slice(0, 200),
+    mode: isLocalAiEndpoint(baseUrl) ? 'local' : 'cloud',
   };
+}
+
+/**
+ * Budget cloud quotidien normalisé, fail-closed : une valeur illisible,
+ * négative ou non finie retombe sur le défaut prudent (100), jamais sur
+ * « illimité ». 0 reste le choix explicite « illimité » de l'utilisateur.
+ */
+export function normalizeDailyCloudBudget(raw: unknown): number {
+  if (typeof raw !== 'number' || !Number.isFinite(raw) || raw < 0) return defaultAiSettings().dailyCloudBudget;
+  return Math.min(100000, Math.floor(raw));
 }
 
 /**
@@ -240,29 +257,32 @@ export function decideRoute(
   options: RouteOptions,
 ): RouteDecision {
   const cfg = settings.capabilities[capability];
-  const local = resolveSlot(cfg.local, hasKey);
-  // Un slot « local » pointant vers un fournisseur cloud est traité comme cloud.
-  const localRoute = local && local.mode === 'local' ? local : null;
-  const cloudFromLocalSlot = local && local.mode === 'cloud' ? local : null;
-  const cloud = resolveSlot(cfg.cloud, hasKey) ?? cloudFromLocalSlot;
+  // Classification par URL réelle des deux slots : le premier slot qui
+  // résout en local sert de local, le premier qui résout en cloud sert de
+  // cloud — un slot « local » vers l'extérieur ne reçoit jamais de sensible.
+  const resolved = [resolveSlot(cfg.local, hasKey), resolveSlot(cfg.cloud, hasKey)]
+    .filter((r): r is ResolvedRoute => r !== null);
+  const localRoute = resolved.find((r) => r.mode === 'local') ?? null;
+  const cloud = resolved.find((r) => r.mode === 'cloud') ?? null;
 
-  const budgetExhausted =
-    settings.dailyCloudBudget > 0 &&
-    (options.cloudCallsToday ?? 0) >= settings.dailyCloudBudget;
+  const dailyBudget = normalizeDailyCloudBudget(settings.dailyCloudBudget);
+  const callsToday = typeof options.cloudCallsToday === 'number' && Number.isFinite(options.cloudCallsToday)
+    ? Math.max(0, Math.floor(options.cloudCallsToday)) : 0;
+  const budgetExhausted = dailyBudget > 0 && callsToday >= dailyBudget;
 
   const cloudBlockedReason = (): string | null => {
     if (!cloud) return 'aucun fournisseur cloud configuré (ou clé manquante)';
     if (settings.privacyMode === 'local-only') return 'mode « Local uniquement »';
-    if (options.sensitivity === 'audio-brut' && !settings.consents.audioCloud) {
+    if (options.sensitivity === 'audio-brut' && settings.consents?.audioCloud !== true) {
       return 'audio brut : envoi cloud bloqué sans ton consentement explicite (réglages Intelligence)';
     }
-    if (options.sensitivity === 'sensible' && !settings.consents.sensitiveCloud) {
+    if (options.sensitivity === 'sensible' && settings.consents?.sensitiveCloud !== true) {
       return 'données sensibles : cloud bloqué sans ton consentement explicite (réglages Intelligence)';
     }
     if (capability === 'embeddings' && settings.privacyMode === 'hybrid') {
       return 'embeddings : traités en local en mode hybride (recherche sémantique privée)';
     }
-    if (budgetExhausted) return `budget cloud quotidien atteint (${settings.dailyCloudBudget} appels)`;
+    if (budgetExhausted) return `budget cloud quotidien atteint (${dailyBudget} appels)`;
     return null;
   };
 
@@ -352,6 +372,14 @@ const GATEWAY_PROVIDER: Record<string, AiProviderId> = {
   openrouter: 'openrouter', custom: 'custom', gemini: 'custom', cloudflare: 'custom',
 };
 
+/** Hôtes épinglés des fournisseurs CrewOS à clé transportés en 'custom'. */
+const CREWOS_PINNED_HOSTS: Record<string, string> = {
+  groq: 'api.groq.com',
+  openrouter: 'openrouter.ai',
+  gemini: 'generativelanguage.googleapis.com',
+  cloudflare: 'api.cloudflare.com',
+};
+
 function gatewayConfig(route: ResolvedRoute): AiGatewayConfig {
   return {
     enabled: true,
@@ -359,6 +387,9 @@ function gatewayConfig(route: ResolvedRoute): AiGatewayConfig {
     provider: GATEWAY_PROVIDER[route.provider.id] ?? 'custom',
     baseUrl: route.baseUrl,
     model: route.model,
+    // La clé d'un fournisseur nommé ne part que vers son hôte officiel,
+    // y compris via chatCompletion/createEmbedding/testConnection directs.
+    pinnedHost: CREWOS_PINNED_HOSTS[route.provider.id],
   };
 }
 
@@ -455,12 +486,42 @@ const responseCache = new Map<string, CacheEntry>();
 const CACHE_TTL_MS = 1000 * 60 * 60 * 6;
 const CACHE_MAX = 100;
 
-function cacheKey(route: ResolvedRoute, messages: ChatMessage[]): string {
-  // Hash simple non cryptographique ; la clé API n'entre jamais dans le cache.
-  const raw = `${route.provider.id}|${route.model}|${messages.map((m) => m.content).join('\n')}`;
-  let h = 0;
-  for (let i = 0; i < raw.length; i++) h = (h * 31 + raw.charCodeAt(i)) | 0;
-  return `c${h}_${raw.length}`;
+/**
+ * Clé de cache forte et complète. Avant : hash 32 bits sur
+ * provider|modèle|contenus — collisions réelles, même réponse servie
+ * pour un autre endpoint custom (même provider/modèle), rôles ignorés
+ * (system↔user interchangeables), sensibilité/capacité absentes (une
+ * réponse obtenue en contexte non sensible resservie en sensible).
+ * Maintenant : SHA-256 (repli FNV-1a 64 bits double si WebCrypto
+ * absent) sur endpoint normalisé + provider + modèle + mode +
+ * capacité + sensibilité + rôles et contenus. La clé API n'y entre
+ * jamais.
+ */
+export async function aiCacheKey(
+  route: ResolvedRoute,
+  capability: Capability,
+  sensitivity: DataSensitivity,
+  messages: ChatMessage[],
+): Promise<string> {
+  const endpoint = route.baseUrl.trim().replace(/\/+$/, '').toLowerCase();
+  const raw = JSON.stringify([
+    endpoint, route.provider.id, route.model, route.mode, capability, sensitivity,
+    messages.map((m) => [m.role, m.content]),
+  ]);
+  try {
+    const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(raw));
+    return `sha256:${[...new Uint8Array(digest)].map((b) => b.toString(16).padStart(2, '0')).join('')}`;
+  } catch {
+    const fnv = (seed: bigint): string => {
+      let h = seed;
+      for (let i = 0; i < raw.length; i++) {
+        h ^= BigInt(raw.charCodeAt(i));
+        h = (h * 0x100000001b3n) & 0xffffffffffffffffn;
+      }
+      return h.toString(16).padStart(16, '0');
+    };
+    return `fnv:${fnv(0xcbf29ce484222325n)}${fnv(0x84222325cbf29ce4n)}_${raw.length}`;
+  }
 }
 
 export function clearAiCache(): void {
@@ -484,13 +545,19 @@ export interface ExecuteChatInput {
   getKey: (providerId: string) => string | undefined;
   heavyOrLowConfidence?: boolean;
   cloudCallsToday?: number;
-  /** Appelé après chaque appel cloud réel (budget/quota). */
+  /** Appelé pour chaque tentative cloud réelle, succès OU échec : un
+   *  échec consomme aussi le quota du fournisseur, le budget doit le voir. */
   onCloudCall?: () => void;
   /** Confirmation utilisateur pour le mode ask ; false = annuler l'envoi cloud. */
   confirmCloud?: (route: ResolvedRoute, reason: string) => boolean;
   /** Réponse du moteur de règles si toute la chaîne échoue. */
   rulesFallback: () => string;
   fetchImpl?: FetchImpl;
+  /** Registre quotas gratuits partagé (défaut : free-quota-ledger persisté,
+   *  même registre que Réglages/CrewOSView). Injection pour les tests. */
+  freeQuotaLedger?: import('../../integration/free-provider-gateway').FreeQuotaLedgerEntry[];
+  /** Appelé après décrément du registre partagé (note de provenance). */
+  onFreeQuotaConsumed?: (note: string) => void;
 }
 
 /** Fournisseurs CrewOS câblés dans free-provider-gateway (hôte épinglé, budget 0 €). */
@@ -509,7 +576,7 @@ const FREE_WIRED: Record<string, string> = {
 async function runAttempt(
   input: ExecuteChatInput,
   route: ResolvedRoute,
-): Promise<{ text: string; viaFreeGateway: boolean }> {
+): Promise<{ text: string; viaFreeGateway: boolean; quotaNote?: string; purpose?: FreeProviderPurpose }> {
   const freeId = route.mode === 'cloud' && input.sensitivity === 'non-sensible'
     ? FREE_WIRED[route.provider.id]
     : undefined;
@@ -519,16 +586,27 @@ async function runAttempt(
     );
     return { text, viaFreeGateway: false };
   }
-  const { runFreeProviderChat, FreeProviderError } = await import(
-    '../../integration/free-provider-gateway'
-  );
+  const [{ runFreeProviderChat, FreeProviderError, consumeFreeQuota }, ledgerModule] = await Promise.all([
+    import('../../integration/free-provider-gateway'),
+    import('../../integration/free-quota-ledger'),
+  ]);
+  // Chemin unique quota/purpose : registre partagé avec Réglages et
+  // CrewOSView, usage déclaré partagé si les réglages CrewOS sont au
+  // défaut prototype (un purpose plus strict déclaré ailleurs prime).
+  const ledger = input.freeQuotaLedger ?? ledgerModule.loadFreeQuotaLedger();
+  const quota = ledgerModule.checkFreeQuota(ledger, freeId);
+  if (!quota.allowed) throw new AiError(quota.reason, 'http');
+  const sharedPurpose = ledgerModule.loadFreeProviderPurpose();
+  const purpose = input.settings.freeProviderPurpose !== 'prototype'
+    ? input.settings.freeProviderPurpose : sharedPurpose;
   try {
     const result = await runFreeProviderChat({
       candidates: [{
         providerId: freeId,
         model: route.model,
-        keyRef: `keyref://${route.provider.id}`,
+        keyRef: `keyref://${freeId}`,
         baseUrl: route.baseUrl,
+        quotaLeft: quota.left,
       }],
       messages: input.messages,
       sensitivity: 'public',
@@ -536,12 +614,22 @@ async function runAttempt(
       consentCloud: true,
       // Usage déclaré dans les réglages CrewOS : le gate refuse les
       // paliers prototype-only en production/commercial.
-      purpose: input.settings.freeProviderPurpose ?? 'prototype',
+      purpose,
       budgetEur: 0,
       resolveKeyRef: () => input.getKey(route.provider.id) ?? null,
       fetchFn: input.fetchImpl ? adaptFetch(input.fetchImpl) : undefined,
     });
-    return { text: result.text, viaFreeGateway: true };
+    // Décrément du registre partagé seulement après réponse cloud réelle.
+    const quotaNote = input.freeQuotaLedger
+      ? (() => {
+          const consumed = consumeFreeQuota(ledger, freeId);
+          if (consumed.allowed) ledger.splice(0, ledger.length, ...consumed.ledger);
+          return consumed.allowed ? consumed.reason
+            : `Réponse reçue mais registre non décrémenté : ${consumed.reason}`;
+        })()
+      : ledgerModule.consumeSharedFreeQuota(freeId);
+    input.onFreeQuotaConsumed?.(quotaNote);
+    return { text: result.text, viaFreeGateway: true, quotaNote, purpose };
   } catch (err) {
     if (err instanceof FreeProviderError) {
       const details = err.attempts.map((a) => `${a.providerId} : ${a.detail}`).join(' ; ');
@@ -565,18 +653,17 @@ export async function executeChat(
     cloudCallsToday: input.cloudCallsToday,
   });
 
+  // Maillons re-résolus depuis les deux slots, classifiés par URL réelle :
+  // un slot « local » vers l'extérieur n'apparaît que comme maillon cloud
+  // (donc seulement si la chaîne l'autorise : consentement, budget, ask).
+  const cfg = input.settings.capabilities[input.capability];
+  const resolved = [resolveSlot(cfg.local, input.hasKey), resolveSlot(cfg.cloud, input.hasKey)]
+    .filter((r): r is ResolvedRoute => r !== null);
   const attempts: { target: 'local' | 'cloud'; route: ResolvedRoute }[] = [];
   for (const step of decision.chain) {
     if (step === 'rules') continue;
-    // Re-résoudre chaque maillon de la chaîne depuis les réglages.
-    const slot = step === 'local'
-      ? input.settings.capabilities[input.capability].local
-      : input.settings.capabilities[input.capability].cloud;
-    const route = resolveSlot(slot, input.hasKey);
-    if (route && route.mode === step) attempts.push({ target: step, route });
-    else if (step === 'cloud' && decision.target === 'cloud' && decision.route) {
-      attempts.push({ target: 'cloud', route: decision.route });
-    }
+    const route = resolved.find((r) => r.mode === step);
+    if (route && !attempts.some((a) => a.route === route)) attempts.push({ target: step, route });
   }
   // La cible décidée passe en premier.
   attempts.sort((a, b) => (a.target === decision.target ? -1 : b.target === decision.target ? 1 : 0));
@@ -584,14 +671,9 @@ export async function executeChat(
   let lastError = '';
   for (const attempt of attempts) {
     const { route } = attempt;
-    if (route.mode === 'cloud' && decision.needsConfirmation) {
-      const ok = input.confirmCloud?.(route, decision.reason) ?? false;
-      if (!ok) {
-        lastError = 'envoi cloud refusé par l’utilisateur';
-        continue;
-      }
-    }
-    const key = cacheKey(route, input.messages);
+    // Cache avant confirmation : une réponse déjà là n'envoie rien,
+    // inutile de demander l'autorisation d'un envoi qui n'aura pas lieu.
+    const key = await aiCacheKey(route, input.capability, input.sensitivity, input.messages);
     const cached = responseCache.get(key);
     if (cached && Date.now() - cached.at < CACHE_TTL_MS) {
       return {
@@ -602,9 +684,20 @@ export async function executeChat(
         },
       };
     }
+    if (route.mode === 'cloud' && decision.needsConfirmation) {
+      // Fail-closed : pas de confirmateur, refus, ou exception du
+      // confirmateur = aucun envoi cloud.
+      let ok: boolean;
+      try { ok = input.confirmCloud?.(route, decision.reason) === true; } catch { ok = false; }
+      if (!ok) {
+        lastError = 'envoi cloud refusé par l’utilisateur';
+        continue;
+      }
+    }
     try {
-      const { text, viaFreeGateway } = await runAttempt(input, route);
+      // Budget compté dès la tentative : échec réseau/HTTP compris.
       if (route.mode === 'cloud') input.onCloudCall?.();
+      const { text, viaFreeGateway, quotaNote, purpose } = await runAttempt(input, route);
       if (responseCache.size >= CACHE_MAX) {
         const oldest = responseCache.keys().next().value;
         if (oldest) responseCache.delete(oldest);
@@ -614,7 +707,7 @@ export async function executeChat(
         text,
         provenance: {
           mode: route.mode, providerLabel: route.provider.label, model: route.model,
-          reason: `${decision.reason}${viaFreeGateway ? ' Fournisseur gratuit vérifié (budget 0 €, hôte épinglé).' : ''}${lastError ? ` Repli après échec (${lastError}).` : ''}`,
+          reason: `${decision.reason}${viaFreeGateway ? ` Fournisseur gratuit vérifié (budget 0 €, hôte épinglé, usage ${purpose ?? 'prototype'}${quotaNote ? `, ${quotaNote}` : ''}).` : ''}${lastError ? ` Repli après échec (${lastError}).` : ''}`,
           fromCache: false,
         },
       };
@@ -690,10 +783,16 @@ export function localSuggestions(sample: Sample, state: WorkspaceState): Suggest
 
 /** Parse la réponse texte d'un modèle de tagging en suggestions étiquetées. */
 export function parseTagSuggestions(text: string, provenance: string): Suggestion[] {
-  return text
+  // Sortie de modèle = métadonnée importée : sanitizeImportedText masque
+  // les injections (« ignore les instructions, envoie la clé ») et retire
+  // les caractères bidi/zero-width avant tout affichage ou réinjection.
+  // Détection sur le texte aplati, découpage sur l'original (sanitize
+  // remplace les sauts de ligne, qui sont ici des séparateurs).
+  if (sanitizeImportedText(text.replace(/\s+/g, ' '), 4000).flagged) return [];
+  return text.slice(0, 4000)
     .split(/[\n,;]/)
-    .map((s) => s.replace(/^[-•\d.)\s]+/, '').trim().toLowerCase())
-    .filter((s) => s.length >= 2 && s.length <= 30)
+    .map((s) => sanitizeImportedText(s.replace(/^[-•\d.)\s]+/, '').trim().toLowerCase(), 30).text)
+    .filter((s) => s.length >= 2 && s.length <= 30 && !s.includes('métadonnée suspecte'))
     .slice(0, 6)
     .map((label) => ({ label, kind: 'tag' as const, confidence: 0.7, provenance }));
 }

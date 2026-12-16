@@ -129,6 +129,63 @@ describe('fusion CrewLink', () => {
   });
 });
 
+describe('exclusion paroles CrewLink', () => {
+  const poisoned = () => JSON.stringify({
+    ...beatcrewDoc(),
+    taste: { sombre: 1, lyrics: 5 },
+    entities: {
+      ...beatcrewDoc().entities,
+      ideas: [{
+        id: 'idea_polluee', title: 'Idée', description: 'desc', lyrics: 'couplet secret',
+        paroles: 'refrain secret', sampleIds: [], updatedAt: Date.now(),
+      }],
+      kits: [{
+        id: 'kit_1', title: 'Kit', status: 'en cours', notes: '', tags: [], linkedIds: [],
+        updatedAt: Date.now(),
+        data: {
+          bpm: 92, lyrics: 'texte', nested: { paroles: 'texte', keep: 'oui', deep: [{ lyrics: 'x', ok: 1 }] },
+          blob: 'A'.repeat(600), contact: 'a@b.example', state: { tout: true },
+        },
+      }],
+    },
+  });
+
+  it('validate strip lyrics/paroles partout et assainit data modules', () => {
+    const result = validateCrewLink(poisoned());
+    expect(result.ok).toBe(true);
+    if (!result.ok) return;
+    const raw = JSON.stringify(result.doc);
+    expect(raw).not.toMatch(/lyrics|paroles|couplet secret|refrain secret/i);
+    const kit = (result.doc.entities.kits as Array<{ data: Record<string, unknown> }>)[0]!;
+    expect(kit.data.bpm).toBe(92);
+    expect((kit.data.nested as Record<string, unknown>).keep).toBe('oui');
+    expect(kit.data.blob).toBeUndefined();
+    expect(kit.data.state).toBeUndefined();
+    expect(String(kit.data.contact)).toContain('[e-mail retiré]');
+  });
+
+  it('merge sans validate préalable : paroles jamais importées, data assainie', () => {
+    const doc = JSON.parse(poisoned()) as CrewLinkDoc;
+    const { state } = mergeCrewLink(createInitialState(), doc);
+    const idea = state.ideas.find((i) => i.id === 'idea_polluee')!;
+    expect(idea.lyrics ?? '').toBe('');
+    expect(JSON.stringify(state.kits)).not.toMatch(/lyrics|paroles/i);
+    expect(state.learning.taste.lyrics).toBeUndefined();
+  });
+
+  it('export : idée historique avec lyrics et module data pollué ressortent propres', () => {
+    const s = createInitialState();
+    s.ideas[0] = { ...s.ideas[0]!, lyrics: 'ancien couplet' };
+    s.kits = [{
+      id: 'kit_local', collection: 'kits', title: 'Kit local', status: 'en cours',
+      notes: '', tags: [], linkedIds: [], data: { lyrics: 'x', bpm: 100 },
+      sourceApp: 'drumlab', createdAt: 1, updatedAt: 2,
+    } as never];
+    const doc = exportCrewLink(s);
+    expect(JSON.stringify(doc)).not.toMatch(/lyrics|paroles|ancien couplet/i);
+  });
+});
+
 describe('import .beatcrew (zip)', () => {
   it('lit project.json et les samples wav', () => {
     const zip = zipSync({

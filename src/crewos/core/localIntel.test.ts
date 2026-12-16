@@ -49,7 +49,7 @@ describe('Local Intelligence Max', () => {
       }
       return { ok: true, json: async () => ({ items: [] }) };
     }) as unknown as typeof fetch;
-    const token = await exchangeSpotifyCode('client', 'code', 'http://localhost', 'verifier', fetchMock);
+    const token = await exchangeSpotifyCode('client', 'code', 'http://localhost', 'verifier-pkce-0123456789-abcdefghijklmnopqrstuv', fetchMock);
     expect(token.access_token).toBe('token-test');
     const tracks = await fetchSpotifyTasteMetadata(token.access_token, fetchMock);
     expect(tracks[0]?.artists).toEqual(['So La Lune']);

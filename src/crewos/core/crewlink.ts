@@ -4,6 +4,10 @@
  * MVP : transfert par fichier. Demain : synchro LAN chiffrée et deep links
  * (voir docs/BEATCREW_BRIDGE.md). Règles :
  * - Aucun secret ne transite (rejet si un champ ressemble à une clé API).
+ * - Aucune fonction paroles (exclusion Lorenzo) : lyrics/paroles sont
+ *   retirés à l'export, à la validation et à la fusion, y compris dans
+ *   le `data` générique des modules (assaini en profondeur, mêmes
+ *   quotas que le lecteur BeatCrew de integration/crewos.ts).
  * - Validation stricte + plafonds de taille et de nombre d'entités.
  * - Audio base64 seulement si explicitement demandé et taille raisonnable.
  * - Fusion par ID + updatedAt, jamais d'écrasement silencieux : rapport
@@ -46,7 +50,7 @@ interface CrewSample {
   audio?: { mime: 'audio/wav'; base64: string };
 }
 interface CrewIdea {
-  id: string; title: string; description?: string; lyrics?: string; chords?: string;
+  id: string; title: string; description?: string; chords?: string;
   bpm?: number; key?: string; mood?: string; status?: string; sampleIds: string[];
   updatedAt: number;
 }
@@ -78,6 +82,72 @@ const MAX_TIMESTAMP = 4_102_444_800_000;
 /** Valeurs ressemblant à des secrets, quel que soit le nom du champ porteur. */
 const SECRET_VALUE = /(sk-ant-[A-Za-z0-9_-]{16,}|sk-or-[A-Za-z0-9_-]{16,}|AIza[0-9A-Za-z_-]{20,}|ghp_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|hf_[A-Za-z0-9]{24,}|gsk_[A-Za-z0-9]{24,}|xox[baprs]-[A-Za-z0-9-]{10,})/;
 export const CREWLINK_MAX_AUDIO_BASE64 = 2_800_000; // ~2 Mo d'audio par sample
+/** Clés jamais transportées dans `data` modules : paroles, secrets, état
+ * complet, blobs locaux, clés dangereuses pour les objets JS. */
+const FORBIDDEN_DATA_KEY = /^(lyrics|paroles|state|statebefore|workspace|blobkey|base64|__proto__|constructor|prototype)$/i;
+const SECRETISH_DATA_KEY = /(api[-_]?key|secret|token|password|passwd|credential|authorization|private[-_]?key)/i;
+const LONG_BASE64 = /^[A-Za-z0-9+/=_-]{512,}$/;
+const EMAIL_IN_TEXT = /[\w.+-]+@[\w-]+(\.[\w-]+)+/g;
+
+/**
+ * `data` module assaini en profondeur (quotas alignés BeatCrew) : JSON
+ * borné, sans paroles/secret/blob/e-mail. Appliqué à l'export, à la
+ * validation et à la fusion — un doc construit sans passer par
+ * validateCrewLink ne peut pas non plus injecter de paroles.
+ */
+export function sanitizeCrewModuleData(v: unknown): Record<string, unknown> {
+  const budget = { nodes: 1500, chars: 65536 };
+  const clean = (value: unknown, depth: number): unknown => {
+    if (budget.nodes <= 0 || budget.chars <= 0) return undefined;
+    budget.nodes -= 1;
+    if (value === null || typeof value === 'boolean') return value;
+    if (typeof value === 'number') return Number.isFinite(value) ? value : undefined;
+    if (typeof value === 'string') {
+      // eslint-disable-next-line no-control-regex -- nettoyage volontaire des métadonnées importées
+      const text = value.replace(/[\u0000-\u001f\u007f]/g, ' ').trim().slice(0, 2000);
+      if (!text || text.startsWith('data:')) return undefined;
+      if (!/\s/.test(value.trim()) && LONG_BASE64.test(value.trim())) return undefined;
+      if (SECRET_VALUE.test(text)) return undefined;
+      const out = text.replace(EMAIL_IN_TEXT, '[e-mail retiré]');
+      budget.chars -= out.length;
+      return out;
+    }
+    if (depth >= 6) return undefined;
+    if (Array.isArray(value)) {
+      const out: unknown[] = [];
+      for (const item of value.slice(0, 256)) {
+        const cleaned = clean(item, depth + 1);
+        if (cleaned !== undefined) out.push(cleaned);
+        if (budget.nodes <= 0 || budget.chars <= 0) break;
+      }
+      return out;
+    }
+    if (isObj(value)) {
+      const out: Record<string, unknown> = {};
+      for (const [key, item] of Object.entries(value)) {
+        if (Object.keys(out).length >= 96) break;
+        if (!key || key.length > 64 || FORBIDDEN_DATA_KEY.test(key) || SECRETISH_DATA_KEY.test(key)) continue;
+        const cleaned = clean(item, depth + 1);
+        if (cleaned !== undefined) out[key] = cleaned;
+        if (budget.nodes <= 0 || budget.chars <= 0) break;
+      }
+      return out;
+    }
+    return undefined;
+  };
+  const cleaned = clean(v, 0);
+  return isObj(cleaned) ? cleaned : {};
+}
+
+/** Retire lyrics/paroles au premier niveau d'une entité importée. */
+function stripLyricsKeys<T extends Record<string, unknown>>(item: T): T {
+  const out = { ...item };
+  for (const key of Object.keys(out)) {
+    if (/^(lyrics|paroles)$/i.test(key)) delete out[key];
+  }
+  return out;
+}
+
 
 /* ------------------------------------------------------------------ */
 /* Export                                                              */
@@ -159,7 +229,7 @@ export function exportCrewLink(state: WorkspaceState, options: ExportOptions = {
       })),
       ...Object.fromEntries(MODULE_COLLECTIONS.map((c) => [c,
         (state[c] ?? []).filter((m) => include('module', m.id)).map((m) => ({
-          id:m.id,title:m.title,status:m.status,notes:m.notes,tags:m.tags,linkedIds:m.linkedIds,data:m.data,updatedAt:m.updatedAt,
+          id:m.id,title:m.title,status:m.status,notes:m.notes,tags:m.tags,linkedIds:m.linkedIds,data:sanitizeCrewModuleData(m.data),updatedAt:m.updatedAt,
         }))])),
     },
     taste: state.learning.taste,
@@ -286,6 +356,26 @@ export function validateCrewLink(raw: string): CrewLinkResult {
       }
     }
   }
+  // Exclusion paroles : strip avant de rendre le doc, quelle que soit la
+  // collection porteuse ; `data` modules assaini en profondeur.
+  for (const list of Object.values(e)) {
+    if (!Array.isArray(list)) continue;
+    for (let i = 0; i < list.length; i++) {
+      if (isObj(list[i])) list[i] = stripLyricsKeys(list[i] as Record<string, unknown>);
+    }
+  }
+  for (const c of MODULE_COLLECTIONS) {
+    if (Array.isArray(e[c])) {
+      for (const item of e[c] as Record<string, unknown>[]) {
+        item.data = sanitizeCrewModuleData(item.data);
+      }
+    }
+  }
+  if (isObj(parsed.taste)) {
+    for (const key of Object.keys(parsed.taste)) {
+      if (/^(lyrics|paroles)$/i.test(key)) delete parsed.taste[key];
+    }
+  }
   return { ok: true, doc: parsed as unknown as CrewLinkDoc };
 }
 
@@ -364,7 +454,7 @@ export function mergeCrewLink(state: WorkspaceState, doc: CrewLinkDoc): MergeOut
   const incomingIdeas: Idea[] = e.ideas.map((i) => {
     const existing = state.ideas.find((x) => x.id === i.id);
     return {
-      id: i.id, title: i.title, description: i.description ?? '', lyrics: i.lyrics ?? '',
+      id: i.id, title: i.title, description: i.description ?? '', lyrics: '', // paroles jamais importées (exclusion)
       chords: i.chords ?? '', bpm: i.bpm, musicalKey: i.key ?? '', mood: i.mood ?? '',
       status: (IDEA_STATUSES.includes(i.status ?? '') ? i.status : 'brute') as Idea['status'],
       sampleIds: i.sampleIds.filter((id) => state.samples.some((x) => x.id === id) || e.samples.some((x) => x.id === id)), audioBlobKey: existing?.audioBlobKey,
@@ -428,6 +518,7 @@ export function mergeCrewLink(state: WorkspaceState, doc: CrewLinkDoc): MergeOut
   const alreadyImported = (state.learning.importedCrewLinkExports ?? []).includes(exportKey);
   if (doc.taste && !alreadyImported) {
     for (const [tag, weight] of Object.entries(doc.taste)) {
+      if (/^(lyrics|paroles)$/i.test(tag)) continue; // exclusion paroles
       if (typeof weight === 'number' && Number.isFinite(weight)) {
         taste[tag] = (taste[tag] ?? 0) + weight;
       }
@@ -452,7 +543,7 @@ export function mergeCrewLink(state: WorkspaceState, doc: CrewLinkDoc): MergeOut
     const incoming: ModuleRecord[] = ((e[c] ?? []) as CrewModule[]).map((m) => {
       const existing = (state[c] ?? []).find((x) => x.id === m.id);
       return { id:m.id, collection:c, title:m.title, status:m.status, notes:m.notes, tags:m.tags,
-        linkedIds:m.linkedIds, data:m.data, sourceApp: moduleByCollection(c)?.id ?? 'syncbridge',
+        linkedIds:m.linkedIds, data:sanitizeCrewModuleData(m.data), sourceApp: moduleByCollection(c)?.id ?? 'syncbridge',
         createdAt: existing?.createdAt ?? m.updatedAt, updatedAt:m.updatedAt };
     });
     return [c, mergeList(state[c] ?? [], incoming, c, report)];

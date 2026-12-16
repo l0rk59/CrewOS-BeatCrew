@@ -46,7 +46,7 @@ export function routeFreeProvider(o: FreeProviderRouteInput): { allowed: boolean
   const p = FREE_PROVIDERS.find((x) => x.id === o.providerId);
   if (!p) return { allowed: false, reason: 'fournisseur inconnu', fallback };
   if (o.sensitive) return { allowed: false, reason: 'sensible : local uniquement', fallback };
-  if (!o.consentCloud) return { allowed: false, reason: 'consentement cloud requis', fallback };
+  if (o.consentCloud !== true) return { allowed: false, reason: 'consentement cloud requis', fallback };
   // Budget strictement 0 € : un budget positif n'est pas une autorisation de
   // dépenser ici, c'est une erreur de configuration à signaler.
   if (!Number.isFinite(o.budgetEur) || o.budgetEur !== 0) {
@@ -67,5 +67,6 @@ export function routeFreeProvider(o: FreeProviderRouteInput): { allowed: boolean
   }
   if (!o.keyRef) return { allowed: false, reason: 'clé requise via le coffre (keyref://…), aucune clé codée en dur', fallback };
   if (!o.keyRef.startsWith('keyref://')) return { allowed: false, reason: 'clé brute refusée : coffre keyref://', fallback };
+  if (o.keyRef !== `keyref://${o.providerId}`) return { allowed: false, reason: `keyref refusée : elle doit désigner ce fournisseur (keyref://${o.providerId}), jamais la clé d’un autre`, fallback };
   return { allowed: true, reason: `${p.name} dans quota gratuit, budget 0 €, résultat distillé localement avec provenance`, fallback };
 }

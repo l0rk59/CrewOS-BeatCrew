@@ -159,8 +159,13 @@ export function App({ embedded = false }: { embedded?: boolean } = {}) {
       const link = parseBeatCrewDeepLink(url);
       const st = useStore.getState();
       if (!link) {
-        // Callback Spotify : Studio OS gère l'échange PKCE explicitement.
-        if (url.startsWith('beatcrew://spotify-callback')) st.setView('studio');
+        // Callback Spotify : préserver code+state pour l'échange PKCE
+        // explicite dans TasteBridge (aucun échange automatique).
+        if (url.startsWith('beatcrew://spotify-callback')) {
+          try { sessionStorage.setItem('spotify-callback-url', url.slice(0, 4096)); } catch { /* session indisponible */ }
+          st.setView('crewos');
+          st.toast('Retour Spotify reçu : finalise l’échange dans CrewOS → TasteBridge.');
+        }
         return;
       }
       if (link.action === 'open-crewos') st.setView('crewos');

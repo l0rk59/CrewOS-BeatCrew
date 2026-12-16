@@ -10,6 +10,6 @@ describe('fournisseurs IA gratuits', () => {
   it('routeur budget 0, sensible local, quota épuisé sans contournement', () => {
     expect(routeFreeProvider({sensitive:true,consentCloud:true,budgetEur:0,providerId:'groq'}).allowed).toBe(false);
     expect(routeFreeProvider({sensitive:false,consentCloud:true,budgetEur:0,providerId:'groq',quotaLeft:0}).reason).toContain('aucun multi-compte');
-    expect(routeFreeProvider({sensitive:false,consentCloud:true,budgetEur:0,providerId:'nvidia-nim',keyRef:'keyref://nvidia'}).allowed).toBe(true);
+    expect(routeFreeProvider({sensitive:false,consentCloud:true,budgetEur:0,providerId:'nvidia-nim',keyRef:'keyref://nvidia-nim'}).allowed).toBe(true);
   });
 });

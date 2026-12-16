@@ -82,6 +82,60 @@ export const INTERNAL_PLUGINS: InternalPlugin[] = [
 
 export const pluginById = (id: string) => INTERNAL_PLUGINS.find((p) => p.id === id);
 
+/**
+ * Paramètres réellement branchés sur le moteur temps réel (strip/master
+ * graph.ts, voix voices.ts, inserts worklet, sampler scheduler.ts).
+ * Tout paramètre déclaré hors de cette liste est conservé dans le projet
+ * (presets/agents) mais SANS effet sonore : l'UI doit l'étiqueter
+ * « non branché » au lieu de laisser croire qu'il agit. Les retours
+ * reverb/delay sont partagés par toutes les pistes : leurs paramètres de
+ * retour (decay, division…) vivent dans les réglages FX du projet, pas
+ * par piste — seul le mix (envoi) est branché ici.
+ */
+export const WIRED_PLUGIN_PARAMS: Record<string, readonly string[]> = {
+  'sub-synth': ['wave', 'cutoff', 'resonance', 'detune', 'attack', 'decay', 'sustain', 'release'],
+  'fm-synth': ['ratio', 'index', 'feedback', 'attack', 'decay', 'sustain', 'release'],
+  wavetable: ['position', 'unison', 'spread', 'cutoff', 'attack', 'decay', 'sustain', 'release'],
+  additive: ['partials', 'brightness', 'inharmonicity', 'attack', 'decay', 'sustain', 'release'],
+  granular: ['grainMs', 'density', 'spray', 'freeze', 'attack', 'decay', 'sustain', 'release'],
+  physical: ['brightness', 'damping', 'body', 'breath', 'attack', 'decay', 'sustain', 'release'],
+  sampler: ['root', 'stretch', 'pitch', 'attack', 'release'],
+  drums: ['tune', 'punch', 'decay808', 'glideMs'],
+  bass: ['sub', 'drive', 'cutoff', 'glideMs'],
+  'keys-strings': ['hammer', 'pedal', 'bow', 'attack', 'decay', 'sustain', 'release'],
+  guitar: ['pick', 'body', 'slide', 'attack', 'decay', 'sustain', 'release'],
+  winds: ['breath', 'vibrato', 'growl', 'attack', 'decay', 'sustain', 'release'],
+  'world-perc': ['skin', 'room', 'accent'],
+  voice: ['formant', 'pitch', 'breath', 'emotion'],
+  'dynamic-eq': ['freq', 'gain', 'q'],
+  compressor: ['threshold', 'ratio', 'attack', 'release', 'makeup'],
+  gate: ['threshold', 'range', 'hold', 'attack', 'release'],
+  deesser: ['freq', 'threshold', 'range', 'attack', 'release'],
+  saturation: ['drive', 'tone', 'mix', 'output'],
+  exciter: ['amount', 'freq', 'output'],
+  modulation: ['rate', 'depth', 'mix', 'output'],
+  delay: ['mix'],
+  reverb: ['mix'],
+  spatial: ['width'],
+  transient: ['attack', 'sustain', 'sensitivity'],
+  sidechain: ['amountDb', 'attack', 'release'],
+  'pitch-formant': ['semitones', 'cents', 'formant', 'mix', 'output'],
+  restoration: ['declick', 'denoise', 'dehum', 'humFreq'],
+  mastering: ['ceiling', 'glue', 'width'],
+};
+
+export function isPluginParamWired(pluginId: string, paramId: string): boolean {
+  return (WIRED_PLUGIN_PARAMS[pluginId] ?? []).includes(paramId);
+}
+
+/** Paramètres déclarés mais sans effet sonore (à étiqueter, jamais masquer). */
+export function unwiredPluginParams(pluginId: string): PluginParam[] {
+  const plugin = pluginById(pluginId);
+  if (!plugin) return [];
+  return plugin.params.filter((param) => !isPluginParamWired(pluginId, param.id));
+}
+
+
 export type PluginInstance = InternalPluginInstance;
 export function instantiatePlugin(id: string): PluginInstance {
   const p = pluginById(id);
@@ -119,6 +173,88 @@ export function midiLearnValue(inst: PluginInstance, cc: number, value127: numbe
     : spec.min + t * (spec.max - spec.min);
   return setPluginParam(inst, param, v, 'manuel');
 }
+/**
+ * Verrouiller / déverrouiller un paramètre à la main. Déverrouiller le
+ * dernier paramètre en mode manuel repasse en assisté : sinon le
+ * déverrouillage serait cosmétique (les agents resteraient bloqués par
+ * le mode) et l'automation seule reprendrait.
+ */
+export function togglePluginLock(inst: PluginInstance, param: string): PluginInstance {
+  const spec = pluginById(inst.pluginId)?.params.find((x) => x.id === param);
+  if (!spec) return inst;
+  if (inst.locked.includes(param)) {
+    const locked = inst.locked.filter((x) => x !== param);
+    return { ...inst, locked, mode: locked.length === 0 && inst.mode === 'manuel' ? 'assisté' : inst.mode };
+  }
+  return { ...inst, locked: [...inst.locked, param], mode: 'manuel' };
+}
+
+/**
+ * Rappel snapshot A/B : paramètres du snapshot réappliqués (bornés au
+ * registre, paramètres inconnus ignorés) et verrouillés comme un geste
+ * manuel — sinon l'automation écraserait le rappel au step suivant.
+ * Sans snapshot, instance inchangée.
+ */
+export function recallPluginSnapshot(inst: PluginInstance, which: 'A' | 'B'): PluginInstance {
+  const snap = which === 'A' ? inst.snapshotA : inst.snapshotB;
+  const plugin = pluginById(inst.pluginId);
+  if (!snap || !plugin) return inst;
+  const params = { ...inst.params };
+  const recalled: string[] = [];
+  for (const spec of plugin.params) {
+    const v = snap[spec.id];
+    if (typeof v === 'number' && Number.isFinite(v)) {
+      params[spec.id] = Math.min(spec.max, Math.max(spec.min, v));
+      recalled.push(spec.id);
+    }
+  }
+  if (!recalled.length) return inst;
+  return {
+    ...inst, params, mode: 'manuel',
+    locked: [...new Set([...inst.locked, ...recalled])],
+  };
+}
+
+export interface InstrumentTrackCompatibility {
+  ok: boolean;
+  /** Avertissement non bloquant (ok=true) ou raison du refus (ok=false). */
+  warning?: string;
+}
+
+/**
+ * Compatibilité instrument attachable ↔ track.kind, fidèle au scheduler :
+ * drums/world-perc ne jouent que sur piste drum, le sampler pilote une
+ * piste sampler, les autres instruments deviennent la voix des pistes
+ * synth/bass. Ailleurs l'instrument serait muet : attache refusée,
+ * jamais d'empilement silencieux. Effets/mastering : partout.
+ */
+export function instrumentTrackCompatibility(
+  pluginId: string, trackKind: string,
+): InstrumentTrackCompatibility {
+  const plugin = pluginById(pluginId);
+  if (!plugin || plugin.kind !== 'instrument') return { ok: true };
+  if (plugin.family === 'drums' || plugin.family === 'world-percussion') {
+    return trackKind === 'drum'
+      ? { ok: true }
+      : { ok: false, warning: `${plugin.name} ne joue que sur une piste drum (piste ${trackKind} : il resterait muet). Choisis une piste drum.` };
+  }
+  if (plugin.family === 'sampler') {
+    return trackKind === 'sampler'
+      ? { ok: true }
+      : { ok: false, warning: `${plugin.name} pilote la lecture d'une piste sampler (piste ${trackKind} : aucun sample à piloter). Choisis une piste sampler.` };
+  }
+  if (trackKind === 'drum' || trackKind === 'sampler') {
+    return { ok: false, warning: `${plugin.name} devient la voix d'une piste synth ou bass (piste ${trackKind} : le scheduler garderait son son d'origine, instrument muet). Choisis une piste synth/bass.` };
+  }
+  if (plugin.family === 'bass' && trackKind === 'synth') {
+    return { ok: true, warning: 'Instrument basse sur piste synth : voix mono grave, elle remplace le synthé de la piste.' };
+  }
+  if (plugin.family !== 'bass' && trackKind === 'bass') {
+    return { ok: true, warning: 'Instrument mélodique sur piste bass : voix mono, registre grave de la piste conservé.' };
+  }
+  return { ok: true };
+}
+
 export function abCompare(inst: PluginInstance): { a?: Record<string, number>; b?: Record<string, number>; diff: string[] } {
   const diff = Object.keys(inst.snapshotA ?? {}).filter((k) => inst.snapshotA![k] !== inst.snapshotB?.[k]);
   return { a: inst.snapshotA, b: inst.snapshotB, diff };

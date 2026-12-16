@@ -31,6 +31,20 @@ export type InsertPluginId = (typeof INSERT_PLUGIN_IDS)[number];
 export const isInsertPlugin = (id: string): id is InsertPluginId =>
   (INSERT_PLUGIN_IDS as readonly string[]).includes(id);
 
+/** Latence algorithmique réelle de chaque insert (échantillons). */
+export const INSERT_LATENCY_SAMPLES: Record<InsertPluginId, number> = {
+  gate: 128, deesser: 0, restoration: 2, 'pitch-formant': 1024,
+};
+
+/** Latence totale des inserts actifs d'une chaîne (compensation PDC). */
+export function insertLatencySamples(
+  instances: InternalPluginInstance[] | undefined,
+): number {
+  return (instances ?? [])
+    .filter((inst) => !inst.bypass && isInsertPlugin(inst.pluginId))
+    .reduce((sum, inst) => sum + INSERT_LATENCY_SAMPLES[inst.pluginId as InsertPluginId], 0);
+}
+
 /* ---------------------------------------------------------- biquad RBJ */
 export class Biquad {
   private x1 = 0; private x2 = 0; private y1 = 0; private y2 = 0;

@@ -9,6 +9,7 @@ import {
 import { useAi } from '../core/aiStore';
 import { useStore } from '../core/store';
 import { downloadFile } from './shared';
+import { isLocalAiEndpoint, normalizeAiBaseUrl } from '../../integration/ai-gateway';
 
 const CAPABILITIES = Object.keys(CAPABILITY_LABELS) as Capability[];
 
@@ -51,7 +52,7 @@ export default function AiGateway() {
     setTestMsg((m) => ({ ...m, [key]: 'Test en cours…' }));
     try {
       const result = await testConnection(
-        { provider: preset, baseUrl: slot.baseUrl.replace(/\/+$/, ''), model: slot.model, mode: preset.kind },
+        { provider: preset, baseUrl: slot.baseUrl.replace(/\/+$/, ''), model: slot.model, mode: isLocalAiEndpoint(slot.baseUrl) ? 'local' : 'cloud' },
         ai.getKey(preset.id),
       );
       setTestMsg((m) => ({ ...m, [key]: `✅ ${result}` }));
@@ -136,9 +137,15 @@ export default function AiGateway() {
           <label>Budget cloud quotidien (appels, 0 = illimité)
             <input
               type="number" min={0} max={100000} value={settings.dailyCloudBudget}
-              onChange={(e) => ai.setSettings({
-                ...settings, dailyCloudBudget: Math.max(0, Number(e.target.value) || 0),
-              })}
+              onChange={(e) => {
+                // Champ vidé ≠ illimité : on garde le budget précédent,
+                // 0 illimité reste un choix explicite tapé.
+                if (e.target.value === '') return;
+                ai.setSettings({
+                  ...settings,
+                  dailyCloudBudget: Math.max(0, Math.min(100000, Math.floor(Number(e.target.value) || 0))),
+                });
+              }}
             />
           </label>
         </div>
@@ -200,6 +207,16 @@ export default function AiGateway() {
                   </span>
                 </div>
                 {preset && <p className="muted small">{preset.note}</p>}
+                {slot.baseUrl && normalizeAiBaseUrl(slot.baseUrl) && !isLocalAiEndpoint(slot.baseUrl) && which === 'local' && (
+                  <p className="warning" role="alert">⚠ URL externe dans l’emplacement local : reclassée <strong>cloud</strong>. Les données sensibles n’y partiront pas sans ton consentement explicite, et le budget/« demander » s’appliquent.</p>
+                )}
+                {slot.baseUrl && normalizeAiBaseUrl(slot.baseUrl) && isLocalAiEndpoint(slot.baseUrl)
+                  && !/^https?:\/\/(localhost|127\.0\.0\.1|\[::1\])([:/]|$)/i.test(slot.baseUrl.trim()) && (
+                  <p className="warning" role="alert">⚠ Endpoint LAN en http : <strong>non branché en version packagée</strong> (la CSP n’autorise que http loopback, pas le http global). Utilise Ollama/LM Studio sur la même machine (localhost) ou un endpoint https.</p>
+                )}
+                {slot.baseUrl && !normalizeAiBaseUrl(slot.baseUrl) && (
+                  <p className="warning" role="alert">⚠ URL refusée : https requis hors réseau local, sans identifiants ni query. Ce slot est inutilisable.</p>
+                )}
                 {preset?.warning && <p className="warning" role="alert">⚠ {preset.warning}</p>}
                 {testMsg[key] && <p className="notice" role="status">{testMsg[key]}</p>}
               </div>
@@ -211,30 +228,41 @@ export default function AiGateway() {
       <section className="panel" aria-label="Clés API">
         <h2>🔑 Tes clés API (bring-your-own-key)</h2>
         <p className="muted">
-          Aucune clé n’est codée en dur ni partagée. Par défaut, les clés vivent en
-          <strong> session</strong> (effacées à la fermeture de l’onglet), jamais dans le
-          bundle SyncBridge ni dans les logs. Sur Windows/Android packagés, le stockage
-          sécurisé natif prendra le relais (voir docs/AI.md).
+          Aucune clé n’est codée en dur ni partagée, jamais dans le bundle SyncBridge
+          ni dans les logs. {ai.keyStoreKind === 'secure'
+            ? <>Elles vivent dans le <strong>coffre système unifié</strong> (chiffré par l’OS, même coffre que les réglages BeatCrew) ; enregistrement et effacement sont vérifiés par relecture.</>
+            : ai.keyStoreKind === 'basic'
+              ? <>Coffre Linux <strong>basic_text</strong> (simple obfuscation) : les clés n’y vont qu’avec ton consentement ci-dessous, sinon session navigateur.</>
+              : <>Pas de coffre chiffré ici (navigateur) : <strong>session</strong> par défaut, localStorage seulement avec ton consentement ci-dessous.</>}
+          {' '}Chaque clé ne part que vers l’hôte officiel de son fournisseur (host pinning).
         </p>
+        {ai.keyVaultError && <p className="warning" role="alert">⚠ {ai.keyVaultError}</p>}
         {cloudProvidersUsed.length === 0 && (
           <p className="muted">Choisis un fournisseur cloud ci-dessus pour saisir sa clé.</p>
         )}
         {cloudProvidersUsed.map((preset) => preset && (
-          <label key={preset.id}>Clé {preset.label}
-            <input
-              type="password" autoComplete="off"
-              placeholder={ai.hasKey(preset.id) ? '•••••••• (clé enregistrée)' : 'Colle ta clé ici'}
-              onChange={(e) => ai.setKey(preset.id, e.target.value)}
-            />
-          </label>
+          <div key={preset.id} className="form-row">
+            <label>Clé {preset.label}
+              <input
+                type="password" autoComplete="off"
+                placeholder={ai.hasKey(preset.id) ? '•••••••• (clé enregistrée)' : 'Colle ta clé ici'}
+                onChange={(e) => ai.setKey(preset.id, e.target.value)}
+              />
+            </label>
+            {ai.hasKey(preset.id) && (
+              <button type="button" className="btn small" onClick={() => ai.setKey(preset.id, '')}>
+                Effacer la clé (vérifié)
+              </button>
+            )}
+          </div>
         ))}
         <label className="check">
           <input
             type="checkbox" checked={ai.rememberKeys}
             onChange={(e) => ai.setRememberKeys(e.target.checked)}
           />
-          Mémoriser les clés sur cet appareil (localStorage — pratique mais moins sûr
-          qu’un coffre natif ; ne coche que sur ton PC/téléphone personnel)
+          Mémoriser les clés sur cet appareil sans coffre chiffré (localStorage en clair
+          ou obfuscation basic_text — ne coche que sur ton PC/téléphone personnel)
         </label>
       </section>
 

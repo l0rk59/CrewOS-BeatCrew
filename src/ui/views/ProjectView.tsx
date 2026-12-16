@@ -4,7 +4,7 @@ import { keyLabel } from '../../core/theory';
 import { songSteps } from '../../core/project';
 import { useStore } from '../../state/store';
 import { db, type ProjectInfo } from '../../state/db';
-import { assertImportSize, checkWatermark, exportMidi, exportMp3, exportProjectFile, exportStems, exportWav, importAudio, MAX_PROJECT_FILE_BYTES } from '../../state/files';
+import { assertImportSize, checkWatermark, exportMidi, exportMp3, exportProjectFile, exportStems, exportWav, importAudio, MAX_PROJECT_FILE_BYTES, STEMS_EXPORT_NOTE } from '../../state/files';
 import { deleteStoredProject, importProject, newEmptyProject, openStoredProject, saveNow } from '../../state/session';
 import { pickFile, platform, confirmAction } from '../../platform';
 import { Icon } from '../Icon';
@@ -66,7 +66,7 @@ export function ProjectView() {
           <div className="row wrap">
             <button className="btn small primary" disabled={!!busy} onClick={() => void run('Rendu du morceau…', () => exportWav(project, 'song'))}><Icon name="download" /> WAV du morceau</button>
             <button className="btn small" disabled={!!busy} onClick={() => void run('Rendu et encodage MP3…', () => exportMp3(project, 'song'))}><Icon name="download" /> MP3 du morceau</button>
-            <button className="btn small" disabled={!!busy} onClick={() => void run('Rendu de la boucle…', () => exportWav(project, 'pattern', patternId))}><Icon name="download" /> WAV de la boucle</button>
+            <button className="btn small" disabled={!!busy} onClick={() => void run('Rendu du pattern (×2 + queue)…', () => exportWav(project, 'pattern', patternId))}><Icon name="download" /> WAV pattern ×2 + queue</button>
             <button className="btn small" disabled={!!busy} onClick={() => void run('Rendu des stems…', () => exportStems(project, playMode, patternId, (d, t) => setProgress(t ? d / t : 0)))}><Icon name="layers" /> Stems (ZIP)</button>
             <button className="btn small" disabled={!!busy} onClick={() => void run('MIDI…', () => exportMidi(project, playMode, patternId))}><Icon name="piano" /> MIDI</button>
             <button className="btn small" disabled={!!busy} onClick={() => void run('Projet…', () => exportProjectFile(project))}><Icon name="folder" /> Fichier projet (.beatcrew)</button>
@@ -77,7 +77,7 @@ export function ProjectView() {
               {progress !== null && <div className="progress"><i style={{ width: `${Math.round(progress * 100)}%` }} /></div>}
             </div>
           )}
-          <p className="tiny muted">Stems et MIDI suivent le mode de lecture choisi en haut ({playMode === 'song' ? 'morceau' : 'pattern'}). MP3 à 320 kbit/s (encodeur LAME).</p>
+          <p className="tiny muted">Stems et MIDI suivent le mode de lecture choisi en haut ({playMode === 'song' ? 'morceau' : 'pattern'}). MP3 à 320 kbit/s (encodeur LAME). L’export pattern joue le pattern 2 fois puis laisse 2 s de queue d’effets : ce n’est pas une boucle seamless à reboucler telle quelle dans un DAW. {STEMS_EXPORT_NOTE}</p>
           <p className="tiny muted">
             Chaque fichier audio exporté porte un filigrane inaudible et ses métadonnées indiquent qu’il a été créé avec des agents d’IA (règlement européen sur l’IA, art. 50). Le filigrane résiste au MP3, aux coupes et au changement de volume.{' '}
             <button className="link" disabled={!!busy} onClick={() => void pickFile('audio/*,.wav,.mp3,.ogg,.flac,.m4a').then((f) => void (f[0] && run('Recherche du filigrane…', async () => {

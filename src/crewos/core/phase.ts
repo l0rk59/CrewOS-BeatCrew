@@ -44,23 +44,52 @@ export function arrangementEnergy(sections:{energy:number}[]){return sections.le
 // Base64 par morceaux : String.fromCharCode(...u) explose la pile sur un
 // backup complet (audio embarqué, plusieurs Mo).
 const b64Chunked=(u:Uint8Array)=>{let bin='';for(let i=0;i<u.length;i+=0x8000)bin+=String.fromCharCode(...u.subarray(i,i+0x8000));return btoa(bin);};
+/**
+ * Chiffrement de backup par passphrase (AES-256-GCM, clé PBKDF2).
+ * - v2 (écriture actuelle) : PBKDF2-HMAC-SHA-256, 600 000 itérations
+ *   (recommandation OWASP), paramètres KDF explicites et versionnés dans
+ *   l'enveloppe pour pouvoir les renforcer sans casser les anciens fichiers.
+ * - v1 (lecture seule) : 120 000 itérations implicites, anciens exports.
+ * À la lecture, les itérations déclarées sont bornées : un fichier piégé
+ * annonçant des milliards d'itérations ne doit pas geler l'app (DoS).
+ */
+export const BACKUP_KDF_ITERATIONS_V2 = 600000;
+const BACKUP_KDF_ITERATIONS_V1 = 120000;
+const BACKUP_KDF_MAX_ITERATIONS = 2000000;
+const b64DecodeStrict=(s:string):Uint8Array<ArrayBuffer>=>{
+ if(!/^[A-Za-z0-9+/]*={0,2}$/.test(s)||s.length%4!==0)throw new Error('Enveloppe chiffrée corrompue (base64).');
+ try{return Uint8Array.from(atob(s),c=>c.charCodeAt(0));}catch{throw new Error('Enveloppe chiffrée corrompue (base64).');}
+};
+async function deriveBackupKey(passphrase:string,salt:Uint8Array<ArrayBuffer>,iterations:number,usage:'encrypt'|'decrypt'):Promise<CryptoKey>{
+ const base=await crypto.subtle.importKey('raw',new TextEncoder().encode(passphrase),'PBKDF2',false,['deriveKey']);
+ return crypto.subtle.deriveKey({name:'PBKDF2',salt,iterations,hash:'SHA-256'},base,{name:'AES-GCM',length:256},false,[usage]);
+}
 export async function encryptText(plain:string,passphrase:string):Promise<string>{
  if(passphrase.length<8)throw new Error('Passphrase trop courte : 8 caractères minimum pour un backup chiffré.');
  const enc=new TextEncoder(),salt=crypto.getRandomValues(new Uint8Array(16)),iv=crypto.getRandomValues(new Uint8Array(12));
- const base=await crypto.subtle.importKey('raw',enc.encode(passphrase),'PBKDF2',false,['deriveKey']);
- const key=await crypto.subtle.deriveKey({name:'PBKDF2',salt,iterations:120000,hash:'SHA-256'},base,{name:'AES-GCM',length:256},false,['encrypt']);
+ const key=await deriveBackupKey(passphrase,salt,BACKUP_KDF_ITERATIONS_V2,'encrypt');
  const cipher=new Uint8Array(await crypto.subtle.encrypt({name:'AES-GCM',iv},key,enc.encode(plain)));
- return JSON.stringify({format:'crewos-encrypted',version:1,salt:b64Chunked(salt),iv:b64Chunked(iv),cipher:b64Chunked(cipher)});
+ return JSON.stringify({format:'crewos-encrypted',version:2,kdf:{name:'PBKDF2',hash:'SHA-256',iterations:BACKUP_KDF_ITERATIONS_V2},salt:b64Chunked(salt),iv:b64Chunked(iv),cipher:b64Chunked(cipher)});
 }
 export async function decryptText(payload:string,passphrase:string):Promise<string>{
- let o:{format?:unknown;version?:unknown;salt?:unknown;iv?:unknown;cipher?:unknown};
+ let o:{format?:unknown;version?:unknown;kdf?:{name?:unknown;hash?:unknown;iterations?:unknown};salt?:unknown;iv?:unknown;cipher?:unknown};
  try{o=JSON.parse(payload) as typeof o;}catch{throw new Error('Fichier chiffré illisible : JSON invalide.');}
- if(o.format!=='crewos-encrypted'||o.version!==1||typeof o.salt!=='string'||typeof o.iv!=='string'||typeof o.cipher!=='string')
+ if(o.format!=='crewos-encrypted'||(o.version!==1&&o.version!==2)||typeof o.salt!=='string'||typeof o.iv!=='string'||typeof o.cipher!=='string')
   throw new Error('Format chiffré inconnu : restauration refusée.');
- const dec=(s:string)=>Uint8Array.from(atob(s),c=>c.charCodeAt(0));
- const salt=dec(o.salt),iv=dec(o.iv);
- if(salt.length!==16||iv.length!==12)throw new Error('Enveloppe chiffrée corrompue (salt/IV).');
- const base=await crypto.subtle.importKey('raw',new TextEncoder().encode(passphrase),'PBKDF2',false,['deriveKey']);
- const key=await crypto.subtle.deriveKey({name:'PBKDF2',salt,iterations:120000,hash:'SHA-256'},base,{name:'AES-GCM',length:256},false,['decrypt']);
- return new TextDecoder().decode(await crypto.subtle.decrypt({name:'AES-GCM',iv},key,dec(o.cipher)));
+ let iterations=BACKUP_KDF_ITERATIONS_V1;
+ if(o.version===2){
+  const declared=o.kdf?.iterations;
+  if(o.kdf?.name!=='PBKDF2'||o.kdf?.hash!=='SHA-256'||typeof declared!=='number'||!Number.isInteger(declared)
+   ||declared<BACKUP_KDF_ITERATIONS_V1||declared>BACKUP_KDF_MAX_ITERATIONS)
+   throw new Error('Paramètres KDF du backup chiffré invalides ou hors bornes : restauration refusée.');
+  iterations=declared;
+ }
+ const salt=b64DecodeStrict(o.salt),iv=b64DecodeStrict(o.iv),cipher=b64DecodeStrict(o.cipher);
+ if(salt.length!==16||iv.length!==12||cipher.length===0)throw new Error('Enveloppe chiffrée corrompue (salt/IV/cipher).');
+ const key=await deriveBackupKey(passphrase,salt,iterations,'decrypt');
+ try{
+  return new TextDecoder().decode(await crypto.subtle.decrypt({name:'AES-GCM',iv},key,cipher));
+ }catch{
+  throw new Error('Déchiffrement impossible : passphrase incorrecte ou fichier altéré.');
+ }
 }

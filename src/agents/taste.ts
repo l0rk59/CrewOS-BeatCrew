@@ -17,9 +17,27 @@ export interface GenreTaste {
   bpm: number | null;
 }
 
+export interface TasteVerdict {
+  genre: string;
+  lane?: string;
+  presets: string[];
+  bpm: number;
+  liked: boolean;
+}
+
 export interface Taste {
   version: 1;
   genres: Record<string, GenreTaste>;
+  /**
+   * Dernier avis par version de projet (`id@updatedAt`) : changer d'avis
+   * remplace l'ancien (compteurs et scores défaits puis refaits) au lieu
+   * de cumuler un like ET un dislike pour le même beat. Borné.
+   */
+  verdicts?: Record<string, TasteVerdict>;
+}
+
+export function tasteVerdictKey(p: Project): string {
+  return `${p.id}@${p.updatedAt}`;
 }
 
 /** What the art director receives: multiplicative leanings and a tempo. */
@@ -33,22 +51,68 @@ export function emptyTaste(): Taste {
   return { version: 1, genres: {} };
 }
 
+const MAX_TASTE_VERDICTS = 500;
+
 /** Records a like or a dislike of the project's direction. */
 export function recordFeedback(taste: Taste, p: Project, liked: boolean): Taste {
   const genre = p.genre ?? 'trap';
-  const g: GenreTaste = taste.genres[genre]
-    ? { ...taste.genres[genre], lanes: { ...taste.genres[genre].lanes }, presets: { ...taste.genres[genre].presets } }
-    : { likes: 0, dislikes: 0, lanes: {}, presets: {}, bpm: null };
-  const d = liked ? 1 : -1;
-  if (liked) g.likes++;
-  else g.dislikes++;
-  const lane = p.crew?.vision?.lane;
-  if (lane) g.lanes[lane] = clamp((g.lanes[lane] ?? 0) + d, -4, 6);
-  for (const preset of Object.values(p.crew?.vision?.palette ?? {})) {
-    if (preset) g.presets[preset] = clamp((g.presets[preset] ?? 0) + d, -4, 6);
+  const key = tasteVerdictKey(p);
+  const previous = taste.verdicts?.[key];
+  // Même avis sur la même version : aucun double comptage.
+  if (previous && previous.liked === liked && previous.genre === genre) return taste;
+  const genres: Record<string, GenreTaste> = { ...taste.genres };
+  const ensure = (id: string): GenreTaste => {
+    const current = genres[id];
+    const copy: GenreTaste = current
+      ? { ...current, lanes: { ...current.lanes }, presets: { ...current.presets } }
+      : { likes: 0, dislikes: 0, lanes: {}, presets: {}, bpm: null };
+    genres[id] = copy;
+    return copy;
+  };
+  const apply = (verdict: TasteVerdict, sign: 1 | -1) => {
+    const g = ensure(verdict.genre);
+    const d = (verdict.liked ? 1 : -1) * sign;
+    if (verdict.liked) g.likes = Math.max(0, g.likes + sign);
+    else g.dislikes = Math.max(0, g.dislikes + sign);
+    if (verdict.lane) g.lanes[verdict.lane] = clamp((g.lanes[verdict.lane] ?? 0) + d, -4, 6);
+    for (const preset of verdict.presets) {
+      g.presets[preset] = clamp((g.presets[preset] ?? 0) + d, -4, 6);
+    }
+  };
+  // Changer d'avis : défaire l'ancien verdict avant d'appliquer le nouveau.
+  if (previous) apply(previous, -1);
+  const verdict: TasteVerdict = {
+    genre,
+    lane: p.crew?.vision?.lane,
+    presets: Object.values(p.crew?.vision?.palette ?? {}).filter(Boolean),
+    bpm: p.bpm,
+    liked,
+  };
+  apply(verdict, 1);
+  const verdicts: Record<string, TasteVerdict> = { ...(taste.verdicts ?? {}), [key]: verdict };
+  const keys = Object.keys(verdicts);
+  for (const stale of keys.slice(0, Math.max(0, keys.length - MAX_TASTE_VERDICTS))) {
+    delete verdicts[stale];
   }
-  if (liked) g.bpm = g.bpm === null ? p.bpm : Math.round(g.bpm * 0.7 + p.bpm * 0.3);
-  return { ...taste, genres: { ...taste.genres, [genre]: g } };
+  // Tempo appris recalculé depuis les verdicts aimés du genre quand ils
+  // existent (cohérent après un changement d'avis) ; sinon EMA historique.
+  const g = genres[genre]!;
+  const likedBpms = Object.values(verdicts)
+    .filter((v) => v.genre === genre && v.liked)
+    .map((v) => v.bpm);
+  if (likedBpms.length) {
+    g.bpm = Math.round(likedBpms.reduce((a, b) => a + b, 0) / likedBpms.length);
+  } else if (previous?.liked && !liked) {
+    g.bpm = g.likes > 0 ? g.bpm : null;
+  } else if (liked) {
+    g.bpm = g.bpm === null ? p.bpm : Math.round(g.bpm * 0.7 + p.bpm * 0.3);
+  }
+  return { ...taste, genres, verdicts };
+}
+
+/** Avis actuel sur cette version précise du projet, si déjà donné. */
+export function verdictFor(taste: Taste, p: Project): boolean | undefined {
+  return taste.verdicts?.[tasteVerdictKey(p)]?.liked;
 }
 
 /** The leanings for a style: exp(score × 0.45) per lane and per preset. */
@@ -115,7 +179,27 @@ export function normalizeTaste(raw: unknown): Taste {
       bpm: typeof g.bpm === 'number' && Number.isFinite(g.bpm) ? Math.max(20, Math.min(400, Math.round(g.bpm))) : null,
     };
   }
-  return { version: 1, genres };
+  const verdicts: Record<string, TasteVerdict> = {};
+  const rawVerdicts = (raw as Record<string, unknown>).verdicts;
+  if (typeof rawVerdicts === 'object' && rawVerdicts !== null && !Array.isArray(rawVerdicts)) {
+    for (const [key, value] of Object.entries(rawVerdicts as Record<string, unknown>)) {
+      if (Object.keys(verdicts).length >= MAX_TASTE_VERDICTS) break;
+      if (!key || key.length > 200 || typeof value !== 'object' || value === null || Array.isArray(value)) continue;
+      const v = value as Record<string, unknown>;
+      if (typeof v.genre !== 'string' || !v.genre || v.genre.length > 80) continue;
+      if (typeof v.liked !== 'boolean') continue;
+      verdicts[key] = {
+        genre: v.genre,
+        lane: typeof v.lane === 'string' && v.lane.length <= 120 ? v.lane : undefined,
+        presets: Array.isArray(v.presets)
+          ? v.presets.filter((x): x is string => typeof x === 'string' && x.length <= 120).slice(0, 16)
+          : [],
+        bpm: typeof v.bpm === 'number' && Number.isFinite(v.bpm) ? Math.max(20, Math.min(400, Math.round(v.bpm))) : 120,
+        liked: v.liked,
+      };
+    }
+  }
+  return { version: 1, genres, ...(Object.keys(verdicts).length ? { verdicts } : {}) };
 }
 
 /**
@@ -151,5 +235,5 @@ export function mergeTaste(local: Taste, imported: Taste): Taste {
       bpm,
     };
   }
-  return normalizeTaste({ version: 1, genres });
+  return normalizeTaste({ version: 1, genres, verdicts: a.verdicts });
 }

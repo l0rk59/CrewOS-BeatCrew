@@ -30,8 +30,16 @@ public class SecureStorePlugin extends Plugin {
     private static final String KEYSTORE = "AndroidKeyStore";
     private static final String ALIAS = "beatcrew.secrets";
     private static final String PREFS = "beatcrew.secure";
+    // Allowlist stricte, miroir d'electron/app/guards.cjs : clés Claude, AI
+    // Gateway et fournisseurs gratuits branchés (coffre unifié). Aucun nom libre.
     private static final java.util.Set<String> ALLOWED_NAMES =
-        new java.util.HashSet<>(java.util.Arrays.asList("anthropic-api-key", "ai-gateway-api-key"));
+        new java.util.HashSet<>(java.util.Arrays.asList(
+            "anthropic-api-key",
+            "ai-gateway-api-key",
+            "free-provider-groq",
+            "free-provider-openrouter-free",
+            "free-provider-gemini",
+            "free-provider-cloudflare"));
 
     private boolean allowed(String name) {
         return name != null && ALLOWED_NAMES.contains(name);
@@ -111,8 +119,12 @@ public class SecureStorePlugin extends Plugin {
         }
         JSObject ret = new JSObject();
         try {
+            boolean committed;
             if (value == null || value.isEmpty()) {
-                prefs().edit().remove(name).apply();
+                // commit() synchrone : l'effacement est durable avant le
+                // readback de vérification côté renderer (apply() serait
+                // seulement en mémoire et pourrait ressusciter au crash).
+                committed = prefs().edit().remove(name).commit();
             } else {
                 Cipher c = Cipher.getInstance("AES/GCM/NoPadding");
                 c.init(Cipher.ENCRYPT_MODE, key());
@@ -122,9 +134,9 @@ public class SecureStorePlugin extends Plugin {
                 all[0] = (byte) iv.length;
                 System.arraycopy(iv, 0, all, 1, iv.length);
                 System.arraycopy(data, 0, all, 1 + iv.length, data.length);
-                prefs().edit().putString(name, Base64.encodeToString(all, Base64.NO_WRAP)).apply();
+                committed = prefs().edit().putString(name, Base64.encodeToString(all, Base64.NO_WRAP)).commit();
             }
-            ret.put("value", true);
+            ret.put("value", committed);
         } catch (Exception e) {
             ret.put("value", false);
         }
