@@ -489,3 +489,68 @@ export function flanger(channel: Float32Array, sampleRate: number, amount: numbe
   }
   return out;
 }
+
+/** Clé localStorage du rack (partagée Mixer / session / pipeline auto). */
+export const EFFECTS_RACK_KEY = 'beatcrew.effects-rack.v1';
+
+export interface AutoEffectsResult {
+  project: Project;
+  /** réglages réellement appliqués (0 en manuel/assisté) */
+  applied: number;
+  skipped: number;
+  /** journal clair, affichable tel quel dans le fil d'activité */
+  explanations: string[];
+  mode: EffectsMode;
+}
+
+/**
+ * Effets/mix automatiques du pipeline de génération : les agents règlent
+ * reverb/delay/EQ/comp/etc. piste par piste + retours reverb/delay, sans
+ * geste de Lorenzo. Le mode du rack décide : auto = appliqué, assisté =
+ * suggestions journalisées non appliquées, manuel = rien ne bouge. Les
+ * verrous par paramètre et les bypass sont toujours respectés. Le master
+ * n'est pas retouché ici (autoMaster mesuré l'a déjà réglé) sauf demande
+ * explicite du Mixer (`includeMaster`, bouton « Appliquer Auto »).
+ */
+export function applyAutoEffectsRack(
+  project: Project,
+  state: EffectsRackState,
+  opts: { includeMaster?: boolean } = {},
+): AutoEffectsResult {
+  const mode = state.projectMode;
+  if (mode === 'manual') {
+    return {
+      project, applied: 0, skipped: 0, mode,
+      explanations: ['Effets en mode manuel : les agents ne touchent pas à tes réglages.'],
+    };
+  }
+  const suggestions = suggestEffects(project, state);
+  if (mode === 'assisted') {
+    return {
+      project, applied: 0, skipped: suggestions.length, mode,
+      explanations: [
+        `Effets en mode assisté : ${suggestions.length} suggestion(s) des agents, non appliquées (bouton « Appliquer Auto » dans Mix pour les appliquer).`,
+        ...suggestions.slice(0, 6).map((s) => `${s.trackName} · ${EFFECT_LABELS[s.effect]} : ${s.reason}`),
+      ],
+    };
+  }
+  const tracks = applyEffectSuggestions(project, state, suggestions);
+  let next = tracks.project;
+  const explanations = [...tracks.explanations];
+  if (opts.includeMaster) {
+    const returns = applyReturnsAndMaster(next, state);
+    next = returns.project;
+    explanations.push(...returns.explanations);
+  } else {
+    const returns = suggestReturnsAndMaster(next);
+    next = { ...next, fx: { ...next.fx, ...returns.fx } };
+    explanations.push(...returns.explanations);
+  }
+  return {
+    project: next,
+    applied: tracks.applied.length,
+    skipped: tracks.skipped.length,
+    explanations,
+    mode,
+  };
+}
