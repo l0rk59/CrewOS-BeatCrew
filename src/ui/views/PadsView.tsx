@@ -6,6 +6,7 @@ import { engine } from '../../audio/engine/engine';
 import { useStore, currentPattern } from '../../state/store';
 import { startPlayback } from '../../state/session';
 import { Icon } from '../Icon';
+import { togglePlay } from '../Transport';
 import { enableMidi, midiState, onMidiNote, onMidiState, padOfNote } from '../../audio/midi-input';
 import { HeldKeys } from '../held-keys';
 import { CREW, type AgentId } from '../../agents/types';
@@ -160,8 +161,7 @@ export function PadsView() {
       if (e.repeat) return;
       if (e.code === 'Space') {
         e.preventDefault();
-        if (engine.playing || engine.starting) engine.stop();
-        else startPlayback(useStore.getState().playMode, useStore.getState().patternId);
+        togglePlay();
         return;
       }
       const i = KEYS.indexOf(e.code);

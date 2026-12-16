@@ -165,17 +165,35 @@ function useCrewSelection(props: CrewCommonProps) {
 function AgentSheet({ id, status, onClose }: { id: AgentId; status: CrewAgentStatus; onClose: () => void }) {
   const a = CREW[id];
   const closeRef = useRef<HTMLButtonElement>(null);
+  const sheetRef = useRef<HTMLDivElement>(null);
   useEffect(() => {
+    // aria-modal promet un dialogue modal : focus initial dedans, Tab
+    // piégé dans la feuille, et focus rendu à l'élément qui l'a ouverte
+    // à la fermeture (clavier/lecteur d'écran, vague 4 finale).
+    const opener = document.activeElement instanceof HTMLElement ? document.activeElement : null;
     closeRef.current?.focus();
     const onKey = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') onClose();
+      if (e.key === 'Escape') { onClose(); return; }
+      if (e.key !== 'Tab' || !sheetRef.current) return;
+      const focusables = [...sheetRef.current.querySelectorAll<HTMLElement>(
+        'button, [href], input, select, textarea, summary, [tabindex]:not([tabindex="-1"])',
+      )].filter((el) => !el.hasAttribute('disabled') && el.offsetParent !== null);
+      if (!focusables.length) return;
+      const first = focusables[0]!;
+      const last = focusables[focusables.length - 1]!;
+      if (e.shiftKey && document.activeElement === first) { e.preventDefault(); last.focus(); }
+      else if (!e.shiftKey && document.activeElement === last) { e.preventDefault(); first.focus(); }
     };
     window.addEventListener('keydown', onKey);
-    return () => window.removeEventListener('keydown', onKey);
+    return () => {
+      window.removeEventListener('keydown', onKey);
+      opener?.focus();
+    };
   }, [onClose]);
   return (
     <div className="cp-sheet-bg" onClick={onClose}>
       <div
+        ref={sheetRef}
         className="cp-sheet"
         role="dialog"
         aria-modal="true"

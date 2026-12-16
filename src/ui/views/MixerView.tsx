@@ -5,7 +5,7 @@ import { renderProject } from '../../audio/engine/render';
 import { measureLoudness } from '../../audio/dsp/analysis';
 import { useStore } from '../../state/store';
 import { loadLocalJson, persistLocalJson } from '../../state/storage-alerts';
-import { quickAction } from '../../state/session';
+import { learnManualLocks, quickAction } from '../../state/session';
 import { useFrame } from '../hooks';
 import { distributeLevels, meterHeight, type MeterElement } from '../meters';
 import { Icon } from '../Icon';
@@ -223,6 +223,8 @@ function EffectsRackPanel({ track }: { track: Track }) {
       const t = p.tracks.find((x) => x.id === track.id);
       if (t) t.mixer.lockedFxParams = nextLocked;
     });
+    // Poser un verrou apprend au goût du style (valeurs de référence).
+    if (!locked.has(param)) learnManualLocks();
   };
   const manualParam = (effect: EffectId, param: keyof ChannelSettings, value: number) => {
     const before = Number(track.mixer[param] ?? 0);
