@@ -5,6 +5,8 @@ import { NOTE_NAMES_FR, SCALE_LABELS, keyLabel } from '../../core/theory';
 import type { ReferenceTrack, ScaleName } from '../../core/types';
 import { analyseReference, describeReference } from '../../audio/reference';
 import { askCrew, generateBeat, quickAction, rateBeat, stopCrew } from '../../state/session';
+import { exportMp3, exportWav } from '../../state/files';
+import { togglePlay } from '../Transport';
 import { useStore } from '../../state/store';
 import { modelInfo } from '../../agents/claude/models';
 import { Icon } from '../Icon';
@@ -102,6 +104,7 @@ function EnergyStrip({ energy, sections }: { energy: number[]; sections: number[
 
 export function AgentsView() {
   const busy = useStore((s) => s.busy);
+  const playing = useStore((s) => s.playing);
   const log = useStore((s) => s.log);
   const settings = useStore((s) => s.settings);
   const usage = useStore((s) => s.usage);
@@ -133,6 +136,15 @@ export function AgentsView() {
   const [chat, setChat] = useState('');
   const [reference, setReference] = useState<ReferenceTrack | null>(null);
   const [refState, setRefState] = useState<{ busy: boolean; error: string }>({ busy: false, error: '' });
+  // Formulaire facultatif replié sur mobile (prompt + style + CTA suffisent
+  // pour générer), ouvert d'emblée sur desktop. Ouvert aussi si un brief
+  // prérempli porte des réglages avancés, pour ne rien cacher.
+  const [personnaliser, setPersonnaliser] = useState(
+    () => typeof window === 'undefined'
+      || !window.matchMedia('(max-width: 820px)').matches
+      || !!(pending?.worldBlueprintId || pending?.bpm || pending?.key),
+  );
+  const [exportBusy, setExportBusy] = useState('');
   const refInput = useRef<HTMLInputElement>(null);
   const feedRef = useRef<HTMLDivElement>(null);
   const studioRef = useRef<HTMLDivElement>(null);
@@ -197,6 +209,20 @@ export function AgentsView() {
     void askCrew(t);
   };
 
+  // Barre post-génération : écoute et export sans quitter l'écran Agents.
+  const generated = !busy && (!!project.genre || log.some((e) => e.agent === 'producer' && e.kind === 'done'));
+  const runExport = async (label: string, fn: () => Promise<string | null>) => {
+    setExportBusy(label);
+    try {
+      const where = await fn();
+      if (where) useStore.getState().toast(`Fichier ${where}.`);
+    } catch (e) {
+      useStore.getState().toast((e as Error).message, 'error');
+    } finally {
+      setExportBusy('');
+    }
+  };
+
   return (
     <div className="view">
       <div className="studio">
@@ -204,21 +230,7 @@ export function AgentsView() {
           <div className="card col" style={{ gap: 12 }}>
             <div className="row">
               <h2 className="grow">Nouveau beat</h2>
-              <div className="seg" role="group" aria-label="Moteur des agents">
-                <button className={!claude && !gateway ? 'on' : ''} aria-pressed={!claude && !gateway} onClick={() => useStore.getState().setSettings({ agentMode: 'local' })}>Intégré léger</button>
-                <button className={gateway ? 'on' : ''} aria-pressed={gateway} disabled={DEMO} title={DEMO ? 'Disponible dans l’app Android ou Windows' : 'Renfort cloud gratuit ponctuel, résultats distillés localement'} onClick={() => useStore.getState().setSettings({ agentMode: 'gateway' })}>Cloud gratuit</button>
-                <button className={claude ? 'on' : ''} aria-pressed={claude} disabled={DEMO} title={DEMO ? 'Disponible dans l’app Android ou Windows' : undefined} onClick={() => useStore.getState().setSettings({ agentMode: 'claude' })}>Claude</button>
-              </div>
             </div>
-            <p className="small muted">
-              {claude
-                ? claudeOk
-                  ? `L’équipe locale fait un premier jet, puis Maestro (${modelInfo(settings.model).label}) et ses spécialistes le retravaillent selon ta demande.`
-                  : 'Le mode Claude a besoin de ta clé API Anthropic (Réglages). En attendant, l’équipe locale travaille seule.'
-                : gateway
-                  ? 'Renfort cloud gratuit ponctuel branché aux outils des agents ; le socle intégré léger reste le défaut et distille les résultats utiles localement.'
-                  : 'Intelligence intégrée et légère dans BeatCrew, sans application externe ni gros modèle : symbolique, règles expertes, goût et RAG local.'}
-            </p>
             <textarea
               placeholder="Décris ton beat (facultatif) : « un drill sombre avec un sample de chœur », « afro joyeux avec de la guitare à 104 BPM »…"
               value={prompt}
@@ -236,6 +248,29 @@ export function AgentsView() {
                 ))}
               </div>
               <p className="tiny muted">{g.description}</p>
+            </div>
+            <details open={personnaliser} onToggle={(e) => setPersonnaliser(e.currentTarget.open)}>
+              <summary style={{ minHeight: 48, display: 'flex', alignItems: 'center', gap: 8, cursor: 'pointer', fontWeight: 600 }}>
+                Personnaliser
+                <span className="tiny muted" style={{ fontWeight: 400 }}>moteur, ambiance, tempo, référence… (facultatif)</span>
+              </summary>
+              <div className="col" style={{ gap: 12, paddingTop: 12 }}>
+            <div className="field">
+              <label>Moteur des agents</label>
+              <div className="seg" role="group" aria-label="Moteur des agents" style={{ flexWrap: 'wrap' }}>
+                <button className={!claude && !gateway ? 'on' : ''} aria-pressed={!claude && !gateway} onClick={() => useStore.getState().setSettings({ agentMode: 'local' })}>Intégré léger</button>
+                <button className={gateway ? 'on' : ''} aria-pressed={gateway} disabled={DEMO} title={DEMO ? 'Disponible dans l’app Android ou Windows' : 'Renfort cloud gratuit ponctuel, résultats distillés localement'} onClick={() => useStore.getState().setSettings({ agentMode: 'gateway' })}>Cloud gratuit</button>
+                <button className={claude ? 'on' : ''} aria-pressed={claude} disabled={DEMO} title={DEMO ? 'Disponible dans l’app Android ou Windows' : undefined} onClick={() => useStore.getState().setSettings({ agentMode: 'claude' })}>Claude</button>
+              </div>
+              <p className="small muted">
+                {claude
+                  ? claudeOk
+                    ? `L’équipe locale fait un premier jet, puis Maestro (${modelInfo(settings.model).label}) et ses spécialistes le retravaillent selon ta demande.`
+                    : 'Le mode Claude a besoin de ta clé API Anthropic (Réglages). En attendant, l’équipe locale travaille seule.'
+                  : gateway
+                    ? 'Renfort cloud gratuit ponctuel branché aux outils des agents ; le socle intégré léger reste le défaut et distille les résultats utiles localement.'
+                    : 'Intelligence intégrée et légère dans BeatCrew, sans application externe ni gros modèle : symbolique, règles expertes, goût et RAG local.'}
+              </p>
             </div>
             <div className="field">
               <label>Ambiance</label>
@@ -345,15 +380,31 @@ export function AgentsView() {
                 }}
               />
             </div>
-            {busy ? (
-              <button className="btn big danger" onClick={() => stopCrew()}>
-                <span className="spinner" /> Arrêter l’équipe
-              </button>
-            ) : (
-              <button className="btn big primary" onClick={start}>
-                <Icon name="agents" /> Lancer l’équipe
-              </button>
-            )}
+              </div>
+            </details>
+            {/* CTA toujours visible sans scroll : barre sticky en bas du
+                conteneur scrollable, fond opaque, safe-area mobile. */}
+            <div
+              style={{
+                position: 'sticky',
+                bottom: 0,
+                zIndex: 20,
+                background: 'var(--panel)',
+                borderTop: '1px solid var(--line)',
+                paddingTop: 10,
+                paddingBottom: 'calc(10px + env(safe-area-inset-bottom, 0px))',
+              }}
+            >
+              {busy ? (
+                <button className="btn big danger" style={{ width: '100%', minHeight: 52 }} onClick={() => stopCrew()}>
+                  <span className="spinner" /> Arrêter l’équipe
+                </button>
+              ) : (
+                <button className="btn big primary" style={{ width: '100%', minHeight: 52 }} onClick={start}>
+                  <Icon name="agents" /> Lancer l’équipe
+                </button>
+              )}
+            </div>
           </div>
         </div>
 
@@ -391,6 +442,46 @@ export function AgentsView() {
               )}
               {log.length > 0 && !busy && <button className="btn small ghost" onClick={() => useStore.getState().clearLog()}>Effacer</button>}
             </div>
+            {generated && (
+              <div className="col" style={{ gap: 8 }}>
+                <div className="row wrap" style={{ gap: 8 }}>
+                  <button
+                    className="btn primary"
+                    style={{ flex: '1 1 140px', minHeight: 48 }}
+                    aria-pressed={playing}
+                    onClick={() => togglePlay()}
+                  >
+                    <Icon name={playing ? 'stop' : 'play'} /> {playing ? 'Arrêter' : 'Écouter'}
+                  </button>
+                  <button
+                    className="btn"
+                    style={{ flex: '1 1 140px', minHeight: 48 }}
+                    disabled={!!exportBusy}
+                    onClick={() => void runExport('Rendu du morceau…', () => exportWav(project, 'song', undefined, 24, (m) => useStore.getState().toast(m, 'error')))}
+                  >
+                    <Icon name="download" /> Exporter WAV
+                  </button>
+                  <button
+                    className="btn"
+                    style={{ flex: '1 1 140px', minHeight: 48 }}
+                    disabled={!!exportBusy}
+                    onClick={() => void runExport('Rendu et encodage MP3…', () => exportMp3(project, 'song', undefined, (m) => useStore.getState().toast(m, 'error')))}
+                  >
+                    <Icon name="download" /> Exporter MP3
+                  </button>
+                  <button
+                    className="btn"
+                    style={{ flex: '1 1 140px', minHeight: 48 }}
+                    onClick={() => useStore.getState().setView('project')}
+                  >
+                    <Icon name="folder" /> Projet / exports
+                  </button>
+                </div>
+                {exportBusy && (
+                  <div className="row small"><span className="spinner" /> {exportBusy}</div>
+                )}
+              </div>
+            )}
             <div className="feed" ref={feedRef} aria-live="polite">
               {log.length === 0 && (
                 <div className="empty">

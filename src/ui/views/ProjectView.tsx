@@ -63,13 +63,13 @@ export function ProjectView() {
         <div className="card col">
           <h2 className="h3">Exporter</h2>
           <p className="small muted">Le rendu se fait sur l’appareil{platform.isAndroid ? ', puis Android propose de l’enregistrer ou de l’envoyer' : ''}.</p>
-          <div className="row wrap">
-            <button className="btn small primary" disabled={!!busy} onClick={() => void run('Rendu du morceau…', () => exportWav(project, 'song', undefined, 24, (m) => toast(m, 'error')))}><Icon name="download" /> WAV du morceau</button>
-            <button className="btn small" disabled={!!busy} onClick={() => void run('Rendu et encodage MP3…', () => exportMp3(project, 'song', undefined, (m) => toast(m, 'error')))}><Icon name="download" /> MP3 du morceau</button>
-            <button className="btn small" disabled={!!busy} onClick={() => void run('Rendu du pattern (×2 + queue)…', () => exportWav(project, 'pattern', patternId, 24, (m) => toast(m, 'error')))}><Icon name="download" /> WAV pattern ×2 + queue</button>
-            <button className="btn small" disabled={!!busy} onClick={() => void run('Rendu des stems…', () => exportStems(project, playMode, patternId, (d, t) => setProgress(t ? d / t : 0), (m) => toast(m, 'error')))}><Icon name="layers" /> Stems (ZIP)</button>
-            <button className="btn small" disabled={!!busy} onClick={() => void run('MIDI…', () => exportMidi(project, playMode, patternId))}><Icon name="piano" /> MIDI</button>
-            <button className="btn small" disabled={!!busy} onClick={() => void run('Projet…', () => exportProjectFile(project))}><Icon name="folder" /> Fichier projet (.beatcrew)</button>
+          <div className="row wrap" style={{ gap: 8 }}>
+            <button className="btn primary" style={{ flex: '1 1 160px', minHeight: 48 }} disabled={!!busy} onClick={() => void run('Rendu du morceau…', () => exportWav(project, 'song', undefined, 24, (m) => toast(m, 'error')))}><Icon name="download" /> WAV du morceau</button>
+            <button className="btn" style={{ flex: '1 1 160px', minHeight: 48 }} disabled={!!busy} onClick={() => void run('Rendu et encodage MP3…', () => exportMp3(project, 'song', undefined, (m) => toast(m, 'error')))}><Icon name="download" /> MP3 du morceau</button>
+            <button className="btn" style={{ flex: '1 1 160px', minHeight: 48 }} disabled={!!busy} onClick={() => void run('Rendu du pattern (×2 + queue)…', () => exportWav(project, 'pattern', patternId, 24, (m) => toast(m, 'error')))}><Icon name="download" /> WAV pattern ×2 + queue</button>
+            <button className="btn" style={{ flex: '1 1 160px', minHeight: 48 }} disabled={!!busy} onClick={() => void run('Rendu des stems…', () => exportStems(project, playMode, patternId, (d, t) => setProgress(t ? d / t : 0), (m) => toast(m, 'error')))}><Icon name="layers" /> Stems (ZIP)</button>
+            <button className="btn" style={{ flex: '1 1 160px', minHeight: 48 }} disabled={!!busy} onClick={() => void run('MIDI…', () => exportMidi(project, playMode, patternId))}><Icon name="piano" /> MIDI</button>
+            <button className="btn" style={{ flex: '1 1 160px', minHeight: 48 }} disabled={!!busy} onClick={() => void run('Projet…', () => exportProjectFile(project))}><Icon name="folder" /> Fichier projet (.beatcrew)</button>
           </div>
           {busy && (
             <div className="col">

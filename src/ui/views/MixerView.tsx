@@ -243,21 +243,31 @@ function EffectsRackPanel({ track }: { track: Track }) {
   };
   const pct = (v: number) => `${Math.round(v * 100)} %`;
   const sliders: Array<{ effect: EffectId; param: keyof ChannelSettings; label: string; min: number; max: number; step?: number; fmt?: (v: number) => string }> = [
+    { effect: 'reverb', param: 'reverb', label: 'Reverb send', min: 0, max: 1, fmt: pct },
+    { effect: 'delay', param: 'delay', label: 'Delay send', min: 0, max: 1, fmt: pct },
     { effect: 'eq', param: 'eqLow', label: 'EQ graves', min: -12, max: 12, step: 0.5, fmt: (v) => `${v.toFixed(1)} dB` },
     { effect: 'eq', param: 'eqMid', label: 'EQ médiums', min: -12, max: 12, step: 0.5, fmt: (v) => `${v.toFixed(1)} dB` },
     { effect: 'eq', param: 'eqHigh', label: 'EQ aigus', min: -12, max: 12, step: 0.5, fmt: (v) => `${v.toFixed(1)} dB` },
     { effect: 'compression', param: 'comp', label: 'Compression', min: 0, max: 1, fmt: pct },
     { effect: 'saturation', param: 'drive', label: 'Saturation', min: 0, max: 1, fmt: pct },
-    { effect: 'chorus', param: 'chorus', label: 'Chorus', min: 0, max: 1, fmt: pct },
-    { effect: 'phaser', param: 'phaser', label: 'Phaser', min: 0, max: 1, fmt: pct },
-    { effect: 'flanger', param: 'flanger', label: 'Flanger', min: 0, max: 1, fmt: pct },
-    { effect: 'delay', param: 'delay', label: 'Delay send', min: 0, max: 1, fmt: pct },
-    { effect: 'reverb', param: 'reverb', label: 'Reverb send', min: 0, max: 1, fmt: pct },
-    { effect: 'width', param: 'width', label: 'Largeur', min: 0, max: 1, fmt: pct },
     { effect: 'transient', param: 'transient', label: 'Transient', min: -1, max: 1, fmt: pct },
     { effect: 'sidechain', param: 'sidechain', label: 'Sidechain', min: 0, max: 1, fmt: pct },
     { effect: 'crush', param: 'crush', label: 'Crush', min: 0, max: 1, fmt: pct },
+    { effect: 'chorus', param: 'chorus', label: 'Chorus', min: 0, max: 1, fmt: pct },
+    { effect: 'phaser', param: 'phaser', label: 'Phaser', min: 0, max: 1, fmt: pct },
+    { effect: 'flanger', param: 'flanger', label: 'Flanger', min: 0, max: 1, fmt: pct },
+    { effect: 'width', param: 'width', label: 'Largeur', min: 0, max: 1, fmt: pct },
   ];
+  // Familles repliables (lot C) : Sends/retours en premier et toujours
+  // ouverts ; en mobile les autres familles démarrent repliées.
+  const families: Array<{ id: string; label: string; params: Array<keyof ChannelSettings> }> = [
+    { id: 'sends', label: 'Sends / retours', params: ['reverb', 'delay'] },
+    { id: 'eq', label: 'Égalisation', params: ['eqLow', 'eqMid', 'eqHigh'] },
+    { id: 'dyn', label: 'Dynamique et couleur', params: ['comp', 'drive', 'transient', 'sidechain', 'crush'] },
+    { id: 'mod', label: 'Modulation et espace', params: ['chorus', 'phaser', 'flanger', 'width'] },
+  ];
+  const [openFamilies, setOpenFamilies] = useState<Set<string>>(
+    () => new Set(window.innerWidth > 820 ? families.map((f) => f.id) : ['sends']));
 
   return (
     <section className="card col" style={{ gap: 12 }} aria-label="Rack d’effets auto et manuel">
@@ -313,7 +323,24 @@ function EffectsRackPanel({ track }: { track: Track }) {
       <div className="grid2">
         <div className="col" style={{ gap: 8 }}>
           <h3 className="h3">Manuel — touche tout, verrouille ce que tu veux</h3>
-          {sliders.map((slider) => (
+          {families.map((family) => (
+          <details
+            key={family.id}
+            className="rack-family"
+            open={openFamilies.has(family.id)}
+            onToggle={(e) => {
+              const isOpen = e.currentTarget.open;
+              setOpenFamilies((prev) => {
+                if (prev.has(family.id) === isOpen) return prev;
+                const next = new Set(prev);
+                if (isOpen) next.add(family.id); else next.delete(family.id);
+                return next;
+              });
+            }}
+          >
+            <summary>{family.label}</summary>
+            <div className="col" style={{ gap: 8 }}>
+          {sliders.filter((slider) => family.params.includes(slider.param)).map((slider) => (
             <div key={String(slider.param)} className="row" style={{ alignItems: 'center', gap: 8 }}>
               <div className="grow">
                 <Slider
@@ -345,6 +372,9 @@ function EffectsRackPanel({ track }: { track: Track }) {
                 }}
               >MIDI</button>
             </div>
+          ))}
+            </div>
+          </details>
           ))}
         </div>
         <div className="col" style={{ gap: 8 }}>

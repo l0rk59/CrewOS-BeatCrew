@@ -177,7 +177,7 @@ export function PadsView() {
 
   return (
     <div className="view">
-      <div className="row wrap">
+      <div className="row pads-controls">
         <select value={source} onChange={(e) => setSource(e.target.value)} aria-label="Source des pads">
           <option value="kit">Kit de batterie</option>
           {choppers.map((t) => <option key={t.id} value={`chops:${t.id}`}>Chops : {t.name}</option>)}
