@@ -6,6 +6,17 @@ import { useStore } from '../../state/store';
 
 const session = () => import('../../state/session');
 
+// Aucun clic mort silencieux : si le chunk session ne charge pas,
+// l'erreur s'affiche en toast (visible dans la coquille unifiée).
+const run = (fn: (m: typeof import('../../state/session')) => unknown) => {
+  void session().then(fn).catch((e: unknown) => {
+    useStore.getState().toast(
+      `Action impossible : ${e instanceof Error ? e.message : 'erreur inconnue'}. Réessaie dans un instant.`,
+      'error',
+    );
+  });
+};
+
 export function AutoCrewBanner() {
   const autoCrew = useStore((s) => s.autoCrew);
   const busy = useStore((s) => s.busy);
@@ -17,7 +28,7 @@ export function AutoCrewBanner() {
         <strong>
           {status === 'working'
             ? '🤖 La crew travaille toute seule…'
-            : status === 'ready' || status === 'current'
+            : status === 'ready' || status === 'current' || status === 'preview'
               ? '🤖 La crew a créé un morceau pour toi'
               : status === 'off'
                 ? '🤖 Crew autonome en pause'
@@ -32,16 +43,34 @@ export function AutoCrewBanner() {
           <button
             type="button"
             className="btn small accent"
-            onClick={() => void session().then((m) => m.keepAutoProposal(true))}
+            onClick={() => run((m) => (status === 'ready' ? m.previewAutoProposal() : m.keepAutoProposal(true)))}
           >
-            ▶ Écouter{status === 'ready' ? ' et garder' : ''}
+            ▶ Écouter{status === 'ready' ? ' (aperçu)' : ''}
           </button>
         )}
-        {status === 'ready' && (
+        {(status === 'ready' || status === 'preview') && (
+          <button
+            type="button"
+            className="btn small accent"
+            onClick={() => run((m) => m.keepAutoProposal(status !== 'preview'))}
+          >
+            Garder
+          </button>
+        )}
+        {status === 'preview' && (
+          <button
+            type="button"
+            className="btn small"
+            onClick={() => run((m) => m.returnFromAutoPreview())}
+          >
+            Revenir à mon projet
+          </button>
+        )}
+        {(status === 'ready' || status === 'preview') && (
           <button
             type="button"
             className="btn small ghost"
-            onClick={() => void session().then((m) => m.discardAutoProposal())}
+            onClick={() => run((m) => m.discardAutoProposal())}
           >
             Jeter
           </button>
@@ -50,7 +79,7 @@ export function AutoCrewBanner() {
           <button
             type="button"
             className="btn small ghost"
-            onClick={() => void session().then((m) => m.stopCrew())}
+            onClick={() => run((m) => m.stopCrew())}
           >
             Arrêter
           </button>
@@ -60,7 +89,7 @@ export function AutoCrewBanner() {
             type="button"
             className="btn small"
             disabled={busy}
-            onClick={() => void session().then((m) => m.requestAutoProposal())}
+            onClick={() => run((m) => m.requestAutoProposal())}
           >
             Demander un morceau à la crew
           </button>
@@ -69,7 +98,7 @@ export function AutoCrewBanner() {
           <button
             type="button"
             className="btn small accent"
-            onClick={() => void session().then((m) => m.resumeAutoCrew())}
+            onClick={() => run((m) => m.resumeAutoCrew())}
           >
             Réactiver la crew autonome
           </button>
@@ -78,7 +107,7 @@ export function AutoCrewBanner() {
             <button
               type="button"
               className="btn small ghost"
-              onClick={() => void session().then((m) => m.pauseAutoCrew())}
+              onClick={() => run((m) => m.pauseAutoCrew())}
             >
               Pause auto
             </button>

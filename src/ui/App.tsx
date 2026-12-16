@@ -155,7 +155,6 @@ function CurrentView({ view }: { view: View }) {
 
 export function App({ embedded = false }: { embedded?: boolean } = {}) {
   const view = useStore((s) => s.view);
-  const toasts = useStore((s) => s.toasts);
   const busy = useStore((s) => s.busy);
   const busyLabel = useStore((s) => s.busyLabel);
   const mainRef = useRef<HTMLElement>(null);
@@ -287,14 +286,7 @@ export function App({ embedded = false }: { embedded?: boolean } = {}) {
           <button className="btn small" onClick={() => stopCrew()}>Arrêter</button>
         </div>
       )}
-      <div className="toasts" role="region" aria-label="Messages" aria-live="polite">
-        {toasts.map((t) => (
-          <div key={t.id} className={`toast ${t.kind}`} role={t.kind === 'error' ? 'alert' : undefined}>
-            <span className="toast-text">{t.text}</span>
-            <button type="button" className="toast-close" aria-label="Fermer ce message" onClick={() => useStore.getState().dismissToast(t.id)}>×</button>
-          </div>
-        ))}
-      </div>
+      {/* Toasts rendus par la coquille unifiée (visibles partout). */}
     </div>
   );
 }

@@ -77,7 +77,9 @@ export const DEFAULT_SETTINGS: Settings = {
   agentMode: 'local',
   metronome: false,
   frenchNotes: true,
-  freeCloudReinforcement: true,
+  // Consentement explicite requis avant tout envoi cloud (hybride
+  // disponible en un tap dans Réglages, jamais présumé).
+  freeCloudReinforcement: false,
   useBanks: true,
   aiGatewayEnabled: DEFAULT_AI_GATEWAY.enabled,
   aiPolicy: DEFAULT_AI_GATEWAY.policy,
@@ -137,7 +139,7 @@ export function normalizeSettings(raw: unknown): Settings {
     agentMode: p.agentMode === 'claude' ? 'claude' : p.agentMode === 'gateway' ? 'gateway' : 'local',
     metronome: bool(p.metronome, DEFAULT_SETTINGS.metronome),
     frenchNotes: p.frenchNotes !== false, // Do Ré Mi par défaut ; seul un choix explicite repasse en C D E
-    freeCloudReinforcement: p.freeCloudReinforcement !== false,
+    freeCloudReinforcement: p.freeCloudReinforcement === true,
     useBanks: bool(p.useBanks, DEFAULT_SETTINGS.useBanks),
     aiGatewayEnabled: bool(p.aiGatewayEnabled, DEFAULT_SETTINGS.aiGatewayEnabled),
     aiPolicy: (['hybrid', 'local', 'cloud', 'ask'] as const).includes(p.aiPolicy as AiPolicy)

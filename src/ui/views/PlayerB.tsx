@@ -34,6 +34,10 @@ export function PlayerB({ compact = false }: { compact?: boolean }) {
   const [busy, setBusy] = useState('');
   // Scrub en cours : la cible affichée prime sur le playhead jusqu'au relâcher.
   const [scrub, setScrub] = useState<number | null>(null);
+  // Miroir synchrone : le commit (blur/relâcher) lit la dernière valeur,
+  // pas la closure du rendu précédent — au clavier, keyup arrivait avant
+  // le re-rendu et annulait le scrub (CI #12 : flèches sans effet).
+  const scrubRef = useRef<number | null>(null);
   const lastLiveSeek = useRef(0);
 
   const starts: number[] = [];
@@ -54,6 +58,7 @@ export function PlayerB({ compact = false }: { compact?: boolean }) {
   const seek = (step: number) => seekSong(Math.max(0, Math.min(step, Math.max(0, total - 1))), true);
   const scrubTo = (step: number) => {
     const v = Math.max(0, Math.min(step, Math.max(0, total - 1)));
+    scrubRef.current = v;
     setScrub(v);
     // En lecture/pause morceau, le son suit le doigt (seek moteur throttlé) ;
     // à l'arrêt, le cue n'est posé qu'au relâcher.
@@ -64,8 +69,10 @@ export function PlayerB({ compact = false }: { compact?: boolean }) {
     }
   };
   const scrubCommit = () => {
-    if (scrub === null) return;
-    seekSong(scrub, false);
+    const v = scrubRef.current;
+    if (v === null) return;
+    scrubRef.current = null;
+    seekSong(v, false);
     setScrub(null);
   };
   const jumpSection = (dir: -1 | 1) => {
@@ -119,7 +126,7 @@ export function PlayerB({ compact = false }: { compact?: boolean }) {
           aria-valuetext={`${fmt(elapsed, project.bpm)} sur ${fmt(total, project.bpm)}${curIdx >= 0 ? `, section ${project.sections[curIdx].name}` : ''}`}
           style={{ background: `linear-gradient(to right, #2dd4bf ${total > 0 ? (shown / total) * 100 : 0}%, #0a0c11 ${total > 0 ? (shown / total) * 100 : 0}%)` }}
           onChange={(e) => scrubTo(+e.target.value)}
-          onPointerUp={scrubCommit} onKeyUp={scrubCommit} onBlur={scrubCommit} />
+          onPointerUp={scrubCommit} onBlur={scrubCommit} />
         <div className="pb-times" aria-live="off">
           <span>{fmt(elapsed, project.bpm)}</span>
           <span>{paused ? 'En pause' : curIdx >= 0 && (playing || scrub !== null || cueStep > 0) ? project.sections[curIdx].name : 'Prêt'}</span>
