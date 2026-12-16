@@ -39,7 +39,19 @@ export async function openUnified(browser, url, ctxOpts = {}, { onboarded = true
   const context = await browser.newContext(ctxOpts);
   if (onboarded) {
     await context.addInitScript(() => {
-      try { localStorage.setItem('crewos-beatcrew-onboarding-v1', 'done'); } catch { /* ignore */ }
+      try {
+        localStorage.setItem('crewos-beatcrew-onboarding-v1', 'done');
+        // État initial déterministe, une seule fois par onglet : la crew
+        // autonome doit créer à cette ouverture (pas de record « déjà
+        // aujourd'hui » hérité), avec les réglages par défaut. Le garde
+        // sessionStorage évite de re-déclencher une création au reload
+        // du parcours (même onglet), qui fausserait la persistance.
+        if (!sessionStorage.getItem('e2e-fresh-boot')) {
+          sessionStorage.setItem('e2e-fresh-boot', '1');
+          localStorage.removeItem('beatcrew.auto-crew.v1');
+          localStorage.removeItem('beatcrew.settings');
+        }
+      } catch { /* ignore */ }
     });
   }
   if (process.env.E2E_ROUTE === '1') {
@@ -93,8 +105,65 @@ export async function goUnified(page, destination, sub) {
   await page.waitForTimeout(350);
 }
 
-export const waitIdle = (page, timeout = 120000) =>
-  page.waitForFunction(() => window.__beatcrew && !window.__beatcrew.useStore.getState().busy, null, { timeout, polling: 200 });
+export const waitIdle = (page, timeout = 120000, label = 'équipe au repos') =>
+  waitForState(page, () => window.__beatcrew && !window.__beatcrew.useStore.getState().busy, { timeout, label });
 
 export const waitSessionReady = (page, timeout = 30000) =>
   page.waitForFunction(() => window.__beatcrew?.useStore.getState().sessionReady, null, { timeout, polling: 100 });
+
+/**
+ * Annotation GitHub Actions : visible sur la page du run sans connexion,
+ * contrairement aux logs (run #10 illisible de l'extérieur). Hors CI,
+ * simple ligne de log.
+ */
+export function annotate(scope, msg) {
+  const clean = String(msg).replace(/%/g, '%25').replace(/\r/g, '%0D').replace(/\n/g, '%0A').slice(0, 4000);
+  if (process.env.GITHUB_ACTIONS) console.log(`::error title=${scope}::${clean}`);
+  else console.log(`[${scope}] ${msg}`);
+}
+
+/** Instantané d'état pour diagnostiquer un timeout sans les logs CI. */
+export async function stateSnapshot(page) {
+  return page.evaluate(() => {
+    const st = window.__beatcrew?.useStore.getState();
+    if (!st) return { beatcrew: false };
+    return {
+      sessionReady: st.sessionReady,
+      busy: st.busy,
+      busyLabel: st.busyLabel ?? null,
+      autoCrew: st.autoCrew,
+      project: st.project?.name,
+      tracks: st.project?.tracks?.length,
+      logTail: st.log.slice(-5).map((e) => `${e.agent}/${e.kind}: ${e.text.slice(0, 120)}`),
+    };
+  }).catch((e) => ({ snapshotError: String(e).slice(0, 200) }));
+}
+
+/**
+ * Attente bornée sur un état réel, avec diagnostic : en cas de timeout,
+ * l'erreur porte l'instantané (statut crew, busy, fin du fil) au lieu
+ * d'un « Timeout 120000ms exceeded » muet.
+ */
+export async function waitForState(page, predicate, { timeout = 90000, label = 'état attendu' } = {}) {
+  const started = Date.now();
+  try {
+    await page.waitForFunction(predicate, null, { timeout, polling: 250 });
+    console.log(`     (${label} : ${((Date.now() - started) / 1000).toFixed(1)} s)`);
+  } catch {
+    const snap = await stateSnapshot(page);
+    throw new Error(`${label} non atteint en ${timeout / 1000} s — état : ${JSON.stringify(snap)}`);
+  }
+}
+
+/**
+ * Crew autonome du boot : attendre son statut TERMINAL (current/ready =
+ * morceau créé, error/off = échec explicite), jamais un délai aveugle.
+ * Sans cela, une génération manuelle lancée trop tôt se marche dessus
+ * avec la proposition autonome (busy, toasts, DOM qui bouge pendant axe).
+ */
+export const waitAutoCrew = (page, label = 'crew autonome du boot', timeout = 90000) =>
+  waitForState(
+    page,
+    () => ['current', 'ready', 'error', 'off'].includes(window.__beatcrew?.useStore.getState().autoCrew.status),
+    { timeout, label },
+  );
