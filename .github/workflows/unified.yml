@@ -15,7 +15,9 @@ jobs:
       - run: npm run typecheck
       - run: npm run lint
       - run: npm test
+      - run: npm run secret:scan
       - run: npm run build
+      - run: npm run bundle:budget
   android:
     needs: quality
     runs-on: ubuntu-latest
@@ -27,8 +29,14 @@ jobs:
         with: { distribution: temurin, java-version: 21 }
       - run: npm ci
       - run: npm run android:apk:debug
+      - run: npm run android:aab:release
       - uses: actions/upload-artifact@v4
-        with: { name: crewos-beatcrew-apk-debug, path: 'android/app/build/outputs/apk/debug/*.apk', retention-days: 30 }
+        with:
+          name: crewos-beatcrew-android
+          path: |
+            android/app/build/outputs/apk/debug/*.apk
+            android/app/build/outputs/bundle/release/*.aab
+          retention-days: 30
   windows:
     needs: quality
     runs-on: windows-latest

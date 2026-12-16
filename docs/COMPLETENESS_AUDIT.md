@@ -21,3 +21,14 @@ Audits sources conservés : `COMPLETENESS_AUDIT_CREWOS.md` (29 lignes, phases 1-
 | Exclusions | — | aucune surface paroles/LyricLab, AcousticRoom, ChallengeRoom, Marketplace | `bridge.test.ts` | — |
 
 Vérifications : 343 + 115 + 3 fusion + 5 Voice Lab = 466 tests attendus, typecheck strict, lint, build. Aucun push, sources non modifiées, bundles conservés.
+
+## Perfectionnement avant push (2026-12-16)
+
+| Amélioration | Preuve | Limite |
+|---|---|---|
+| Entrée allégée : surfaces lourdes et session/moteur en chunks paresseux | entrée ~359 Ko, gzip ~116 Ko (avant ~853/~284 Ko), `npm run bundle:budget` | Démarrage réel Xiaomi/PC à chronométrer |
+| UX/aide/onboarding/états vide-erreur-chargement, Ctrl+K, focus 44px | `UnifiedApp.tsx`, `unified.css` | Lecteur d'écran et visuel appareils réels |
+| Garde-fous cluster/QC/cloud purs et testés | `src/unified/perfection.ts` + 5 tests | LAN/mDNS natif, Doze, thermique réels |
+| Permissions NSD Android même réseau | manifeste : réseau + multicast | Appairage réel routeur/téléphones |
+| Secret scan + budget bundle en CI, APK+AAB artefacts | `scripts/secret-scan.mjs`, `scripts/bundle-budget.mjs`, `unified.yml` | Premier run CI et signature à faire |
+| Recherche sourcée et guide test appareils | `docs/RESEARCH_NOTES.md`, `docs/TESTING_XIAOMI_PC_CLUSTER.md` | Quotas/licences à re-vérifier à l'usage |
