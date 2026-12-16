@@ -23,7 +23,8 @@ import { confirmAction, DEMO } from '../platform';
 import { loadSecretAiKey, loadSecretKey, setSecretSaveErrorHandler } from './settings';
 import { initSecureStore, secretStoreKind } from '../platform';
 import { describeReference } from '../audio/reference';
-import { normalizeEffectsRackState, restoreLockedEffects } from '../integration/effects-rack';
+import { applyAutoEffectsRack, EFFECTS_RACK_KEY, normalizeEffectsRackState, restoreLockedEffects, type EffectsRackState } from '../integration/effects-rack';
+import { chooseAutoBrief, decideAutoCrew } from '../integration/auto-crew';
 import { quarantineRaw } from './quarantine';
 
 let saveTimer: ReturnType<typeof setTimeout> | null = null;
@@ -375,6 +376,12 @@ export async function boot(): Promise<void> {
     useStore.getState().toast('Le coffre de clés n’a pas pu être lu : tes clés API ne sont pas chargées pour cette session. Tes projets ne sont pas touchés ; réessaie en rouvrant l’app.', 'error');
   }
   void purgeOrphanSamples().catch((e: unknown) => console.warn('purge des samples orphelins impossible', e));
+  // Crew autonome (défaut activée) : à l'ouverture, les agents créent
+  // d'eux-mêmes un morceau complet — proposition séparée si un projet est
+  // en cours, jamais d'écrasement. App ouverte uniquement, 1×/jour.
+  const current = useStore.getState().project;
+  void maybeAutoCreateOnBoot(current.id === bootProject.id && current.updatedAt === bootProject.updatedAt)
+    .catch((e: unknown) => console.warn('crew autonome au démarrage impossible', e));
 }
 
 /**
@@ -877,16 +884,76 @@ function rememberProgression(p: Project): void {
  * its library — in memory and in the autosave — exactly as they were.
  */
 async function produceStaged(brief: Brief, ctx: AgentContext): Promise<Project> {
-  const staged = new SampleStore();
-  activeStagedStores.add(staged);
+  const { project, staged } = await produceProposal(brief, ctx);
   try {
-    const project = await produceBeat(brief, agentContext(ctx.signal, staged));
-    project.library = staged.list().map((m) => m.id);
     commitSamples(staged);
     return project;
   } finally {
     activeStagedStores.delete(staged);
   }
+}
+
+/**
+ * Produit un morceau complet SANS toucher au projet ouvert ni à sa
+ * bibliothèque : la proposition autonome reste stagée jusqu'à ce que
+ * Lorenzo l'écoute/la garde (commit) ou la jette (abandon du staged).
+ */
+async function produceProposal(brief: Brief, ctx: AgentContext): Promise<{ project: Project; staged: SampleStore }> {
+  const staged = new SampleStore();
+  activeStagedStores.add(staged);
+  try {
+    const produced = await produceBeat(brief, agentContext(ctx.signal, staged));
+    const project = applyAutoEffectsLogged({ ...produced, library: staged.list().map((m) => m.id) });
+    return { project, staged };
+  } catch (e) {
+    activeStagedStores.delete(staged);
+    throw e;
+  }
+}
+
+/** État du rack d'effets (mode auto/assisté/manuel + verrous de Lorenzo). */
+function loadEffectsRack(): EffectsRackState {
+  let raw: string | null = null;
+  try {
+    raw = localStorage.getItem(EFFECTS_RACK_KEY);
+    return normalizeEffectsRackState(raw ? JSON.parse(raw) as unknown : null);
+  } catch {
+    if (raw) quarantineRaw(EFFECTS_RACK_KEY, raw, 'Rack d’effets illisible (JSON corrompu).');
+    return normalizeEffectsRackState(null);
+  }
+}
+
+/**
+ * Étape « effets/mix auto » du pipeline complet : reverb/delay/EQ/comp…
+ * réglés par les agents sans geste, journalisés dans le fil. Mode manuel
+ * = rien ne bouge, assisté = suggestions journalisées, verrous toujours
+ * respectés. Le mastering mesuré n'est pas retouché.
+ */
+function applyAutoEffectsLogged(project: Project): Project {
+  const result = applyAutoEffectsRack(project, loadEffectsRack());
+  const st = useStore.getState();
+  if (result.mode === 'auto') {
+    st.pushLog({
+      agent: 'mix', kind: 'done',
+      text: `Effets réglés automatiquement par les agents (${result.applied} réglage(s) piste(s) + retours reverb/delay${result.skipped ? `, ${result.skipped} ignoré(s) par verrou/bypass` : ''}). Touche-les en manuel dans Mix quand tu veux : tes verrous ne seront jamais écrasés.`,
+      detail: result.explanations.join('\n'),
+    });
+  } else {
+    st.pushLog({
+      agent: 'mix', kind: 'info',
+      text: result.explanations[0] ?? 'Effets non modifiés automatiquement.',
+      detail: result.explanations.join('\n'),
+    });
+  }
+  return result.project;
+}
+
+/** Après une retouche agent : effets auto ré-appliqués, verrous restaurés. */
+function reapplyAutoEffects(beforeEffects: Project): void {
+  const st = useStore.getState();
+  const next = applyAutoEffectsLogged(st.project);
+  if (next !== st.project) st.replaceProject(next, { history: false });
+  restoreManualEffects(beforeEffects);
 }
 
 /** Makes a new beat from a brief, then (Claude mode) lets Maestro refine it. */
@@ -916,6 +983,7 @@ export async function generateBeat(brief: Brief, autoplay = true, signal?: Abort
       st.pushLog({ agent: 'producer', kind: 'info', text: 'Premier jet prêt. Je passe la main à l’équipe Claude pour le peaufiner.' });
       if (autoplay) startPlayback(useStore.getState().playMode, project.patterns[0].id);
       // the staged library is live now: Claude works on the real one
+      const beforeClaude = useStore.getState().project;
       const c = await getCrew(agentContext(ctx.signal));
       try {
         await c.ask(
@@ -923,6 +991,7 @@ export async function generateBeat(brief: Brief, autoplay = true, signal?: Abort
           (brief.reference ? `Morceau de référence mesuré sur l'appareil (« ${brief.reference.name} ») : ${describeReference(brief.reference)}. Vise sa couleur et son énergie sans rien copier.\n` : '') +
           'La première version a été faite par les moteurs locaux de l’équipe (ci-dessous). Fais-en un beat qui colle parfaitement au brief : réécris ce qui est faible (mélodie et batterie en priorité), délègue aux spécialistes quand il faut du savoir-faire, garde ce qui marche, vérifie le mix à l’écoute. Termine par un résumé court.',
         );
+        reapplyAutoEffects(beforeClaude);
       } catch (e) {
         if ((e as Error).name === 'AbortError') throw e;
         // Reprise après échec : la version locale est déjà là et jouable,
@@ -943,7 +1012,7 @@ export async function generateBeat(brief: Brief, autoplay = true, signal?: Abort
 function restoreManualEffects(before: Project): void {
   let rackRaw: string | null = null;
   try {
-    rackRaw = localStorage.getItem('beatcrew.effects-rack.v1');
+    rackRaw = localStorage.getItem(EFFECTS_RACK_KEY);
     const rack = normalizeEffectsRackState(rackRaw ? JSON.parse(rackRaw) as unknown : null);
     const current = useStore.getState().project;
     const restored = restoreLockedEffects(before, current, rack);
@@ -951,7 +1020,7 @@ function restoreManualEffects(before: Project): void {
   } catch {
     // Verrous illisibles : ne pas casser l'action agent, mais garder une
     // copie en quarantaine au lieu de laisser le prochain save écraser.
-    if (rackRaw) quarantineRaw('beatcrew.effects-rack.v1', rackRaw, 'Rack d’effets illisible (JSON corrompu).');
+    if (rackRaw) quarantineRaw(EFFECTS_RACK_KEY, rackRaw, 'Rack d’effets illisible (JSON corrompu).');
   }
 }
 
@@ -969,7 +1038,7 @@ export async function askCrew(text: string, signal?: AbortSignal): Promise<void>
         } else {
           await askGatewayCrew(text, ctx);
         }
-        restoreManualEffects(beforeEffects);
+        reapplyAutoEffects(beforeEffects);
         learnFromCorrection(useStore.getState().project.genre ?? '', text);
         return;
       } catch (e) {
@@ -1008,7 +1077,7 @@ export async function askCrew(text: string, signal?: AbortSignal): Promise<void>
       return;
     }
     st.replaceProject(r.project);
-    restoreManualEffects(beforeEffects);
+    reapplyAutoEffects(beforeEffects);
     learnFromCorrection(r.project.genre ?? st.project.genre ?? '', text);
   }, signal);
 }
@@ -1030,10 +1099,261 @@ export async function quickAction(kind: 'drums' | 'bass' | 'melody' | 'harmony' 
     const beforeEffects = st.project;
     const r = await reviseBeat(st.project, phrases[kind], ctx);
     st.replaceProject(r.project);
-    restoreManualEffects(beforeEffects);
+    reapplyAutoEffects(beforeEffects);
   }, signal);
 }
 
 export function busy(): boolean {
   return useStore.getState().busy;
+}
+
+// ---------------------------------------------------------- crew autonome
+//
+// Lorenzo : « les agents devraient créer seuls, sans que je lance quoi que
+// ce soit ». À l'ouverture (et sur demande explicite), la crew produit un
+// morceau complet — composition 12 agents, arrangement, effets auto, mix,
+// mastering/QC — sans aucun geste. Projet en cours = proposition séparée
+// sauvegardée dans Mes projets, jamais d'écrasement ; premier lancement =
+// le morceau devient le projet ouvert. Une fois par jour, app ouverte
+// uniquement, pause/arrêt faciles, rien n'est publié/dépensé/supprimé.
+
+const AUTO_CREW_KEY = 'beatcrew.auto-crew.v1';
+
+interface AutoCrewRecord {
+  lastRunAt: number;
+  proposalId: string | null;
+  proposalName: string | null;
+}
+
+function loadAutoCrewRecord(): AutoCrewRecord {
+  try {
+    const raw = localStorage.getItem(AUTO_CREW_KEY);
+    if (!raw) return { lastRunAt: 0, proposalId: null, proposalName: null };
+    const parsed = JSON.parse(raw) as Partial<AutoCrewRecord>;
+    return {
+      lastRunAt: typeof parsed.lastRunAt === 'number' && Number.isFinite(parsed.lastRunAt) ? parsed.lastRunAt : 0,
+      proposalId: typeof parsed.proposalId === 'string' && parsed.proposalId ? parsed.proposalId : null,
+      proposalName: typeof parsed.proposalName === 'string' && parsed.proposalName ? parsed.proposalName : null,
+    };
+  } catch {
+    return { lastRunAt: 0, proposalId: null, proposalName: null };
+  }
+}
+
+function saveAutoCrewRecord(record: AutoCrewRecord): void {
+  try {
+    localStorage.setItem(AUTO_CREW_KEY, JSON.stringify(record));
+  } catch {
+    // Stockage plein : la proposition reste dans Mes projets, seul le
+    // pointeur de bannière est perdu — jamais bloquant.
+  }
+}
+
+/** Proposition stagée en mémoire (samples non commités) en attente d'écoute. */
+let autoProposal: { project: Project; staged: SampleStore } | null = null;
+
+function setAutoCrewOff(message: string): void {
+  useStore.getState().setAutoCrew({ status: 'off', message });
+}
+
+/**
+ * Point d'entrée boot : décide (logique pure auto-crew.ts) puis agit.
+ * Ne bloque jamais le démarrage ; le fil d'activité montre le travail.
+ */
+export async function maybeAutoCreateOnBoot(untouchedDefault: boolean): Promise<void> {
+  const st = useStore.getState();
+  const record = loadAutoCrewRecord();
+  const decision = decideAutoCrew({
+    enabled: st.settings.autoCrew,
+    autonomyLevel: st.settings.autonomyLevel,
+    demo: DEMO,
+    hasPendingProposal: !!record.proposalId,
+    lastRunAt: record.lastRunAt,
+    now: Date.now(),
+    untouchedDefault,
+  });
+  if (decision.action === 'skip') {
+    if (!st.settings.autoCrew || st.settings.autonomyLevel < 2) setAutoCrewOff(decision.reason);
+    return;
+  }
+  if (decision.action === 'show-pending') {
+    await showPendingAutoProposal(record);
+    return;
+  }
+  await runAutoCreation(decision.action === 'create-current');
+}
+
+/** Recharge la proposition d'une session précédente (samples stagés). */
+async function showPendingAutoProposal(record: AutoCrewRecord): Promise<void> {
+  const st = useStore.getState();
+  if (!record.proposalId || !db.available()) return;
+  try {
+    const stored = await db.loadProject(record.proposalId);
+    if (!stored) {
+      saveAutoCrewRecord({ ...record, proposalId: null, proposalName: null });
+      return;
+    }
+    const project = normalizeProject(stored);
+    const { staged } = await loadSamplesFor(project);
+    activeStagedStores.add(staged);
+    autoProposal = { project, staged };
+    st.setAutoCrew({
+      status: 'ready',
+      message: `La crew a créé « ${project.name} » toute seule. Écoute-la, garde-la ou jette-la — ton projet en cours n’a pas été touché.`,
+      proposalName: project.name,
+      proposalGenre: project.genre,
+      at: record.lastRunAt,
+    });
+  } catch (e) {
+    console.warn('proposition autonome illisible', e);
+  }
+}
+
+/** Création autonome complète (pipeline entier, zéro geste). */
+async function runAutoCreation(asCurrent: boolean): Promise<void> {
+  const st = useStore.getState();
+  if (st.busy) return;
+  const { brief, label } = chooseAutoBrief(loadTaste(), Date.now());
+  st.setAutoCrew({
+    status: 'working',
+    message: `La crew crée un morceau toute seule (${label}) : composition, arrangement, effets, mix et mastering automatiques…`,
+  });
+  let done = false;
+  await withRun('La crew crée un morceau pour toi…', async (ctx) => {
+    if (asCurrent) st.clearLog();
+    st.pushLog({
+      agent: 'producer', kind: 'start',
+      text: asCurrent
+        ? `Mode autonome : je crée ton premier morceau complet (${label}), sans que tu aies rien à lancer.`
+        : `Mode autonome : je crée une proposition (${label}) sans toucher ton projet en cours.`,
+    });
+    const { project, staged } = await produceProposal(
+      { ...brief, taste: biasFor(loadTaste(), brief.genre), feedback: feedbackFor(loadTaste(), brief.genre), recentProgressions: recentProgressions(brief.genre) },
+      ctx,
+    );
+    rememberProgression(project);
+    const now = Date.now();
+    if (asCurrent) {
+      try {
+        commitSamples(staged);
+      } finally {
+        activeStagedStores.delete(staged);
+      }
+      st.replaceProject(project);
+      useStore.setState({ patternId: project.patterns[0].id, selectedTrackId: project.tracks[0]?.id ?? null, page: 0, playMode: 'song' });
+      saveAutoCrewRecord({ lastRunAt: now, proposalId: null, proposalName: null });
+      st.setAutoCrew({
+        status: 'current',
+        message: `La crew a créé « ${project.name} » toute seule, effets et mix compris. Appuie sur Écouter — ou demande une retouche.`,
+        proposalName: project.name,
+        proposalGenre: project.genre,
+        at: now,
+      });
+    } else {
+      autoProposal = { project, staged };
+      // Sauvegardée comme projet séparé : retrouvable dans Mes projets
+      // même si l'app se ferme avant l'écoute. Jamais d'écrasement.
+      if (db.available()) {
+        await db.saveProjectAndSamples(
+          project,
+          staged.entries().map((e) => ({ meta: e.meta, data: e.data })),
+          { force: true },
+        ).catch((e: unknown) => console.warn('proposition autonome non sauvegardée', e));
+      }
+      saveAutoCrewRecord({ lastRunAt: now, proposalId: project.id, proposalName: project.name });
+      st.setAutoCrew({
+        status: 'ready',
+        message: `La crew a créé « ${project.name} » toute seule. Écoute-la, garde-la ou jette-la — ton projet en cours n’a pas été touché.`,
+        proposalName: project.name,
+        proposalGenre: project.genre,
+        at: now,
+      });
+    }
+    st.pushLog({
+      agent: 'producer', kind: 'done',
+      text: `Morceau autonome prêt : « ${project.name} » (${project.tracks.length} pistes, ${project.bpm} BPM, arrangement + effets auto + mix + mastering terminés). Exports WAV/MP3 prêts dans Agents ou Projet.`,
+    });
+    done = true;
+  });
+  if (!done && useStore.getState().autoCrew.status === 'working') {
+    useStore.getState().setAutoCrew({
+      status: 'idle',
+      message: 'Création autonome arrêtée. La crew réessaiera à la prochaine ouverture, ou demande-lui un morceau ci-dessous.',
+    });
+  }
+}
+
+/** Bouton « Demander un morceau à la crew » : création immédiate, hors rythme quotidien. */
+export async function requestAutoProposal(): Promise<void> {
+  const st = useStore.getState();
+  if (st.busy) {
+    st.toast('L’équipe travaille déjà : attends la fin ou arrête-la.');
+    return;
+  }
+  if (!st.settings.autoCrew) st.setSettings({ autoCrew: true });
+  if (st.settings.autonomyLevel < 2) st.setSettings({ autonomyLevel: 2 });
+  await runAutoCreation(false);
+}
+
+/** Écouter + garder la proposition : elle devient le projet ouvert. */
+export async function keepAutoProposal(play = true): Promise<void> {
+  const st = useStore.getState();
+  if (!autoProposal) {
+    // Morceau autonome déjà ouvert (premier lancement) : juste écouter.
+    if (st.autoCrew.status === 'current' && play) {
+      startPlayback('song', st.project.patterns[0]?.id);
+    }
+    return;
+  }
+  const { project, staged } = autoProposal;
+  autoProposal = null;
+  await saveNow(); // le projet précédent reste intact dans Mes projets
+  const previousName = st.project.name;
+  await openProject(project, { staged });
+  useStore.setState({ playMode: 'song' });
+  const record = loadAutoCrewRecord();
+  saveAutoCrewRecord({ ...record, proposalId: null, proposalName: null });
+  st.setAutoCrew({
+    status: 'current',
+    message: `« ${project.name} » est à toi. Ton projet précédent « ${previousName} » reste dans Mes projets.`,
+    proposalName: project.name,
+    proposalGenre: project.genre,
+    at: record.lastRunAt,
+  });
+  st.toast(`Proposition gardée : « ${project.name} ». « ${previousName} » reste dans Mes projets.`);
+  if (play) startPlayback('song', project.patterns[0]?.id);
+}
+
+/** Jeter la proposition : la bannière disparaît, le fichier reste dans Mes projets. */
+export function discardAutoProposal(): void {
+  const st = useStore.getState();
+  if (autoProposal) {
+    activeStagedStores.delete(autoProposal.staged);
+    autoProposal = null;
+  }
+  const record = loadAutoCrewRecord();
+  saveAutoCrewRecord({ ...record, proposalId: null, proposalName: null });
+  st.setAutoCrew({
+    status: 'idle',
+    message: 'Proposition écartée (elle reste retrouvable dans Mes projets). La crew en créera une autre à la prochaine ouverture.',
+  });
+}
+
+/** Pause facile : plus aucune création automatique jusqu'à réactivation. */
+export function pauseAutoCrew(): void {
+  const st = useStore.getState();
+  st.setSettings({ autoCrew: false });
+  if (st.busy && st.autoCrew.status === 'working') stopCrew();
+  setAutoCrewOff('Crew autonome en pause : les agents attendent ta demande. Réactive-la quand tu veux.');
+}
+
+/** Réactivation depuis la bannière ou les réglages. */
+export function resumeAutoCrew(): void {
+  const st = useStore.getState();
+  st.setSettings({ autoCrew: true });
+  if (st.settings.autonomyLevel < 2) st.setSettings({ autonomyLevel: 2 });
+  st.setAutoCrew({
+    status: 'idle',
+    message: 'Crew autonome réactivée : elle créera un morceau à la prochaine ouverture — ou tout de suite si tu lui demandes.',
+  });
 }
