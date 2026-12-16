@@ -48,7 +48,17 @@ async function open(ctxOpts) {
   page.on('console', (m) => {
     if (m.type() === 'error') errors.push(`console: ${m.text()}`);
   });
-  await context.addInitScript(() => { try { localStorage.setItem('crewos-beatcrew-onboarding-v1', 'done'); } catch { /* ignore */ } });
+  await context.addInitScript(() => {
+    try {
+      localStorage.setItem('crewos-beatcrew-onboarding-v1', 'done');
+      // Même état initial déterministe que e2e/lib.mjs (une fois par onglet)
+      if (!sessionStorage.getItem('e2e-fresh-boot')) {
+        sessionStorage.setItem('e2e-fresh-boot', '1');
+        localStorage.removeItem('beatcrew.auto-crew.v1');
+        localStorage.removeItem('beatcrew.settings');
+      }
+    } catch { /* ignore */ }
+  });
   await page.goto(url);
   await page.waitForSelector('.unified-shell');
   return { context, page, errors };
@@ -65,6 +75,14 @@ async function go(page, screen) {
 
 const waitIdle = (page, timeout = 120000) =>
   page.waitForFunction(() => !window.__beatcrew.useStore.getState().busy, null, { timeout, polling: 200 });
+
+// Crew autonome du boot : statut terminal avant tout geste manuel,
+// sinon la proposition autonome démarre pendant les contrôles.
+const waitAutoCrew = (page, timeout = 90000) =>
+  page.waitForFunction(
+    () => ['current', 'ready', 'error', 'off'].includes(window.__beatcrew?.useStore.getState().autoCrew.status),
+    null, { timeout, polling: 250 },
+  );
 
 /** Renders a pattern of the open project and returns audio stats. */
 const audioStats = (page, mode = 'pattern') =>
@@ -93,7 +111,7 @@ const audioStats = (page, mode = 'pattern') =>
   await page.waitForSelector('button.genre');
   await page.click('button.genre:has-text("Trap")');
   await page.click('button.chip:has-text("Sombre")');
-  await waitIdle(page); // crew autonome du boot terminée avant le geste manuel
+  await waitAutoCrew(page); // crew autonome du boot terminée avant le geste manuel
   await page.click('button:has-text("Lancer l’équipe")');
   await page.waitForFunction(() => window.__beatcrew.useStore.getState().busy, null, { timeout: 5000 }).catch(() => {});
   await waitIdle(page);
@@ -359,7 +377,7 @@ const audioStats = (page, mode = 'pattern') =>
   await go(page, 'Agents');
   await page.waitForSelector('button.genre');
   await page.click('button.genre:has-text("Drill")');
-  await waitIdle(page);
+  await waitAutoCrew(page);
   await page.click('button:has-text("Lancer l’équipe")');
   await page.waitForFunction(() => window.__beatcrew.useStore.getState().busy, null, { timeout: 5000 }).catch(() => {});
   await waitIdle(page);
