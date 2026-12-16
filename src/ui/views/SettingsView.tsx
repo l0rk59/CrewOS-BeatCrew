@@ -22,6 +22,7 @@ import {
 } from '../../integration/ai-gateway';
 import { FreeProviderError, WIRED_FREE_ENDPOINTS, type FreeQuotaLedgerEntry } from '../../integration/free-provider-gateway';
 import type { FreeProviderPurpose } from '../../unified/freeProviders';
+import { datasetCommercialGate } from '../../unified/datasetProvenance';
 import {
   hasSessionFreeProviderKey, loadCandidateConfigs, loadQuotaLedger, providerLabel,
   runFreeChatFromSettings, saveCandidateConfigs, saveQuotaLedger, storeFreeProviderKey,
@@ -721,9 +722,21 @@ export function SettingsView() {
           <p className="small muted">
             Références de mix et d’arrangement : Mixo, Masta et Visio visent les mesures (volume, punch, largeur, courbe tonale, mouvement de l’énergie) de {credits ? credits.heard : '…'} productions publiées par des netlabels sous licences Creative Commons sur l’Internet Archive, écoutées par l’oreille de l’équipe. Seules des statistiques par style sont embarquées : aucun son ni aucune note. Merci à leurs artistes ; la liste complète est dans le dépôt (training/CORPUS.md).
           </p>
-          <p className="small muted">
-            Progressions d’accords : statistiques issues de Chordonomicon (Kantarelis et al., 2024, arXiv:2410.22046), sous licence CC BY-NC 4.0, et références de mix majoritairement CC NC/ND. Avant toute release monétisée : validation juridique ou désactivation de ces sources — le registre de provenance embarqué bloque la revendication « libre commercial » tant que ce n’est pas fait.
-          </p>
+          <div className="small" role="alert">
+            <p>
+              ⚠ Progressions d’accords : statistiques issues de Chordonomicon (Kantarelis et al., 2024, arXiv:2410.22046), sous licence CC BY-NC 4.0, et références de mix majoritairement CC NC/ND.
+              {' '}Gate datasets (release commerciale) : revendication « libre commercial »
+              {' '}{datasetCommercialGate(true).commercialClaimAllowed ? 'autorisée' : 'BLOQUÉE'} tant que ces sources
+              ne sont pas validées juridiquement ou désactivées — le gate est branché sur
+              chaque release commerciale dans ReleaseDeck (CrewOS).
+            </p>
+            <ul>
+              {datasetCommercialGate(true).blockers.map((blocker) => (
+                <li key={blocker}>{blocker}</li>
+              ))}
+            </ul>
+            <p className="muted">{datasetCommercialGate(true).disclaimer}</p>
+          </div>
           <Notices />
           <p className="small muted">
             Contenu généré par IA : les beats sont composés avec l’assistance d’agents d’IA (locaux ou Claude). Chaque WAV exporté l’indique dans ses métadonnées (titre, logiciel, mention « AI-generated content »). Les sons de batterie, les instruments et les disques samplés sont synthétisés par l’app : aucun échantillon tiers à déclarer.

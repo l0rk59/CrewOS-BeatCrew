@@ -104,10 +104,19 @@ import {
 } from '../../integration/crewmesh';
 import { routeBrainV3 } from '../../integration/brain-v3';
 import {
+  CrewMeshLanClient, validateLanWebSocketUrl,
+  type MeshClientSnapshot, type MdnsDiscoveryResult,
+} from '../../integration/cluster-transport';
+import {
+  isModelLoaded, resolveRuntimeAdapters,
+  type NativeRuntimeProbe, type RuntimeAdapterReport,
+} from '../../integration/native-runtime';
+import { discoverCrewMeshPeers, probeCrewModelRuntime } from '../../integration/native-bridges';
+import {
   backupManifest, completenessSummary, diagnosticsReport as completenessDiagnostics, HELP_TOPICS_FR, nextOnboardingStep,
   normalizeOnboarding, offlineReadiness, ONBOARDING_STEPS,
 } from '../../integration/completeness';
-import { APP_VERSION, confirmAction, openExternal, saveFile } from '../../platform';
+import { APP_VERSION, confirmAction, openExternal, platform, saveFile } from '../../platform';
 import { exportStems, exportWav, safeName } from '../../state/files';
 import { askCrew, generateBeat, loadTaste, quickAction, rateBeat } from '../../state/session';
 import { useStore } from '../../state/store';
@@ -162,6 +171,24 @@ export function StudioOSView() {
   });
   const beforeCycle = useRef<typeof project | null>(null);
   const [deviceBenchmark, setDeviceBenchmark] = useState<ReturnType<typeof benchmarkDevice> | null>(null);
+  // Transport LAN réel (distinct de la simulation CrewMesh ci-dessous).
+  const meshClientRef = useRef<CrewMeshLanClient | null>(null);
+  const [transportUrl, setTransportUrl] = useState('');
+  const [transportNodeId, setTransportNodeId] = useState('pc-lorenzo');
+  const [transportPeerId, setTransportPeerId] = useState('xiaomi-15t-pro');
+  const [transportCode, setTransportCode] = useState('');
+  const [transportSecret, setTransportSecret] = useState('');
+  const [transportSnapshot, setTransportSnapshot] = useState<MeshClientSnapshot | null>(null);
+  const [transportLog, setTransportLog] = useState<string[]>([]);
+  const [mdnsResult, setMdnsResult] = useState<MdnsDiscoveryResult | null>(null);
+  const [runtimeProbe, setRuntimeProbe] = useState<NativeRuntimeProbe | null>(null);
+  const transportPaired = transportSnapshot?.state === 'paired-online';
+  useEffect(() => {
+    let cancelled = false;
+    void probeCrewModelRuntime().then((probe) => { if (!cancelled) setRuntimeProbe(probe); });
+    void discoverCrewMeshPeers().then((result) => { if (!cancelled) setMdnsResult(result); });
+    return () => { cancelled = true; meshClientRef.current?.disconnect(); meshClientRef.current = null; };
+  }, []);
   const [meshLog, setMeshLog] = useState<string[]>([]);
   const [onboarding, setOnboarding] = useState(() =>
     normalizeOnboarding(loadLocalJson('beatcrew.onboarding.v1', null, { label: 'l’onboarding Studio OS' })));
@@ -485,18 +512,30 @@ export function StudioOSView() {
     toast(liked ? 'THE Brain a appris ce goût contextuel.' : 'THE Brain a corrigé ses préférences contextuelles.');
   };
 
-  const hybridPlan = useMemo(() => planHybridRender(project, { multisampleZones: library.length, cloudAllowed: false, clusterNodes: 2 }), [project, library.length]);
+  const hybridPlan = useMemo(() => planHybridRender(project, { multisampleZones: library.length, cloudAllowed: false, clusterNodes: transportPaired ? 2 : 0 }), [project, library.length, transportPaired]);
   const webCaps = useMemo(() => detectWebCapabilities(), []);
+  const runtimeReports: RuntimeAdapterReport[] = useMemo(() => resolveRuntimeAdapters({
+    webgpu: webCaps.webgpu,
+    wasm: typeof WebAssembly !== 'undefined',
+    nativeProbe: runtimeProbe ?? {
+      status: 'absent', simulated: false, adapters: [], loadedModels: [],
+      reason: 'Sonde du pont natif en cours ou pont absent : aucun modèle natif chargé.',
+    },
+  }), [webCaps, runtimeProbe]);
   const modelChoice = useMemo(() => chooseModel({
     task: 'language',
     device: {
-      platform: 'unknown', ramMb: 12288, storageFreeGb: 820, cpuCores: webCaps.cpuCores,
-      webgpu: webCaps.webgpu, wasmSimd: webCaps.wasmSimd, nativeBridge: false,
+      // RAM/stockage inconnus = 0 (jamais inventés) ; pont natif seulement si sondé prêt.
+      platform: platform.isAndroid ? 'android' : platform.isElectron ? 'windows' : 'web',
+      ramMb: hardware?.memoryGb ? Math.round(hardware.memoryGb * 1024) : 0,
+      storageFreeGb: 0, cpuCores: webCaps.cpuCores,
+      webgpu: webCaps.webgpu, wasmSimd: webCaps.wasmSimd,
+      nativeBridge: runtimeProbe?.status === 'ready',
       batteryLevel: hardware?.batteryLevel ?? null, charging: hardware?.charging ?? null, thermal: 'unknown',
     },
     commercialRelease: true,
     installedIds: ['the-brain-symbolic-v3'],
-  }), [webCaps, hardware]);
+  }), [webCaps, hardware, runtimeProbe]);
   const meshNodes = useMemo(() => defaultMeshNodes(), []);
   const meshTasks = useMemo<MeshTask[]>((): MeshTask[] => [
     { id: 'mesh-candidates', kind: 'candidates', title: 'Candidats THE Brain', payload: { bpm: project.bpm }, ramMb: 256, estimatedSeconds: 45, priority: 4, attempts: 0 },
@@ -510,10 +549,10 @@ export function StudioOSView() {
     task: 'audio-generation', sensitivity: 'non-sensitive', commercialRelease: true,
     qualityNeed: 88, latencyBudgetMs: 120000,
     batteryLevel: hardware?.batteryLevel ?? null, charging: hardware?.charging ?? null,
-    thermal: 'unknown', clusterNodesOnline: 0, // nœuds ci-dessous = simulation, aucun cluster réel détecté
+    thermal: 'unknown', clusterNodesOnline: transportPaired ? 2 : 0, // simulation exclue : seul un pair signé en ligne compte
     cloudConfigured: false, cloudQuotaRemaining: 0, cloudLicenseConfirmed: false,
-    localModelInstalled: false, effectsMode: 'assisted', lockedEffectParams: [],
-  }), [hardware]);
+    localModelInstalled: isModelLoaded(runtimeReports, 'qwen-small-gguf-q4') || isModelLoaded(runtimeReports, 'llama-small-gguf-q4'), effectsMode: 'assisted', lockedEffectParams: [],
+  }), [hardware, transportPaired, runtimeReports]);
   const exportRealisticPreview = async () => {
     const sr = 44100;
     const string = renderPluckedString(57, { sampleRate: sr, seconds: 3, velocity: 0.82, body: 0.55 });
@@ -536,6 +575,45 @@ export function StudioOSView() {
     });
     setMeshLog(results.map((r) => `${r.taskId} → ${r.nodeId} · ${r.status} · ${r.summary}`));
     toast('CrewMesh : tâches planifiées et worker local exécuté (transport LAN à valider sur appareils).');
+  };
+
+  const connectTransport = () => {
+    const verdict = validateLanWebSocketUrl(transportUrl);
+    if (!verdict.ok) { toast(verdict.reason ?? 'URL LAN invalide.'); return; }
+    meshClientRef.current?.disconnect();
+    try {
+      const client = new CrewMeshLanClient({
+        url: transportUrl,
+        credentials: {
+          nodeId: transportNodeId.trim(), peerNodeId: transportPeerId.trim(),
+          pairingCode: transportCode.trim(), sharedSecret: transportSecret,
+        },
+        onState: (snapshot) => setTransportSnapshot(snapshot),
+        onMessage: (envelope) => setTransportLog((log) => [
+          `${envelope.type} signé reçu de ${envelope.fromNodeId} (seq ${envelope.seq})`, ...log,
+        ].slice(0, 6)),
+        onRejected: (reason) => setTransportLog((log) => [`Message refusé : ${reason}`, ...log].slice(0, 6)),
+      });
+      meshClientRef.current = client;
+      setTransportSecret(''); // le client garde le secret en mémoire, l'UI ne le persiste jamais
+      client.connect();
+      toast(verdict.warning ?? 'Connexion LAN lancée : appairage seulement après message signé du pair.');
+    } catch (error) {
+      toast(error instanceof Error ? error.message : String(error));
+    }
+  };
+  const disconnectTransport = () => {
+    meshClientRef.current?.disconnect();
+    meshClientRef.current = null;
+  };
+  const sendTransportCheckpoint = () => {
+    const result = meshClientRef.current?.enqueue('checkpoint', {
+      taskId: 'transport-check', stage: 'test appairage', progress: 0.5,
+      dataHash: `project-${project.id}`,
+    });
+    toast(result?.accepted
+      ? 'Checkpoint signé mis en file/envoi vers le pair appairé.'
+      : `Checkpoint refusé : ${result?.reason ?? 'transport non connecté'}`);
   };
 
   const career = careerPipeline({ beats: 1, ready: qc && qc.score >= 78 ? 1 : 0, clients: 0, placements: 0, revenueEur: 0 });
@@ -923,12 +1001,75 @@ export function StudioOSView() {
           <p className="small">
             Catalogue {CREW_MODEL_CATALOG.length} modèles GGUF/ONNX/LiteRT/ExecuTorch/symboliques · adaptateurs {MODEL_RUNTIME_ADAPTERS.map((a) => a.label).join(', ')}.
             WebGPU {webCaps.webgpu ? 'détecté' : 'non détecté'} · WASM SIMD {webCaps.wasmSimd ? 'oui' : 'non'} · {webCaps.cpuCores} cœurs logiques.
-            {modelChoice ? ` Choix langage actuel : ${modelChoice.model.label} via ${modelChoice.adapter} (score ${modelChoice.score}). ${modelChoice.warnings.join(' ')}` : ' Aucun modèle langage compatible sans pont natif/cluster.'}
+            {modelChoice ? ` Candidat langage (non chargé tant que le pont ne le déclare pas) : ${modelChoice.model.label} via ${modelChoice.adapter} (score ${modelChoice.score}). ${modelChoice.warnings.join(' ')}` : ' Aucun modèle langage chargeable sans pont natif sondé prêt ou cluster appairé.'}
           </p>
           <div className="row wrap">
             <button className="btn small" onClick={() => setDeviceBenchmark(benchmarkDevice())}>Benchmark cet appareil</button>
             {deviceBenchmark && <span className="small">Tier {deviceBenchmark.tier} · {deviceBenchmark.opsPerSecond.toLocaleString('fr-FR')} ops/s · {deviceBenchmark.recommendation}</span>}
           </div>
+          <h4 className="h3">Adaptateurs runtime — état réel</h4>
+          <p className="small">{runtimeProbe?.reason ?? 'Sonde du pont natif CrewModelRuntime en cours…'}</p>
+          <ul className="small">
+            {runtimeReports.map((report) => (
+              <li key={report.id}><b>{report.label}</b> · {report.state} · {report.canLoadModel ? 'peut charger un modèle' : 'ne peut pas charger de modèle'} · chargé(s) : {report.loadedModelIds.join(', ') || 'aucun'} — {report.note}</li>
+            ))}
+          </ul>
+          <div className="row wrap">
+            <button className="btn small ghost" onClick={() => void probeCrewModelRuntime().then(setRuntimeProbe)}>Re-sonder le pont runtime natif</button>
+          </div>
+          <h3 className="h3">CrewMesh — transport LAN réel (appairé, signé)</h3>
+          <p className="small">
+            <strong>Réel, pas simulation :</strong> client WebSocket LAN vers un pair que tu renseignes.
+            Socket ouverte ≠ appairé : l’état ne passe à « paired-online » qu’après une enveloppe signée
+            HMAC valide du pair (expiration + anti-replay). Aucun serveur CrewMesh n’est livré dans l’app :
+            il faut un pair qui parle ce protocole. ws:// est signé mais en clair et peut être bloqué par
+            Android/WebView ; wss:// avec certificat valide pour la confidentialité.
+          </p>
+          <p className="small">
+            Découverte mDNS : {mdnsResult ? `${mdnsResult.status} — ${mdnsResult.reason}` : 'sonde du pont natif en cours…'}
+            {mdnsResult && mdnsResult.peers.length > 0 && (
+              <> Pairs annoncés : {mdnsResult.peers.map((peer) => `${peer.label} (${peer.url})`).join(' · ')}</>
+            )}
+          </p>
+          <div className="row wrap">
+            <button className="btn small ghost" onClick={() => void discoverCrewMeshPeers().then(setMdnsResult)}>Re-sonder la découverte mDNS (pont natif)</button>
+            {mdnsResult?.peers.map((peer) => (
+              <button key={peer.url} className="btn small ghost" onClick={() => setTransportUrl(peer.url)}>Utiliser {peer.label}</button>
+            ))}
+          </div>
+          <div className="field">
+            <label htmlFor="mesh-transport-url">URL WebSocket LAN du pair</label>
+            <input id="mesh-transport-url" value={transportUrl} onChange={(e) => setTransportUrl(e.target.value)} placeholder="ws://192.168.1.10:8787 ou wss://pc.local:8787" autoComplete="off" />
+          </div>
+          <div className="row wrap">
+            <div className="field">
+              <label htmlFor="mesh-node-id">Identifiant local</label>
+              <input id="mesh-node-id" value={transportNodeId} onChange={(e) => setTransportNodeId(e.target.value)} autoComplete="off" />
+            </div>
+            <div className="field">
+              <label htmlFor="mesh-peer-id">Identifiant du pair</label>
+              <input id="mesh-peer-id" value={transportPeerId} onChange={(e) => setTransportPeerId(e.target.value)} autoComplete="off" />
+            </div>
+            <div className="field">
+              <label htmlFor="mesh-pairing-code">Code d’appairage confirmé</label>
+              <input id="mesh-pairing-code" value={transportCode} onChange={(e) => setTransportCode(e.target.value)} placeholder="123-456" autoComplete="off" />
+            </div>
+            <div className="field">
+              <label htmlFor="mesh-pairing-secret">Secret partagé (16+ caractères, jamais persisté)</label>
+              <input id="mesh-pairing-secret" type="password" value={transportSecret} onChange={(e) => setTransportSecret(e.target.value)} autoComplete="off" />
+            </div>
+          </div>
+          <div className="row wrap">
+            <button className="btn small primary" onClick={connectTransport}>Connecter le pair LAN</button>
+            <button className="btn small ghost" onClick={disconnectTransport} disabled={!transportSnapshot || transportSnapshot.state === 'closed'}>Déconnecter</button>
+            <button className="btn small" onClick={sendTransportCheckpoint} disabled={!transportPaired}>Envoyer un checkpoint signé de test</button>
+          </div>
+          <p className="small" aria-live="polite">
+            {transportSnapshot
+              ? `État réel : ${transportSnapshot.state} · ${transportSnapshot.url} · ${transportSnapshot.confidentiality === 'tls' ? 'TLS' : 'signé en clair'} · file ${transportSnapshot.queueSize} · en attente d’ack ${transportSnapshot.unackedSize} · checkpoints ${transportSnapshot.checkpointCount} · reconnexions ${transportSnapshot.reconnectAttempts}/${transportSnapshot.maxReconnectAttempts} · messages refusés ${transportSnapshot.rejectedCount}${transportSnapshot.lastPeerSeenAtMs ? ` · pair vu à ${new Date(transportSnapshot.lastPeerSeenAtMs).toLocaleTimeString('fr-FR')}` : ' · pair jamais vu'}${transportSnapshot.lastError ? ` · erreur : ${transportSnapshot.lastError}` : ''}`
+              : 'État réel : aucun transport connecté (la simulation ci-dessous ne compte pas comme cluster).'}
+          </p>
+          {transportLog.map((line) => <p key={line} className="tiny muted">{line}</p>)}
           <h3 className="h3">CrewMesh Cluster — simulation PC + 2 à 3 Android</h3>
           <p className="small"><strong>Simulation :</strong> les nœuds ci-dessous sont fictifs, aucun appareil n'est détecté ni appairé. Code d’appairage exemple : <b>{meshPairingCode(project.id)}</b> · transport LAN/mDNS et arrière-plan Android à valider sur appareils réels.</p>
           <ul className="small">

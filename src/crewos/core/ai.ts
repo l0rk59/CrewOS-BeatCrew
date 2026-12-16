@@ -19,6 +19,16 @@ import {
   aiChat, aiEmbedding, AiGatewayError, normalizeAiBaseUrl, testAiConnection,
   type AiGatewayConfig, type AiProviderId,
 } from '../../integration/ai-gateway';
+import type { FreeProviderPurpose } from '../../unified/freeProviders';
+
+export type { FreeProviderPurpose };
+
+/** Libellés de l'usage déclaré des fournisseurs gratuits (gate prototype). */
+export const FREE_PROVIDER_PURPOSE_LABELS: Record<FreeProviderPurpose, string> = {
+  prototype: 'Prototype / exploration (paliers gratuits prototype-only autorisés)',
+  production: 'Production (paliers gratuits prototype-only refusés)',
+  commercial: 'Commercial / monétisé (paliers gratuits prototype-only refusés)',
+};
 
 export type Capability = 'texte' | 'embeddings' | 'transcription' | 'tagging' | 'vision';
 
@@ -143,6 +153,12 @@ export interface AiSettings {
   consents: AiConsents;
   /** Budget quotidien d'appels cloud (0 = illimité). Protège les quotas gratuits. */
   dailyCloudBudget: number;
+  /**
+   * Usage déclaré des fournisseurs gratuits, transmis au gate
+   * free-provider : en production/commercial, les paliers gratuits
+   * réservés au prototypage sont refusés (repli local/règles).
+   */
+  freeProviderPurpose: FreeProviderPurpose;
 }
 
 const emptySlot = (): ProviderSlot => ({ providerId: '', baseUrl: '', model: '' });
@@ -158,6 +174,7 @@ export function defaultAiSettings(): AiSettings {
     },
     consents: { audioCloud: false, sensitiveCloud: false },
     dailyCloudBudget: 100,
+    freeProviderPurpose: 'prototype',
   };
 }
 
@@ -517,6 +534,9 @@ async function runAttempt(
       sensitivity: 'public',
       // decideRoute + confirmCloud ont déjà autorisé cet envoi précis.
       consentCloud: true,
+      // Usage déclaré dans les réglages CrewOS : le gate refuse les
+      // paliers prototype-only en production/commercial.
+      purpose: input.settings.freeProviderPurpose ?? 'prototype',
       budgetEur: 0,
       resolveKeyRef: () => input.getKey(route.provider.id) ?? null,
       fetchFn: input.fetchImpl ? adaptFetch(input.fetchImpl) : undefined,

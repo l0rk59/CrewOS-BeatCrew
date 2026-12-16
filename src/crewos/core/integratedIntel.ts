@@ -10,6 +10,10 @@
  */
 import { SEED_TASTE_PROFILE } from './spotify';
 import { auditGoodMusic, blueprintForBrief, generateWorldCandidate, type WorldCandidate } from './worldMusic';
+import {
+  buildExternalEvidence, chordRootFingerprint, chordRootsFromNames,
+  feedbackScoreFromVerdicts, maxJaccardSimilarity, qcScoreFromRecords,
+} from './externalEvidence';
 import type { ModuleCollection, WorkspaceState } from './types';
 
 export const PERFORMANCE_BUDGETS = {
@@ -593,13 +597,57 @@ export function generateMusicCandidates(
   // dans la génération THE Brain, pas de simples fiches.
   {
     const bp = blueprintForBrief(briefText);
-    const tasteWeights = preference.weights;
+    // Poids de goût seulement s'ils viennent d'un apprentissage réel
+    // (feedback/favoris/corrections) : le profil seed Spotify seul ne
+    // compte pas comme évidence.
+    const tasteWeights = preference.evidence > 0 ? preference.weights : undefined;
+    // Évidence externe réelle du workspace : feedbacks enregistrés et QC
+    // MixCheck mesurés. Absents = champs absents, jamais inventés.
+    const feedbacks = state.learning.feedback;
+    const feedbackScore = feedbackScoreFromVerdicts(
+      feedbacks.filter((f) => f.useful).length, feedbacks.length,
+    );
+    const qc = qcScoreFromRecords(state.mixChecks ?? []);
+    // Références locales comparables : accords des idées et progressions
+    // déjà dans le workspace (empreintes de bigrammes de racines).
+    const referenceFingerprints = [
+      ...state.ideas.map((idea) => chordRootFingerprint(chordRootsFromNames(idea.chords))),
+      ...(state.progressions ?? []).map((r) => chordRootFingerprint(chordRootsFromNames(
+        `${typeof r.data?.chords === 'string' ? r.data.chords : ''} ${r.notes} ${r.title}`,
+      ))),
+    ].filter((f) => f.size > 0);
     const candidates: GeneratedCandidate[] = Array.from({ length: count }, (_, index) => {
-      const w = generateWorldCandidate(bp, {
+      const candidateOpts = {
         seed: `${options.seed ?? briefText}|${index}`,
         bpm: brief.bpm, energy: brief.energy, tasteWeights,
         mutation: 0.12 + (index % 5) * 0.14,
+      };
+      // Double passe : la similarité se mesure sur les accords réellement
+      // générés, puis le même seed est rescoré avec l'évidence complète
+      // (l'évidence ne change pas les notes, seulement les scores).
+      const draft = generateWorldCandidate(bp, candidateOpts);
+      const similarity = maxJaccardSimilarity(
+        chordRootFingerprint(draft.chords.map((c) => c.notes[0] ?? draft.rootMidi)),
+        referenceFingerprints,
+      );
+      const externalEvidence = buildExternalEvidence({
+        ...(feedbackScore !== undefined ? {
+          feedback: {
+            score: feedbackScore,
+            source: `${feedbacks.length} feedback(s) CrewOS (${feedbacks.filter((f) => f.useful).length} utiles)`,
+          },
+        } : {}),
+        ...(qc ? {
+          qc: { score: qc.score, source: `${qc.count} MixCheck(s) mesuré(s) CrewOS` },
+        } : {}),
+        ...(similarity ? {
+          similarity: {
+            score: similarity.similarity,
+            source: `accords comparés à ${similarity.compared} idée(s)/progression(s) locale(s)`,
+          },
+        } : {}),
       });
+      const w = generateWorldCandidate(bp, { ...candidateOpts, externalEvidence });
       const effects = planEffects(brief, w.bpm, preference);
       const byName = Object.fromEntries(effects.effects.map((e) => [e.name, e]));
       if (byName.reverb) byName.reverb.params = { ...byName.reverb.params, mix: w.mix.reverbMix, decaySec: w.mix.reverbDecaySec, preDelayMs: w.mix.preDelayMs };

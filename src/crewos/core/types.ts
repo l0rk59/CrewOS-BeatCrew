@@ -180,6 +180,15 @@ export interface Release extends BaseEntity {
   platforms: string[];
   checklist: ChecklistItem[];
   ideaId?: string;
+  /** Release commerciale/monétisée : déclenche le gate datasets NC/ND. */
+  commercial?: boolean;
+  /**
+   * Datasets NC/ND déclarés validés juridiquement ou désactivés pour le
+   * commercial (ids du registre datasetProvenance). Déclaration tracée,
+   * non vérifiée par l'app ; sans elle, la revendication commerciale
+   * reste bloquée par le gate.
+   */
+  datasetGateResolvedIds?: string[];
 }
 
 /** Registre des fichiers partagés entre modules / appareils (SyncBridge). */

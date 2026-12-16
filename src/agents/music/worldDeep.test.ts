@@ -136,3 +136,98 @@ describe('critique adverse : veto borné branché dans produceBeat', () => {
     expect(project.patterns.length).toBeGreaterThan(0);
   });
 });
+
+describe('évidence externe + verdict veto persistés dans le projet', () => {
+  it('maqâm + feedback réel : feedback/QC mesurés dans crew.worldDeep, confiance relevée', async () => {
+    const bare = await produceBeat(brief('maqâm bayati oud darbuka contemplatif'), ctx());
+    const proven = await produceBeat(
+      brief('maqâm bayati oud darbuka contemplatif', { feedback: { likes: 8, dislikes: 2 } }),
+      ctx(),
+    );
+    const world = proven.crew!.worldDeep!;
+    expect(world.externalEvidence?.feedbackScore).toBeCloseTo(9 / 12);
+    // QC = review Critik mesurée sur la prise finale, pas un nombre inventé.
+    const reviewValues = Object.values(proven.crew!.review!);
+    expect(world.externalEvidence?.measuredQc)
+      .toBeCloseTo(reviewValues.reduce((a, v) => a + v, 0) / reviewValues.length / 100);
+    expect(world.externalEvidence?.referenceSimilarity).toBeUndefined();
+    expect(world.evidence?.join(' ')).toMatch(/feedback utilisateur agrégé/);
+    expect(world.evidence?.join(' ')).toMatch(/QC audio mesuré/);
+    expect(world.evidence?.join(' ')).toMatch(/avis enregistré/);
+    expect(world.scoreConfidence!).toBeGreaterThan(bare.crew!.worldDeep!.scoreConfidence!);
+    // Round-trip stockage/import : évidence + sources/avoid survivent.
+    const roundTrip = normalizeProject(JSON.parse(JSON.stringify(proven)));
+    expect(roundTrip.crew?.worldDeep?.externalEvidence?.feedbackScore).toBeCloseTo(9 / 12);
+    expect(roundTrip.crew?.worldDeep?.evidence?.length).toBeGreaterThan(0);
+    expect(roundTrip.crew?.worldDeep?.sources?.length).toBeGreaterThan(0);
+    expect(roundTrip.crew?.worldDeep?.avoid?.length).toBeGreaterThan(0);
+  });
+
+  it('sans feedback ni référence : pas d’évidence feedback/similarité fabriquée', async () => {
+    const project = await produceBeat(brief('raga du soir tala tabla sitar'), ctx());
+    const world = project.crew!.worldDeep!;
+    expect(world.externalEvidence?.feedbackScore).toBeUndefined();
+    expect(world.externalEvidence?.referenceSimilarity).toBeUndefined();
+    expect(world.externalEvidence?.measuredQc).toBeGreaterThan(0);
+  });
+
+  it('verdict veto persisté dans crew, survit au round-trip, formes bornées à l’import', async () => {
+    const project = await produceBeat(
+      { genre: 'boombap', mood: '', structure: 'loop', sampling: 'off', complexity: 0.5, energy: 0.5, seed: 2024, prompt: '' },
+      ctx(),
+    );
+    const veto = project.crew!.veto!;
+    expect(veto.maxIterations).toBe(1);
+    expect(veto.overridableBy).toBe('user');
+    expect(veto.initialReasons?.length).toBeGreaterThan(0);
+    expect(['retry-kept', 'retry-discarded', 'residual']).toContain(veto.outcome);
+    expect(veto.scores).toEqual(project.crew!.review);
+    const roundTrip = normalizeProject(JSON.parse(JSON.stringify(project)));
+    expect(roundTrip.crew?.veto?.outcome).toBe(veto.outcome);
+    expect(roundTrip.crew?.veto?.initialReasons).toEqual(veto.initialReasons);
+    // Import hostile : outcome inconnu et scores hors bornes sont nettoyés.
+    const tampered = JSON.parse(JSON.stringify(project)) as typeof project;
+    (tampered.crew!.veto as unknown as Record<string, unknown>).outcome = 'boucle-infinie';
+    tampered.crew!.veto!.scores = { harmonie: 9999 };
+    const cleaned = normalizeProject(tampered);
+    expect(cleaned.crew?.veto?.outcome).not.toBe('boucle-infinie' as never);
+    expect(cleaned.crew?.veto?.scores.harmonie).toBe(100);
+  });
+
+  it('prise sans veto : verdict none persisté aussi', async () => {
+    const project = await produceBeat(brief('maqâm bayati oud darbuka contemplatif'), ctx());
+    expect(project.crew?.veto?.active).toBe(false);
+    expect(project.crew?.veto?.outcome).toBe('none');
+  });
+});
+
+describe('similarité référence mesurée dans produceBeat', () => {
+  it('morceau de référence fourni : similarité accords calculée et persistée', async () => {
+    const profile = {
+      seconds: 180, gridStart: 0, bpm: 100, bpmConfidence: 0.9, gridFit: 0.9,
+      swing16: 50, swing8: 50, key: { root: 9, minor: true, confidence: 0.9 },
+      chords: ['Am', 'F', 'C', 'G', 'Am', 'F', 'C', 'G'], harmonicRhythm: 1,
+      energy: [-6, -3], sections: [0],
+      drums: {
+        kick: Array(16).fill(0), snare: Array(16).fill(0), hat: Array(16).fill(0),
+        kickVel: Array(16).fill(0), snareVel: Array(16).fill(0), hatVel: Array(16).fill(0),
+        patterns: [],
+      },
+      density: { kick: 2, snare: 2, hat: 8 },
+      spectrum: { bands: [100, 1000], db: [-10, -12], tilt: -2 },
+      stereo: { width: 0.4, lowWidth: 0.1 },
+      loudness: { lufs: -12, truePeakDb: -1, crestDb: 8, psrDb: 7, lra: 4 },
+    };
+    const project = await produceBeat(
+      brief('maqâm bayati oud darbuka contemplatif', {
+        reference: { name: 'Référence test', profile },
+      }),
+      ctx(),
+    );
+    const world = project.crew!.worldDeep!;
+    expect(world.externalEvidence?.referenceSimilarity).toBeGreaterThanOrEqual(0);
+    expect(world.externalEvidence?.referenceSimilarity).toBeLessThanOrEqual(1);
+    expect(world.evidence?.join(' ')).toMatch(/similarité référence mesurée/);
+    expect(world.evidence?.join(' ')).toMatch(/Référence test/);
+  });
+});

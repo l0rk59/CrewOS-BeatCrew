@@ -60,25 +60,63 @@ export const DATASET_PROVENANCE: DatasetProvenance[] = [
   },
 ];
 
-export function datasetCommercialGate(commercialRelease: boolean): {
+export const DATASET_GATE_DISCLAIMER =
+  'Ce gate est un garde-fou produit, pas un avis juridique : il bloque la revendication « libre commercial » tant que les sources NC/ND n’ont pas été validées juridiquement ou désactivées pour l’usage commercial.';
+
+export interface DatasetCommercialGate {
+  /** true seulement si la revendication commerciale est permise par ce gate. */
   ok: boolean;
+  /** Alias explicite de `ok` pour les écrans release. */
+  commercialClaimAllowed: boolean;
   blockers: string[];
   warnings: string[];
   attributions: string[];
-} {
+  /** Datasets NC/ND restant à valider/désactiver pour cette release. */
+  pendingDatasetIds: string[];
+  disclaimer: string;
+}
+
+/**
+ * Gate release commerciale. `resolvedDatasetIds` = datasets NC/ND que
+ * l'utilisateur déclare avoir fait valider juridiquement ou désactivés
+ * pour le commercial (déclaration tracée dans la release, pas vérifiée
+ * par le code). Sans résolution complète, la revendication commerciale
+ * est bloquée et l'avertissement doit être affiché tel quel.
+ */
+export function datasetCommercialGate(
+  commercialRelease: boolean,
+  opts: { resolvedDatasetIds?: Iterable<string> } = {},
+): DatasetCommercialGate {
   const attributions = DATASET_PROVENANCE.map((d) => `${d.name} — ${d.licence}. ${d.attribution}`);
   if (!commercialRelease) {
-    return { ok: true, blockers: [], warnings: ['Usage non commercial : attributions à conserver quand même.'], attributions };
+    return {
+      ok: true, commercialClaimAllowed: true, blockers: [],
+      warnings: ['Usage non commercial : attributions à conserver quand même.'],
+      attributions, pendingDatasetIds: [], disclaimer: DATASET_GATE_DISCLAIMER,
+    };
   }
-  const toValidate = DATASET_PROVENANCE.filter((d) => d.commercial !== 'oui');
+  const resolved = new Set(opts.resolvedDatasetIds ?? []);
+  const pending = DATASET_PROVENANCE.filter(
+    (d) => d.commercial !== 'oui' && !resolved.has(d.id),
+  );
+  const blockers = pending.map(
+    (d) => `${d.name} (${d.licence}) : validation juridique ou désactivation requise avant release monétisée — revendication « libre commercial » bloquée.`,
+  );
   return {
     // Pas un blocage absolu du produit, mais un blocage de la revendication
     // « libre commercial » : l'appelant doit valider ou désactiver.
-    ok: false,
-    blockers: toValidate.map(
-      (d) => `${d.name} (${d.licence}) : validation juridique ou désactivation requise avant release monétisée.`,
-    ),
-    warnings: ['Attributions CC BY à publier dans les crédits de la release.'],
+    ok: pending.length === 0,
+    commercialClaimAllowed: pending.length === 0,
+    blockers,
+    warnings: [
+      'Release commerciale/monétisée : des statistiques dérivées de sources NC/ND sont embarquées (progressions CC BY-NC, références de mix majoritairement NC/ND).',
+      'Attributions CC BY à publier dans les crédits de la release.',
+      ...(pending.length === 0
+        ? ['Sources NC/ND déclarées validées ou désactivées pour cette release : déclaration de l’utilisateur, non vérifiée par l’app.']
+        : []),
+    ],
     attributions,
+    pendingDatasetIds: pending.map((d) => d.id),
+    disclaimer: DATASET_GATE_DISCLAIMER,
   };
 }

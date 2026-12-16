@@ -2,8 +2,9 @@
  *  consentements, budget, apprentissage local. Aucune clé codée en dur. */
 import { useState } from 'react';
 import {
-  CAPABILITY_LABELS, PRIVACY_LABELS, PROVIDERS, buildDataset, providerById,
-  testConnection, type Capability, type PrivacyMode, type ProviderSlot,
+  CAPABILITY_LABELS, FREE_PROVIDER_PURPOSE_LABELS, PRIVACY_LABELS, PROVIDERS,
+  buildDataset, providerById, testConnection,
+  type Capability, type FreeProviderPurpose, type PrivacyMode, type ProviderSlot,
 } from '../core/ai';
 import { useAi } from '../core/aiStore';
 import { useStore } from '../core/store';
@@ -120,6 +121,18 @@ export default function AiGateway() {
             />
             J’autorise l’envoi d’audio brut vers le cloud (transcription)
           </label>
+          <label>Usage des fournisseurs gratuits
+            <select
+              value={settings.freeProviderPurpose}
+              onChange={(e) => ai.setSettings({
+                ...settings, freeProviderPurpose: e.target.value as FreeProviderPurpose,
+              })}
+            >
+              {(Object.keys(FREE_PROVIDER_PURPOSE_LABELS) as FreeProviderPurpose[]).map((purpose) => (
+                <option key={purpose} value={purpose}>{FREE_PROVIDER_PURPOSE_LABELS[purpose]}</option>
+              ))}
+            </select>
+          </label>
           <label>Budget cloud quotidien (appels, 0 = illimité)
             <input
               type="number" min={0} max={100000} value={settings.dailyCloudBudget}
@@ -129,6 +142,16 @@ export default function AiGateway() {
             />
           </label>
         </div>
+        {settings.freeProviderPurpose !== 'prototype' && (
+          <p className="warning" role="alert">
+            ⚠ Usage {settings.freeProviderPurpose} déclaré : les paliers gratuits réservés
+            au prototypage (NVIDIA NIM, Cohere Trial, Jina, OpenRouter :free, HF ZeroGPU,
+            Gemini free tier) sont refusés par le gate free-provider ; l’appel retombe
+            alors sur le local ou les règles. Revérifie les conditions de chaque
+            fournisseur avant un usage production/commercial — ce réglage n’est pas un
+            avis juridique.
+          </p>
+        )}
         <p className="muted" role="status">
           Appels cloud aujourd’hui : {ai.cloudCallsToday}
           {settings.dailyCloudBudget > 0 ? ` / ${settings.dailyCloudBudget}` : ' (budget illimité)'}.

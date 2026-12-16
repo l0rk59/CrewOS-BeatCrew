@@ -16,19 +16,23 @@ export const MODEL_CATALOG:ModelEntry[]=[
  {id:'embeddings-onnx',name:'Embeddings musique ONNX int8',task:'embeddings',format:'ONNX',runtimes:['onnxruntime-web','onnxruntime-mobile','webgpu'],sizeGb:0.12,minRamGb:0.5,quantization:'int8',license:'Selon modèle choisi (vérifier)',commercial:false,hashRequired:true,source:'Catalogue opt-in',notes:'Licence selon modèle choisi (vérifier avant release monétisée). RAG sémantique au-delà du TF-IDF intégré.'},
  {id:'neural-dsp-amp',name:'Neural DSP ampli/saturation',task:'neural-dsp',format:'ONNX',runtimes:['onnxruntime-web','onnxruntime-mobile','wasm-cpu'],sizeGb:0.02,minRamGb:0.2,quantization:'fp32/int8',license:'Modèle CrewOS / vérifiée',commercial:true,hashRequired:true,source:'CrewOS',notes:'MLP intégré déjà actif; ONNX pour variantes entraînées.'},
 ];
-export interface DeviceCaps{platform:'android'|'windows'|'web';ramGb:number;freeStorageGb:number;webGpu:boolean;wasm:boolean;gpu?:string;npu?:boolean;batteryLevel?:number;charging?:boolean;thermal?:'normal'|'warm'|'hot'}
+export interface DeviceCaps{platform:'android'|'windows'|'web';ramGb:number;freeStorageGb:number;webGpu:boolean;wasm:boolean;gpu?:string;npu?:boolean;batteryLevel?:number;charging?:boolean;thermal?:'normal'|'warm'|'hot';/** true seulement si le pont natif CrewModelRuntime a été sondé prêt (native-runtime.ts). */nativeBridgeReady?:boolean;/** Moteur ONNX Web réellement embarqué/initialisé. */onnxWebEngineReady?:boolean}
 export function detectWebCaps():DeviceCaps{
   const nav=typeof navigator!=='undefined'?navigator as Navigator&{deviceMemory?:number;gpu?:unknown}:undefined;
   // Capacités inconnues = 0 (inconnu), jamais inventées : les plans qui en
   // dépendent avertissent au lieu de promettre RAM/stockage fictifs.
   return{platform:'web',ramGb:nav?.deviceMemory??0,freeStorageGb:0,webGpu:Boolean(nav?.gpu),wasm:typeof WebAssembly!=='undefined'};
 }
+// Honnête : une plateforme/capacité ne vaut pas moteur. Les runtimes
+// natifs exigent un pont sondé prêt ; ONNX Web exige un moteur embarqué
+// initialisé ; wasm-cpu = moteurs intégrés CrewOS (toujours là si WASM).
 export function runtimeAvailable(runtime:RuntimeKind,caps:DeviceCaps){
   switch(runtime){
-    case 'webgpu':return caps.webGpu;
-    case 'wasm-cpu':case 'onnxruntime-web':return caps.wasm;
-    case 'onnxruntime-mobile':case 'litert-lm':case 'executorch':return caps.platform==='android';
-    case 'llama.cpp':return caps.platform!=='web';
+    case 'webgpu':return caps.webGpu&&Boolean(caps.onnxWebEngineReady);
+    case 'wasm-cpu':return caps.wasm;
+    case 'onnxruntime-web':return Boolean(caps.onnxWebEngineReady);
+    case 'onnxruntime-mobile':case 'litert-lm':case 'executorch':return caps.platform==='android'&&Boolean(caps.nativeBridgeReady);
+    case 'llama.cpp':return caps.platform!=='web'&&Boolean(caps.nativeBridgeReady);
     case 'endpoint-personnel':return true;
   }
 }

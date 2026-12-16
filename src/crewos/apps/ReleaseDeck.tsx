@@ -4,6 +4,7 @@ import { useStore } from '../core/store';
 import { defaultChecklist, newId, refOf } from '../core/workspace';
 import type { Release, ReleaseStatus } from '../core/types';
 import { CrossActions, EmptyState, RelationsList, SendToBeatCrew } from './shared';
+import { DATASET_PROVENANCE, datasetCommercialGate } from '../../unified/datasetProvenance';
 
 const STATUSES: ReleaseStatus[] = ['idée', 'production', 'mix', 'mastering', 'prête', 'publiée'];
 const PLATFORMS = ['Spotify', 'Apple Music', 'YouTube', 'Bandcamp', 'SoundCloud', 'Deezer', 'TikTok'];
@@ -86,6 +87,7 @@ export default function ReleaseDeck() {
                   </li>
                 ))}
               </ul>
+              <DatasetGatePanel release={r} />
               <RelationsList kind="release" id={r.id} />
               <div className="card-actions">
                 <button type="button" className="btn small" onClick={() => { setEditing(r); setCreating(false); }}>✏️ Modifier</button>
@@ -113,9 +115,10 @@ function ReleaseEditor({ release, onClose }: { release: Release | null; onClose:
   const [status, setStatus] = useState<ReleaseStatus>(release?.status ?? 'production');
   const [releaseDate, setReleaseDate] = useState(release?.releaseDate ?? '');
   const [platforms, setPlatforms] = useState<string[]>(release?.platforms ?? ['Spotify']);
+  const [commercial, setCommercial] = useState(release?.commercial ?? false);
 
   const save = () => {
-    const patch = { title: title.trim() || 'Release sans titre', artist, status, releaseDate, platforms };
+    const patch = { title: title.trim() || 'Release sans titre', artist, status, releaseDate, platforms, commercial };
     if (release) dispatch({ type: 'release/update', id: release.id, patch });
     else dispatch({
       type: 'release/add',
@@ -146,6 +149,13 @@ function ReleaseEditor({ release, onClose }: { release: Release | null; onClose:
           <input type="date" value={releaseDate} onChange={(e) => setReleaseDate(e.target.value)} />
         </label>
       </div>
+      <label className="check">
+        <input
+          type="checkbox" checked={commercial}
+          onChange={(e) => setCommercial(e.target.checked)}
+        />
+        Release commerciale / monétisée (déclenche le gate datasets NC/ND)
+      </label>
       <fieldset>
         <legend>Plateformes</legend>
         <div className="checkbox-grid">
@@ -167,5 +177,75 @@ function ReleaseEditor({ release, onClose }: { release: Release | null; onClose:
         <button type="button" className="btn ghost" onClick={onClose}>Annuler</button>
       </div>
     </form>
+  );
+}
+
+
+/**
+ * Gate datasets NC/ND branché sur la release : en commercial, la
+ * revendication « libre commercial » reste bloquée tant que chaque source
+ * NC/ND n'est pas déclarée validée juridiquement ou désactivée.
+ * Avertissement explicite, pas un avis juridique.
+ */
+function DatasetGatePanel({ release }: { release: Release }) {
+  const { dispatch } = useStore();
+  const gate = datasetCommercialGate(release.commercial ?? false, {
+    resolvedDatasetIds: release.datasetGateResolvedIds ?? [],
+  });
+  if (!release.commercial) {
+    return (
+      <p className="muted small">
+        Datasets embarqués : usage non commercial déclaré. Si cette release devient
+        monétisée, coche « commerciale » à l’édition : le gate NC/ND bloquera la
+        revendication « libre commercial » jusqu’à validation/désactivation des
+        sources concernées. {gate.disclaimer}
+      </p>
+    );
+  }
+  const toggleResolved = (datasetId: string, resolved: boolean) => {
+    const current = new Set(release.datasetGateResolvedIds ?? []);
+    if (resolved) current.add(datasetId);
+    else current.delete(datasetId);
+    dispatch({
+      type: 'release/update', id: release.id,
+      patch: { datasetGateResolvedIds: [...current] },
+    });
+  };
+  return (
+    <div className={gate.commercialClaimAllowed ? 'notice' : 'warning'} role="alert">
+      <strong>
+        {gate.commercialClaimAllowed
+          ? 'Gate datasets NC/ND : revendication commerciale débloquée par ta déclaration.'
+          : '⛔ Gate datasets NC/ND : revendication « libre commercial » BLOQUÉE pour cette release monétisée.'}
+      </strong>
+      {gate.warnings.map((warning) => <p key={warning} className="small">{warning}</p>)}
+      {gate.blockers.map((blocker) => <p key={blocker} className="small">{blocker}</p>)}
+      <ul className="checklist">
+        {DATASET_PROVENANCE.filter((d) => d.commercial !== 'oui').map((d) => (
+          <li key={d.id}>
+            <label className="check">
+              <input
+                type="checkbox"
+                checked={(release.datasetGateResolvedIds ?? []).includes(d.id)}
+                onChange={(e) => toggleResolved(d.id, e.target.checked)}
+              />
+              <span>
+                {d.name} ({d.licence}) — je déclare cette source validée
+                juridiquement ou désactivée pour l’usage commercial
+              </span>
+            </label>
+          </li>
+        ))}
+      </ul>
+      <p className="small muted">{gate.disclaimer}</p>
+      <details>
+        <summary>Attributions à publier dans les crédits</summary>
+        <ul>
+          {gate.attributions.map((attribution) => (
+            <li key={attribution} className="small">{attribution}</li>
+          ))}
+        </ul>
+      </details>
+    </div>
   );
 }

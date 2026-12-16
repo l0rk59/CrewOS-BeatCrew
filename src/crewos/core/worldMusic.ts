@@ -467,6 +467,8 @@ export interface WorldExternalEvidence {
   feedbackScore?: number;
   /** QC audio mesuré sur un rendu réel (0..1). */
   measuredQc?: number;
+  /** Provenance lisible de chaque valeur (n feedbacks, source QC, références comparées). */
+  sources?: string[];
 }
 
 export function generateWorldCandidate(
@@ -631,6 +633,7 @@ export function generateWorldCandidate(
     evidence.push(`QC audio mesuré ${clamp(ext.measuredQc).toFixed(2)}`);
     evidenceWeight += 0.3;
   }
+  for (const source of ext.sources ?? []) evidence.push(`source : ${source}`);
   const tasteKnown = !!opts.tasteWeights && Object.keys(opts.tasteWeights).length > 0;
   if (tasteKnown) { evidence.push('poids de goût appris des feedbacks'); evidenceWeight += 0.15; }
   // Sans référence comparée, l'originalité reste une borne prudente, pas un fait.

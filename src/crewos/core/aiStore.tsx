@@ -60,6 +60,9 @@ function migrateSettings(loaded: unknown): AiSettings {
     consents: { ...base.consents, ...((raw.consents as object) ?? {}) },
     dailyCloudBudget: typeof raw.dailyCloudBudget === 'number'
       ? raw.dailyCloudBudget : base.dailyCloudBudget,
+    freeProviderPurpose: ['prototype', 'production', 'commercial'].includes(raw.freeProviderPurpose as string)
+      ? (raw.freeProviderPurpose as AiSettings['freeProviderPurpose'])
+      : base.freeProviderPurpose,
   };
 }
 

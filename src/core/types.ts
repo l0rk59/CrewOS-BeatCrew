@@ -518,6 +518,24 @@ export interface CrewMeta {
   vision?: ArtDirection;
   /** last listening session: scores 0..100 by criterion */
   review?: Record<string, number>;
+  /**
+   * Verdict du veto critique borné, persisté avec le projet : motifs durs
+   * mesurés seulement, 1 relance max, levable par Lorenzo. `active` décrit
+   * la prise finale livrée ; `outcome` dit ce qui s'est passé (relance
+   * retenue/écartée/échouée, veto résiduel à trancher).
+   */
+  veto?: {
+    active: boolean;
+    reasons: string[];
+    maxIterations: 1;
+    overridableBy: 'user';
+    outcome: 'none' | 'retry-kept' | 'retry-discarded' | 'retry-failed' | 'residual';
+    /** motifs du premier veto, avant relance éventuelle */
+    initialReasons?: string[];
+    /** scores mesurés de la prise finale au moment du verdict */
+    scores: Record<string, number>;
+    at: number;
+  };
   /** the reference track the beat was made after (measurements only) */
   reference?: ReferenceTrack;
   /** the hook's progression in numerals ("i bVI iv V") */
@@ -543,6 +561,17 @@ export interface CrewMeta {
     sources?: string[];
     /** garde-fous culturels du blueprint (sacré, clichés, confusions) */
     avoid?: string[];
+    /** évidence externe réellement utilisée par les scores (vide = symbolique seul) */
+    evidence?: string[];
+    /** 0..1, croît seulement avec l'évidence externe */
+    scoreConfidence?: number;
+    /** valeurs d'évidence mesurées (feedback/QC/similarité) et leurs sources */
+    externalEvidence?: {
+      referenceSimilarity?: number;
+      feedbackScore?: number;
+      measuredQc?: number;
+      sources?: string[];
+    };
   };
 }
 

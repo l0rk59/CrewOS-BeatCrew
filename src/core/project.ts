@@ -796,6 +796,49 @@ function cleanWorldDeep(x: unknown): CrewMeta['worldDeep'] {
     scores,
     explanations: strList(x.explanations, 16, 500),
     risks: strList(x.risks, 16, 500),
+    ...(strList(x.sources, 16, 500).length ? { sources: strList(x.sources, 16, 500) } : {}),
+    ...(strList(x.avoid, 16, 500).length ? { avoid: strList(x.avoid, 16, 500) } : {}),
+    ...(strList(x.evidence, 24, 500).length ? { evidence: strList(x.evidence, 24, 500) } : {}),
+    ...(typeof x.scoreConfidence === 'number' && Number.isFinite(x.scoreConfidence)
+      ? { scoreConfidence: num(x.scoreConfidence, 0, 0, 1) } : {}),
+    ...(cleanExternalEvidence(x.externalEvidence)
+      ? { externalEvidence: cleanExternalEvidence(x.externalEvidence) } : {}),
+  };
+}
+
+function cleanExternalEvidence(
+  x: unknown,
+): NonNullable<CrewMeta['worldDeep']>['externalEvidence'] {
+  if (!isRecord(x)) return undefined;
+  const out: NonNullable<NonNullable<CrewMeta['worldDeep']>['externalEvidence']> = {};
+  for (const key of ['referenceSimilarity', 'feedbackScore', 'measuredQc'] as const) {
+    if (typeof x[key] === 'number' && Number.isFinite(x[key])) out[key] = num(x[key], 0, 0, 1);
+  }
+  const sources = strList(x.sources, 16, 500);
+  if (sources.length) out.sources = sources;
+  return Object.keys(out).length ? out : undefined;
+}
+
+/** Verdict veto relu du stockage/import : formes connues seulement, borné. */
+function cleanVeto(x: unknown): CrewMeta['veto'] {
+  if (!isRecord(x) || typeof x.active !== 'boolean') return undefined;
+  const scores: Record<string, number> = {};
+  if (isRecord(x.scores)) {
+    for (const [k, v] of Object.entries(x.scores).slice(0, 16)) {
+      if (typeof v === 'number' && Number.isFinite(v)) scores[k.slice(0, 50)] = num(v, 0, 0, 100);
+    }
+  }
+  const initialReasons = strList(x.initialReasons, 16, 500);
+  return {
+    active: x.active,
+    reasons: strList(x.reasons, 16, 500),
+    maxIterations: 1,
+    overridableBy: 'user',
+    outcome: oneOf(x.outcome, ['none', 'retry-kept', 'retry-discarded', 'retry-failed', 'residual'] as const,
+      x.active ? 'residual' : 'none'),
+    ...(initialReasons.length ? { initialReasons } : {}),
+    scores,
+    at: int(x.at, 0, 0, 4102444800000),
   };
 }
 
@@ -841,6 +884,7 @@ function cleanCrew(x: unknown): CrewMeta | undefined {
     ...(dig ? { dig } : {}),
     ...(vision ? { vision } : {}),
     ...(review ? { review } : {}),
+    ...(cleanVeto(x.veto) ? { veto: cleanVeto(x.veto) } : {}),
     ...(reference ? { reference } : {}),
     ...(progression ? { progression } : {}),
     ...(ear ? { ear } : {}),

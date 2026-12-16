@@ -114,4 +114,36 @@ describe('intelligence intégrée v2', () => {
     expect(plan.externalModels).toContain('jamais requises');
     expect(plan.acceleration).toContain('CPU léger');
   });
+
+  it('évidence externe réelle : feedback CrewOS + QC MixCheck + similarité idées locales', () => {
+    const state = createInitialState();
+    state.learning.feedback = [
+      { id: 'f1', targetKind: 'idea', targetId: state.ideas[0]!.id, useful: true, createdAt: 1 },
+      { id: 'f2', targetKind: 'idea', targetId: state.ideas[0]!.id, useful: true, createdAt: 2 },
+      { id: 'f3', targetKind: 'idea', targetId: state.ideas[1]!.id, useful: false, createdAt: 3 },
+    ];
+    state.mixChecks = [{
+      id: 'mc1', collection: 'mixChecks', title: 'Mix mesuré', status: 'prêt',
+      notes: '', tags: [], linkedIds: [], data: { score: 84 },
+      sourceApp: 'mixcheck', createdAt: 1, updatedAt: 2,
+    }];
+    const { candidates } = generateMusicCandidates(state, 'maqâm bayati oud darbuka', { count: 4 });
+    const evidence = candidates[0]!.deep!.evidence.join(' ; ');
+    expect(evidence).toMatch(/feedback utilisateur agrégé 0\.60/);
+    expect(evidence).toMatch(/QC audio mesuré 0\.84/);
+    expect(evidence).toMatch(/similarité référence mesurée/);
+    expect(evidence).toMatch(/3 feedback\(s\) CrewOS \(2 utiles\)/);
+    expect(evidence).toMatch(/1 MixCheck\(s\) mesuré\(s\)/);
+    expect(evidence).toMatch(/idée\(s\)\/progression\(s\) locale\(s\)/);
+    expect(candidates[0]!.deep!.scoreConfidence).toBeGreaterThan(0.8);
+  });
+
+  it('sans feedback ni MixCheck : aucune évidence feedback/QC fabriquée', () => {
+    const state = createInitialState();
+    state.ideas = [];
+    const { candidates } = generateMusicCandidates(state, 'raga tala tabla', { count: 4 });
+    const evidence = candidates[0]!.deep!.evidence.join(' ; ');
+    expect(evidence).not.toMatch(/feedback utilisateur|QC audio|similarité référence/);
+    expect(candidates[0]!.explanations.join(' ')).toMatch(/aucune évidence externe/);
+  });
 });

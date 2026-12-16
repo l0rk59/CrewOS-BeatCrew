@@ -47,7 +47,9 @@ describe('CrewModel Runtime',()=>{
     const caps={platform:'android' as const,ramGb:12,freeStorageGb:700,webGpu:false,wasm:true,npu:true};
     const m=MODEL_CATALOG.find(x=>x.id==='llm-litert-1b')!;
     expect(planModelInstall(m,caps).ok).toBe(false);
-    expect(planModelInstall(m,caps,{explicitConsent:true,licenseShown:true,hash:'a'.repeat(64)}).ok).toBe(true);
+    // Sans pont natif sondé prêt, aucun modèle LiteRT n'est installable/chargeable.
+    expect(planModelInstall(m,caps,{explicitConsent:true,licenseShown:true,hash:'a'.repeat(64)}).ok).toBe(false);
+    expect(planModelInstall(m,{...caps,nativeBridgeReady:true},{explicitConsent:true,licenseShown:true,hash:'a'.repeat(64)}).ok).toBe(true);
     const mg=MODEL_CATALOG.find(x=>x.id==='musicgen-small')!;
     expect(planModelInstall(mg,caps,{explicitConsent:true,licenseShown:true,hash:'a'.repeat(64),commercialRelease:true}).ok).toBe(false);
   });

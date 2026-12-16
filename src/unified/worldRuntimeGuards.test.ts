@@ -159,3 +159,25 @@ describe('BackupMesh chiffré = complet (audio inclus)', () => {
     await expect(decryptText('{"format":"autre"}', 'passphrase-test')).rejects.toThrow(/Format chiffré inconnu/);
   });
 });
+
+describe('gate datasets NC/ND branché release', () => {
+  it('commercial sans résolution : revendication bloquée, avertissement + disclaimer explicites', () => {
+    const gate = datasetCommercialGate(true);
+    expect(gate.commercialClaimAllowed).toBe(false);
+    expect(gate.pendingDatasetIds).toEqual(expect.arrayContaining(['progressions', 'references']));
+    expect(gate.blockers.join(' ')).toMatch(/revendication « libre commercial » bloquée/);
+    expect(gate.warnings.join(' ')).toMatch(/NC\/ND/);
+    expect(gate.disclaimer).toMatch(/pas un avis juridique/);
+  });
+
+  it('résolution déclarée complète : débloqué mais tracé comme déclaration non vérifiée', () => {
+    const gate = datasetCommercialGate(true, { resolvedDatasetIds: ['progressions', 'references'] });
+    expect(gate.ok).toBe(true);
+    expect(gate.commercialClaimAllowed).toBe(true);
+    expect(gate.pendingDatasetIds).toEqual([]);
+    expect(gate.warnings.join(' ')).toMatch(/non vérifiée/);
+    const partial = datasetCommercialGate(true, { resolvedDatasetIds: ['progressions'] });
+    expect(partial.commercialClaimAllowed).toBe(false);
+    expect(partial.pendingDatasetIds).toEqual(['references']);
+  });
+});

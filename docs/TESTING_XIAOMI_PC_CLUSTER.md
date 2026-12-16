@@ -5,16 +5,21 @@ ou build local, puis à la validation sur les appareils de Lorenzo.
 
 ## État honnête avant test (2026-12-16)
 
-- **Cluster = simulation étiquetée.** L'ordonnanceur, l'éligibilité
-  (batterie/thermique/heartbeat), le failover borné à 3 tentatives et les
-  enveloppes expurgées sont testés en local. Il n'y a **aucun transport
-  LAN/mDNS/WebSocket réel ni appairage effectif** dans cette version :
-  `simulateCluster()` et `defaultMeshNodes()` renvoient des nœuds fictifs
-  marqués `simulated`. Ne pas conclure « cluster validé » depuis l'écran.
-- **Runtime modèles = catalogue + garde-fous.** Aucun modèle GGUF/ONNX/LiteRT/
-  ExecuTorch n'est téléchargé ni exécuté par défaut ; les adaptateurs natifs
-  sont « à valider ». Capacités navigateur inconnues = inconnues (pas de
-  RAM/stockage inventés).
+- **Cluster = simulation étiquetée + client transport réel non validé sur
+  appareils.** L'ordonnanceur, l'éligibilité (batterie/thermique/heartbeat)
+  et le failover borné à 3 tentatives restent une simulation
+  (`simulateCluster()`/`defaultMeshNodes()`, nœuds `simulated`). Depuis la
+  vague 3, un **client** WebSocket LAN appairé existe (enveloppes HMAC,
+  expiration, anti-replay, heartbeat, file/checkpoints, reconnexion
+  bornée), testé en mocks seulement. Il n'y a **ni serveur/pair CrewMesh
+  livré, ni découverte mDNS** (pont natif `CrewMeshDiscovery` absent,
+  statut affiché), ni appairage effectif validé. Ne pas conclure
+  « cluster validé » depuis l'écran.
+- **Runtime modèles = catalogue + états honnêtes.** Aucun modèle
+  GGUF/ONNX/LiteRT/ExecuTorch n'est téléchargé, chargé ni exécuté sans
+  pont natif `CrewModelRuntime` sondé prêt (absent dans cette version) ;
+  WASM/WebGPU détectés ne valent pas moteur. Capacités navigateur
+  inconnues = inconnues (pas de RAM/stockage inventés).
 - **Spotify = OAuth PKCE codé, non validé avec le compte personnel.**
   Aucun audio Spotify, métadonnées seulement ; 401/429 remontent en erreur
   explicite (pas de bibliothèque « vide » silencieuse).
@@ -89,22 +94,36 @@ d'origine, pas de force-push.
    proposition de reconnexion, pas un profil vide silencieux.
 4. Vérifier qu'aucun token n'apparaît dans un export/backup/diagnostic.
 
-## 6. Cluster même réseau — seulement quand le transport natif existera
+## 6. Cluster même réseau — client livré, pair/serveur et mDNS à valider
 
-Pré-requis code (pas encore fait) : découverte mDNS `_crewmesh._tcp` ou
-équivalent natif, transport chiffré, appairage à usage unique expirant
-(5 min), heartbeat réel, exécution distante avec checkpoint. Tant que ces
-briques ne sont pas livrées, cette section est un protocole de test futur,
-pas un test exécutable.
+État code : client WebSocket LAN appairé livré et testé en mocks
+(Studio OS → « transport LAN réel »). Manquent : un pair/serveur parlant
+le protocole v2 (enveloppes HMAC, voir
+`src/integration/cluster-transport.ts`), la découverte mDNS native
+(`_crewmesh._tcp` via plugin `CrewMeshDiscovery`, absent → saisie
+manuelle de l'URL), l'exécution distante de tâches et l'arrière-plan
+Android. Permissions actuelles : `INTERNET`, `ACCESS_NETWORK_STATE`,
+`CHANGE_WIFI_MULTICAST_STATE` ; targetSdk 37 exigera
+`ACCESS_LOCAL_NETWORK` (runtime) ou le picker système quand le pont
+mDNS existera. `ws://` peut être bloqué par Android/WebView
+(cleartext/mixed content) : tester aussi `wss://` certificat valide.
 
 1. Même Wi-Fi/LAN pour PC + téléphones, isolation client du routeur désactivée.
-2. Activer le mode worker sur chaque appareil, appairage QR/code < 5 min,
-   confirmation des deux côtés ; code expiré ou réutilisé = refus.
-3. Lancer candidats/stems/QC en parallèle ; couper un téléphone (Wi-Fi off) :
-   reprise sur nœud éligible ou échec propre journalisé, max 3 tentatives.
+2. Démarrer le pair/serveur de test, renseigner URL LAN, identifiants,
+   code confirmé et secret partagé (16+ caractères, hors bande) des deux
+   côtés ; vérifier `awaiting-peer` puis `paired-online` seulement après
+   hello signé. Mauvais secret/code, enveloppe expirée ou rejouée = refus
+   journalisé, jamais d'état appairé.
+3. Envoyer le checkpoint signé de test, vérifier ack et checkpoint côté
+   pair ; couper le Wi-Fi du pair : heartbeat timeout, reconnexion
+   bornée, tâche non ackée remise en file puis renvoyée après
+   ré-appairage, max 3 tentatives.
 4. Batterie < 25 % non branchée ou téléphone chaud : nœud exclu des tâches
-   lourdes. Horloge d'un téléphone décalée : heartbeat futur rejeté.
+   lourdes (ordonnanceur). Horloge d'un téléphone décalée : enveloppe
+   future rejetée.
 5. Noter latence, chaleur, batterie consommée ; USB tethering en secours.
+   Vérifier que le secret n'apparaît ni dans les logs, ni dans un
+   export/backup, ni après redémarrage de l'app.
 
 ## 7. Runtime modèles et cloud (opt-in)
 
@@ -131,7 +150,7 @@ pas un test exécutable.
 |  | Téléphone 2 |  |  | ☐ OK ☐ KO ☐ non testé |  |  |
 |  | DAW/MIDI |  |  | ☐ OK ☐ KO ☐ non testé |  |  |
 |  | Spotify OAuth |  |  | ☐ OK ☐ KO ☐ non testé |  |  |
-|  | Cluster LAN |  | transport natif requis | ☐ non testé |  |  |
+|  | Cluster LAN |  | client livré, pair/mDNS natif requis | ☐ non testé |  |  |
 
 Critère go/no-go release : aucun KO sur perte de données (backup/restauration,
 arrière-plan), micro, export WAV/stems/MIDI ; le reste peut partir en

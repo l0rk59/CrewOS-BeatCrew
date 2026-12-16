@@ -101,6 +101,8 @@ export interface Brief {
   name?: string;
   /** what the user liked before in this style (learned on the device) */
   taste?: TasteBias;
+  /** verdicts réels (« J'aime » / « Pas pour moi ») de ce style, pour l'évidence feedback */
+  feedback?: { likes: number; dislikes: number };
   /** a track the user wants the beat to feel like: only its measurements, nothing is copied */
   reference?: ReferenceTrack;
   /** progressions of the last beats of this style: the next one takes another */

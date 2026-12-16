@@ -28,6 +28,7 @@ import { BRAIN_V3_LIMITS, modelMemory, routeBrainV3 } from '../core/brainV3';
 import { REALISTIC_AUDIO_LIMITS, chooseRenderEngine } from '../core/realisticAudio';
 import { COMPLETENESS_MATRIX, HELP_FR, ONBOARDING_STEPS, offlinePlan, onboardingProgress, storageQuotas } from '../core/completeness';
 import { CrossActions, EmptyState, RelationsList, SendToBeatCrew, TagList, downloadFile, formatDate } from './shared';
+import { validateLanWebSocketUrl } from '../../integration/cluster-transport';
 
 const RECIPES: DemoRecipe[] = ['kick','snare','hat','clap','bass','pad','arp','pluck'];
 const asStr=(v:unknown,f='')=>typeof v==='string'?v:f;
@@ -291,12 +292,13 @@ function ToolPanel({def,records,create,update:_update}:{def:ModuleDef;records:Mo
       tool=<><p>Code d’appairage : <strong>{pairingCode(123456)}</strong> · file offline et résolution par updatedAt.</p>
       <label>URL WebSocket locale / relais<input value={query} onChange={e=>setQuery(e.target.value)} placeholder="ws://192.168.1.10:8787"/></label>
       <div className="card-actions"><button className="btn" onClick={()=>{
-        if(!query.startsWith('ws://')&&!query.startsWith('wss://')){setMsg('URL ws:// ou wss:// requise.');return;}
-        const ws=new WebSocket(query);ws.onopen=()=>{ws.send(JSON.stringify({kind:'crewos-hello',at:Date.now()}));setMsg('Connecté au transport local ✓');};
-        ws.onerror=()=>setMsg('Transport injoignable : file offline conservée, aucun succès simulé.');
-        saveData({endpoint:query,queue:[],conflicts:'updatedAt'},'Session sync LAN');}}>Tester transport</button>
+        const verdict=validateLanWebSocketUrl(query);
+        if(!verdict.ok||!verdict.url){setMsg(verdict.reason??'URL LAN invalide.');return;}
+        const ws=new WebSocket(verdict.url);
+        ws.onopen=()=>{ws.close();setMsg('Socket LAN ouverte puis refermée : ce n’est pas un appairage. Le transport appairé signé vit dans Studio OS → CrewMesh transport LAN réel.');};
+        ws.onerror=()=>setMsg('Transport injoignable : file offline conservée, aucun succès simulé.');}}>Tester la socket LAN (sans appairage)</button>
       <button className="btn" onClick={()=>{const r=parseDeepLink('crewos://mixcheck?id=demo');setMsg(JSON.stringify(r));}}>Valider deep link</button></div>
-      <p className="muted">mDNS/Android natif à valider sur Xiaomi ; relais temps réel non déployé, mode asynchrone disponible.</p></>;break;
+      <p className="muted">Découverte mDNS seulement via pont natif (absent tant qu’aucun plugin n’est enregistré, état affiché dans Studio OS) ; relais temps réel non déployé, mode asynchrone disponible.</p></>;break;
     case 'dawbridge':
       tool=<><button className="btn primary" onClick={()=>{const pack=dawPack(state.releases[0]?.title??'Projet');saveData(pack,'Pack DAW');downloadFile('crewos-daw-pack.json',JSON.stringify(pack,null,2));}}>Exporter pack DAW + guides</button>
       <p className="muted">VST3/CLAP : spécification seulement, non livré.</p><details><summary>Contrats BeatCrew à valider</summary><pre className="data-pre">{beatcrewContractDoc()}</pre></details></>;break;

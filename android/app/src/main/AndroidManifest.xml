@@ -53,6 +53,18 @@
 
     <!-- Permissions -->
 
+    <!-- Cluster LAN (vague 3, vérifiées) : INTERNET pour le WebSocket LAN
+         appairé, ACCESS_NETWORK_STATE pour l'état réseau,
+         CHANGE_WIFI_MULTICAST_STATE pour le verrou multicast qu'exigera
+         la découverte mDNS native (NsdManager). Aucun plugin natif
+         CrewMeshDiscovery/CrewModelRuntime n'est encore enregistré
+         (MainActivity : SecureStore seul) : la découverte est donc
+         déclarée absente dans l'UI, et on ne déclare ni localisation, ni
+         NEARBY_WIFI_DEVICES, ni ACCESS_LOCAL_NETWORK (targetSdk 37 :
+         à déclarer + demander au runtime, ou picker système, le jour où
+         le pont mDNS existera). Cleartext non activé globalement :
+         ws:// LAN peut être bloqué par Android/WebView, wss:// ou pont
+         natif requis pour la confidentialité. -->
     <uses-permission android:name="android.permission.INTERNET" />
     <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
     <uses-permission android:name="android.permission.CHANGE_WIFI_MULTICAST_STATE" />

@@ -59,6 +59,16 @@ export function biasFor(taste: Taste, genreId: string): TasteBias | undefined {
   return { lanes: map(g.lanes), presets: map(g.presets), bpm: g.likes >= 2 && g.bpm !== null ? g.bpm : undefined };
 }
 
+/** Verdicts réels enregistrés pour un style (évidence feedback, pas un poids). */
+export function feedbackFor(
+  taste: Taste,
+  genreId: string,
+): { likes: number; dislikes: number } | undefined {
+  const g = taste.genres[genreId];
+  if (!g || g.likes + g.dislikes === 0) return undefined;
+  return { likes: g.likes, dislikes: g.dislikes };
+}
+
 export function tasteCount(taste: Taste): number {
   return Object.values(taste.genres).reduce((a, g) => a + g.likes + g.dislikes, 0);
 }

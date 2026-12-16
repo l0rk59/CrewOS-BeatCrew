@@ -9,7 +9,7 @@ import { renderProject } from '../audio/engine/render';
 import { samples, SampleStore } from '../audio/samples';
 import { banks } from '../audio/banks';
 import { interpretPrompt, produceBeat, reviseBeat } from '../agents/producer';
-import { biasFor, emptyTaste, mergeTaste, normalizeTaste, recordFeedback, type Taste } from '../agents/taste';
+import { biasFor, emptyTaste, feedbackFor, mergeTaste, normalizeTaste, recordFeedback, type Taste } from '../agents/taste';
 import { abortable, type AgentContext, type Brief } from '../agents/types';
 import type { ClaudeCrew } from '../agents/claude/crew';
 import type { Workspace } from '../agents/claude/tools';
@@ -716,7 +716,7 @@ export async function generateBeat(brief: Brief, autoplay = true): Promise<void>
     const genreId = interpretPrompt(brief.prompt ?? '').genre ?? brief.genre;
     let project: Project;
     try {
-      project = await produceStaged({ ...brief, taste: brief.taste ?? biasFor(loadTaste(), genreId), recentProgressions: brief.recentProgressions ?? recentProgressions(genreId) }, ctx);
+      project = await produceStaged({ ...brief, taste: brief.taste ?? biasFor(loadTaste(), genreId), feedback: brief.feedback ?? feedbackFor(loadTaste(), genreId), recentProgressions: brief.recentProgressions ?? recentProgressions(genreId) }, ctx);
     } catch (e) {
       // the old beat is intact; put its playback back the way it was
       if (wasPlaying && !engine.playing && !engine.starting) startPlayback(resumeMode, resumePattern);

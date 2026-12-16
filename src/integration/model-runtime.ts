@@ -99,7 +99,11 @@ export interface DeviceCapabilities {
   cpuCores: number;
   webgpu: boolean;
   wasmSimd: boolean;
-  nativeBridge: boolean; // Electron/Android plugin llama.cpp/ONNX/LiteRT
+  nativeBridge: boolean; // Electron/Android plugin llama.cpp/ONNX/LiteRT, seulement si sondé prêt
+  /** Moteur ONNX Runtime Web réellement embarqué/initialisé (WASM seul ne suffit pas). */
+  onnxWebEngineReady?: boolean;
+  /** Moteur WASM d'inférence réellement embarqué/initialisé. */
+  wasmEngineReady?: boolean;
   batteryLevel: number | null;
   charging: boolean | null;
   thermal: 'cool' | 'warm' | 'hot' | 'unknown';
@@ -118,9 +122,18 @@ export const RUNTIME_ADAPTERS: Array<{
   { id: 'executorch-android', label: 'ExecuTorch Android', formats: ['executorch'], requires: 'Plugin Android CrewModel', note: 'Petits LLM/audio sur téléphone.' },
 ];
 
+/**
+ * Adaptateurs pouvant réellement charger un modèle maintenant. Détecter
+ * WASM/WebGPU est une capacité, pas un moteur : wasm-cpu/webgpu/onnx-web
+ * ne sont listés que si un moteur embarqué est déclaré initialisé, et les
+ * adaptateurs natifs que si le pont a été sondé prêt (nativeBridge).
+ * Voir native-runtime.ts pour les états détaillés affichés à l'utilisateur.
+ */
 export function availableAdapters(device: DeviceCapabilities): RuntimeAdapterId[] {
-  const out: RuntimeAdapterId[] = ['integrated-symbolic', 'wasm-cpu', 'onnx-web'];
-  if (device.webgpu) out.push('webgpu');
+  const out: RuntimeAdapterId[] = ['integrated-symbolic'];
+  if (device.wasmEngineReady) out.push('wasm-cpu');
+  if (device.onnxWebEngineReady) out.push('onnx-web');
+  if (device.onnxWebEngineReady && device.webgpu) out.push('webgpu');
   if (device.nativeBridge) out.push('llama-cpp-native', 'onnx-native');
   if (device.nativeBridge && device.platform === 'android') out.push('litert-android', 'executorch-android');
   return out;

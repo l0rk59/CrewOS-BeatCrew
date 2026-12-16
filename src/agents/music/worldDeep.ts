@@ -8,7 +8,7 @@ import type { DrumType, Note, PatternCycle, Project, Track } from '../../core/ty
 import { makeDrumTrack } from '../../core/project';
 import {
   blueprintById, blueprintForBrief, generateWorldCandidate,
-  type WorldBlueprint, type WorldCandidate,
+  type WorldBlueprint, type WorldCandidate, type WorldExternalEvidence,
 } from '../../crewos/core/worldMusic';
 
 const WORLD_KEYWORDS = /maqam|maghreb|levant|oud|darbuka|bayati|hijaz|raga|tala|tabla|sitar|bansuri|gamelan|pelog|slendro|kenong|koto|guzheng|shakuhachi|erhu|clave|salsa|montuno|dembow|flamenco|compas|palmas|celtique|reel|jig|bodhran|balkan|aksak|afrobeat|amapiano|log drum|cinematique|orchestral/i;
@@ -84,11 +84,18 @@ export interface WorldDeepResult {
 export function applyWorldDeep(
   project: Project,
   bp: WorldBlueprint,
-  opts: { seed?: string; energy?: number } = {},
+  opts: {
+    seed?: string; energy?: number;
+    /** Évidence réelle (feedback/QC/similarité) : jamais fabriquée ici. */
+    externalEvidence?: WorldExternalEvidence;
+    tasteWeights?: Record<string, number>;
+  } = {},
 ): WorldDeepResult {
   const candidate = generateWorldCandidate(bp, {
     seed: opts.seed ?? `produceBeat|${project.id}`,
     bpm: project.bpm,
+    ...(opts.externalEvidence ? { externalEvidence: opts.externalEvidence } : {}),
+    ...(opts.tasteWeights ? { tasteWeights: opts.tasteWeights } : {}),
     // 60 = Do : la tonique du système monde EST la tonique du projet
     // (57+root transposait tout de +9 demi-tons, basse/accords désaccordés).
     rootMidi: 60 + project.key.root,
@@ -231,6 +238,10 @@ export function applyWorldDeep(
             risks: candidate.risks,
             sources: [...bp.sources],
             avoid: [...bp.avoid],
+            evidence: candidate.evidence,
+            scoreConfidence: candidate.scoreConfidence,
+            ...(opts.externalEvidence && Object.keys(opts.externalEvidence).length
+              ? { externalEvidence: opts.externalEvidence } : {}),
           },
         }
       : project.crew,

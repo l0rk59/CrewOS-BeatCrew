@@ -352,4 +352,25 @@ describe('unification gateway : ai.ts délègue à ai-gateway / free-provider', 
     const url = (fetchImpl as unknown as ReturnType<typeof vi.fn>).mock.calls[0]![0];
     expect(String(url)).toContain('/embeddings');
   });
+
+  it('purpose commercial des réglages CrewOS : palier prototype-only refusé, aucun fetch', async () => {
+    clearAiCache();
+    expect(defaultAiSettings().freeProviderPurpose).toBe('prototype');
+    const s = settingsWith({ freeProviderPurpose: 'commercial' });
+    s.capabilities.texte.local = { providerId: '', baseUrl: '', model: '' };
+    s.capabilities.texte.cloud = {
+      providerId: 'openrouter', baseUrl: 'https://openrouter.ai/api/v1',
+      model: 'meta-llama/llama-3.3-70b-instruct:free',
+    };
+    const fetchImpl = vi.fn(async () => { throw new Error('ne doit pas être appelé'); }) as unknown as typeof fetch;
+    const { text, provenance } = await executeChat({
+      settings: s, capability: 'texte', sensitivity: 'non-sensible',
+      messages: [{ role: 'user', content: 'question publique purpose commercial' }],
+      hasKey: () => true, getKey: () => 'k', rulesFallback: () => 'règles', fetchImpl,
+    });
+    expect(text).toBe('règles');
+    expect(provenance.mode).toBe('rules');
+    expect(provenance.reason).toMatch(/prototypage|commercial/);
+    expect(fetchImpl).not.toHaveBeenCalled();
+  });
 });

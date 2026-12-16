@@ -24,6 +24,12 @@ import type { Feel } from './music/groove';
 import { yieldAndCheckAborted, type AgentContext, type Brief } from './types';
 import { ensureTrainedData } from './trained-data';
 import { applyWorldDeep, explicitWorldBlueprint } from './music/worldDeep';
+import { generateWorldCandidate, type WorldExternalEvidence } from '../crewos/core/worldMusic';
+import {
+  buildExternalEvidence, chordRootFingerprint, chordRootsFromNames,
+  feedbackScoreFromTasteWeights, feedbackScoreFromVerdicts,
+  maxJaccardSimilarity, qcScoreFromScores,
+} from '../crewos/core/externalEvidence';
 
 export interface PromptHints {
   genre?: string;
@@ -335,11 +341,35 @@ export async function produceBeat(brief: Brief, ctx: AgentContext): Promise<Proj
 
   // 3bis. musique du monde profonde : microtons/cycles dans les notes réelles
   const preWorldProject = project;
+  // Évidence feedback réelle : verdicts enregistrés du style, sinon poids
+  // de goût appris. Rien d'enregistré = aucune évidence fabriquée.
+  const feedbackEvidence = ((): { score: number; source: string } | undefined => {
+    if (brief.feedback) {
+      const total = brief.feedback.likes + brief.feedback.dislikes;
+      const score = feedbackScoreFromVerdicts(brief.feedback.likes, total);
+      if (score !== undefined) {
+        return { score, source: `${total} avis enregistré(s) sur ce style (${brief.feedback.likes} « J'aime », ${brief.feedback.dislikes} « Pas pour moi »)` };
+      }
+    }
+    if (brief.taste) {
+      const score = feedbackScoreFromTasteWeights([
+        ...Object.values(brief.taste.lanes), ...Object.values(brief.taste.presets),
+      ]);
+      if (score !== undefined) return { score, source: 'poids de goût appris des avis précédents sur ce style' };
+    }
+    return undefined;
+  })();
+  const generationEvidence: WorldExternalEvidence = buildExternalEvidence(
+    feedbackEvidence ? { feedback: feedbackEvidence } : {},
+  );
+  let worldSeed = `produceBeat|${seed}`;
   if (worldBp) {
     if (!brief.bpm && !hints.bpm) {
       project = { ...project, bpm: Math.round((worldBp.bpm[0] + worldBp.bpm[1]) / 2) };
     }
-    const deep = applyWorldDeep(project, worldBp, { seed: `produceBeat|${seed}`, energy });
+    const deep = applyWorldDeep(project, worldBp, {
+      seed: worldSeed, energy, externalEvidence: generationEvidence,
+    });
     project = deep.project;
     log(
       'harmony',
@@ -368,6 +398,13 @@ export async function produceBeat(brief: Brief, ctx: AgentContext): Promise<Proj
   const lockExpected = ['808', 'dembow'].includes(genre.bass.style) && !worldBp;
   let review = reviewProject(project, { lockExpected, humanExpected: humanExpected(dir.feel) });
   const veto = critiqueVeto(review.scores, { lockExpected });
+  // Verdict veto persisté dans crew (voir CrewMeta.veto) : mis à jour selon
+  // l'issue de la relance, jamais seulement journalisé.
+  let vetoVerdict: NonNullable<Project['crew']>['veto'] = {
+    active: veto.active, reasons: veto.reasons, maxIterations: 1,
+    overridableBy: 'user', outcome: veto.active ? 'residual' : 'none',
+    scores: review.scores, at: Date.now(),
+  };
   if (veto.active) {
     log('critic', 'warn', `Veto critique borné (${veto.maxIterations} relance max, levable par Lorenzo) : ${veto.reasons.join(' ; ')}. Je relance une prise et je garde la meilleure.`, review.lines.join('\n'));
     try {
@@ -376,7 +413,7 @@ export async function produceBeat(brief: Brief, ctx: AgentContext): Promise<Proj
         const base = !brief.bpm && !hints.bpm
           ? { ...preWorldProject, bpm: Math.round((worldBp.bpm[0] + worldBp.bpm[1]) / 2) }
           : preWorldProject;
-        retry = applyWorldDeep(base, worldBp, { seed: `produceBeat|${seed}|veto1`, energy }).project;
+        retry = applyWorldDeep(base, worldBp, { seed: `produceBeat|${seed}|veto1`, energy, externalEvidence: generationEvidence }).project;
       } else {
         const retryRng = new Rng((seed ^ 0x51ab3) >>> 0);
         retry = redoBass(redoMelody(redoHarmony(redoDrums(project, genre, retryRng, {}), genre, retryRng), genre, retryRng, {}), genre, retryRng, {});
@@ -395,16 +432,85 @@ export async function produceBeat(brief: Brief, ctx: AgentContext): Promise<Proj
       if (!retryVeto.active || mean(retryReview.scores) > mean(review.scores)) {
         project = retry;
         review = retryReview;
+        if (worldBp) worldSeed = `produceBeat|${seed}|veto1`;
+        vetoVerdict = {
+          active: retryVeto.active, reasons: retryVeto.reasons, maxIterations: 1,
+          overridableBy: 'user',
+          outcome: retryVeto.active ? 'residual' : 'retry-kept',
+          initialReasons: veto.reasons, scores: review.scores, at: Date.now(),
+        };
         log('critic', 'done', `Relance veto retenue : ${Object.entries(review.scores).map(([k, v]) => `${k} ${v}/100`).join(' · ')}${retryVeto.active ? ` (veto résiduel : ${retryVeto.reasons.join(' ; ')} — à toi de trancher)` : ', veto levé'}.`, review.lines.join('\n'));
       } else {
+        vetoVerdict = {
+          ...vetoVerdict, outcome: 'retry-discarded',
+          initialReasons: veto.reasons, scores: review.scores, at: Date.now(),
+        };
         log('critic', 'warn', `Relance veto écartée (pas meilleure : ${Object.entries(retryReview.scores).map(([k, v]) => `${k} ${v}/100`).join(' · ')}) ; je garde la première prise, veto résiduel : ${veto.reasons.join(' ; ')}. À toi de trancher.`, review.lines.join('\n'));
       }
     } catch (e) {
       if ((e as Error).name === 'AbortError') throw e;
+      vetoVerdict = {
+        ...vetoVerdict, outcome: 'retry-failed',
+        initialReasons: veto.reasons, scores: review.scores, at: Date.now(),
+      };
       log('critic', 'warn', `Relance veto impossible (${(e as Error).message}) ; je garde la première prise. Veto : ${veto.reasons.join(' ; ')}.`);
     }
   }
-  project = { ...project, crew: { ...project.crew!, review: review.scores } };
+  // Évidence complète une fois la prise finale mesurée : QC = review Critik
+  // sur les notes réelles, similarité = accords du candidat comparés aux
+  // accords mesurés du morceau de référence (si fourni). Le même seed est
+  // rescoré : les notes ne changent pas, seuls scores/confiance montent
+  // avec l'évidence réellement disponible.
+  if (worldBp && project.crew?.worldDeep) {
+    const qcScore = qcScoreFromScores(Object.values(review.scores));
+    const draft = generateWorldCandidate(worldBp, {
+      seed: worldSeed, bpm: project.bpm, rootMidi: 60 + project.key.root, energy,
+    });
+    const similarity = brief.reference
+      ? maxJaccardSimilarity(
+          chordRootFingerprint(draft.chords.map((c) => c.notes[0] ?? draft.rootMidi)),
+          [chordRootFingerprint(chordRootsFromNames(brief.reference.profile.chords.join(' ')))],
+        )
+      : undefined;
+    const externalEvidence = buildExternalEvidence({
+      ...(feedbackEvidence ? { feedback: feedbackEvidence } : {}),
+      ...(qcScore !== undefined ? {
+        qc: {
+          score: qcScore,
+          source: `review Critik mesurée sur la prise finale (${Object.entries(review.scores).map(([k, v]) => `${k} ${v}/100`).join(' · ')})`,
+        },
+      } : {}),
+      ...(similarity ? {
+        similarity: {
+          score: similarity.similarity,
+          source: `accords comparés au morceau de référence « ${brief.reference!.name} » (mesures locales)`,
+        },
+      } : {}),
+    });
+    const rescored = generateWorldCandidate(worldBp, {
+      seed: worldSeed, bpm: project.bpm, rootMidi: 60 + project.key.root,
+      energy, externalEvidence,
+    });
+    project = {
+      ...project,
+      crew: {
+        ...project.crew,
+        worldDeep: {
+          ...project.crew.worldDeep,
+          scores: { ...rescored.scores },
+          explanations: rescored.explanations,
+          risks: rescored.risks,
+          evidence: rescored.evidence,
+          scoreConfidence: rescored.scoreConfidence,
+          externalEvidence,
+        },
+      },
+    };
+    if (rescored.evidence.length) {
+      log('critic', 'info', `Évidence externe du système monde : ${rescored.evidence.join(' ; ')} (confiance score ${rescored.scoreConfidence}).`);
+    }
+  }
+  project = { ...project, crew: { ...project.crew!, review: review.scores, veto: vetoVerdict } };
   const scoreLine = Object.entries(review.scores).map(([k, v]) => `${k} ${v}/100`).join(' · ');
   log('critic', 'done', `Écoute : ${scoreLine}.`, review.lines.join('\n'));
   log('director', 'done', aAndR(review.scores, dir), review.lines.join('\n'));
