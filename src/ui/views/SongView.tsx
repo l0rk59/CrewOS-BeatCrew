@@ -8,6 +8,7 @@ import { usePlayhead } from '../hooks';
 import { Icon } from '../Icon';
 import { CREW, type AgentId } from '../../agents/types';
 import { PlayerB } from './PlayerB';
+import { AudioVoicePanel, SongMapsPanel } from '../Vague6Panel';
 
 
 /** Mini-présence agents (direction C discrète, locale à cette vue). */
@@ -207,6 +208,8 @@ export function SongView() {
         </div>
       </aside>
       </div>
+      <AudioVoicePanel />
+      <SongMapsPanel />
     </div>
   );
 }
