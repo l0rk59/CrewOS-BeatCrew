@@ -8,6 +8,20 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { orphanSampleIds, referencedSampleIds, sweepOrphanSamples, type SampleGcDeps } from '../src/state/sample-gc';
 import { DEFAULT_SETTINGS, normalizeSettings } from '../src/state/settings';
+import { currentDeviceBudgetProfile } from '../src/integration/device-budgets';
+
+// Vague 5 : les tiers intelligence absents suivent l'appareil détecté,
+// plus les 1 To du Xiaomi imposés partout.
+const deviceTiers = (() => {
+  const i = currentDeviceBudgetProfile().intelligence;
+  return {
+    intelligenceDeviceCapacityGb: i.deviceCapacityGb,
+    intelligenceReserveFreeGb: i.reserveFreeGb,
+    intelligenceHotGb: i.hotGb,
+    intelligenceWarmGb: i.warmGb,
+    intelligenceColdGb: i.coldGb,
+  };
+})();
 import { Rng } from '../src/core/random';
 import { audioPeak, measureLoudness, spectralBalance, toMono } from '../src/audio/dsp/analysis';
 import { collectEvents } from '../src/core/timeline';
@@ -159,7 +173,7 @@ describe('validation des réglages relus (R12)', () => {
       lastProjectId: 123,
       champInconnu: 'abandonné',
     });
-    expect(s).toEqual({ ...DEFAULT_SETTINGS, maxTurns: 120, clearKeyConsent: false });
+    expect(s).toEqual({ ...DEFAULT_SETTINGS, ...deviceTiers, maxTurns: 120, clearKeyConsent: false });
     expect(normalizeSettings({ maxTurns: 1 }).maxTurns).toBe(5);
     expect(normalizeSettings({ maxTurns: Number.NaN }).maxTurns).toBe(DEFAULT_SETTINGS.maxTurns);
     expect(normalizeSettings({ maxTurns: 40.6 }).maxTurns).toBe(41);
@@ -172,9 +186,9 @@ describe('validation des réglages relus (R12)', () => {
     expect(normalizeSettings({ apiKey: 'sk-ant-test' }).clearKeyConsent).toBeUndefined();
     expect(normalizeSettings({}).clearKeyConsent).toBeUndefined();
     expect(normalizeSettings({ clearKeyConsent: 1 }).clearKeyConsent).toBe(false);
-    expect(normalizeSettings(null)).toEqual(DEFAULT_SETTINGS);
-    expect(normalizeSettings('réglages')).toEqual(DEFAULT_SETTINGS);
-    expect(normalizeSettings([1, 2])).toEqual(DEFAULT_SETTINGS);
+    expect(normalizeSettings(null)).toEqual({ ...DEFAULT_SETTINGS, ...deviceTiers });
+    expect(normalizeSettings('réglages')).toEqual({ ...DEFAULT_SETTINGS, ...deviceTiers });
+    expect(normalizeSettings([1, 2])).toEqual({ ...DEFAULT_SETTINGS, ...deviceTiers });
   });
 });
 
@@ -441,6 +455,9 @@ class FakeAudioContext {
   }
   createAnalyser(): FakeNode {
     return this.make('analyser');
+  }
+  createStereoPanner(): FakeNode {
+    return this.make('panner');
   }
   createChannelSplitter(): FakeNode {
     return this.make('splitter');
