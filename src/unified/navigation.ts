@@ -7,6 +7,7 @@ import type { AppId, WorkspaceState } from '../crewos/core/types';
 import { APP_LABELS } from '../crewos/core/types';
 import type { Project } from '../core/types';
 import type { View } from '../state/store';
+import { foldSearchText } from './shortcuts';
 
 export type Surface =
   | { kind: 'beatcrew'; view: View }
@@ -86,23 +87,103 @@ export const DESTINATIONS: Destination[] = [
   ] },
 ];
 
-export interface SearchHit { label: string; detail: string; surface: Surface }
+export interface SearchHit {
+  label: string;
+  detail: string;
+  surface: Surface;
+  /** Entité CrewOS à mettre en avant à l'arrivée (route.focusId). */
+  focusId?: string;
+  /** Piste BeatCrew à sélectionner à l'arrivée. */
+  trackId?: string;
+}
 
-/** Recherche globale sur l'état partagé : workspace CrewOS + projet BeatCrew + modules. */
+/**
+ * Score d'un candidat pour des jetons déjà pliés (accents/casse).
+ * Tous les jetons doivent matcher (ET logique) ; le libellé pèse plus
+ * que le détail : exact > préfixe > début de mot > sous-chaîne.
+ * -1 = pas de match.
+ */
+function scoreHit(label: string, haystack: string, tokens: string[]): number {
+  const foldedLabel = foldSearchText(label);
+  const foldedHay = foldSearchText(haystack);
+  let score = 0;
+  for (const token of tokens) {
+    if (foldedLabel === token) score += 100;
+    else if (foldedLabel.startsWith(token)) score += 60;
+    else if (foldedLabel.split(/[^a-z0-9]+/).some((w) => w.startsWith(token))) score += 40;
+    else if (foldedLabel.includes(token)) score += 25;
+    else if (foldedHay.includes(token)) score += 8;
+    else return -1;
+  }
+  return score;
+}
+
+/**
+ * Recherche globale sur l'état partagé : workspace CrewOS + projet
+ * BeatCrew + modules + écrans. Insensible aux accents (« idee » trouve
+ * « Idée », « sequenceur » trouve « Séquenceur »), multi-jetons,
+ * classée par pertinence (un module exact n'est plus noyé sous 30
+ * samples), dédupliquée, et profonde : le résultat porte l'entité à
+ * focaliser, pas seulement l'écran.
+ */
 export function unifiedSearch(query: string, workspace: WorkspaceState, project: Project): SearchHit[] {
-  const q = query.trim().toLowerCase();
-  if (!q) return [];
-  const hits: SearchHit[] = [];
-  const push = (label: string, detail: string, surface: Surface) => {
-    if (label.toLowerCase().includes(q) || detail.toLowerCase().includes(q)) hits.push({ label, detail, surface });
+  const tokens = foldSearchText(query).split(/\s+/).filter(Boolean);
+  if (tokens.length === 0) return [];
+  const scored: { hit: SearchHit; score: number; order: number }[] = [];
+  let order = 0;
+  const push = (hit: SearchHit, haystack: string) => {
+    const score = scoreHit(hit.label, haystack, tokens);
+    if (score >= 0) scored.push({ hit, score, order: order++ });
   };
-  for (const s of workspace.samples) push(s.name, `Sample · ${s.type}`, { kind: 'crewos', app: 'samplevault' });
-  for (const i of workspace.ideas) push(i.title, `Idée · ${i.mood}`, { kind: 'crewos', app: 'ideacatcher' });
-  for (const n of workspace.notes) push(n.title, 'Note MindCrew', { kind: 'crewos', app: 'mindcrew' });
-  for (const r of workspace.releases) push(r.title, 'Release', { kind: 'crewos', app: 'releasedeck' });
-  for (const t of project.tracks) push(t.name, `Piste BeatCrew · ${project.name}`, { kind: 'beatcrew', view: 'sequencer' });
-  for (const [id, label] of Object.entries(APP_LABELS)) push(label, 'Module CrewOS', { kind: 'crewos', app: id as AppId });
-  for (const d of DESTINATIONS) push(d.label, 'Destination', d.surfaces[0]!.surface);
-  return hits.slice(0, 30);
+  for (const s of workspace.samples) {
+    push(
+      { label: s.name, detail: `Sample · ${s.type}${s.bpm ? ` · ${s.bpm} BPM` : ''}`, surface: { kind: 'crewos', app: 'samplevault' }, focusId: s.id },
+      `${s.type} ${s.tags.join(' ')} ${s.musicalKey ?? ''} sample`,
+    );
+  }
+  for (const i of workspace.ideas) {
+    push(
+      { label: i.title, detail: `Idée · ${i.status}${i.mood ? ` · ${i.mood}` : ''}`, surface: { kind: 'crewos', app: 'ideacatcher' }, focusId: i.id },
+      `${i.description} ${i.mood} ${i.chords} ${i.musicalKey} ${i.status} idee`,
+    );
+  }
+  for (const n of workspace.notes) {
+    push(
+      { label: n.title, detail: 'Note MindCrew', surface: { kind: 'crewos', app: 'mindcrew' }, focusId: n.id },
+      `${n.body} ${n.tags.join(' ')} note`,
+    );
+  }
+  for (const r of workspace.releases) {
+    push(
+      { label: r.title, detail: `Release · ${r.status}`, surface: { kind: 'crewos', app: 'releasedeck' }, focusId: r.id },
+      `${r.artist} ${r.status} release`,
+    );
+  }
+  for (const t of project.tracks) {
+    push(
+      { label: t.name, detail: `Piste BeatCrew · ${project.name}`, surface: { kind: 'beatcrew', view: 'sequencer' }, trackId: t.id },
+      `piste ${project.name}`,
+    );
+  }
+  for (const d of DESTINATIONS) {
+    push({ label: d.label, detail: 'Destination', surface: d.surfaces[0]!.surface }, 'destination section');
+    for (const s of d.surfaces) {
+      push({ label: s.label, detail: `Écran · ${d.label}`, surface: s.surface }, `ecran ${d.label}`);
+    }
+  }
+  for (const [id, label] of Object.entries(APP_LABELS)) {
+    push({ label, detail: 'Module CrewOS', surface: { kind: 'crewos', app: id as AppId } }, 'module crewos');
+  }
+  scored.sort((a, b) => b.score - a.score || a.order - b.order);
+  const seen = new Set<string>();
+  const hits: SearchHit[] = [];
+  for (const { hit } of scored) {
+    const key = `${foldSearchText(hit.label)}|${JSON.stringify(hit.surface)}|${hit.focusId ?? hit.trackId ?? ''}`;
+    if (seen.has(key)) continue;
+    seen.add(key);
+    hits.push(hit);
+    if (hits.length >= 12) break;
+  }
+  return hits;
 }
 

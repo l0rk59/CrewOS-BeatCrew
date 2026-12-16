@@ -58,3 +58,17 @@
 .unified-shell .bubble summary{color:#d7e8dc}
 .unified-shell .fader-wrap input[type="range"]{min-height:0;height:150px;min-width:26px}
 .unified-shell input[type="range"]{min-width:24px}
+
+/* Capture express, avis transitoire, résultat de recherche actif */
+.unified-capture{margin:.7rem 1rem 0;padding:.8rem 1rem;border:1px solid #2b3247;border-radius:16px;background:#12151f;display:flex;gap:.5rem;align-items:center;flex-wrap:wrap}
+.unified-capture label{font-weight:600}
+.unified-capture input{flex:1;min-width:220px;padding:.55rem .8rem;border-radius:10px;border:1px solid #2b3247;background:#0e1119;color:inherit;min-height:44px}
+.unified-capture input:focus-visible{outline:2px solid #8ee6b0;outline-offset:2px}
+.unified-capture button{min-height:44px;border-radius:10px;border:1px solid #5b4bdb;background:#5b4bdb;color:#fff;padding:.55rem .9rem;cursor:pointer}
+.unified-capture button.ghost{background:#12151f;border-color:#2b3247}
+.unified-capture-hint{flex-basis:100%;margin:0;color:#9aa4b5;font-size:.85rem}
+.unified-capture-error{flex-basis:100%;margin:0;color:#ff9d9d}
+.unified-notice{margin:.7rem 1rem 0;padding:.6rem 1rem;border:1px solid #245c38;border-radius:12px;background:#0f1a13;color:#c9f2d8}
+.unified-hits button.active{background:#1e2436}
+.unified-nav button:disabled,.unified-subnav button:disabled{opacity:.45;cursor:wait}
+@media (max-width:720px){.unified-capture,.unified-notice{margin-inline:.6rem}}

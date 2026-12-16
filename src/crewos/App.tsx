@@ -16,6 +16,9 @@ const PhaseModule = lazy(() => import('./apps/PhaseModules'));
 import { PHASE_MODULES } from './core/modules';
 import { useEffect, useState } from 'react';
 import { INTENTIONS, runAutonomousStudio, type AutonomyLevel } from './core/connectivity';
+import { altDestinationIndex, foldSearchText, isTypingTarget } from '../unified/shortcuts';
+
+const AUTONOMY_LEVELS: AutonomyLevel[] = ['manuel', 'assisté', 'autonome créatif', 'autonome studio'];
 
 const NAV: { id: AppId; emoji: string }[] = [
   { id: 'hub', emoji: '🎛️' },
@@ -35,22 +38,35 @@ export default function App({ embeddedRoute, hideSidebar = false }: { embeddedRo
   const [a11y, setA11y] = useState(() => {
     try { return JSON.parse(localStorage.getItem('crewos-a11y') ?? '{}') as { large?: boolean; motion?: boolean; contrast?: boolean }; } catch { return {}; }
   });
-  const [autonomy, setAutonomy] = useState<AutonomyLevel>(() => (localStorage.getItem('crewos-autonomy') as AutonomyLevel) || 'manuel');
+  const [autonomy, setAutonomy] = useState<AutonomyLevel>(() => {
+    const saved = localStorage.getItem('crewos-autonomy') as AutonomyLevel | null;
+    return saved && AUTONOMY_LEVELS.includes(saved) ? saved : 'manuel';
+  });
   const [killSwitch, setKillSwitch] = useState(() => localStorage.getItem('crewos-autonomy-kill') === '1');
   useEffect(() => { localStorage.setItem('crewos-a11y', JSON.stringify(a11y)); }, [a11y]);
   useEffect(() => { localStorage.setItem('crewos-autonomy', autonomy); }, [autonomy]);
   useEffect(() => { localStorage.setItem('crewos-autonomy-kill', killSwitch ? '1' : '0'); }, [killSwitch]);
+  // Raccourcis CrewOS. En fusionné (hideSidebar), Ctrl+K et Alt+chiffre
+  // appartiennent à la coquille unifiée : on ne garde que Ctrl+Z (undo
+  // workspace), jamais pendant une saisie (le Ctrl+Z du champ doit
+  // annuler le texte, pas tout le workspace), et Ctrl+Shift+Z ne doit
+  // pas déclencher un undo (pas de redo workspace).
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
-      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'z') { e.preventDefault(); undo(); }
-      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k') { e.preventDefault(); navigate('hub'); setTimeout(() => document.getElementById('global-search')?.focus(), 50); }
-      if (e.altKey && e.key === '1') navigate('hub');
-      if (e.altKey && e.key === '2') navigate('samplevault');
-      if (e.altKey && e.key === '3') navigate('agentos');
+      const mod = e.ctrlKey || e.metaKey;
+      if (mod && e.code === 'KeyZ' && !e.shiftKey && !isTypingTarget(e.target)) { e.preventDefault(); undo(); return; }
+      if (hideSidebar) return;
+      if (mod && e.code === 'KeyK') { e.preventDefault(); navigate('hub'); setTimeout(() => document.getElementById('global-search')?.focus(), 50); return; }
+      if (e.altKey && !mod && !isTypingTarget(e.target)) {
+        const idx = altDestinationIndex(e.code);
+        if (idx === 0) navigate('hub');
+        else if (idx === 1) navigate('samplevault');
+        else if (idx === 2) navigate('agentos');
+      }
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, [undo, navigate]);
+  }, [undo, navigate, hideSidebar]);
   useEffect(() => {
     if (autonomy !== 'autonome créatif' && autonomy !== 'autonome studio') return;
     if (killSwitch) return;
@@ -64,8 +80,32 @@ export default function App({ embeddedRoute, hideSidebar = false }: { embeddedRo
   const [navQuery, setNavQuery] = useState('');
   const unread = state.inbox.filter((m) => !m.read).length;
 
+  // Contrôles CrewOS partagés sidebar / barre embarquée : en fusionné, la
+  // sidebar est masquée mais undo, accessibilité, autonomie et kill
+  // switch doivent rester accessibles (ils l'étaient seulement ici).
+  const controls = (
+    <>
+      <details className="sidebar-settings">
+        <summary>Accessibilité, autonomie, batterie</summary>
+        <label className="check"><input type="checkbox" checked={Boolean(a11y.large)} onChange={(e) => setA11y({ ...a11y, large: e.target.checked })} /> Texte agrandi</label>
+        <label className="check"><input type="checkbox" checked={Boolean(a11y.motion)} onChange={(e) => setA11y({ ...a11y, motion: e.target.checked })} /> Réduire animations</label>
+        <label className="check"><input type="checkbox" checked={Boolean(a11y.contrast)} onChange={(e) => setA11y({ ...a11y, contrast: e.target.checked })} /> Contraste renforcé</label>
+        <label>Autonomous Studio
+          <select value={autonomy} onChange={(e) => setAutonomy(e.target.value as AutonomyLevel)}>
+            <option value="manuel">Manuel</option><option value="assisté">Assisté</option>
+            <option value="autonome créatif">Autonome créatif</option><option value="autonome studio">Autonome studio</option>
+          </select>
+        </label>
+        <label className="check"><input type="checkbox" checked={killSwitch} onChange={(e) => setKillSwitch(e.target.checked)} /> Kill switch autonomie{killSwitch ? ' (actif : autonomie coupée)' : ''}</label>
+        <p className="muted small">Arrière-plan web : minuteur au premier plan seulement. Android/Windows natifs à valider sur appareils. {hideSidebar ? 'Raccourci CrewOS : Ctrl+Z (annuler). Recherche et sections : Ctrl+K, Alt+1…9/0.' : 'Raccourcis Ctrl+K, Ctrl+Z, Alt+1/2/3.'}</p>
+      </details>
+      <button type="button" className="btn small ghost" disabled={!canUndo} onClick={undo}
+        title={canUndo ? 'Annuler la dernière action CrewOS (Ctrl+Z)' : 'Rien à annuler'}>↩ Annuler</button>
+    </>
+  );
+
   return (
-    <div className={`shell${a11y.large ? ' a11y-large' : ''}${a11y.motion ? ' a11y-reduce-motion' : ''}${a11y.contrast ? ' a11y-contrast' : ''}`}>
+    <div className={`shell${hideSidebar ? ' shell-embedded' : ''}${a11y.large ? ' a11y-large' : ''}${a11y.motion ? ' a11y-reduce-motion' : ''}${a11y.contrast ? ' a11y-contrast' : ''}`}>
       {!hideSidebar && (<nav className="sidebar" aria-label="Modules CrewOS">
         <div className="brand">
           <span className="brand-mark" aria-hidden="true">🎛️</span>
@@ -102,28 +142,14 @@ export default function App({ embeddedRoute, hideSidebar = false }: { embeddedRo
         <div className="nav-groups">
           {[...new Set(PHASE_MODULES.map((m) => m.family))].map((family) => (
             <section key={family} aria-label={family}><h2>{family}</h2><ul className="nav-list">
-              {PHASE_MODULES.filter((m) => m.family === family && APP_LABELS[m.id].toLowerCase().includes(navQuery.toLowerCase())).map((m) => (
+              {PHASE_MODULES.filter((m) => m.family === family && foldSearchText(APP_LABELS[m.id]).includes(foldSearchText(navQuery.trim()))).map((m) => (
                 <li key={m.id}><button type="button" className={`nav-item${route.app === m.id ? ' active' : ''}`}
                   aria-current={route.app === m.id ? 'page' : undefined} onClick={() => navigate(m.id)}>
                   <span aria-hidden="true">{m.emoji}</span><span className="nav-label">{APP_LABELS[m.id]}</span>
                 </button></li>))}
             </ul></section>))}
         </div>
-        <details className="sidebar-settings">
-          <summary>Accessibilité, autonomie, batterie</summary>
-          <label className="check"><input type="checkbox" checked={Boolean(a11y.large)} onChange={(e) => setA11y({ ...a11y, large: e.target.checked })} /> Texte agrandi</label>
-          <label className="check"><input type="checkbox" checked={Boolean(a11y.motion)} onChange={(e) => setA11y({ ...a11y, motion: e.target.checked })} /> Réduire animations</label>
-          <label className="check"><input type="checkbox" checked={Boolean(a11y.contrast)} onChange={(e) => setA11y({ ...a11y, contrast: e.target.checked })} /> Contraste renforcé</label>
-          <label>Autonomous Studio
-            <select value={autonomy} onChange={(e) => setAutonomy(e.target.value as AutonomyLevel)}>
-              <option value="manuel">Manuel</option><option value="assisté">Assisté</option>
-              <option value="autonome créatif">Autonome créatif</option><option value="autonome studio">Autonome studio</option>
-            </select>
-          </label>
-          <label className="check"><input type="checkbox" checked={killSwitch} onChange={(e) => setKillSwitch(e.target.checked)} /> Kill switch autonomie</label>
-          <p className="muted small">Arrière-plan web : minuteur au premier plan seulement. Android/Windows natifs à valider sur appareils. Raccourcis Ctrl+K, Ctrl+Z, Alt+1/2/3.</p>
-        </details>
-        <button type="button" className="btn small ghost" disabled={!canUndo} onClick={undo}>↩ Annuler</button>
+        {controls}
         <p className="sidebar-foot">
           Local-first · hybride IA
           <br />
@@ -131,6 +157,14 @@ export default function App({ embeddedRoute, hideSidebar = false }: { embeddedRo
         </p>
       </nav>)}
 
+      {hideSidebar && (
+        <div className="embedded-bar" role="region" aria-label="Contrôles CrewOS">
+          <strong>{APP_LABELS[route.app]}</strong>
+          {unread > 0 && <span className="badge" aria-label={`${unread} messages non lus`}>{unread} non lu{unread > 1 ? 's' : ''}</span>}
+          {killSwitch && <span className="badge" role="status">Kill switch actif</span>}
+          {controls}
+        </div>
+      )}
       <main className="main">
         {route.app === 'hub' && <Hub />}
         {route.app === 'samplevault' && <SampleVault />}

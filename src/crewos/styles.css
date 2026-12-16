@@ -311,3 +311,11 @@ legend { font-weight: 700; padding: 0 0.4rem; }
 :focus-visible{outline:3px solid #ffb454;outline-offset:2px}
 
 }
+
+/* Barre CrewOS embarquée (fusionné) : undo/a11y/autonomie/kill switch
+   restent accessibles quand la sidebar est masquée. */
+.embedded-bar{display:flex;gap:.6rem;align-items:center;flex-wrap:wrap;padding:.45rem 1rem;border-bottom:1px solid var(--border,#2b3247)}
+.embedded-bar .sidebar-settings{margin:0}
+.embedded-bar .sidebar-settings label{display:inline-block;margin:.2rem .6rem .2rem 0}
+.shell-embedded{flex-direction:column;min-height:0}
+.shell-embedded .main{flex:1;min-height:0}

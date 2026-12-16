@@ -8,6 +8,7 @@ import { newId, refOf } from '../core/workspace';
 import type { Idea, IdeaStatus } from '../core/types';
 import { keyOptions } from '../core/types';
 import { CrossActions, EmptyState, RelationsList, SendToBeatCrew } from './shared';
+import { parseQuickIdea } from '../../unified/shortcuts';
 
 const STATUSES: IdeaStatus[] = ['brute', 'en cours', 'arrangée', 'abandonnée'];
 
@@ -16,6 +17,27 @@ export default function IdeaCatcher() {
   const [editing, setEditing] = useState<Idea | null>(null);
   const [creating, setCreating] = useState(false);
   const [filter, setFilter] = useState<string>('toutes');
+  const [quick, setQuick] = useState('');
+  const [quickMsg, setQuickMsg] = useState('');
+
+  // Capture express : une ligne, Entrée, c'est enregistré. L'éditeur
+  // complet reste pour structurer ensuite (accords, samples, micro).
+  const saveQuick = () => {
+    const parsed = parseQuickIdea(quick);
+    if (!parsed) { setQuickMsg('Écris au moins un titre — « 92bpm » et « #sombre » sont reconnus.'); return; }
+    const now = Date.now();
+    dispatch({
+      type: 'idea/add',
+      idea: {
+        id: newId('idea'), title: parsed.title, description: '', chords: '',
+        bpm: parsed.bpm, musicalKey: '', mood: parsed.mood, status: 'brute',
+        sampleIds: [], sourceApp: 'ideacatcher', createdAt: now, updatedAt: now,
+      },
+    });
+    setQuick('');
+    setQuickMsg(`Idée capturée : « ${parsed.title} ».`);
+    if (filter !== 'toutes' && filter !== 'brute') setFilter('toutes');
+  };
 
   const ideas = useMemo(() => {
     let list = [...state.ideas].sort((a, b) => b.updatedAt - a.updatedAt);
@@ -30,6 +52,16 @@ export default function IdeaCatcher() {
         <h1>💡 IdeaCatcher</h1>
         <p className="subtitle">Capture l’idée en 10 secondes, structure-la ensuite. Samples, accords et enregistrements vivent ici.</p>
       </header>
+
+      <form className="toolbar" aria-label="Capture express d’idée"
+        onSubmit={(e) => { e.preventDefault(); saveQuick(); }}>
+        <label className="sr-only" htmlFor="idea-quick">Capture express : titre, 92bpm, #mood</label>
+        <input id="idea-quick" type="text" autoComplete="off" value={quick}
+          placeholder="Capture express : « Boucle nocturne 92bpm #sombre » puis Entrée"
+          onChange={(e) => { setQuick(e.target.value); setQuickMsg(''); }} />
+        <button type="submit" className="btn">⚡ Capturer</button>
+        {quickMsg && <span className="muted" role="status" aria-live="polite">{quickMsg}</span>}
+      </form>
 
       <div className="toolbar">
         <label>Statut
@@ -51,7 +83,14 @@ export default function IdeaCatcher() {
         />
       )}
 
-      {ideas.length === 0 && <EmptyState>Aucune idée ici. Capture la première !</EmptyState>}
+      {ideas.length === 0 && (state.ideas.length === 0
+        ? <EmptyState>Aucune idée ici. Capture la première avec le champ express ci-dessus !</EmptyState>
+        : (
+          <EmptyState>
+            Aucune idée au statut « {filter} » ({state.ideas.length} idée{state.ideas.length > 1 ? 's' : ''} au total).{' '}
+            <button type="button" className="btn small" onClick={() => setFilter('toutes')}>Voir toutes les idées</button>
+          </EmptyState>
+        ))}
 
       <ul className="cards">
         {ideas.map((idea) => {
@@ -217,7 +256,8 @@ function IdeaEditor({ idea, onClose }: { idea: Idea | null; onClose: () => void 
   };
 
   return (
-    <form className="editor panel" onSubmit={(e) => { e.preventDefault(); save(); }}>
+    <form className="editor panel" onSubmit={(e) => { e.preventDefault(); save(); }}
+      onKeyDown={(e) => { if (e.key === 'Escape') { e.stopPropagation(); onClose(); } }}>
       <h2>{idea ? 'Modifier l’idée' : 'Nouvelle idée'}</h2>
       <label>Titre
         <input value={title} onChange={(e) => setTitle(e.target.value)} placeholder="Boucle nocturne…" autoFocus />

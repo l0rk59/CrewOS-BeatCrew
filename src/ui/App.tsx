@@ -191,15 +191,17 @@ export function App({ embedded = false }: { embedded?: boolean } = {}) {
       } else if (e.code === 'Space' && !typing && !interactive && useStore.getState().view !== 'pads') {
         e.preventDefault();
         void togglePlay();
-      } else if (e.altKey && !mod && /^Digit[1-5]$/.test(e.code)) {
-        // Alt+1..5: the five destinations
+      } else if (!embedded && e.altKey && !mod && !typing && /^Digit[1-5]$/.test(e.code)) {
+        // Alt+1..5: the five destinations — standalone only. Embedded in
+        // the unified shell, Alt+digit belongs to the unified navigation
+        // (both shells navigating at once was the conflict).
         e.preventDefault();
         goGroup(GROUPS[Number(e.code.slice(5)) - 1]);
       }
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, []);
+  }, [embedded]);
 
   const group = groupOf(view);
   const screen = group.screens.find((x) => x.id === view) ?? group.screens[0];

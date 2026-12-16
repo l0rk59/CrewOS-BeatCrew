@@ -2,7 +2,9 @@ import { Component, Suspense, lazy, useEffect, useMemo, useRef, useState, type R
 import { useStore as useBeatCrewStore } from '../state/store';
 import { StoreProvider, useStore as useCrewStore } from '../crewos/core/store';
 import { AiProvider } from '../crewos/core/aiStore';
-import { DESTINATIONS, unifiedSearch, type Surface } from './navigation';
+import { newId } from '../crewos/core/workspace';
+import { DESTINATIONS, unifiedSearch, type SearchHit, type Surface } from './navigation';
+import { altDestinationIndex, isTypingTarget, parseQuickIdea } from './shortcuts';
 import { HeroVisualizer } from './HeroVisualizer';
 import '../crewos/styles.css';
 import './unified.css';
@@ -28,8 +30,9 @@ class SurfaceBoundary extends Component<{ children: ReactNode }, { error: string
         <section className="unified-state" role="alert">
           <h2>Ce module n’a pas pu s’ouvrir</h2>
           <p>{this.state.error}</p>
-          <p>Tes projets locaux ne sont pas effacés. Recharge le module ou reviens à l’accueil.</p>
-          <button type="button" onClick={() => this.setState({ error: null })}>Réessayer</button>
+          <p>Tes projets locaux ne sont pas effacés. Réessaie, recharge l’app, ou reviens à l’accueil.</p>
+          <button type="button" onClick={() => this.setState({ error: null })}>Réessayer</button>{' '}
+          <button type="button" onClick={() => window.location.reload()}>Recharger l’app</button>
         </section>
       );
     }
@@ -45,56 +48,124 @@ function Shell() {
   const [destId, setDestId] = useState('accueil');
   const [surface, setSurface] = useState<Surface>(DESTINATIONS[0]!.surfaces[0]!.surface);
   const [query, setQuery] = useState('');
+  const [activeHit, setActiveHit] = useState(0);
   const [showHelp, setShowHelp] = useState(false);
+  const [captureOpen, setCaptureOpen] = useState(false);
+  const [captureText, setCaptureText] = useState('');
+  const [captureError, setCaptureError] = useState('');
+  const [notice, setNotice] = useState('');
   const [onboarded, setOnboarded] = useState(() => {
     try { return localStorage.getItem(ONBOARDING_KEY) === 'done'; } catch { return true; }
   });
   const searchRef = useRef<HTMLInputElement>(null);
-  const goRef = useRef<(s: Surface, d?: string) => void>(() => {});
+  const captureRef = useRef<HTMLInputElement>(null);
+  const goRef = useRef<(s: Surface, d?: string, hit?: SearchHit) => void>(() => {});
+  const openCaptureRef = useRef<() => void>(() => {});
   const crew = useCrewStore();
   const project = useBeatCrewStore((s) => s.project);
   const sessionReady = useBeatCrewStore((s) => s.sessionReady);
   const setBeatView = useBeatCrewStore((s) => s.setView);
   const setPendingBrief = useBeatCrewStore((s) => s.setPendingBrief);
+  const selectTrack = useBeatCrewStore((s) => s.selectTrack);
   const dest = DESTINATIONS.find((d) => d.id === destId) ?? DESTINATIONS[0]!;
   const hits = useMemo(() => unifiedSearch(query, crew.state, project), [query, crew.state, project]);
   const searching = query.trim().length > 0;
 
+  // Raccourcis de la coquille unifiée (propriété unique, voir shortcuts.ts) :
+  // Ctrl+K recherche, Alt+I capture express, Alt+1…9/0 destinations,
+  // Échap ferme ce qui est ouvert ET focalisé — il ne doit plus voler
+  // l'Échap du piano roll ou d'un éditeur en effaçant la recherche au loin.
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
-      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k') {
+      const mod = e.ctrlKey || e.metaKey;
+      if (mod && e.code === 'KeyK') {
         e.preventDefault();
         searchRef.current?.focus();
         searchRef.current?.select();
+        return;
       }
-      if (e.key === 'Escape') { setQuery(''); setShowHelp(false); }
-      if (e.altKey && /^[1-9]$/.test(e.key)) {
-        const d = DESTINATIONS[Number(e.key) - 1];
+      if (e.altKey && !mod && e.code === 'KeyI' && !isTypingTarget(e.target)) {
+        e.preventDefault();
+        openCaptureRef.current();
+        return;
+      }
+      if (e.key === 'Escape') {
+        const inSearch = searchRef.current?.contains(e.target as Node) || (e.target as HTMLElement)?.closest?.('#unified-search-results');
+        if (captureOpen) { setCaptureOpen(false); setCaptureError(''); document.getElementById('unified-capture-btn')?.focus(); }
+        else if (showHelp) { setShowHelp(false); document.getElementById('unified-help-btn')?.focus(); }
+        else if (inSearch && query) { setQuery(''); searchRef.current?.focus(); }
+        return;
+      }
+      if (e.altKey && !mod && !isTypingTarget(e.target)) {
+        const idx = altDestinationIndex(e.code);
+        const d = idx === null ? undefined : DESTINATIONS[idx];
         if (d) { e.preventDefault(); goRef.current(d.surfaces[0]!.surface, d.id); }
       }
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, []);
+  }, [captureOpen, showHelp, query]);
 
-  const go = (next: Surface, nextDest?: string) => {
-    if (!sessionReady && next.kind === 'beatcrew') return; // restauration du dernier projet en cours
+  const go = (next: Surface, nextDest?: string, hit?: SearchHit) => {
+    if (!sessionReady && next.kind === 'beatcrew') {
+      setNotice('Restauration de ton dernier projet en cours : le Studio s’ouvre dès qu’il est prêt.');
+      return;
+    }
     if (nextDest) setDestId(nextDest);
     else {
       const owner = DESTINATIONS.find((d) => d.surfaces.some((s) => JSON.stringify(s.surface) === JSON.stringify(next)));
       if (owner) setDestId(owner.id);
     }
     setSurface(next);
-    if (next.kind === 'beatcrew') setBeatView(next.view);
-    else if (next.kind === 'crewos') crew.navigate(next.app);
+    if (next.kind === 'beatcrew') {
+      setBeatView(next.view);
+      if (hit?.trackId) selectTrack(hit.trackId);
+    } else if (next.kind === 'crewos') crew.navigate(next.app, hit?.focusId);
     setQuery('');
+    setNotice('');
     document.getElementById('unified-main')?.focus({ preventScroll: true });
   };
 
   useEffect(() => { goRef.current = go; });
+
+  const openCapture = () => {
+    setCaptureOpen(true);
+    setCaptureError('');
+    requestAnimationFrame(() => captureRef.current?.focus());
+  };
+  useEffect(() => { openCaptureRef.current = openCapture; });
+
+  const saveCapture = () => {
+    const parsed = parseQuickIdea(captureText);
+    if (!parsed) {
+      setCaptureError('Écris au moins un titre, par exemple « Boucle nocturne 92bpm #sombre ».');
+      captureRef.current?.focus();
+      return;
+    }
+    const now = Date.now();
+    crew.dispatch({
+      type: 'idea/add',
+      idea: {
+        id: newId('idea'), title: parsed.title, description: '', chords: '',
+        bpm: parsed.bpm, musicalKey: '', mood: parsed.mood, status: 'brute',
+        sampleIds: [], sourceApp: 'ideacatcher', createdAt: now, updatedAt: now,
+      },
+    });
+    setCaptureText('');
+    setCaptureOpen(false);
+    setNotice(`Idée capturée : « ${parsed.title} »${parsed.bpm ? ` · ${parsed.bpm} BPM` : ''}. Retrouve-la dans Idées → IdeaCatcher.`);
+  };
+
   const dismissOnboarding = () => {
     setOnboarded(true);
     try { localStorage.setItem(ONBOARDING_KEY, 'done'); } catch { /* stockage indisponible */ }
+  };
+
+  const onSearchKey = (e: React.KeyboardEvent) => {
+    if (!searching || hits.length === 0) return;
+    if (e.key === 'ArrowDown') { e.preventDefault(); setActiveHit((i) => (i + 1) % hits.length); }
+    else if (e.key === 'ArrowUp') { e.preventDefault(); setActiveHit((i) => (i - 1 + hits.length) % hits.length); }
+    else if (e.key === 'Enter') { e.preventDefault(); const h = hits[activeHit]; if (h) go(h.surface, undefined, h); }
   };
 
   return (
@@ -108,38 +179,69 @@ function Shell() {
         </div>
         <div className="unified-search">
           <label className="unified-sr" htmlFor="unified-search">Recherche globale</label>
-          <input ref={searchRef} id="unified-search" type="search" autoComplete="off"
-            aria-controls={query ? "unified-search-results" : undefined}
+          <input ref={searchRef} id="unified-search" type="search" autoComplete="off" role="combobox"
+            aria-expanded={searching} aria-controls={searching ? 'unified-search-results' : undefined}
+            aria-activedescendant={searching && hits.length > 0 ? `unified-hit-${activeHit}` : undefined}
             placeholder="Rechercher sample, idée, piste, module… (Ctrl+K)"
-            value={query} onChange={(e) => setQuery(e.target.value)} />
+            value={query} onChange={(e) => { setQuery(e.target.value); setActiveHit(0); }} onKeyDown={onSearchKey} />
+          <span className="unified-sr" role="status" aria-live="polite">
+            {searching ? `${hits.length} résultat${hits.length > 1 ? 's' : ''}` : ''}
+          </span>
           {searching && (
             <div id="unified-search-results" className="unified-hits-wrap">
               {hits.length > 0 ? (
-                <ul className="unified-hits" aria-label="Résultats de recherche">
+                <ul className="unified-hits" role="listbox" aria-label="Résultats de recherche">
                   {hits.map((h, i) => (
-                    <li key={`${h.label}-${i}`}>
-                      <button type="button" onClick={() => go(h.surface)}>{h.label}<small>{h.detail}</small></button>
+                    <li key={`${h.label}-${i}`} id={`unified-hit-${i}`} role="option" aria-selected={i === activeHit}>
+                      <button type="button" tabIndex={-1} className={i === activeHit ? 'active' : ''}
+                        onMouseEnter={() => setActiveHit(i)}
+                        onClick={() => go(h.surface, undefined, h)}>{h.label}<small>{h.detail}</small></button>
                     </li>
                   ))}
                 </ul>
               ) : (
                 <p className="unified-hits unified-empty" role="status">
-                  Aucun résultat pour « {query.trim()} ». Essaie un nom de sample, de piste ou de module.
+                  Aucun résultat pour « {query.trim()} ». Essaie un nom de sample, de piste ou de module — les accents sont facultatifs.
                 </p>
               )}
             </div>
           )}
         </div>
+        <button type="button" id="unified-capture-btn" className="unified-help-btn" aria-expanded={captureOpen}
+          title="Capture express d’idée (Alt+I)" onClick={() => (captureOpen ? setCaptureOpen(false) : openCapture())}>
+          + Idée express
+        </button>
         <span className="unified-offline" title="Local-first : fonctionne hors ligne, cloud seulement en renfort consenti">Local-first</span>
-        <button type="button" className="unified-help-btn" aria-expanded={showHelp}
+        <button type="button" id="unified-help-btn" className="unified-help-btn" aria-expanded={showHelp}
           onClick={() => setShowHelp((v) => !v)}>Aide</button>
       </div>
+
+      {captureOpen && (
+        <form className="unified-capture" aria-label="Capture express d’idée"
+          onSubmit={(e) => { e.preventDefault(); saveCapture(); }}>
+          <label htmlFor="unified-capture-input">Ton idée, en une ligne</label>
+          <input ref={captureRef} id="unified-capture-input" type="text" autoComplete="off"
+            placeholder="Boucle nocturne 92bpm #sombre"
+            value={captureText} onChange={(e) => { setCaptureText(e.target.value); setCaptureError(''); }}
+            aria-invalid={captureError ? true : undefined}
+            aria-describedby="unified-capture-hint" />
+          <button type="submit">Capturer</button>
+          <button type="button" className="ghost" onClick={() => setCaptureOpen(false)}>Annuler</button>
+          <p id="unified-capture-hint" className="unified-capture-hint">
+            Entrée pour enregistrer dans IdeaCatcher. « 92bpm » et « #sombre » sont reconnus et retirés du titre ; le reste est gardé tel quel.
+          </p>
+          {captureError && <p className="unified-capture-error" role="alert">{captureError}</p>}
+        </form>
+      )}
+
+      {notice && <p className="unified-notice" role="status" aria-live="polite">{notice}</p>}
 
       {showHelp && (
         <section className="unified-help" aria-label="Aide rapide">
           <h2>Aide rapide</h2>
           <ul>
-            <li><strong>Ctrl+K</strong> : recherche globale. <strong>Alt+1…9</strong> : changer de section. <strong>Échap</strong> : fermer recherche/aide.</li>
+            <li><strong>Ctrl+K</strong> : recherche globale (↑/↓ + Entrée pour ouvrir). <strong>Alt+I</strong> : capture express d’idée. <strong>Alt+1…9, Alt+0</strong> : changer de section. <strong>Échap</strong> : fermer recherche/aide/capture.</li>
+            <li><strong>Dans le Studio</strong> : Espace = lecture/pause, Ctrl+Z / Ctrl+Shift+Z = annuler/rétablir le projet. <strong>Dans CrewOS</strong> : Ctrl+Z = annuler la dernière action du workspace.</li>
             <li><strong>Studio BeatCrew</strong> : composer, séquenceur, piano roll, pads, sampler.</li>
             <li><strong>Agents / THE Brain</strong> : missions autonomes, explications et garde-fous.</li>
             <li><strong>Mix / Effets</strong> : auto, assisté ou manuel ; tes verrous ne sont jamais écrasés.</li>
@@ -154,10 +256,11 @@ function Shell() {
         <section className="unified-onboarding" aria-label="Bienvenue">
           <div>
             <h2>Bienvenue dans ton studio fusionné</h2>
-            <p>Commence par le Hub, crée ou ouvre un projet dans Studio BeatCrew, puis laisse les agents proposer. Tu gardes toujours la main sur les effets verrouillés, les droits et les publications.</p>
+            <p>Rien n’est prérempli à ta place : décris ton morceau en une phrase (ou laisse le champ vide et laisse les agents proposer), capture une idée brute, ou explore le studio. Tu gardes toujours la main sur les effets verrouillés, les droits et les publications.</p>
           </div>
           <div className="unified-onboarding-actions">
-            <button type="button" onClick={() => { dismissOnboarding(); setPendingBrief({ prompt: 'Premier morceau en 5 minutes : template musique du monde, motif mémorable, groove, effets auto verrouillables, QC et droits' }); go({ kind: 'beatcrew', view: 'agents' }, 'agents'); }}>Créer mon premier morceau</button>
+            <button type="button" onClick={() => { dismissOnboarding(); go({ kind: 'beatcrew', view: 'agents' }, 'agents'); }}>Créer mon premier morceau</button>
+            <button type="button" onClick={() => { dismissOnboarding(); openCapture(); }}>Capturer une idée</button>
             <button type="button" onClick={() => { dismissOnboarding(); go({ kind: 'beatcrew', view: 'sequencer' }, 'studio'); }}>Ouvrir le studio</button>
             <button type="button" onClick={dismissOnboarding}>J’ai compris</button>
           </div>
@@ -165,13 +268,18 @@ function Shell() {
       )}
 
       <nav className="unified-nav" aria-label="Navigation unifiée CrewOS BeatCrew">
-        {DESTINATIONS.map((d) => (
-          <button key={d.id} type="button" className={d.id === destId ? 'on' : ''}
-            aria-current={d.id === destId ? 'page' : undefined}
-            onClick={() => go(d.surfaces[0]!.surface, d.id)}>
-            <span aria-hidden="true">{d.icon}</span>{d.label}
-          </button>
-        ))}
+        {DESTINATIONS.map((d, i) => {
+          const blocked = !sessionReady && d.surfaces[0]!.surface.kind === 'beatcrew';
+          return (
+            <button key={d.id} type="button" className={d.id === destId ? 'on' : ''}
+              aria-current={d.id === destId ? 'page' : undefined}
+              disabled={blocked}
+              title={blocked ? 'Restauration du dernier projet en cours…' : `${d.label} (Alt+${i === 9 ? 0 : i + 1})`}
+              onClick={() => go(d.surfaces[0]!.surface, d.id)}>
+              <span aria-hidden="true">{d.icon}</span>{d.label}
+            </button>
+          );
+        })}
       </nav>
 
       <nav className="unified-subnav" aria-label={dest.label}>
@@ -187,7 +295,7 @@ function Shell() {
       </nav>
 
       {!sessionReady && <p className="unified-state" role="status" aria-live="polite">Restauration de ton dernier projet… les surfaces Studio s’ouvrent dès qu’il est prêt.</p>}
-      {destId === 'accueil' && <HeroVisualizer bpm={project.bpm} onPick={(name, bpm) => { setPendingBrief({ prompt: `${name} — premier morceau, intention claire, motif mémorable, effets auto avec verrous manuels`, bpm }); go({ kind: 'beatcrew', view: 'agents' }, 'agents'); }} />}
+      {destId === 'accueil' && <HeroVisualizer bpm={project.bpm} onPick={(name, bpm) => { setPendingBrief({ prompt: name, bpm }); go({ kind: 'beatcrew', view: 'agents' }, 'agents'); }} />}
       <div id="unified-main" className="unified-main" tabIndex={-1}>
         <SurfaceBoundary key={JSON.stringify(surface)}>
           <Suspense fallback={<Loading label={dest.label} />}>
