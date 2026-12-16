@@ -13,6 +13,7 @@ import './unified.css';
 const BeatCrewApp = lazy(() => import('../ui/App').then((m) => ({ default: m.App })));
 const CrewOSApp = lazy(() => import('../crewos/App'));
 const VoiceSampleLab = lazy(() => import('./VoiceSampleLab').then((m) => ({ default: m.VoiceSampleLab })));
+const InternalPlugins = lazy(() => import('./InternalPlugins').then((m) => ({ default: m.InternalPlugins })));
 
 const ONBOARDING_KEY = 'crewos-beatcrew-onboarding-v1';
 
@@ -191,7 +192,7 @@ function Shell() {
         <SurfaceBoundary key={JSON.stringify(surface)}>
           <Suspense fallback={<Loading label={dest.label} />}>
             {surface.kind === 'unified'
-              ? <VoiceSampleLab />
+              ? (surface.id === 'plugin-suite' ? <InternalPlugins /> : <VoiceSampleLab />)
               : surface.kind === 'beatcrew'
               ? <BeatCrewApp embedded />
               : (

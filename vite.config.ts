@@ -75,7 +75,7 @@ export default defineConfig({
   },
   test: {
     environment: 'node',
-    include: ['tests/**/*.test.ts', 'src/crewos/**/*.test.ts', 'src/unified/**/*.test.ts'],
+    include: ['tests/**/*.test.ts', 'src/**/*.test.ts'],
     coverage: {
       provider: 'v8',
       // Tout src/ compte, y compris l'interface et le moteur audio que les

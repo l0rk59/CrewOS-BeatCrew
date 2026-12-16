@@ -23,3 +23,5 @@ docs/screenshots/*
 dist-demo/
 eval-*.json
 coverage/
+
+test-results/

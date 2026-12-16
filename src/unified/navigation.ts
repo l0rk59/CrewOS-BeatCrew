@@ -11,7 +11,7 @@ import type { View } from '../state/store';
 export type Surface =
   | { kind: 'beatcrew'; view: View }
   | { kind: 'crewos'; app: AppId }
-  | { kind: 'unified'; id: 'voice-lab' };
+  | { kind: 'unified'; id: 'voice-lab' | 'plugin-suite' };
 
 export interface Destination {
   id: string;
@@ -42,6 +42,7 @@ export const DESTINATIONS: Destination[] = [
     { label: 'PatchVault', surface: { kind: 'crewos', app: 'patchvault' } },
     { label: 'StemVault', surface: { kind: 'crewos', app: 'stemvault' } },
     { label: 'Voice Sample Lab', surface: { kind: 'unified', id: 'voice-lab' } },
+    { label: 'Plugins internes', surface: { kind: 'unified', id: 'plugin-suite' } },
   ] },
   { id: 'idees', label: 'Idées', icon: '✦', surfaces: [
     { label: 'IdeaCatcher', surface: { kind: 'crewos', app: 'ideacatcher' } },
