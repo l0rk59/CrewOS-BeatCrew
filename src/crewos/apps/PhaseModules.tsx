@@ -1,13 +1,13 @@
 /** Modules phases 2–4 : outils fonctionnels interconnectés, sans paroles. */
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { Suspense, lazy, useEffect, useMemo, useRef, useState } from 'react';
 import { analyzeAudioFile, audioCtx, playDemo, playMidi } from '../core/audio';
 import { getBlob, putBlob } from '../core/idb';
 import { moduleById, type ModuleDef } from '../core/modules';
 import {
-  arrangementEnergy, battleWinner, computeAudioMetrics, duplicateKey,
-  encodeMidi, estimateSwing, hearingRisk, humanize, makeSlices,
-  melodyVariation, progression, randomPatch, referenceSections, snapshotDiff,
-  validateSplits, type MidiNote,
+  battleWinner, computeAudioMetrics, duplicateKey,
+  encodeMidi, estimateSwing, humanize,
+  melodyVariation, randomPatch, referenceSections, snapshotDiff,
+  type MidiNote,
 } from '../core/phase';
 import { useStore } from '../core/store';
 import type { AppId, DemoRecipe, ModuleRecord } from '../core/types';
@@ -17,12 +17,12 @@ import { createEncryptedFullBackup, decryptBackupForRestore, restoreFullBackup }
 import { AGENT_TOOLS, proactiveSuggestions, routeAgentTask, sharedMemory, tasteProfile, type AgentProfile } from '../core/agentos';
 import { audioSelfTest } from '../core/dsp';
 import { automationDryRun, dawPack, midiLearn, pairingCode, parseDeepLink, parseVoiceCommand, validateSdkManifest } from '../core/platform';
-import { FREE_SOURCES, SEED_TASTE_PROFILE, exchangeSpotifyCode, fetchSpotifyTasteMetadata, licenceAllowed, parseSpotifyCallback, pkcePair, quarantineCheck, spotifyAuthUrl, spotifyOAuthState, tasteProfileFromSpotify } from '../core/spotify';
+import { FREE_SOURCES, SEED_TASTE_PROFILE, exchangeSpotifyCode, fetchSpotifyTasteMetadata, licenceAllowed, parseSpotifyCallback, pkcePair, spotifyAuthUrl, spotifyOAuthState, tasteProfileFromSpotify } from '../core/spotify';
 import { DEMO, confirmAction, openExternal } from '../../platform';
 import { allEntityRefs, beatcrewContractDoc, buildResourceApprovalState, buildTastePropagationState, executeMissionState, planAutonomousStudio, runAutonomousStudio, universalSearch, type AutonomyLevel } from '../core/connectivity';
 import { PERFORMANCE_BUDGETS, applyEffectOverrides, integratedAnswer, learnEffectCorrection, measurePerformance, precomputeIncremental, runIntegratedBenchmarks, runtimePlan, type EffectMode, type EffectName } from '../core/integratedIntel';
 import { brainStateSummary, brainThink, exportBrainMemory } from '../core/theBrain';
-import { LOCAL_MODEL_CATALOG, MUSIC_BENCHMARKS, RUNTIME_ADAPTERS, detectHardware, distillSuccesses, ensembleRoute, modelDownloadGuard, ragContext, recommendModels, scoreBenchmark, type HardwareProfile } from '../core/localIntel';
+import { LOCAL_MODEL_CATALOG, MUSIC_BENCHMARKS, RUNTIME_ADAPTERS, detectHardware, distillSuccesses, ensembleRoute, modelDownloadGuard, ragContext, recommendModels, type HardwareProfile } from '../core/localIntel';
 import { CLOUD_MUSIC_CATALOG } from '../core/cloudMusic';
 import { MODEL_CATALOG, RUNTIME_ADAPTERS_V3, benchmarkDevice, detectWebCaps, recommendModels as recommendRuntimeModels } from '../core/modelRuntime';
 import { CREWMESH_LIMITS, simulateCluster } from '../core/crewMesh';
@@ -32,6 +32,19 @@ import { COMPLETENESS_MATRIX, HELP_FR, ONBOARDING_STEPS, offlinePlan, onboarding
 import { CrewProposalCard, CrossActions, EmptyState, RelationsList, SendToBeatCrew, TagList, downloadFile, formatDate } from './shared';
 import { crewProposalForModule } from '../core/crewDefaults';
 import { validateLanWebSocketUrl } from '../../integration/cluster-transport';
+// Panneaux exécuteurs en chunk paresseux : les moteurs agents partagés
+// avec la session ne sont embarqués qu'une fois (budget bundle).
+const GenerationPanel = lazy(() => import('./ExecutorPanels').then((m) => ({ default: m.GenerationPanel })));
+const ArrangementPanel = lazy(() => import('./ExecutorPanels').then((m) => ({ default: m.ArrangementPanel })));
+const MixCheckPanel = lazy(() => import('./ExecutorPanels').then((m) => ({ default: m.MixCheckPanel })));
+const RightsPanel = lazy(() => import('./ExecutorPanels').then((m) => ({ default: m.RightsPanel })));
+const HearingPanel = lazy(() => import('./ExecutorPanels').then((m) => ({ default: m.HearingPanel })));
+const ChopPanel = lazy(() => import('./ExecutorPanels').then((m) => ({ default: m.ChopPanel })));
+const Phase7Panel = lazy(() => import('./ExecutorPanels').then((m) => ({ default: m.Phase7Panel })));
+const ResourceHunterPanel = lazy(() => import('./ExecutorPanels').then((m) => ({ default: m.ResourceHunterPanel })));
+import { useStore as useBeatStore } from '../../state/store';
+import { crewosLabelFromLevel, levelFromCrewosLabel, readAutonomyFlags, writeAutonomyFlags } from '../../integration/autonomy-source';
+import { effectsModeFromFr, effectsModeToFr, loadProjectEffectsMode, saveProjectEffectsMode } from '../../integration/effects-rack';
 
 const RECIPES: DemoRecipe[] = ['kick','snare','hat','clap','bass','pad','arp','pluck'];
 /** Onboarding relu du stockage : JSON corrompu ou forme inattendue = repartir à zéro, jamais planter le render. */
@@ -93,7 +106,8 @@ export default function PhaseModule({appId}:{appId:AppId}){
   return <div className="page">
     <header className="page-head"><p className="ux-eyebrow">{def.family}</p>
       <h1>{def.emoji} {APP_LABELS[def.id]}</h1>
-      <p className="subtitle">{def.tagline}. Connecté à la vue d’ensemble, aux agents, aux notes, à la synchro et à BeatCrew.</p></header>
+      <p className="subtitle">{def.tagline}. Connecté à la vue d’ensemble, aux agents, aux notes, à la synchro et à BeatCrew.</p>
+      <p className="muted"><strong>État réel : {def.reality}</strong> — {def.realityNote}.</p></header>
     {notice&&<p role="status" className="sent-note">{notice}</p>}
     {!proposalHidden&&<CrewProposalCard
       title={proposal.title} notes={proposal.notes} rationale={proposal.rationale} agentLabel={proposal.agentLabel}
@@ -154,7 +168,7 @@ type CreateFn=(data?:Record<string,unknown>,title?:string,notes?:string)=>Module
 function ToolPanel({def,records,create,update:_update}:{def:ModuleDef;records:ModuleRecord[];create:CreateFn;update:(r:ModuleRecord,p:Partial<ModuleRecord>)=>void}){
   const {state,dispatch,navigate,persistence}=useStore();const [msg,setMsg]=useState('');const [bpm,setBpm]=useState(120);
   const [steps,setSteps]=useState<boolean[]>(Array.from({length:16},(_,i)=>i%4===0));
-  const [root,setRoot]=useState(9);const [pass,setPass]=useState('');const [query,setQuery]=useState('');
+  const [pass,setPass]=useState('');const [query,setQuery]=useState('');
   const canvasRef=useRef<HTMLCanvasElement|null>(null);const recRef=useRef<MediaRecorder|null>(null);const chunks=useRef<Blob[]>([]);
   const latest=records[0];
   useEffect(()=>{
@@ -198,13 +212,20 @@ function ToolPanel({def,records,create,update:_update}:{def:ModuleDef;records:Mo
 
   let tool:React.ReactNode=null;
   switch(def.id){
-    case 'mixcheck': case 'referencedna': case 'stemvault': case 'repairlab': case 'vinyllab': case 'samplechoplab':
+    case 'mixcheck':
+      tool=<><MixCheckPanel saveData={saveData}/>
+      <details><summary>Comparer à un fichier / référence importée</summary>
+      <p className="notice">Analyse locale approximative du fichier (RMS/peak/crest/corrélation), jamais présentée comme LUFS certifié.</p>
+      <div className="form-row"><label>Morceau / audio<input type="file" accept="audio/*" onChange={e=>e.target.files?.[0]&&void audioImport(e.target.files[0],'morceau')}/></label>
+      <label>Référence<input type="file" accept="audio/*" onChange={e=>e.target.files?.[0]&&void audioImport(e.target.files[0],'référence')}/></label></div>
+      <button className="btn" onClick={()=>{const r=audioSelfTest();saveData({audioExcellence:r},'Audio Excellence self-test',`True-peak approx ${r.truePeak.toFixed(3)}, aliasing ${r.aliasNaive.toFixed(5)} → ${r.aliasAntiAliased.toFixed(5)}.`);}}>Lancer Audio Excellence self-test</button>
+      </details></>;break;
+    case 'samplechoplab':
+      tool=<ChopPanel saveData={saveData}/>;break;
+    case 'referencedna': case 'stemvault': case 'repairlab': case 'vinyllab':
       tool=<><p className="notice">Analyse locale approximative (RMS/peak/crest/corrélation/bandes proxy), jamais présentée comme LUFS certifié.</p>
       <div className="form-row"><label>Morceau / audio<input type="file" accept="audio/*" onChange={e=>e.target.files?.[0]&&void audioImport(e.target.files[0],'morceau')}/></label>
       <label>Référence<input type="file" accept="audio/*" onChange={e=>e.target.files?.[0]&&void audioImport(e.target.files[0],'référence')}/></label></div>
-      {def.id==='mixcheck'&&<button className="btn" onClick={()=>{const r=audioSelfTest();saveData({audioExcellence:r},'Audio Excellence self-test',`True-peak approx ${r.truePeak.toFixed(3)}, aliasing ${r.aliasNaive.toFixed(5)} → ${r.aliasAntiAliased.toFixed(5)}.`);}}>Lancer Audio Excellence self-test</button>}
-      {def.id==='mixcheck'&&<div className="checkbox-grid">{['Volumes','Graves mono','Espace','Transitoires','Référence A/B','Export'].map(x=><label className="check" key={x}><input type="checkbox"/>{x}</label>)}</div>}
-      {def.id==='samplechoplab'&&<button className="btn" onClick={()=>saveData({slices:makeSlices(4,16),timestretch:'non implémenté'},'Chop 16 slices','Slices grille, pitch/reverse éditables dans les données.')}>Créer 16 slices démo</button>}
       {def.id==='referencedna'&&<button className="btn" onClick={()=>saveData({sections:referenceSections(180)},'Carte d’arrangement référence','Brief structurel, sans copier l’œuvre.')}>Générer carte 3 min</button>}
       {def.id==='repairlab'&&<p className="muted">Importe un audio : métriques avant traitement. Normalisation/gate réels via export WAV ci-dessous quand un blob est présent.</p>}
       {def.id==='vinyllab'&&<button className="btn" onClick={()=>{playDemo('pad');noiseFx('reverse',bpm);saveData({preset:'vinyle doux',wow:0.4,noise:0.2,bitcrush:'approx'},'Preset vinyle');}}>Prévisualiser caractère vinyle</button>}
@@ -217,7 +238,9 @@ function ToolPanel({def,records,create,update:_update}:{def:ModuleDef;records:Mo
     case 'fieldrecorder':
       tool=<><button className="btn primary" onClick={()=>void recordMic()}>🎙️ Enregistrer / arrêter</button>
       <label>Ou importer<input type="file" accept="audio/*" onChange={e=>e.target.files?.[0]&&void audioImport(e.target.files[0],'terrain')}/></label></>;break;
-    case 'groovedna': case 'midiforge': case 'livepad': case 'drumlab': case 'jamroom':
+    case 'drumlab':
+      tool=<GenerationPanel kind="drumlab" saveData={saveData}/>;break;
+    case 'groovedna': case 'midiforge': case 'livepad': case 'jamroom':
       tool=<><div className="toolbar"><label>BPM<input type="number" value={bpm} onChange={e=>setBpm(Number(e.target.value)||120)}/></label>
       <span>Swing estimé : {estimateSwing(steps)}% (expérimental)</span></div>
       <div className="pad-grid" role="group" aria-label="Pads et grille">{Array.from({length:16},(_,i)=>
@@ -230,11 +253,8 @@ function ToolPanel({def,records,create,update:_update}:{def:ModuleDef;records:Mo
         dispatch({type:'idea/add',idea:{id:newId('idea'),title:'Session JamRoom',description:`Réponse agents notes ${resp.join(', ')}`,chords:'Am',bpm,musicalKey:'La mineur',mood:'jam',status:'brute',sampleIds:[],sourceApp:'jamroom',createdAt:Date.now(),updatedAt:Date.now()}});
         saveData({steps,response:resp},'Session JamRoom');}}>Réponse agents + idée</button>}
       </div><p className="muted">Contrôle distant BeatCrew : roadmap LAN, aucune connexion simulée.</p></>;break;
-    case 'rightsledger': {
-      const splits=[{name:'Lorenzo',percent:70},{name:'Collaborateur',percent:30}];const v=validateSplits(splits);
-      tool=<><p>Splits exemple : {splits.map(s=>`${s.name} ${s.percent}%`).join(' · ')} — {v.ok?'total valide ✓':v.error}</p>
-      <button className="btn" onClick={()=>saveData({splits,clearance:'à vérifier',licences:[]},'Droits du morceau','Alerte : vérifier clearance avant release.')}>Créer fiche droits</button>
-      <button className="btn" onClick={()=>downloadFile('droits.txt',records.map(r=>`${r.title}\n${r.notes}\n${JSON.stringify(r.data)}`).join('\n\n'),'text/plain')}>Exporter rapport</button></>;break;}
+    case 'rightsledger':
+      tool=<RightsPanel records={records} saveData={saveData}/>;break;
     case 'timecapsule': case 'backupmesh':
       tool=<><div className="card-actions"><button className="btn primary" onClick={()=>{
         const snap=JSON.parse(JSON.stringify(state)) as Record<string,unknown>;delete snap.snapshots;delete snap.backups;delete snap.automations;
@@ -267,17 +287,16 @@ function ToolPanel({def,records,create,update:_update}:{def:ModuleDef;records:Mo
         dispatch({type:'workspace/replace',state:r.state,message:'Snapshot restauré.'});
         setMsg('Snapshot restauré. L’état précédent est conservé dans le slot pré-restauration (SyncBridge).');}}>Comparer / restaurer le dernier</button>}
       <p className="muted">Appairage LAN : protocole documenté, transport natif non prétendu. Transfert fichier chiffré réel.</p></>;break;
-    case 'chordforge': case 'melodylab': {
-      const prog=progression(root,'mineur');
-      tool=<><label>Racine (0=Do … 9=La)<input type="number" min={0} max={11} value={root} onChange={e=>setRoot(Number(e.target.value))}/></label>
-      <p>{prog.map(c=>c.name).join(' – ')}</p><div className="card-actions">
-      <button className="btn" onClick={()=>prog.forEach((c,i)=>c.notes.forEach(n=>playMidi(n,i*0.7,0.9)))}>▶ Audition</button>
-      <button className="btn" onClick={()=>saveData({progression:prog,melody:melodyVariation(prog.flatMap(c=>c.notes))},'Progression générée')}>Sauvegarder</button>
-      <button className="btn" onClick={()=>downloadMidi(prog.flatMap((c,i)=>c.notes.map(n=>({note:n,start:i,duration:0.9,velocity:88}))), 'crewos-accords.mid')}>Exporter MIDI</button></div></>;break;}
-    case 'basslab': case 'texturelab': case 'patchvault': {
+    case 'chordforge':
+      tool=<GenerationPanel kind="chordforge" saveData={saveData}/>;break;
+    case 'melodylab':
+      tool=<GenerationPanel kind="melodylab" saveData={saveData}/>;break;
+    case 'basslab':
+      tool=<GenerationPanel kind="basslab" saveData={saveData}/>;break;
+    case 'texturelab': case 'patchvault': {
       const patch=randomPatch(records.length*7919+def.id.length*104729);
       tool=<><p>Patch : {JSON.stringify(patch)}</p><div className="card-actions">
-      <button className="btn" onClick={()=>synth(def.id==='basslab'?55:220,def.id==='basslab'?'sine':'sawtooth',1.4,0.5,def.id==='basslab'?41:undefined,patch.cutoff)}>▶ Audition</button>
+      <button className="btn" onClick={()=>synth(220,'sawtooth',1.4,0.5,undefined,patch.cutoff)}>▶ Audition</button>
       <button className="btn" onClick={()=>saveData({patch,glide:0.08,saturation:0.3},'Preset généré')}>Sauvegarder preset</button></div></>;break;}
     case 'transitionlab':
       tool=<><label>BPM<input type="number" value={bpm} onChange={e=>setBpm(Number(e.target.value)||120)}/></label>
@@ -300,10 +319,8 @@ function ToolPanel({def,records,create,update:_update}:{def:ModuleDef;records:Mo
       {['A','B'].map(v=><button key={v} className="btn primary" onClick={()=>{saveData({winner:v,blind:true},`Battle gagnant ${v}`);
         dispatch({type:'learning/feedback',targetKind:'suggestion',targetId:`battle-${v}`,useful:true,note:`Version ${v} préférée`});}}>Voter {v}</button>)}
       <span>Résultat type : {battleWinner(3,2)}</span></div>;break;
-    case 'hearingguard': {
-      const risk=hearingRisk(90,88);
-      tool=<><p>Session exemple 90 min à niveau estimé 88 dB : dose {risk.dose}, {risk.advice}. {risk.warning}</p>
-      <button className="btn" onClick={()=>saveData({minutes:90,levelDbApprox:88,...risk},'Session d’écoute')}>Journaliser session</button></>;break;}
+    case 'hearingguard':
+      tool=<HearingPanel records={records} saveData={saveData}/>;break;
     case 'smartsearch': {
       const hits=universalSearch(state,query,30);
       const dup=new Map<string,string[]>();state.samples.forEach(s=>{const k=duplicateKey(s.name,s.sizeBytes,s.durationSec);dup.set(k,[...(dup.get(k)??[]),s.name]);});
@@ -315,11 +332,8 @@ function ToolPanel({def,records,create,update:_update}:{def:ModuleDef;records:Mo
       <p className="muted">Embeddings IA optionnels via Intelligence ; fallback métadonnées local toujours actif.</p></>;break;}
     case 'modellab':
       tool=<LocalIntelPanel saveData={saveData}/>;break;
-    case 'arrangementmap': {
-      const sections=referenceSections(180);
-      tool=<><p>Énergie moyenne : {arrangementEnergy(sections).toFixed(1)}/10</p>
-      <div className="energy-row">{sections.map(s=><span key={s.name} style={{height:`${s.energy*12}px`}} title={`${s.name} ${s.energy}`}/>)}</div>
-      <button className="btn" onClick={()=>saveData({sections},'Arrangement généré')}>Sauvegarder structure</button></>;break;}
+    case 'arrangementmap':
+      tool=<ArrangementPanel saveData={saveData}/>;break;
     case 'metadataforge': case 'genreatlas': case 'beatstore': case 'collabroom': case 'pluginvault':
       tool=<><button className="btn primary" onClick={()=>{
         const rel=state.releases[0];const data=def.id==='metadataforge'?{title:rel?.title??'Titre',tags:['beat','instrumental'],credits:'Lorenzo',description:'Production instrumentale CrewOS.'}
@@ -443,52 +457,47 @@ function ToolPanel({def,records,create,update:_update}:{def:ModuleDef;records:Mo
       }}>Finaliser retour OAuth Spotify</button></div>
       <p className="muted">Redirect URI à déclarer exactement dans ton app Spotify : l’URL de cette page en web https/loopback, ou beatcrew://spotify-callback en app packagée. Scopes minimaux : top titres + écoutes récentes seulement.{DEMO?' Démo web : connexion Spotify désactivée (aucun réseau).':''}</p></>;break;
     case 'resourcehunter':
-      tool=<><label>Filtrer sources/licences<input value={query} onChange={e=>setQuery(e.target.value)} placeholder="CC0, MIDI, drums…"/></label>
-      <ul className="feed">{FREE_SOURCES.filter(x=>`${x.name} ${x.licence}`.toLowerCase().includes(query.toLowerCase())).map(x=>
+      tool=<><ResourceHunterPanel saveData={saveData}/>
+      <details><summary>Registre des sources libres (référence)</summary>
+      <ul className="feed">{FREE_SOURCES.map(x=>
         <li key={x.name}><div className="feed-item static"><strong>{x.name}</strong><span>{x.access} · {x.licence} · commercial : {x.commercial}</span>
         <small>Attribution : {x.attribution} · Limites : {x.limits} · {licenceAllowed(x.licence).reason}</small></div></li>)}</ul>
-      <button className="btn" onClick={()=>{const q=quarantineCheck({name:'kick.wav',sizeBytes:1000,licence:'CC0',source:'Freesound'});
-        saveData({quarantine:q,exemple:true,provenance:'EXEMPLE de démonstration (kick.wav CC0 fictif) : aucun fichier réel, provenance à compléter avant tout import réel',rights:'RightsLedger'},'Exemple de quarantaine (démonstration)');}}>Tester la quarantaine (exemple kick.wav CC0)</button>
-      <p className="muted">Exemple étiqueté : aucun fichier n’est téléchargé ni importé ici. Import réel seulement avec licence claire par item + provenance consignée + approbation, respect ToS/robots/rate limits, aucun bypass.</p></>;break;
+      <p className="muted">Seules Openverse et Wikimedia Commons sont interrogées automatiquement (sans clé, CC0/CC-BY). Les autres sources restent manuelles : licence par item, provenance consignée, aucun bypass.</p>
+      </details></>;break;
 
     case 'signaturelab': case 'originalityguard': case 'xiaomicontrol': case 'careeros': case 'audiencelab':
     case 'visuallab': case 'distributedrender': case 'aibandmates': case 'listeningworlds': case 'legacyvault':
     case 'controllerlab': case 'opencrew':
-      tool=<><p className="notice">Module phase 7 local et interconnecté. Limites visibles : pas de jugement juridique, pas de paiement réel, pas de scraping, simulations étiquetées approximations.</p>
-      <div className="card-actions">
-      <button className="btn primary" onClick={()=>{
-        const data:Record<string,unknown>={phase:7,seedTaste:'rap FR mélodique/mélancolique',protocol:def.id==='xiaomicontrol'||def.id==='distributedrender'?'WebSocket LAN + file offline':'local',
-          latencyMs:def.id==='aibandmates'?Math.round(performance.now()%20+5):undefined,
-          simulation:def.id==='listeningworlds'?'voiture/téléphone/club approximations':'',
-          archive:def.id==='legacyvault'?'JSON/WAV/MIDI ouverts + chiffrement passphrase':'',
-          contribution:def.id==='opencrew'?'code public séparé des données privées':''};
-        saveData(data,`${def.id} — élément phase 7`);}}>Créer élément phase 7</button>
-      {(def.id==='visuallab'||def.id==='signaturelab')&&<button className="btn" onClick={()=>{playDemo('pad');setMsg('Aperçu sonore/visuel local lancé.');}}>Aperçu</button>}
-      {def.id==='aibandmates'&&<button className="btn" onClick={()=>{[57,60,64,67].forEach((n,i)=>playMidi(n,i*0.22,0.5));setMsg('Bandmates MIDI/WebAudio local, latence à mesurer sur appareil.');}}>Jam bandmates</button>}
-      {def.id==='legacyvault'&&<button className="btn" onClick={()=>downloadFile('legacy-vault.json',JSON.stringify({exportedAt:new Date().toISOString(),records},null,2))}>Exporter archive ouverte</button>}
-      </div></>;break;
+      tool=<Phase7Panel appId={def.id} records={records} saveData={saveData}/>;break;
     default:
       tool=<p className="muted">Outil interconnecté prêt.</p>;
   }
-  return <section className="panel tool-panel"><h2>Outil · {APP_LABELS[def.id]}</h2>{tool}{msg&&<p role="status" className="sent-note">{msg}</p>}</section>;
+  return <section className="panel tool-panel"><h2>Outil · {APP_LABELS[def.id]}</h2><Suspense fallback={<p className="muted">Chargement de l’outil…</p>}>{tool}</Suspense>{msg&&<p role="status" className="sent-note">{msg}</p>}</section>;
 }
 
 function AutonomousPanel(){
   const {state,dispatch}=useStore();
-  const [level,setLevel]=useState<AutonomyLevel>(()=> (localStorage.getItem('crewos-autonomy') as AutonomyLevel)||'autonome créatif');
+  // Source unique autonomie : niveau = réglages BeatCrew, kill = flags
+  // partagés (arrête aussi la crew à l'ouverture). Plus de clés CrewOS à part.
+  const autonomyLevel=useBeatStore(s=>s.settings.autonomyLevel);
+  const level=crewosLabelFromLevel(autonomyLevel) as AutonomyLevel;
+  const setLevel=(v:AutonomyLevel)=>{const n=levelFromCrewosLabel(v);if(n!==null)useBeatStore.getState().setSettings({autonomyLevel:n as 0|1|2|3|4});};
   const [goal,setGoal]=useState('');
-  const [kill,setKill]=useState(()=>localStorage.getItem('crewos-autonomy-kill')==='1');
+  const [kill,setKillState]=useState(()=>readAutonomyFlags().killSwitch);
+  const setKill=(v:boolean)=>{setKillState(v);writeAutonomyFlags({killSwitch:v,paused:v?true:undefined});
+    if(v){useBeatStore.getState().setSettings({autoCrew:false});
+      useBeatStore.getState().setAutoCrew({status:'off',message:'Kill switch actif : toute autonomie est arrêtée, y compris la crew à l’ouverture.'});}};
   const [msg,setMsg]=useState('');
   const plan=planAutonomousStudio(state,{level,goal,online:navigator.onLine,killSwitch:kill,quality:'équilibré'});
   return <section className="panel"><h3>Autonomous Studio Mode</h3>
     <p>Objectif persistant, planificateur goût/projets, budgets, journal, snapshot/rollback. Publication/vente/dépense/contact/suppression/partage sensible toujours avec approbation.</p>
     <div className="form-row">
-      <label>Niveau<select value={level} onChange={e=>{const v=e.target.value as AutonomyLevel;setLevel(v);localStorage.setItem('crewos-autonomy',v);}}>
+      <label>Niveau<select value={level} onChange={e=>setLevel(e.target.value as AutonomyLevel)}>
         <option value="manuel">Manuel</option><option value="assisté">Assisté</option>
         <option value="autonome créatif">Autonome créatif</option><option value="autonome studio">Autonome studio</option>
       </select></label>
       <label>Objectif<input value={goal} onChange={e=>setGoal(e.target.value)} placeholder="Pack rap FR mélancolique prêt à publier"/></label>
-      <label className="check"><input type="checkbox" checked={kill} onChange={e=>{setKill(e.target.checked);localStorage.setItem('crewos-autonomy-kill',e.target.checked?'1':'0');}}/> Kill switch</label>
+      <label className="check"><input type="checkbox" checked={kill} onChange={e=>setKill(e.target.checked)}/> Kill switch (arrête aussi la crew à l’ouverture)</label>
     </div>
     <p><strong>Focus :</strong> {plan.focusTitle} · Budget {plan.budget.tokens} tokens, {plan.budget.cloudCalls} cloud, {plan.budget.minutes} min.</p>
     <ul>{plan.explanations.map(x=><li key={x}>{x}</li>)}</ul>
@@ -500,7 +509,7 @@ function AutonomousPanel(){
         setMsg(out.reason);
         if(out.ok)dispatch({type:'workspace/replace',state:out.state,message:out.reason});
       }}>Planifier / lancer selon niveau</button>
-      <button className="btn" onClick={()=>{setKill(true);localStorage.setItem('crewos-autonomy-kill','1');setMsg('Kill switch activé : autonomie arrêtée.');}}>Pause / kill switch</button>
+      <button className="btn" onClick={()=>{setKill(true);setMsg('Kill switch activé : autonomie arrêtée partout, crew à l’ouverture comprise.');}}>Pause / kill switch</button>
     </div>
     <p className="muted">Arrière-plan : minuteur premier plan web/Electron/Capacitor selon plateforme ; Android peut suspendre l’app, reprise par cooldown et journal. Validation Xiaomi/PC requise.</p>
     {msg&&<p role="status" className="sent-note">{msg}</p>}
@@ -513,10 +522,14 @@ function LocalIntelPanel({saveData}:{saveData:(data:Record<string,unknown>,title
   const [msg,setMsg]=useState('');
   const [consent,setConsent]=useState(false);
   const [brainBrief,setBrainBrief]=useState('beat rap français mélancolique 140 BPM, La mineur, pad et 808, sans sample, pour release');
-  const [brainAutonomy,setBrainAutonomy]=useState<'manuel'|'assisté'|'autonome créatif'|'autonome studio'>(()=>(localStorage.getItem('crewos-autonomy') as 'manuel'|'assisté'|'autonome créatif'|'autonome studio')||'assisté');
+  const brainLevel=useBeatStore(s=>s.settings.autonomyLevel);
+  const brainAutonomy=crewosLabelFromLevel(brainLevel);
+  const setBrainAutonomy=(v:typeof brainAutonomy)=>{const n=levelFromCrewosLabel(v);if(n!==null)useBeatStore.getState().setSettings({autonomyLevel:n as 0|1|2|3|4});};
   const [showBench,setShowBench]=useState(false);
   const [onboardingDone,setOnboardingDone]=useState<string[]>(loadOnboardingDone);
-  const [effectMode,setEffectMode]=useState<EffectMode>('auto');
+  // Mode effets : source unique = rack BeatCrew (projectMode), libellé FR ici.
+  const [effectMode,setEffectModeState]=useState<EffectMode>(()=>effectsModeToFr(loadProjectEffectsMode()));
+  const setEffectMode=(v:EffectMode)=>{setEffectModeState(v);saveProjectEffectsMode(effectsModeFromFr(v));};
   const [effectAB,setEffectAB]=useState<'auto'|'manuel'>('auto');
   const [effectLocks,setEffectLocks]=useState<Record<string,boolean>>({reverb:true,delay:true,saturation:false,stereoWidth:false});
   const [manualEffects,setManualEffects]=useState({reverbMix:0.22,reverbDecay:2.4,delayMix:0.16,delayFeedback:0.32,saturationDrive:0.24,width:0.88});
@@ -526,10 +539,6 @@ function LocalIntelPanel({saveData}:{saveData:(data:Record<string,unknown>,title
   const route=useMemo(()=>ensembleRoute({task:'musique',sensitive:false,heavy:true,cloudConfigured:true,quality:'max',batteryLevel:hardware?.batteryLevel,charging:hardware?.charging}),[hardware]);
   const rag=useMemo(()=>ragContext(state,'rap mélancolique 808 pad',8),[state]);
   const distilled=useMemo(()=>distillSuccesses(state),[state]);
-  const bench=useMemo(()=>scoreBenchmark(MUSIC_BENCHMARKS.flatMap((c,i)=>[
-    {caseId:c.id,engine:'local' as const,quality:86+i,latencyMs:900+i*100,energy:35,privacy:100},
-    {caseId:c.id,engine:'cloud gratuit' as const,quality:88+i,latencyMs:1400+i*100,energy:55,privacy:55},
-  ])),[]);
   const integrated=useMemo(()=>measurePerformance(()=>integratedAnswer(state,brainBrief)),[state,brainBrief]);
   const precompute=useMemo(()=>precomputeIncremental(state),[state]);
   const runtime=useMemo(()=>runtimePlan({webGpu:Boolean(hardware?.gpu),wasm:typeof WebAssembly!=='undefined',batteryLevel:hardware?.batteryLevel,charging:hardware?.charging,thermal:hardware?.thermal}),[hardware]);
@@ -558,7 +567,7 @@ function LocalIntelPanel({saveData}:{saveData:(data:Record<string,unknown>,title
     <p><strong>Cerveau complet intégré et léger :</strong> perception, mémoires, modèle du monde, raisonnement, créativité, critique, apprentissage, action permissionnée, langage FR et méta-cognition. Sans Hugging Face/Ollama/LM Studio requis. Trace explicable, pas fausse conscience.</p>
     <div className="form-row">
       <label>Brief / objectif<input value={brainBrief} onChange={e=>setBrainBrief(e.target.value)} /></label>
-      <label>Autonomie<select value={brainAutonomy} onChange={e=>{const v=e.target.value as typeof brainAutonomy;setBrainAutonomy(v);localStorage.setItem('crewos-autonomy',v);}}>
+      <label>Autonomie<select value={brainAutonomy} onChange={e=>setBrainAutonomy(e.target.value as typeof brainAutonomy)}>
         <option value="manuel">Manuel</option><option value="assisté">Assisté</option>
         <option value="autonome créatif">Autonome créatif</option><option value="autonome studio">Autonome studio</option>
       </select></label>
@@ -647,7 +656,7 @@ function LocalIntelPanel({saveData}:{saveData:(data:Record<string,unknown>,title
     <div className="card-actions">
       <button className="btn primary" onClick={async()=>{const h=await detectHardware();setHardware(h);setMsg('Matériel détecté au mieux des API disponibles.');}}>Détecter RAM/GPU/batterie</button>
       <button className="btn" onClick={()=>navigate('aigateway')}>Ouvrir AI Gateway</button>
-      <button className="btn" onClick={()=>saveData({hardware,recommendations:recommendations.map(r=>({id:r.model.id,score:r.score,fits:r.fits})),route,benchmark:bench},'Local Intelligence Max — rapport')}>Enregistrer rapport local</button>
+      <button className="btn" onClick={()=>saveData({hardware,recommendations:recommendations.map(r=>({id:r.model.id,score:r.score,fits:r.fits})),route,benchmark:'mesures réelles via benchmarks intégrés'},'Local Intelligence Max — rapport')}>Enregistrer rapport local</button>
       <button className="btn" onClick={()=>downloadFile('crewos-distillation.jsonl',distilled.jsonl,'text/plain')}>Exporter dataset distillation</button>
     </div>
     {hardware&&<p>RAM {hardware.ramGb??'inconnue'} Go · threads {hardware.cpuThreads??'inconnus'} · GPU {hardware.gpu??'non exposé'} · batterie {hardware.batteryLevel===null?'inconnue':`${Math.round(hardware.batteryLevel*100)}%`} · thermique {hardware.thermal}. {hardware.limits.join(' · ')}</p>}
@@ -662,8 +671,8 @@ function LocalIntelPanel({saveData}:{saveData:(data:Record<string,unknown>,title
     }}>Préparer {model.name}</button>)}</div>
     <h3>Adaptateurs</h3><ul>{RUNTIME_ADAPTERS.map(a=><li key={a.runtime}>{a.runtime} · {a.endpoint} · {a.capabilities.join(', ')} · {a.note}</li>)}</ul>
     <h3>RAG mémoire/goût/projets</h3><ul>{rag.map((r,i)=><li key={i}>{r.title} — {r.source} — {r.reason}</li>)}</ul>
-    <h3>Benchmarks musique/agents (mock à remplacer par mesures réelles)</h3>
-    <ul>{bench.map(b=><li key={b.engine}>{b.engine} : total {b.total}, qualité {b.quality}, latence {b.latencyMs} ms, énergie {b.energy}, confidentialité {b.privacy}</li>)}</ul>
+    <h3>Benchmarks musique/agents</h3>
+    <p className="muted">Aucun score inventé : seuls les benchmarks intégrés exécutés ci-dessus (bouton « Lancer benchmarks réels ») comptent. {MUSIC_BENCHMARKS.length} cas définis, qualité mesurée à l’exécution.</p>
     <p className="muted">Distillation : {distilled.examples.length} exemples, cache local prioritaire, LoRA seulement option avancée si matériel adapté.</p>
     </details>
     {msg&&<p role="status" className="sent-note">{msg}</p>}
