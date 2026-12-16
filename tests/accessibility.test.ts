@@ -42,27 +42,25 @@ describe('contraste WCAG (X1)', () => {
     for (const panel of ['--bg', '--panel', '--panel2', '--panel3']) {
       expect(contrastRatio(faint, variable(panel)), `--faint sur ${panel}`).toBeGreaterThanOrEqual(4.5);
     }
-    const primary = /\.btn\.primary \{[^}]*linear-gradient\(135deg, (#[0-9a-f]{6}), (#[0-9a-f]{6})\)/i.exec(css);
-    expect(primary, 'dégradé du bouton primaire').not.toBeNull();
-    for (const stop of [primary![1], primary![2]]) {
-      expect(contrastRatio('#ffffff', stop), `blanc sur ${stop}`).toBeGreaterThanOrEqual(4.5);
-      // le survol éclaircit de 3 % (brightness(1.03)) : il doit passer aussi
-      const hover = '#' + [1, 3, 5].map((i) => Math.min(255, Math.round(parseInt(stop.slice(i, i + 2), 16) * 1.03)).toString(16).padStart(2, '0')).join('');
-      expect(contrastRatio('#ffffff', hover), `blanc sur ${stop} au survol`).toBeGreaterThanOrEqual(4.5);
-    }
-    // les deux autres dégradés que le harnais axe laisse passer en
-    // « incomplete » vérifié par calcul (e2e/a11y.mjs) : accent et pads
-    const accent = /\.btn\.accent \{[^}]*linear-gradient\(135deg, (#[0-9a-f]{6}), (#[0-9a-f]{6})\);[^}]*color: (#[0-9a-f]{6})/i.exec(css);
-    expect(accent, 'dégradé du bouton accent').not.toBeNull();
-    for (const stop of [accent![1], accent![2]]) {
-      expect(contrastRatio(accent![3], stop), `texte accent sur ${stop}`).toBeGreaterThanOrEqual(4.5);
-    }
+    // Vague UX premium : fonds pleins partout, plus aucun dégradé sous
+    // du texte (axe mesure tout, plus d'exception « vérifié par calcul »
+    // pour primary/accent/pads). Ratios calculés sur les fonds réels.
+    const primary = /\.btn\.primary \{ background: (#[0-9a-f]{6});/i.exec(css);
+    expect(primary, 'fond plein du bouton primaire').not.toBeNull();
+    expect(contrastRatio('#ffffff', primary![1]), `blanc sur ${primary![1]}`).toBeGreaterThanOrEqual(4.5);
+    const primaryHover = /\.btn\.primary:hover \{ background: (#[0-9a-f]{6});/i.exec(css);
+    expect(primaryHover, 'survol primaire').not.toBeNull();
+    expect(contrastRatio('#ffffff', primaryHover![1]), 'blanc sur survol primaire').toBeGreaterThanOrEqual(4.5);
+    const accent = /\.btn\.accent \{ background: (#[0-9a-f]{6});[^}]*color: (#[0-9a-f]{6})/i.exec(css);
+    expect(accent, 'fond plein du bouton accent').not.toBeNull();
+    expect(contrastRatio(accent![2], accent![1]), 'texte accent sur fond accent').toBeGreaterThanOrEqual(4.5);
+    expect(css).not.toMatch(/\.pad \{[^}]*gradient/);
     for (const panel of ['--panel2', '--panel3']) {
       expect(contrastRatio(variable('--text'), variable(panel)), `texte des pads sur ${panel}`).toBeGreaterThanOrEqual(4.5);
     }
     // Voice Sample Lab et en-têtes CrewOS : axe classe leur contraste
     // « incomplete » (fond empilé), ratios vérifiés ici (e2e/a11y.mjs)
-    expect(contrastRatio('#eef1f6', '#0b0d12'), 'texte Voice Lab / page-head').toBeGreaterThanOrEqual(4.5);
+    expect(contrastRatio('#eef1f6', '#0a0c11'), 'texte Voice Lab / page-head').toBeGreaterThanOrEqual(4.5);
     expect(contrastRatio('#ffd166', '#10131d'), 'voice-warn sur fieldset').toBeGreaterThanOrEqual(4.5);
     expect(contrastRatio('#ff8fa3', '#10131d'), 'voice-error sur fieldset').toBeGreaterThanOrEqual(4.5);
   });
