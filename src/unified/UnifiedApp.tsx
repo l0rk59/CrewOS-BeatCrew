@@ -87,7 +87,7 @@ function Shell() {
     document.getElementById('unified-main')?.focus({ preventScroll: true });
   };
 
-  goRef.current = go;
+  useEffect(() => { goRef.current = go; });
   const dismissOnboarding = () => {
     setOnboarded(true);
     try { localStorage.setItem(ONBOARDING_KEY, 'done'); } catch { /* stockage indisponible */ }
