@@ -19,6 +19,7 @@ import { autoMaster, measuredMix, ruleMix } from './music/mixing';
 import { digRecord, flipBreak, flipRecord, type DigResult } from './music/digger';
 import { feelOf, formFor, lanesOf, planDirection, type Direction, type PartPlan } from './music/direction';
 import { composeSong } from './music/compose';
+import { applyPerformance } from './music/performance';
 import { critiqueVeto, reviewProject } from './music/critic';
 import { scoreProject } from './music/scoring';
 import { runTournament } from './music/tournament';
@@ -234,7 +235,18 @@ export async function mixMasterMeasured(
   };
 }
 
-export async function produceBeat(brief: Brief, ctx: AgentContext): Promise<Project> {
+export async function produceBeat(rawBrief: Brief, ctx: AgentContext): Promise<Project> {
+  // Brief incomplet (appelant interne, import, ancienne sauvegarde) :
+  // défauts explicites plutôt qu'un crash opaque dans un tirage pondéré.
+  const brief: Brief = {
+    ...rawBrief,
+    genre: rawBrief.genre || 'trap',
+    mood: rawBrief.mood || '',
+    structure: rawBrief.structure === 'loop' ? 'loop' : 'song',
+    sampling: rawBrief.sampling === 'on' || rawBrief.sampling === 'off' ? rawBrief.sampling : 'auto',
+    complexity: Number.isFinite(rawBrief.complexity) ? clamp(rawBrief.complexity) : 0.55,
+    energy: Number.isFinite(rawBrief.energy) ? clamp(rawBrief.energy) : 0.6,
+  };
   // les modèles entraînés (grooves, progressions, références) sont un chunk
   // séparé, chargé au premier beat ; aucun tirage n'est consommé ici, donc
   // la même graine donne toujours le même beat
@@ -640,6 +652,15 @@ export async function produceBeat(brief: Brief, ctx: AgentContext): Promise<Proj
       journalLines.join('\n'));
   }
 
+  // 3quater. interprétation humaine : pocket par instrument, phrases
+  // qui respirent, basse calée sur le kick — avant le mix mesuré,
+  // pour que le mix entende la prise interprétée (vécu réel).
+  {
+    const perf = applyPerformance(project, rng.fork(), { energy });
+    project = perf.project;
+    log('melody', 'done', perf.lines[0]);
+  }
+
   // 4. mix and master : rack auto AVANT mix/master mesurés (vague 2)
   log('mix', 'start', ctx.render ? 'J’écoute chaque piste et je règle les niveaux…' : 'Je règle le mix selon le style…');
   const finished = await mixMasterMeasured(project, genre, ctx, {
@@ -677,6 +698,7 @@ export async function produceBeat(brief: Brief, ctx: AgentContext): Promise<Proj
         const retryRng = new Rng((seed ^ 0x51ab3) >>> 0);
         retry = redoBass(redoMelody(redoHarmony(redoDrums(project, genre, retryRng, {}), genre, retryRng), genre, retryRng, {}), genre, retryRng, {});
       }
+      retry = applyPerformance(retry, new Rng((seed ^ 0x77c1) >>> 0), { energy }).project;
       const retryFinished = await mixMasterMeasured(retry, genre, ctx, {
         patternId: retry.patterns[0].id,
         reference: brief.reference,
