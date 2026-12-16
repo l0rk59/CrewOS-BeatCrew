@@ -157,6 +157,14 @@ describe('bundle SyncBridge', () => {
     if (!result.ok) expect(result.error).toContain('secret');
   });
 
+  it('import externe > 5 Mo toujours refusé (le plafond interne ne le remplace pas)', () => {
+    const s = createInitialState();
+    s.notes[0]!.body = 'x'.repeat(6 * 1024 * 1024);
+    const result = validateBundle(JSON.stringify(exportBundle(s)));
+    expect(result.ok).toBe(false);
+    if (!result.ok) expect(result.error).toMatch(/trop gros/);
+  });
+
   it('le bundle exporté ne contient aucun champ de clé', () => {
     const raw = JSON.stringify(exportBundle(createInitialState()));
     expect(raw).not.toMatch(/apiKey|authorization/i);

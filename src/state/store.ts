@@ -16,6 +16,8 @@ export interface PendingBrief {
   mood?: string;
   bpm?: number;
   key?: KeySignature;
+  /** Blueprint musique du monde profond explicite (héros/templates accueil). */
+  worldBlueprintId?: string;
 }
 
 export interface Toast {

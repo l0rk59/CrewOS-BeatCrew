@@ -1,14 +1,19 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- Android 12 and later: the projects (IndexedDB) are backed up and move to a
-     new phone; the WebView's local storage and the encrypted API key never do (the
-     Keystore key that decrypts it stays on the phone anyway). -->
+<!-- Android 12 and later, cloud backup AND device transfer. Same explicit
+     choice as backup_rules.xml: IndexedDB (projects, samples, banks, CrewOS
+     workspace) is included so work moves to a new phone; Local Storage,
+     Session Storage (settings/session) and the encrypted API key are
+     excluded. The user is told this in Settings and can disable app backup
+     in Android settings. -->
 <data-extraction-rules>
     <cloud-backup>
         <exclude domain="root" path="app_webview/Default/Local Storage/" />
+        <exclude domain="root" path="app_webview/Default/Session Storage/" />
         <exclude domain="sharedpref" path="beatcrew.secure.xml" />
     </cloud-backup>
     <device-transfer>
         <exclude domain="root" path="app_webview/Default/Local Storage/" />
+        <exclude domain="root" path="app_webview/Default/Session Storage/" />
         <exclude domain="sharedpref" path="beatcrew.secure.xml" />
     </device-transfer>
 </data-extraction-rules>

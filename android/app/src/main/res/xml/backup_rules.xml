@@ -1,6 +1,13 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- Android 11 and earlier: same rules, the API key stays on the phone. -->
+<!-- Android 11 and earlier. Explicit product choice (also stated in the
+     in-app settings): IndexedDB (BeatCrew projects/samples/banks and the
+     CrewOS workspace, under app_webview/Default/IndexedDB/) IS included in
+     Android backup/device transfer so work survives a phone change.
+     Excluded, always: WebView Local Storage and Session Storage (settings,
+     session, taste, last-opened project) and the encrypted API-key
+     preferences (the Keystore key never leaves the phone anyway). -->
 <full-backup-content>
     <exclude domain="root" path="app_webview/Default/Local Storage/" />
-        <exclude domain="sharedpref" path="beatcrew.secure.xml" />
+    <exclude domain="root" path="app_webview/Default/Session Storage/" />
+    <exclude domain="sharedpref" path="beatcrew.secure.xml" />
 </full-backup-content>

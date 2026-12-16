@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import {
-  WorkspacePersistence, checksum, collectReferencedBlobKeys, createFullBackup,
+  WorkspacePersistence, checksum, collectReferencedBlobKeys, createEncryptedFullBackup,
+  createFullBackup, decryptBackupForRestore,
   encodeEnvelope, isQuotaError, memoryBackend, parseFullBackup,
   parseStoredWorkspace, restoreFullBackup, type KvBackend,
 } from './persistence';
@@ -386,12 +387,10 @@ describe('backup complet bout-en-bout', () => {
     }
   });
 
-  it('backup contenant un secret refusé (défense héritée du bundle)', async () => {
+  it('backup contenant un secret refusé dès l’export (jamais un fichier irrestaurable)', async () => {
     const state = stateWithNote('Secret');
     (state.notes[0] as unknown as Record<string, unknown>).apiKey = 'sk-test';
-    const backup = await createFullBackup(state, async () => null);
-    const parsed = parseFullBackup(backup.json);
-    expect(parsed.ok).toBe(false);
+    await expect(createFullBackup(state, async () => null)).rejects.toThrow(/secret/);
   });
 
   it('checksum stable et sensible', () => {
@@ -399,5 +398,193 @@ describe('backup complet bout-en-bout', () => {
     expect(checksum('abc')).not.toBe(checksum('abd'));
     expect(isQuotaError(quotaError())).toBe(true);
     expect(isQuotaError(new Error('autre'))).toBe(false);
+  });
+});
+
+
+describe('vague 4 : plafond interne vs import externe (P0)', () => {
+  function bigState(mib: number, title = 'Gros'): WorkspaceState {
+    const state = stateWithNote(title);
+    // Corps de note > plafond externe (5 Mo) et > limite de chaîne externe
+    // (100 k) : exactement le workspace légitime qui « brickait » à la relecture.
+    state.notes[0]!.body = 'x'.repeat(mib * 1024 * 1024);
+    return state;
+  }
+
+  it.each([6, 50])('round-trip slot interne %i Mo : écrit puis relu sans refus', async (mib) => {
+    const { backend } = flakyBackend();
+    const persistence = new WorkspacePersistence(backend, { writerId: 'tab-big' });
+    await persistence.load();
+    expect(await persistence.save(bigState(mib))).toBe(true);
+    const reloaded = new WorkspacePersistence(backend, { writerId: 'tab-big-2' });
+    const outcome = await reloaded.load();
+    expect(outcome.state?.notes[0]?.body.length).toBe(mib * 1024 * 1024);
+    expect(outcome.recovered).toBe(false);
+  });
+
+  it('snapshot d’état complet > 5 Mo : relu, et restauration de snapshot validée en interne', async () => {
+    const { validateBundle, validateInternalWorkspaceState } = await import('./workspace');
+    const state = bigState(6, 'Avec snapshot');
+    const snap = JSON.parse(JSON.stringify(state)) as Record<string, unknown>;
+    delete snap.snapshots; delete snap.backups; delete snap.automations;
+    state.snapshots = [{
+      id: 'snap-big', collection: 'snapshots', title: 'Snapshot complet', status: 'ok', notes: '',
+      tags: [], linkedIds: [], sourceApp: 'timecapsule', createdAt: 1, updatedAt: 1,
+      data: { state: snap },
+    } as unknown as WorkspaceState['snapshots'][number]];
+    // L'import externe du même contenu reste refusé (borne anti-DoS) …
+    expect(validateBundle(JSON.stringify(exportBundle(state))).ok).toBe(false);
+    // … mais la validation interne du snapshot embarqué passe.
+    const embedded = (state.snapshots[0]!.data as { state: unknown }).state;
+    expect(validateInternalWorkspaceState(embedded).ok).toBe(true);
+    // Et le slot qui contient ce snapshot se relit.
+    const { backend } = flakyBackend();
+    const persistence = new WorkspacePersistence(backend);
+    await persistence.load();
+    expect(await persistence.save(state)).toBe(true);
+    const outcome = await new WorkspacePersistence(backend).load();
+    expect(outcome.state?.snapshots).toHaveLength(1);
+    expect(outcome.state?.notes[0]?.body.length).toBe(6 * 1024 * 1024);
+  });
+
+  it('backup complet > 5 Mo : export → parse → restauration bout-en-bout', async () => {
+    const state = bigState(6, 'Backup gros');
+    state.samples = [{
+      id: 'sample-1', name: 'kick', kind: 'file', type: 'kick', blobKey: 'blob-kick',
+      mime: 'audio/wav', sizeBytes: 3, durationSec: 1, peaks: [], tags: [],
+      favorite: false, sourceApp: 'samplevault', createdAt: 1, updatedAt: 1,
+    }];
+    const backup = await createFullBackup(state, async () =>
+      new Blob([new Uint8Array([1, 2, 3])], { type: 'audio/wav' }));
+    expect(backup.chars).toBeGreaterThan(5 * 1024 * 1024);
+    expect(parseFullBackup(backup.json).ok).toBe(true);
+
+    const { backend } = flakyBackend();
+    const persistence = new WorkspacePersistence(backend);
+    await persistence.load();
+    await persistence.save(stateWithNote('Actuel'));
+    const restoredBlobs = new Map<string, Blob>();
+    const result = await restoreFullBackup(backup.json, {
+      currentState: stateWithNote('Actuel'),
+      persistence,
+      putBlobFn: async (k, b) => void restoredBlobs.set(k, b),
+    });
+    expect(result.ok).toBe(true);
+    if (result.ok) expect(result.state.notes[0]?.body.length).toBe(6 * 1024 * 1024);
+    expect(restoredBlobs.has('blob-kick')).toBe(true);
+    // Le snapshot pré-restauration survit au replace + aux sauvegardes suivantes.
+    expect(await persistence.save(bigState(6, 'Backup gros'))).toBe(true);
+    expect((await persistence.loadPreRestore())?.notes[0]?.title).toBe('Actuel');
+  });
+});
+
+describe('vague 4 : garde multi-onglet par révision', () => {
+  it('un onglet périmé n’écrase pas le plus récent : conflit conservé, rien de perdu', async () => {
+    const { backend, inner } = flakyBackend();
+    const tabA = new WorkspacePersistence(backend, { writerId: 'tab-a', broadcast: false });
+    const tabB = new WorkspacePersistence(backend, { writerId: 'tab-b', broadcast: false });
+    await tabA.load();
+    expect(await tabA.save(stateWithNote('Base'))).toBe(true);
+    await tabB.load();
+
+    expect(await tabA.save(stateWithNote('A plus récent'))).toBe(true);
+    // B est basé sur l'ancienne révision : son écriture est refusée, pas appliquée.
+    expect(await tabB.save(stateWithNote('B périmé'))).toBe(false);
+    expect(tabB.getStatus().phase).toBe('conflict');
+    const current = parseStoredWorkspace(inner.dump().get('workspace:current') ?? '');
+    expect(current.ok && current.state.notes[0]?.title).toBe('A plus récent');
+    // Le travail de B est conservé tel quel dans le slot conflit.
+    expect((await tabB.loadConflict())?.notes[0]?.title).toBe('B périmé');
+    // B recharge la version récente, puis peut de nouveau sauvegarder.
+    const outcome = await tabB.load();
+    expect(outcome.state?.notes[0]?.title).toBe('A plus récent');
+    expect(await tabB.save(stateWithNote('B reparti de A'))).toBe(true);
+    const after = parseStoredWorkspace(inner.dump().get('workspace:current') ?? '');
+    expect(after.ok && after.state.notes[0]?.title).toBe('B reparti de A');
+  });
+
+  it('signal externe : adoption si propre, alerte conflit si modifications en cours', async () => {
+    const { backend } = flakyBackend();
+    const tab = new WorkspacePersistence(backend, { writerId: 'tab-x', broadcast: false });
+    await tab.load();
+    await tab.save(stateWithNote('Base'));
+    let adopted = 0;
+    tab.setExternalChangeHandler(() => { adopted++; });
+    tab.handleExternalSave(tab.revision + 1, 'tab-y');
+    expect(adopted).toBe(1);
+    // Notre propre écriture ne nous réveille pas.
+    tab.handleExternalSave(tab.revision + 5, 'tab-x');
+    expect(adopted).toBe(1);
+  });
+
+  it('restauration refusée si un autre onglet a écrit entre-temps', async () => {
+    const { backend } = flakyBackend();
+    const tabA = new WorkspacePersistence(backend, { writerId: 'tab-a', broadcast: false });
+    const tabB = new WorkspacePersistence(backend, { writerId: 'tab-b', broadcast: false });
+    await tabA.load();
+    await tabA.save(stateWithNote('Base'));
+    await tabB.load();
+    await tabA.save(stateWithNote('A plus récent'));
+    const backup = await createFullBackup(stateWithNote('Backup'), async () => null);
+    const result = await restoreFullBackup(backup.json, {
+      currentState: stateWithNote('Base'),
+      persistence: tabB,
+      putBlobFn: async () => undefined,
+    });
+    expect(result.ok).toBe(false);
+    if (!result.ok) expect(result.error).toMatch(/autre onglet/);
+    expect(await tabB.loadPreRestore()).toBeNull();
+  });
+
+  it('snapshot pré-restauration : échange aller-retour (restorePreRestore)', async () => {
+    const { backend } = flakyBackend();
+    const persistence = new WorkspacePersistence(backend, { broadcast: false });
+    await persistence.load();
+    await persistence.save(stateWithNote('Avant'));
+    await persistence.snapshotPreRestore(stateWithNote('Avant'));
+    await persistence.save(stateWithNote('Après'));
+    const restored = await persistence.restorePreRestore(stateWithNote('Après'));
+    expect(restored?.notes[0]?.title).toBe('Avant');
+    // L'état « Après » est devenu le snapshot : second échange = annulation.
+    expect((await persistence.loadPreRestore())?.notes[0]?.title).toBe('Après');
+  });
+});
+
+describe('vague 4 : scan anti-secret aux frontières seulement', () => {
+  it('une note contenant un motif de clé se relit en interne, mais ne part pas en backup', async () => {
+    const state = stateWithNote('Note perso');
+    state.notes[0]!.body = 'rappel: sk-ant-1234567890abcdefghij (exemple)';
+    const { backend } = flakyBackend();
+    const persistence = new WorkspacePersistence(backend, { broadcast: false });
+    await persistence.load();
+    expect(await persistence.save(state)).toBe(true);
+    const outcome = await new WorkspacePersistence(backend, { broadcast: false }).load();
+    expect(outcome.state?.notes[0]?.title).toBe('Note perso');
+    await expect(createFullBackup(state, async () => null)).rejects.toThrow(/secret/);
+  });
+});
+
+
+describe('vague 4 : backup chiffré gros volume + verrou d’écriture', () => {
+  it('backup chiffré > 5 Mo : export chiffré → déchiffrement → validation', async () => {
+    const state = stateWithNote('Chiffré gros');
+    state.notes[0]!.body = 'y'.repeat(6 * 1024 * 1024);
+    const encrypted = await createEncryptedFullBackup(state, async () => null, 'passphrase-test');
+    expect(encrypted.encryptedJson.length).toBeGreaterThan(5 * 1024 * 1024);
+    const parsed = await decryptBackupForRestore(encrypted.encryptedJson, 'passphrase-test');
+    expect(parsed.ok).toBe(true);
+    if (parsed.ok) expect(parsed.state.notes[0]?.body.length).toBe(6 * 1024 * 1024);
+  });
+
+  it('les écritures passent par le verrou injecté (Web Locks en navigateur)', async () => {
+    const { backend } = flakyBackend();
+    let lockCalls = 0;
+    const persistence = new WorkspacePersistence(backend, {
+      broadcast: false,
+      lock: async (fn) => { lockCalls++; return fn(); },
+    });
+    await persistence.load();
+    expect(await persistence.save(stateWithNote('Verrouillé'))).toBe(true);
+    expect(lockCalls).toBe(1);
   });
 });

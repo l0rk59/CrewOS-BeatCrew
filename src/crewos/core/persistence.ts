@@ -34,7 +34,7 @@ import {
   quarantineDelete, quarantineGetAll, quarantinePut,
 } from './idb';
 import type { WorkspaceState } from './types';
-import { exportBundle, validateBundle } from './workspace';
+import { validateInternalWorkspaceState, WORKSPACE_INTERNAL_MAX_CHARS } from './workspace';
 import { decryptText, encryptText } from './phase';
 
 /* ------------------------------------------------------------------ */
@@ -68,19 +68,34 @@ export interface Envelope {
   envelopeVersion: typeof ENVELOPE_VERSION;
   savedAt: number;
   checksum: string;
+  /**
+   * Révision monotone de l'écriture (garde multi-onglet) : un onglet dont la
+   * base est plus ancienne que le slot `current` ne l'écrase jamais.
+   * Absente des anciennes enveloppes (= révision 0, rétrocompatible).
+   */
+  revision?: number;
+  /** Onglet/processus auteur de l'écriture (diagnostic de conflit). */
+  writerId?: string;
   state: WorkspaceState;
 }
 
-export function encodeEnvelope(state: WorkspaceState, savedAt = Date.now()): string {
+export function encodeEnvelope(
+  state: WorkspaceState,
+  savedAt = Date.now(),
+  revision?: number,
+  writerId?: string,
+): string {
   const stateJson = JSON.stringify(state);
-  const envelope: Envelope = {
+  const meta: Omit<Envelope, 'state'> = {
     format: ENVELOPE_FORMAT,
     envelopeVersion: ENVELOPE_VERSION,
     savedAt,
     checksum: checksum(stateJson),
-    state,
+    ...(revision !== undefined ? { revision } : {}),
+    ...(writerId ? { writerId } : {}),
   };
-  return JSON.stringify(envelope);
+  // Réutilise stateJson : ne pas re-sérialiser un workspace de dizaines de Mo.
+  return `${JSON.stringify(meta).slice(0, -1)},"state":${stateJson}}`;
 }
 
 export type StoredParse =
@@ -90,14 +105,20 @@ export type StoredParse =
       /** D'où vient l'état : enveloppe actuelle, ancien brut, ancien bundle. */
       source: 'envelope' | 'legacy-raw' | 'legacy-bundle';
       savedAt: number | null;
+      /** Révision d'écriture (0 pour les formats antérieurs à la garde). */
+      revision: number;
+      writerId: string | null;
     }
   | { ok: false; reason: string; /** Format plus récent : ne jamais écraser. */ futureVersion: boolean };
 
 const isObj = (v: unknown): v is Record<string, unknown> =>
   typeof v === 'object' && v !== null && !Array.isArray(v);
 
-/** Valide un état candidat via le schéma strict du bundle (source unique). */
-function validateState(state: unknown): { ok: true; state: WorkspaceState } | { ok: false; reason: string; futureVersion: boolean } {
+/** Valide un état candidat via le schéma unique, profil INTERNE (plafond large). */
+function validateState(
+  state: unknown,
+  options: { secretScan?: boolean; knownChars?: number } = {},
+): { ok: true; state: WorkspaceState } | { ok: false; reason: string; futureVersion: boolean } {
   if (!isObj(state)) return { ok: false, reason: 'État non-objet.', futureVersion: false };
   if (typeof state.version === 'number' && state.version > 1) {
     return {
@@ -106,7 +127,7 @@ function validateState(state: unknown): { ok: true; state: WorkspaceState } | { 
       futureVersion: true,
     };
   }
-  const result = validateBundle(JSON.stringify({ ...exportBundle(state as unknown as WorkspaceState) }));
+  const result = validateInternalWorkspaceState(state, options);
   if (!result.ok) return { ok: false, reason: result.error, futureVersion: false };
   return { ok: true, state: result.state };
 }
@@ -117,6 +138,16 @@ function validateState(state: unknown): { ok: true; state: WorkspaceState } | { 
  * avec une raison — à l'appelant de mettre en quarantaine, pas de jeter.
  */
 export function parseStoredWorkspace(raw: string): StoredParse {
+  // Plafond interne large, vérifié avant le parse : nos propres données ne
+  // sont jamais refusées au plafond d'import externe (5 Mo), mais un slot
+  // démesuré reste refusé explicitement plutôt que parsé sans borne.
+  if (raw.length > WORKSPACE_INTERNAL_MAX_CHARS + 1024 * 1024) {
+    return {
+      ok: false,
+      reason: `Workspace stocké trop gros (${(raw.length / 1024 / 1024).toFixed(0)} Mo, max ${Math.round(WORKSPACE_INTERNAL_MAX_CHARS / 1024 / 1024)} Mo).`,
+      futureVersion: false,
+    };
+  }
   let parsed: unknown;
   try {
     parsed = JSON.parse(raw);
@@ -142,13 +173,17 @@ export function parseStoredWorkspace(raw: string): StoredParse {
     if (checksum(JSON.stringify(parsed.state)) !== parsed.checksum) {
       return { ok: false, reason: 'Checksum invalide : contenu altéré ou écriture interrompue.', futureVersion: false };
     }
-    const checked = validateState(parsed.state);
+    const checked = validateState(parsed.state, { knownChars: raw.length });
     if (!checked.ok) return checked;
     return {
       ok: true,
       state: checked.state,
       source: 'envelope',
       savedAt: typeof parsed.savedAt === 'number' ? parsed.savedAt : null,
+      revision: typeof parsed.revision === 'number' && Number.isFinite(parsed.revision) && parsed.revision > 0
+        ? Math.floor(parsed.revision)
+        : 0,
+      writerId: typeof parsed.writerId === 'string' ? parsed.writerId : null,
     };
   }
 
@@ -156,16 +191,18 @@ export function parseStoredWorkspace(raw: string): StoredParse {
     if (typeof parsed.bundleVersion === 'number' && parsed.bundleVersion > 1) {
       return { ok: false, reason: `Bundle en version ${parsed.bundleVersion} non supportée.`, futureVersion: true };
     }
-    const result = validateBundle(raw);
+    // Bundle retrouvé dans NOTRE stockage : profil interne, pas le plafond
+    // d'import externe — sinon un workspace > 5 Mo migré serait refusé.
+    const result = validateInternalWorkspaceState(parsed.state, { knownChars: raw.length });
     if (!result.ok) return { ok: false, reason: result.error, futureVersion: false };
-    return { ok: true, state: result.state, source: 'legacy-bundle', savedAt: null };
+    return { ok: true, state: result.state, source: 'legacy-bundle', savedAt: null, revision: 0, writerId: null };
   }
 
   // Ancien format : l'état brut directement (clé localStorage v1).
   if (parsed.version === 1 || (typeof parsed.version === 'number' && parsed.version > 1)) {
-    const checked = validateState(parsed);
+    const checked = validateState(parsed, { knownChars: raw.length });
     if (!checked.ok) return checked;
-    return { ok: true, state: checked.state, source: 'legacy-raw', savedAt: null };
+    return { ok: true, state: checked.state, source: 'legacy-raw', savedAt: null, revision: 0, writerId: null };
   }
 
   return { ok: false, reason: 'Format de stockage inconnu.', futureVersion: false };
@@ -270,6 +307,7 @@ export type PersistencePhase =
   | 'quota'
   | 'error'
   | 'degraded'
+  | 'conflict'
   | 'readonly-future';
 
 export interface PersistenceStatus {
@@ -289,6 +327,10 @@ export interface PersistenceStatus {
 const SLOT_CURRENT = 'workspace:current';
 const SLOT_PREVIOUS = 'workspace:previous';
 const SLOT_PRE_RESTORE = 'workspace:pre-restore';
+/** État local refusé par la garde multi-onglet : conservé, jamais jeté. */
+const SLOT_CONFLICT = 'workspace:conflict';
+const BROADCAST_CHANNEL = 'crewos-workspace';
+const STORAGE_PING_KEY = 'crewos-workspace-ping';
 export const QUARANTINE_MAX_ENTRIES = 5;
 /** Au-delà, on garde tête+queue : assez pour diagnostiquer, borné en quota. */
 export const QUARANTINE_MAX_CHARS = 2 * 1024 * 1024;
@@ -306,6 +348,12 @@ export interface PersistenceOptions {
   /** Ancienne clé localStorage à migrer (lue, puis effacée après écriture vérifiée). */
   legacy?: { read: () => string | null; clear: () => void };
   now?: () => number;
+  /** Identité de cet onglet/processus (tests multi-onglet). */
+  writerId?: string;
+  /** Verrou d'écriture inter-onglet injectable (défaut : Web Locks si dispo). */
+  lock?: <T>(fn: () => Promise<T>) => Promise<T>;
+  /** BroadcastChannel + ping storage (défaut : navigateur uniquement). */
+  broadcast?: boolean;
 }
 
 export class WorkspacePersistence {
@@ -318,12 +366,22 @@ export class WorkspacePersistence {
   private pendingWaiters: Array<(ok: boolean) => void> = [];
   private saving = false;
   private readonly now: () => number;
+  readonly writerId: string;
+  /** Révision du slot current sur laquelle cet onglet est basé. */
+  private baseRevision = 0;
+  private lastStateJson: string | null = null;
+  private overwriteAuthorized = false;
+  private externalChangeHandler: (() => void) | null = null;
+  private channel: BroadcastChannel | null = null;
 
   constructor(
     private backend: KvBackend,
     private options: PersistenceOptions = {},
   ) {
     this.now = options.now ?? Date.now;
+    this.writerId = options.writerId
+      ?? `tab-${this.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`;
+    this.setupExternalSignals();
     this.status = {
       phase: 'loading',
       backend: backend.name,
@@ -341,6 +399,88 @@ export class WorkspacePersistence {
   subscribe(listener: (s: PersistenceStatus) => void): () => void {
     this.listeners.add(listener);
     return () => void this.listeners.delete(listener);
+  }
+
+  /**
+   * Signaux inter-onglet : BroadcastChannel, doublé d'un ping localStorage
+   * (événement `storage`) pour les navigateurs sans BroadcastChannel.
+   * Le signal ne transporte aucune donnée, juste « révision N écrite ».
+   */
+  private setupExternalSignals(): void {
+    if (this.options.broadcast === false || typeof window === 'undefined') return;
+    try {
+      if (typeof BroadcastChannel !== 'undefined') {
+        this.channel = new BroadcastChannel(BROADCAST_CHANNEL);
+        this.channel.onmessage = (event: MessageEvent) => {
+          const data = event.data as { type?: string; revision?: number; writerId?: string } | null;
+          if (data?.type === 'crewos-workspace-saved' && typeof data.revision === 'number') {
+            this.handleExternalSave(data.revision, data.writerId ?? '');
+          }
+        };
+      }
+    } catch {
+      this.channel = null;
+    }
+    try {
+      window.addEventListener('storage', (event) => {
+        if (event.key !== STORAGE_PING_KEY || !event.newValue) return;
+        try {
+          const data = JSON.parse(event.newValue) as { revision?: number; writerId?: string };
+          if (typeof data.revision === 'number') this.handleExternalSave(data.revision, data.writerId ?? '');
+        } catch {
+          /* ping illisible : la garde de révision à l'écriture reste le filet */
+        }
+      });
+    } catch {
+      /* pas d'écoute storage : idem */
+    }
+  }
+
+  private broadcastSaved(revision: number): void {
+    const payload = { type: 'crewos-workspace-saved', revision, writerId: this.writerId };
+    try {
+      this.channel?.postMessage(payload);
+    } catch {
+      /* canal fermé */
+    }
+    try {
+      if (typeof window !== 'undefined') {
+        window.localStorage.setItem(STORAGE_PING_KEY, JSON.stringify(payload));
+      }
+    } catch {
+      /* quota/navigation privée : BroadcastChannel suffit en général */
+    }
+  }
+
+  /** L'UI s'abonne ici pour adopter l'état d'un autre onglet quand c'est sûr. */
+  setExternalChangeHandler(handler: (() => void) | null): void {
+    this.externalChangeHandler = handler;
+  }
+
+  /**
+   * Un autre onglet a écrit une révision plus récente. Si cet onglet n'a
+   * rien de non sauvegardé, l'UI peut adopter le nouvel état ; sinon on ne
+   * touche à rien et on le dit — la garde de révision refusera l'écrasement
+   * et conservera l'état local dans le slot conflit.
+   */
+  handleExternalSave(revision: number, writerId: string): void {
+    if (writerId === this.writerId || revision <= this.baseRevision) return;
+    if (this.status.dirty || this.pendingState !== null || this.saving) {
+      this.setStatus({
+        phase: 'conflict',
+        dirty: true,
+        message:
+          'Un autre onglet a sauvegardé une version plus récente du workspace. ' +
+          'Tes modifications ici ne l’écraseront pas : elles seront conservées dans un slot de conflit. ' +
+          'Recharge le workspace depuis SyncBridge pour repartir de la version la plus récente.',
+      });
+      return;
+    }
+    this.externalChangeHandler?.();
+  }
+
+  get revision(): number {
+    return this.baseRevision;
   }
 
   private setStatus(patch: Partial<PersistenceStatus>): void {
@@ -441,6 +581,8 @@ export class WorkspacePersistence {
       const parsed = parseStoredWorkspace(currentRaw);
       if (parsed.ok) {
         this.lastRaw = currentRaw;
+        this.baseRevision = parsed.revision;
+        this.lastStateJson = JSON.stringify(parsed.state);
         const migrated = parsed.source !== 'envelope';
         if (migrated) notes.push('Ancien format de workspace migré vers IndexedDB.');
         this.setStatus({
@@ -480,6 +622,8 @@ export class WorkspacePersistence {
       const parsed = parseStoredWorkspace(previousRaw);
       if (parsed.ok) {
         this.lastRaw = previousRaw;
+        this.baseRevision = parsed.revision;
+        this.lastStateJson = JSON.stringify(parsed.state);
         // Réparer current à partir de previous, sans toucher à previous.
         try {
           await this.backend.putMany([[SLOT_CURRENT, previousRaw]]);
@@ -593,22 +737,117 @@ export class WorkspacePersistence {
     }
   }
 
+  /** Verrou inter-onglet : Web Locks si disponible, sinon exécution directe (la garde de révision reste). */
+  private async withWriteLock<T>(fn: () => Promise<T>): Promise<T> {
+    if (this.options.lock) return this.options.lock(fn);
+    const locks = typeof navigator !== 'undefined'
+      ? (navigator as { locks?: { request: (name: string, cb: () => Promise<T>) => Promise<T> } }).locks
+      : undefined;
+    if (locks?.request) return locks.request('crewos-workspace-save', fn);
+    return fn();
+  }
+
+  /**
+   * Le slot `current` a-t-il été écrit par un autre onglet depuis notre
+   * base ? Lit et parse le slot ; un contenu futur compte comme changement
+   * bloquant (anti-downgrade), un contenu corrompu non (on le remplacera,
+   * il a été ou sera mis en quarantaine au chargement).
+   */
+  async hasExternalChange(): Promise<boolean> {
+    if (this.overwriteAuthorized) return false;
+    const currentRaw = await this.backend.get(SLOT_CURRENT).catch(() => null);
+    if (currentRaw === null || currentRaw === this.lastRaw) return false;
+    const parsed = parseStoredWorkspace(currentRaw);
+    if (!parsed.ok) return parsed.futureVersion;
+    return parsed.revision > this.baseRevision
+      || (parsed.revision === this.baseRevision && this.lastRaw !== null && parsed.writerId !== this.writerId);
+  }
+
   private async writeOnce(state: WorkspaceState): Promise<boolean> {
-    const raw = encodeEnvelope(state, this.now());
-    if (raw === this.lastRaw) {
+    const stateJson = JSON.stringify(state);
+    if (stateJson === this.lastStateJson && !this.overwriteAuthorized) {
+      // État identique à celui du slot (adoption multi-onglet, undo vers
+      // l'état sauvegardé…) : ne pas réécrire ni rebroadcaster en boucle.
       this.setStatus({ dirty: this.pendingState !== null });
       return true;
     }
+    return this.withWriteLock(() => this.writeOnceLocked(state, stateJson));
+  }
+
+  private async writeOnceLocked(state: WorkspaceState, stateJson: string): Promise<boolean> {
+    if (stateJson === this.lastStateJson && !this.overwriteAuthorized) {
+      this.setStatus({ dirty: this.pendingState !== null });
+      return true;
+    }
+    // Garde multi-onglet, relue sous verrou : si un autre onglet a écrit
+    // depuis notre base, on n'écrase pas. L'état local est conservé tel quel
+    // dans le slot conflit (récupérable), le statut le dit, rien n'est perdu
+    // d'aucun côté.
+    const currentRaw = await this.backend.get(SLOT_CURRENT).catch(() => null);
+    // Validité du slot remplacé, établie sans re-parser un workspace de
+    // plusieurs dizaines de Mo à chaque sauvegarde.
+    let currentValid = currentRaw !== null && currentRaw === this.lastRaw && this.lastStateJson !== null;
+    if (currentRaw !== null && currentRaw !== this.lastRaw && !this.overwriteAuthorized) {
+      const parsed = parseStoredWorkspace(currentRaw);
+      currentValid = parsed.ok;
+      if (!parsed.ok && parsed.futureVersion) {
+        this.readOnlyFuture = true;
+        this.setStatus({
+          phase: 'readonly-future',
+          dirty: true,
+          message: `${parsed.reason} Sauvegarde refusée pour ne pas écraser des données plus récentes.`,
+        });
+        return false;
+      }
+      if (parsed.ok && (parsed.revision > this.baseRevision
+        || (parsed.revision === this.baseRevision && this.lastRaw !== null && parsed.writerId !== this.writerId))) {
+        let preserved = true;
+        try {
+          await this.backend.putMany([
+            [SLOT_CONFLICT, encodeEnvelope(state, this.now(), this.baseRevision, this.writerId)],
+          ]);
+        } catch {
+          preserved = false;
+        }
+        this.setStatus({
+          phase: 'conflict',
+          dirty: true,
+          message:
+            'Conflit multi-onglet : un autre onglet a sauvegardé une version plus récente, ' +
+            'elle n’a pas été écrasée. ' +
+            (preserved
+              ? 'Tes modifications de cet onglet sont conservées dans un slot de conflit récupérable depuis SyncBridge. '
+              : '⚠️ La conservation de tes modifications dans le slot de conflit a échoué (quota ?) : exporte un backup complet avant de recharger. ') +
+            'Recharge le workspace depuis SyncBridge pour repartir de la version la plus récente.',
+        });
+        return false;
+      }
+    }
+
+    const revision = this.baseRevision + 1;
+    const raw = encodeEnvelope(state, this.now(), revision, this.writerId);
     this.setStatus({ phase: 'saving', message: 'Sauvegarde du workspace…' });
     const attempt = async (): Promise<void> => {
-      // Rotation : previous reçoit l'ancien current seulement s'il est
+      // Rotation : previous reçoit l'état remplacé seulement s'il est
       // valide — jamais écraser une bonne sauvegarde par de la corruption.
       const entries: Array<readonly [string, string]> = [];
-      if (this.lastRaw !== null && parseStoredWorkspace(this.lastRaw).ok) {
-        entries.push([SLOT_PREVIOUS, this.lastRaw]);
+      const previousCandidate = currentValid
+        ? currentRaw
+        : this.lastStateJson !== null
+          ? this.lastRaw
+          : null;
+      if (previousCandidate !== null) {
+        entries.push([SLOT_PREVIOUS, previousCandidate]);
       }
       entries.push([SLOT_CURRENT, raw]);
       await this.backend.putMany(entries);
+    };
+    const commitLocal = () => {
+      this.lastRaw = raw;
+      this.lastStateJson = stateJson;
+      this.baseRevision = revision;
+      this.overwriteAuthorized = false;
+      this.broadcastSaved(revision);
     };
     try {
       await attempt();
@@ -619,7 +858,7 @@ export class WorkspacePersistence {
         const freed = await this.pruneQuarantine(1).catch(() => 0);
         try {
           await attempt();
-          this.lastRaw = raw;
+          commitLocal();
           this.afterSuccessfulSave(
             `Quota de stockage atteint : quarantaine purgée (${freed} entrée(s)) et sauvegarde réussie. Pense à exporter un backup complet.`,
           );
@@ -645,7 +884,7 @@ export class WorkspacePersistence {
       });
       return false;
     }
-    this.lastRaw = raw;
+    commitLocal();
     this.afterSuccessfulSave(null);
     return true;
   }
@@ -670,14 +909,20 @@ export class WorkspacePersistence {
     });
   }
 
-  /** Snapshot explicite avant restauration/import : jamais d'écrasement sec. */
+  /**
+   * Snapshot explicite avant restauration/import : jamais d'écrasement sec.
+   * Slot dédié, hors rotation A/B : il survit au `workspace/replace` qui suit
+   * et aux sauvegardes ultérieures (qui ne touchent que current/previous).
+   * Écriture groupée avec previous : atomique sur IndexedDB.
+   */
   async snapshotPreRestore(state: WorkspaceState): Promise<void> {
     await this.flush();
-    const raw = encodeEnvelope(state, this.now());
-    await this.backend.putMany([[SLOT_PRE_RESTORE, raw]]);
-    if (this.lastRaw !== null && parseStoredWorkspace(this.lastRaw).ok) {
-      await this.backend.putMany([[SLOT_PREVIOUS, this.lastRaw]]);
+    const raw = encodeEnvelope(state, this.now(), this.baseRevision, this.writerId);
+    const entries: Array<readonly [string, string]> = [[SLOT_PRE_RESTORE, raw]];
+    if (this.lastRaw !== null && this.lastStateJson !== null) {
+      entries.push([SLOT_PREVIOUS, this.lastRaw]);
     }
+    await this.backend.putMany(entries);
   }
 
   async loadPreRestore(): Promise<WorkspaceState | null> {
@@ -685,6 +930,42 @@ export class WorkspacePersistence {
     if (!raw) return null;
     const parsed = parseStoredWorkspace(raw);
     return parsed.ok ? parsed.state : null;
+  }
+
+  /**
+   * Restaure le snapshot pré-restauration en échangeant les rôles : l'état
+   * actuel devient le nouveau snapshot (un second appel annule donc le
+   * premier). Renvoie l'état à adopter, ou null s'il n'y a pas de snapshot.
+   */
+  async restorePreRestore(currentState: WorkspaceState): Promise<WorkspaceState | null> {
+    const snapshot = await this.loadPreRestore();
+    if (!snapshot) return null;
+    await this.snapshotPreRestore(currentState);
+    return snapshot;
+  }
+
+  /** État local conservé lors d'un conflit multi-onglet, s'il existe. */
+  async loadConflict(): Promise<WorkspaceState | null> {
+    const raw = await this.backend.get(SLOT_CONFLICT).catch(() => null);
+    if (!raw) return null;
+    const parsed = parseStoredWorkspace(raw);
+    return parsed.ok ? parsed.state : null;
+  }
+
+  async clearConflict(): Promise<void> {
+    await this.backend.delete(SLOT_CONFLICT).catch(() => undefined);
+  }
+
+  /** Enveloppe de restauration (révision suivante) pour l'écriture atomique blobs+slot. */
+  encodeForRestore(state: WorkspaceState): string {
+    return encodeEnvelope(state, this.now(), this.baseRevision + 1, this.writerId);
+  }
+
+  /** Écrit l'état restauré dans le slot current (backends sans transaction blobs+kv). */
+  async commitRestoredState(state: WorkspaceState): Promise<void> {
+    const raw = this.encodeForRestore(state);
+    await this.backend.putMany([[SLOT_CURRENT, raw]]);
+    this.noteSlotWritten(raw);
   }
 
   /**
@@ -696,12 +977,20 @@ export class WorkspacePersistence {
     if (raw !== null) await this.quarantine(raw, 'Écrasement forcé de données d’une version future, demandé par l’utilisateur.', SLOT_CURRENT);
     this.readOnlyFuture = false;
     this.lastRaw = null;
+    this.lastStateJson = null;
+    this.overwriteAuthorized = true;
     this.setStatus({ phase: 'ready', message: 'Écrasement autorisé : la prochaine sauvegarde remplacera les anciennes données (copie en quarantaine).' });
   }
 
   /** Le slot current a été écrit hors save() (restauration atomique) : resynchroniser la rotation A/B. */
   noteSlotWritten(raw: string): void {
     this.lastRaw = raw;
+    const parsed = parseStoredWorkspace(raw);
+    if (parsed.ok) {
+      this.baseRevision = parsed.revision;
+      this.lastStateJson = JSON.stringify(parsed.state);
+      this.broadcastSaved(parsed.revision);
+    }
     this.setStatus({ phase: 'saved', message: 'Workspace restauré et sauvegardé.', lastSavedAt: this.now(), dirty: false });
   }
 
@@ -867,6 +1156,11 @@ export async function createFullBackup(
   getBlobFn: (key: string) => Promise<Blob | null>,
   now = Date.now(),
 ): Promise<CreateBackupResult> {
+  // Ne jamais produire un backup que notre propre restauration refuserait
+  // (secret embarqué, état hors bornes internes) : échouer à l'export, pas
+  // le jour où l'utilisateur en a besoin.
+  const checked = validateInternalWorkspaceState(state, { secretScan: true });
+  if (!checked.ok) throw new Error(`Backup refusé avant export : ${checked.error}`);
   const referenced = collectReferencedBlobKeys(state);
   if (referenced.length > BACKUP_MAX_BLOBS) {
     throw new Error(`Trop de blobs référencés (${referenced.length}, max ${BACKUP_MAX_BLOBS}) pour un seul fichier de backup.`);
@@ -961,7 +1255,7 @@ export function parseFullBackup(raw: string): BackupParse {
   if (checksum(JSON.stringify(payload)) !== parsed.checksum) {
     return { ok: false, error: 'Checksum invalide : fichier altéré ou tronqué, restauration refusée.' };
   }
-  const checked = validateState(parsed.state);
+  const checked = validateState(parsed.state, { secretScan: true, knownChars: raw.length });
   if (!checked.ok) return { ok: false, error: checked.reason };
   const blobEntries = Object.entries(parsed.blobs);
   if (blobEntries.length > BACKUP_MAX_BLOBS) {
@@ -1026,15 +1320,30 @@ export async function restoreFullBackup(raw: string, deps: RestoreDeps): Promise
     return { ok: false, error: 'Décodage audio impossible : backup corrompu, rien n’a été écrit.' };
   }
 
+  // Garde multi-onglet : restaurer par-dessus l'écriture plus récente d'un
+  // autre onglet perdrait son travail. Refus explicite, rien n'est écrit.
+  if (await deps.persistence.hasExternalChange()) {
+    return {
+      ok: false,
+      error:
+        'Restauration refusée : un autre onglet a sauvegardé une version plus récente du workspace. ' +
+        'Recharge le workspace depuis SyncBridge, puis relance la restauration si elle est toujours voulue.',
+    };
+  }
+
   await deps.persistence.snapshotPreRestore(deps.currentState);
 
   try {
     if (deps.persistence.backendName === 'indexeddb' && decoded.length) {
-      const rawEnvelope = encodeEnvelope(parsed.state);
+      const rawEnvelope = deps.persistence.encodeForRestore(parsed.state);
       await putBlobsAndKv(decoded, [[SLOT_CURRENT, rawEnvelope]]);
       deps.persistence.noteSlotWritten(rawEnvelope);
     } else {
       for (const { key, blob } of decoded) await deps.putBlobFn(key, blob);
+      // Le slot current suit les blobs (et pas l'inverse) : un crash entre
+      // les deux laisse l'ancien état en place, blobs orphelins inoffensifs,
+      // snapshot pré-restauration intact dans son slot dédié.
+      await deps.persistence.commitRestoredState(parsed.state);
     }
   } catch (e) {
     return {

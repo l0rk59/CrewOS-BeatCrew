@@ -117,16 +117,71 @@ export default function SyncBridge() {
 
   const exportWorkspace = () => {
     const bundle = exportBundle(state);
-    downloadFile('crewos-workspace.bundle.json', JSON.stringify(bundle, null, 2));
+    const bundleJson = JSON.stringify(bundle, null, 2);
+    downloadFile('crewos-workspace.bundle.json', bundleJson);
     dispatch({
       type: 'file/register',
       file: {
         id: newId('file'), name: 'crewos-workspace.bundle.json', kind: 'bundle',
-        sizeBytes: JSON.stringify(bundle).length,
+        sizeBytes: bundleJson.length,
         sourceApp: 'syncbridge', createdAt: Date.now(), updatedAt: Date.now(),
       },
     });
-    setMsg('Bundle exporté : métadonnées et structure du workspace (sans blobs audio, sans clés API — elles ne quittent jamais l’appareil).');
+    setMsg(
+      bundleJson.length > BUNDLE_MAX_BYTES
+        ? `⚠️ Bundle exporté (${(bundleJson.length / 1024 / 1024).toFixed(1)} Mo) : il dépasse le plafond d’import externe de 5 Mo et ne pourra pas être réimporté tel quel. Pour un workspace de cette taille, utilise le backup complet ci-dessus (workspace + audio, plafond 256 Mo).`
+        : 'Bundle exporté : métadonnées et structure du workspace (sans blobs audio, sans clés API — elles ne quittent jamais l’appareil).',
+    );
+  };
+
+  /** Snapshot pré-restauration dans son slot dédié : survit au replace qui suit. */
+  const snapshotBeforeReplace = async (): Promise<boolean> => {
+    if (!persistence) {
+      setMsg('Persistance pas encore prête : opération refusée plutôt que risquer une perte sans snapshot.');
+      return false;
+    }
+    try {
+      await persistence.snapshotPreRestore(state);
+      return true;
+    } catch (e) {
+      setMsg(`Snapshot préalable impossible, opération annulée : ${e instanceof Error ? e.message : String(e)}`);
+      return false;
+    }
+  };
+
+  const restorePreRestoreSnapshot = async () => {
+    if (!persistence) return;
+    const snapshot = await persistence.loadPreRestore();
+    if (!snapshot) { setMsg('Aucun snapshot pré-restauration conservé pour le moment.'); return; }
+    if (!window.confirm(
+      'Restaurer le snapshot pré-restauration ? L’état actuel deviendra le nouveau snapshot (un second clic annulera donc celui-ci).',
+    )) return;
+    const restored = await persistence.restorePreRestore(state);
+    if (!restored) { setMsg('Snapshot pré-restauration introuvable.'); return; }
+    dispatch({ type: 'workspace/replace', state: restored, message: 'Snapshot pré-restauration restauré.' });
+    setMsg('Snapshot pré-restauration restauré. L’état précédent est conservé comme nouveau snapshot.');
+  };
+
+  const reloadFromStorage = async () => {
+    if (!persistence) return;
+    await persistence.flush();
+    const outcome = await persistence.load();
+    if (!outcome.state) { setMsg(`Rechargement impossible : ${outcome.message}`); return; }
+    dispatch({ type: 'workspace/sync', state: outcome.state });
+    setMsg('Workspace rechargé depuis le stockage (version la plus récente, autre onglet inclus).');
+  };
+
+  const exportConflictState = async () => {
+    if (!persistence) return;
+    const conflict = await persistence.loadConflict();
+    if (!conflict) { setMsg('Aucun état en conflit conservé.'); return; }
+    try {
+      const backup = await createFullBackup(conflict, getBlob);
+      downloadFile('crewos-conflit-multi-onglet-backup.json', backup.json);
+      setMsg('État en conflit exporté en backup complet : tu pourras le restaurer ou le comparer sans rien perdre.');
+    } catch (e) {
+      setMsg(`Export de l’état en conflit impossible : ${e instanceof Error ? e.message : String(e)}`);
+    }
   };
 
   const importWorkspace = async (file: File) => {
@@ -137,10 +192,11 @@ export default function SyncBridge() {
     if (!result.ok) { setMsg(`Import refusé : ${result.error}`); return; }
     if (!window.confirm(
       `Remplacer le workspace actuel par ce bundle ?\nContenu : ${result.summary}\n` +
-      'Pense à exporter ton workspace actuel avant, au cas où.',
+      'Un snapshot de l’état actuel sera conservé avant remplacement (restaurable ci-dessus).',
     )) return;
+    if (!(await snapshotBeforeReplace())) return;
     dispatch({ type: 'workspace/import', state: result.state });
-    setMsg(`Workspace importé : ${result.summary}`);
+    setMsg(`Workspace importé : ${result.summary} Snapshot de l’état précédent conservé.`);
   };
 
   const exportToBeatCrew = () => {
@@ -328,6 +384,17 @@ export default function SyncBridge() {
             onChange={(e) => { const f = e.target.files?.[0]; if (f) void importFullBackup(f); e.target.value = ''; }}
           />
           <button type="button" className="btn" onClick={() => void showQuota()}>Quota de stockage</button>
+          <button type="button" className="btn" onClick={() => void restorePreRestoreSnapshot()}>
+            ↩ Restaurer le snapshot pré-restauration
+          </button>
+          <button type="button" className="btn" onClick={() => void reloadFromStorage()}>
+            ⟳ Recharger depuis le stockage
+          </button>
+          {persistenceStatus?.phase === 'conflict' && (
+            <button type="button" className="btn" onClick={() => void exportConflictState()}>
+              ⬆ Exporter l’état en conflit
+            </button>
+          )}
           {(persistenceStatus?.quarantineCount ?? 0) > 0 && (
             <>
               <button type="button" className="btn" onClick={() => void exportQuarantine()}>Exporter la quarantaine</button>
@@ -367,10 +434,11 @@ export default function SyncBridge() {
           />
           <button
             type="button" className="btn danger"
-            onClick={() => {
-              if (window.confirm('Réinitialiser le workspace avec les données de démo ? Tes données actuelles seront perdues (exporte un bundle avant).')) {
+            onClick={async () => {
+              if (window.confirm('Réinitialiser le workspace avec les données de démo ? Un snapshot de tes données actuelles sera conservé avant (restaurable depuis le backup ci-dessus).')) {
+                if (!(await snapshotBeforeReplace())) return;
                 dispatch({ type: 'workspace/reset' });
-                setMsg('Workspace réinitialisé avec la démo.');
+                setMsg('Workspace réinitialisé avec la démo. Snapshot de l’état précédent conservé.');
               }
             }}
           >

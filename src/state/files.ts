@@ -98,9 +98,20 @@ async function renderMarked(p: Project, mode: PlayMode, patternId?: string): Pro
   return embedWatermark(audio);
 }
 
+/**
+ * Étiquetage honnête des exports pattern : ce n'est pas une boucle
+ * seamless bouclable dans un DAW, c'est le pattern joué 2 fois suivi
+ * d'une queue de réverbération/delay de 2 s (voir renderMarked).
+ */
+export const PATTERN_EXPORT_LABEL = 'pattern x2 + queue 2s (non bouclable tel quel)';
+export const STEMS_EXPORT_NOTE =
+  'Stems : une piste par fichier, mix de piste inclus (EQ/comp/envois reverb-delay), '
+  + 'SANS traitement master (glue/saturation/limiteur retirés) : leur somme ne reproduit '
+  + 'donc pas exactement le WAV du morceau. Mode pattern = pattern joué 2 fois + queue 2 s.';
+
 export async function exportWav(p: Project, mode: PlayMode, patternId?: string, bits: 16 | 24 | 32 = 24): Promise<string | null> {
   const audio = await renderMarked(p, mode, patternId);
-  return saveFile(`${baseName(p)}${mode === 'pattern' ? ' (boucle)' : ''}.wav`, encodeWav(audio, bits, wavInfo(p)), 'audio/wav');
+  return saveFile(`${baseName(p)}${mode === 'pattern' ? ` (${PATTERN_EXPORT_LABEL})` : ''}.wav`, encodeWav(audio, bits, wavInfo(p)), 'audio/wav');
 }
 
 /** MP3 at 320 kbit/s, tagged (title, BeatCrew, AI-generated) and watermarked. */
@@ -108,7 +119,7 @@ export async function exportMp3(p: Project, mode: PlayMode, patternId?: string):
   const audio = await renderMarked(p, mode, patternId);
   const info = wavInfo(p);
   const bytes = await encodeMp3(audio, 320, { title: info.title, genre: info.genre, software: info.software, comment: info.comment, date: info.date, aiGenerated: true });
-  return saveFile(`${baseName(p)}${mode === 'pattern' ? ' (boucle)' : ''}.mp3`, bytes, 'audio/mpeg');
+  return saveFile(`${baseName(p)}${mode === 'pattern' ? ` (${PATTERN_EXPORT_LABEL})` : ''}.mp3`, bytes, 'audio/mpeg');
 }
 
 /**
@@ -143,6 +154,10 @@ async function toRate(audio: AudioData, rate: number): Promise<AudioData> {
 export async function exportStems(p: Project, mode: PlayMode, patternId: string | undefined, onProgress?: (done: number, total: number) => void): Promise<string | null> {
   const stems = await renderStems(p, { mode, patternId, loops: mode === 'pattern' ? 2 : 1, sampleRate: 44100, tail: 2 }, onProgress);
   const files: Record<string, Uint8Array> = {};
+  files['LISEZ-MOI stems.txt'] = strToU8(
+    `${p.name} — stems BeatCrew\nMode : ${mode === 'pattern' ? PATTERN_EXPORT_LABEL : 'morceau complet + queue 2 s'}\n`
+    + `${STEMS_EXPORT_NOTE}\nChaque fichier porte le filigrane IA BeatCrew.\n`,
+  );
   stems.forEach((s, i) => {
     files[`${String(i + 1).padStart(2, '0')} ${safeName(s.track.name)}.wav`] = encodeWav(embedWatermark(s.audio), 24, wavInfo(p, s.track.name));
   });

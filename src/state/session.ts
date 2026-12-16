@@ -9,7 +9,7 @@ import { renderProject } from '../audio/engine/render';
 import { samples, SampleStore } from '../audio/samples';
 import { banks } from '../audio/banks';
 import { interpretPrompt, produceBeat, reviseBeat } from '../agents/producer';
-import { biasFor, emptyTaste, feedbackFor, mergeTaste, normalizeTaste, recordFeedback, type Taste } from '../agents/taste';
+import { biasFor, emptyTaste, feedbackFor, mergeTaste, normalizeTaste, recordFeedback, verdictFor, type Taste } from '../agents/taste';
 import { abortable, type AgentContext, type Brief } from '../agents/types';
 import type { ClaudeCrew } from '../agents/claude/crew';
 import type { Workspace } from '../agents/claude/tools';
@@ -90,10 +90,11 @@ async function saveOnce(): Promise<void> {
     // always consistent even if a transition happens during the awaits
     const project = useStore.getState().project;
     const entries = samples.entries();
-    await db.saveProject(project);
-    for (const e of entries) {
-      if (savedSampleVersions.get(e.meta.id) === e.version) continue;
-      await db.saveSample(e.meta, e.data);
+    const changed = entries.filter((e) => savedSampleVersions.get(e.meta.id) !== e.version);
+    // Projet (enveloppe A/B) + samples modifiés en une seule transaction :
+    // jamais un projet sauvegardé pointant sur un sample pas encore écrit.
+    await db.saveProjectAndSamples(project, changed.map((e) => ({ meta: e.meta, data: e.data })));
+    for (const e of changed) {
       // only mark it saved if the live entry is still the one just written;
       // a library swapped or edited meanwhile will be saved by the next run
       const current = samples.get(e.meta.id);
@@ -327,18 +328,21 @@ export async function boot(): Promise<void> {
  * live library is untouched until the caller commits the staged one, so a
  * load that fails halfway leaves the open project exactly as it was.
  */
-async function loadSamplesFor(p: Project): Promise<{ staged: SampleStore; alreadySaved: Map<string, number> }> {
+async function loadSamplesFor(p: Project): Promise<{ staged: SampleStore; alreadySaved: Map<string, number>; missing: string[] }> {
   const staged = new SampleStore();
   const alreadySaved = new Map<string, number>();
+  const missing: string[] = [];
   const ids = new Set([...(p.library ?? []), ...p.tracks.map((t) => t.sampleId).filter((x): x is string => !!x)]);
   for (const id of ids) {
     const rec = await db.loadSample(id).catch(() => undefined);
     if (rec) {
       staged.add({ sampleRate: rec.sampleRate, channels: rec.channels }, { ...rec.meta });
       alreadySaved.set(id, 1);
+    } else {
+      missing.push(id);
     }
   }
-  return { staged, alreadySaved };
+  return { staged, alreadySaved, missing };
 }
 
 export async function openProject(p: Project, opts: { fromDb?: boolean; staged?: SampleStore } = {}): Promise<void> {
@@ -349,8 +353,17 @@ export async function openProject(p: Project, opts: { fromDb?: boolean; staged?:
   if (staged) activeStagedStores.add(staged);
   try {
     if (opts.fromDb && db.available()) {
-      ({ staged, alreadySaved } = await loadSamplesFor(p));
+      let missing: string[] = [];
+      ({ staged, alreadySaved, missing } = await loadSamplesFor(p));
       activeStagedStores.add(staged);
+      if (missing.length) {
+        // Jamais de perte silencieuse : le projet s'ouvre, mais les pistes
+        // concernées sonneront muettes tant que l'audio n'est pas réimporté.
+        useStore.getState().toast(
+          `${missing.length} sample(s) de ce projet sont introuvables sur l’appareil : les pistes concernées resteront muettes. Réimporte l’audio ou restaure un backup.`,
+          'error',
+        );
+      }
     }
     engine.stop();
     if (staged) commitSamples(staged, alreadySaved);
@@ -528,19 +541,39 @@ async function getCrew(ctx: AgentContext): Promise<ClaudeCrew> {
   return crew;
 }
 
-async function withRun(label: string, fn: (ctx: AgentContext) => Promise<void>): Promise<void> {
+async function withRun(
+  label: string,
+  fn: (ctx: AgentContext) => Promise<void>,
+  externalSignal?: AbortSignal,
+): Promise<void> {
   const st = useStore.getState();
+  if (externalSignal?.aborted) {
+    throw externalSignal.reason instanceof Error
+      ? externalSignal.reason : new DOMException('Arrêté', 'AbortError');
+  }
   if (st.busy) {
     // jamais un clic dans le vide (audit R8) : dire que l'équipe travaille
     // déjà, et comment l'arrêter si on veut autre chose
     st.toast(`L’équipe travaille déjà${st.busyLabel ? ` (${st.busyLabel})` : ''} : attends la fin, ou arrête-la avant de relancer.`);
+    // Appelant autonome (signal fourni) : l'échec remonte, la mission ne
+    // doit pas être journalisée « terminée » alors que rien n'a tourné.
+    if (externalSignal) throw new Error('Équipe déjà au travail : mission non exécutée.');
     return;
   }
   run = new AbortController();
+  const controller = run;
+  // Signal externe (cycle autonome : timeout mission / arrêt Lorenzo)
+  // propagé au run interne, sérialisé avec stopCrew().
+  const onExternalAbort = () => controller.abort(externalSignal?.reason);
+  externalSignal?.addEventListener('abort', onExternalAbort, { once: true });
   st.setBusy(true, label);
-  const ctx = agentContext(run.signal);
+  const ctx = agentContext(controller.signal);
   try {
     await fn(ctx);
+    if (externalSignal?.aborted) {
+      throw externalSignal.reason instanceof Error
+        ? externalSignal.reason : new DOMException('Arrêté', 'AbortError');
+    }
   } catch (e) {
     if ((e as Error).name === 'AbortError') {
       st.pushLog({ agent: 'producer', kind: 'warn', text: 'Arrêté à ta demande. Ce qui a déjà été fait reste (annuler pour revenir en arrière).' });
@@ -552,8 +585,12 @@ async function withRun(label: string, fn: (ctx: AgentContext) => Promise<void>):
       st.toast(msg, 'error');
       console.error(e);
     }
+    // Avec signal externe, l'appelant (cycle autonome) doit savoir que la
+    // mission a échoué/été arrêtée pour la journaliser bloquée.
+    if (externalSignal) throw e;
   } finally {
-    run = null;
+    externalSignal?.removeEventListener('abort', onExternalAbort);
+    if (run === controller) run = null;
     useStore.getState().setBusy(false);
   }
 }
@@ -600,12 +637,22 @@ function saveTaste(t: Taste): boolean {
 export function rateBeat(liked: boolean): void {
   const st = useStore.getState();
   const p = st.project;
-  const t = recordFeedback(loadTaste(), p, liked);
+  const before = loadTaste();
+  const previous = verdictFor(before, p);
+  if (previous === liked) {
+    st.toast('Avis déjà enregistré pour cette version du beat : rien n’a été compté deux fois.');
+    return;
+  }
+  const t = recordFeedback(before, p, liked);
   if (!saveTaste(t)) {
     st.toast('⚠️ Stockage plein : ton avis de goût n’a pas pu être sauvegardé sur l’appareil.', 'error');
     return;
   }
   const g = t.genres[p.genre ?? ''];
+  if (previous !== undefined) {
+    st.toast(`Avis remplacé : l’ancien vote est défait, Visio suit maintenant ton nouvel avis (${liked ? 'j’aime' : 'pas pour moi'}).`);
+    return;
+  }
   st.toast(liked
     ? `Noté : Visio penchera vers « ${p.crew?.vision?.lane ?? 'cette direction'} » pour tes prochains beats (${g?.likes ?? 1} j’aime sur ce style).`
     : `Noté : Visio s’éloignera de « ${p.crew?.vision?.lane ?? 'cette direction'} » la prochaine fois.`);
@@ -704,7 +751,7 @@ async function produceStaged(brief: Brief, ctx: AgentContext): Promise<Project> 
 }
 
 /** Makes a new beat from a brief, then (Claude mode) lets Maestro refine it. */
-export async function generateBeat(brief: Brief, autoplay = true): Promise<void> {
+export async function generateBeat(brief: Brief, autoplay = true, signal?: AbortSignal): Promise<void> {
   await withRun('L’équipe fabrique ton beat…', async (ctx) => {
     const st = useStore.getState();
     const wasPlaying = engine.playing;
@@ -739,7 +786,7 @@ export async function generateBeat(brief: Brief, autoplay = true): Promise<void>
     } else if (autoplay) {
       startPlayback(useStore.getState().playMode, project.patterns[0].id);
     }
-  });
+  }, signal);
 }
 
 /** A change request in plain words, to the local crew or to Claude. */
@@ -758,7 +805,7 @@ function restoreManualEffects(before: Project): void {
   }
 }
 
-export async function askCrew(text: string): Promise<void> {
+export async function askCrew(text: string, signal?: AbortSignal): Promise<void> {
   await withRun('L’équipe travaille…', async (ctx) => {
     const st = useStore.getState();
     const beforeEffects = st.project;
@@ -795,11 +842,11 @@ export async function askCrew(text: string): Promise<void> {
     }
     st.replaceProject(r.project);
     restoreManualEffects(beforeEffects);
-  });
+  }, signal);
 }
 
 /** Runs one local agent from its card (quick actions). */
-export async function quickAction(kind: 'drums' | 'bass' | 'melody' | 'harmony' | 'sample' | 'mix' | 'master' | 'song'): Promise<void> {
+export async function quickAction(kind: 'drums' | 'bass' | 'melody' | 'harmony' | 'sample' | 'mix' | 'master' | 'song', signal?: AbortSignal): Promise<void> {
   const phrases: Record<typeof kind, string> = {
     drums: 'refais la batterie',
     bass: 'refais la basse',
@@ -816,7 +863,7 @@ export async function quickAction(kind: 'drums' | 'bass' | 'melody' | 'harmony' 
     const r = await reviseBeat(st.project, phrases[kind], ctx);
     st.replaceProject(r.project);
     restoreManualEffects(beforeEffects);
-  });
+  }, signal);
 }
 
 export function busy(): boolean {

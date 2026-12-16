@@ -263,6 +263,10 @@ export type Action =
   | { type: 'learning/tasteSeed'; weights: Record<string, number>; source: string }
   | { type: 'workspace/import'; state: WorkspaceState }
   | { type: 'workspace/replace'; state: WorkspaceState; message: string }
+  // Adoption silencieuse d'un état écrit par un autre onglet : aucun ajout
+  // d'activité/inbox, sinon chaque onglet réécrirait et rebroadcasterait
+  // en boucle (voir garde multi-onglet dans persistence.ts).
+  | { type: 'workspace/sync'; state: WorkspaceState }
   | { type: 'module/add'; record: ModuleRecord }
   | { type: 'module/update'; collection: ModuleCollection; id: string; patch: Partial<ModuleRecord> }
   | { type: 'module/delete'; collection: ModuleCollection; id: string }
@@ -697,6 +701,9 @@ export function reducer(state: WorkspaceState, action: Action): WorkspaceState {
         inbox: [inboxMsg('syncbridge', 'hub', 'Pont BeatCrew', action.message), ...action.state.inbox],
       };
 
+    case 'workspace/sync':
+      return action.state;
+
     case 'workspace/reset':
       return createInitialState();
 
@@ -772,7 +779,21 @@ export function noteByTitle(state: WorkspaceState, title: string): Note | undefi
 /* ------------------------------------------------------------------ */
 
 export const BUNDLE_FORMAT = 'crewos-bundle';
-export const BUNDLE_MAX_BYTES = 5 * 1024 * 1024; // 5 Mo de métadonnées max
+/**
+ * Plafond d'IMPORT EXTERNE d'un bundle SyncBridge (fichier reçu, métadonnées
+ * seules) : borne anti-DoS à la frontière. Il ne doit JAMAIS s'appliquer aux
+ * données que l'app a elle-même écrites (slots IndexedDB, snapshots d'état
+ * complet, backup complet) : un workspace légitime dépasse vite 5 Mo dès
+ * qu'il contient des snapshots, et le refuser à la relecture « bricke »
+ * l'utilisateur hors de ses propres données (P0 vague 4).
+ */
+export const BUNDLE_MAX_BYTES = 5 * 1024 * 1024; // 5 Mo de métadonnées max (externe)
+/**
+ * Plafond INTERNE (relecture de nos slots/snapshots/backup) : aligné sur le
+ * plafond du backup complet (256 Mio). Au-delà, refus explicite et
+ * quarantaine côté persistance — jamais de troncature silencieuse.
+ */
+export const WORKSPACE_INTERNAL_MAX_CHARS = 256 * 1024 * 1024;
 
 export interface Bundle {
   format: typeof BUNDLE_FORMAT;
@@ -800,19 +821,54 @@ export type BundleResult =
 const isObj = (v: unknown): v is Record<string, unknown> =>
   typeof v === 'object' && v !== null && !Array.isArray(v);
 
+/**
+ * Deux profils de validation, un seul schéma :
+ * - `external` : fichier bundle reçu de l'extérieur, bornes strictes ;
+ * - `internal` : état produit par l'app (slot, snapshot, backup), bornes
+ *   larges mais finies. Le contrôle anti-secret s'applique aux deux.
+ */
+export type WorkspaceValidationProfile = 'external' | 'internal';
+
+interface ValidationLimits {
+  maxChars: number;
+  maxPerCollection: number;
+  maxTotalEntities: number;
+  maxStringChars: number;
+  maxArrayItems: number;
+}
+
+const VALIDATION_LIMITS: Record<WorkspaceValidationProfile, ValidationLimits> = {
+  external: {
+    maxChars: BUNDLE_MAX_BYTES,
+    maxPerCollection: 20_000,
+    maxTotalEntities: 30_000,
+    maxStringChars: 100_000,
+    maxArrayItems: 5_000,
+  },
+  internal: {
+    maxChars: WORKSPACE_INTERNAL_MAX_CHARS,
+    maxPerCollection: 200_000,
+    maxTotalEntities: 1_000_000,
+    // Une note/sortie d'agent ou un snapshot sérialisé peut légitimement
+    // dépasser les 100 k externes ; le plafond global de 256 Mio borne le tout.
+    maxStringChars: 128 * 1024 * 1024,
+    maxArrayItems: 1_000_000,
+  },
+};
+
 function checkEntityArray(
-  v: unknown, name: string, requiredStrings: string[],
+  v: unknown, name: string, requiredStrings: string[], limits: ValidationLimits,
 ): string | null {
   if (!Array.isArray(v)) return `Champ « ${name} » absent ou invalide.`;
-  if (v.length > 20000) return `Champ « ${name} » trop volumineux (${v.length} entrées).`;
+  if (v.length > limits.maxPerCollection) return `Champ « ${name} » trop volumineux (${v.length} entrées).`;
   for (const item of v) {
     if (!isObj(item)) return `Entrée invalide dans « ${name} ».`;
     if (typeof item.id !== 'string' || !item.id) return `Entrée sans id dans « ${name} ».`;
     // Tous les champs, pas seulement les requis : chaîne géante, tableau
     // démesuré ou timestamp absurde refusés avant remplacement du workspace.
     for (const [f, value] of Object.entries(item)) {
-      if (typeof value === 'string' && value.length > 100000) return `Champ « ${f} » trop long dans « ${name} ».`;
-      if (Array.isArray(value) && value.length > 5000) return `Champ « ${f} » trop volumineux dans « ${name} ».`;
+      if (typeof value === 'string' && value.length > limits.maxStringChars) return `Champ « ${f} » trop long dans « ${name} ».`;
+      if (Array.isArray(value) && value.length > limits.maxArrayItems) return `Champ « ${f} » trop volumineux dans « ${name} ».`;
       if ((f === 'updatedAt' || f === 'createdAt') && value !== undefined
         && (typeof value !== 'number' || !Number.isFinite(value) || value < 0 || value > 4_102_444_800_000)) {
         return `Champ « ${f} » hors limites dans « ${name} ».`;
@@ -825,7 +881,99 @@ function checkEntityArray(
   return null;
 }
 
-/** Valide un bundle importé : taille, format, version, schéma des entités. */
+/**
+ * Valide un état workspace déjà parsé selon le profil demandé. C'est la
+ * source unique du schéma ; `validateBundle` (externe) et la persistance
+ * (interne) passent par ici, sans re-sérialiser/re-parser l'état.
+ */
+export function validateWorkspaceState(
+  candidate: unknown,
+  profile: WorkspaceValidationProfile = 'external',
+  options: {
+    /**
+     * Scan anti-secret : frontières de partage uniquement (import externe,
+     * export/restauration de backup). Jamais à la relecture interne : une
+     * note contenant un motif ressemblant à une clé ne doit pas rendre le
+     * workspace illisible par l'app qui l'a écrit.
+     */
+    secretScan?: boolean;
+    /** Taille déjà connue (raw parsé) : évite de re-sérialiser des dizaines de Mo. */
+    knownChars?: number;
+  } = {},
+): BundleResult {
+  const limits = VALIDATION_LIMITS[profile];
+  if (!isObj(candidate)) return { ok: false, error: 'Workspace sans état (« state » manquant).' };
+  const s = candidate;
+  if (s.version !== 1) return { ok: false, error: `Version de workspace non supportée : ${String(s.version)}.` };
+
+  const checks: [unknown, string, string[]][] = [
+    [s.samples, 'samples', ['name', 'type']],
+    [s.ideas, 'ideas', ['title', 'status']],
+    [s.notes, 'notes', ['title', 'body']],
+    [s.tasks, 'tasks', ['agentId', 'prompt', 'output']],
+    [s.releases, 'releases', ['title', 'status']],
+    [s.files, 'files', ['name', 'kind']],
+    [s.inbox, 'inbox', ['title']],
+    [s.activity, 'activity', ['message']],
+    [s.relations, 'relations', ['label']],
+  ];
+  let totalEntities = 0;
+  for (const [v, name, fields] of checks) {
+    const err = checkEntityArray(v, name, fields, limits);
+    if (err) return { ok: false, error: err };
+    totalEntities += (v as unknown[]).length;
+  }
+  for (const c of MODULE_COLLECTIONS) {
+    if (s[c] !== undefined) {
+      const err = checkEntityArray(s[c], c, ['title', 'status'], limits);
+      if (err) return { ok: false, error: err };
+      totalEntities += (s[c] as unknown[]).length;
+    }
+  }
+  if (totalEntities > limits.maxTotalEntities) {
+    return { ok: false, error: `Workspace trop volumineux : ${totalEntities} entités (max ${limits.maxTotalEntities}).` };
+  }
+  if (!isObj(s.ear)) return { ok: false, error: 'Statistiques EarLab (« ear ») manquantes.' };
+
+  const state = s as unknown as WorkspaceState;
+  // Compatibilité : les anciens bundles sans couche d'apprentissage sont acceptés.
+  if (!isObj(state.learning)) state.learning = emptyLearning();
+  for (const c of MODULE_COLLECTIONS) if (!Array.isArray(state[c])) state[c] = [];
+  const secretScan = options.secretScan ?? profile === 'external';
+  const serialized = secretScan || options.knownChars === undefined ? JSON.stringify(state) : null;
+  const chars = serialized?.length ?? options.knownChars ?? 0;
+  if (chars > limits.maxChars) {
+    return {
+      ok: false,
+      error: profile === 'external'
+        ? `Bundle trop gros (${(chars / 1024 / 1024).toFixed(1)} Mo, max 5 Mo).`
+        : `Workspace trop gros (${(chars / 1024 / 1024).toFixed(0)} Mo, max ${Math.round(limits.maxChars / 1024 / 1024)} Mo) : exporte un backup complet et archive les anciens snapshots.`,
+    };
+  }
+  if (secretScan && serialized !== null
+    && (/"(api[_-]?key|aiApiKey|access[_-]?token|refresh[_-]?token|client[_-]?secret|private[_-]?key|authorization|secret|password|passwd)"\s*:/i.test(serialized)
+    || /(sk-ant-[A-Za-z0-9_-]{16,}|sk-or-[A-Za-z0-9_-]{16,}|AIza[0-9A-Za-z_-]{20,}|ghp_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|hf_[A-Za-z0-9]{24,}|gsk_[A-Za-z0-9]{24,})/.test(serialized))) {
+    return { ok: false, error: 'Workspace rejeté : il contient un champ ou une valeur ressemblant à un secret (clé API). Les clés ne voyagent jamais dans SyncBridge.' };
+  }
+  const summary =
+    `${state.samples.length} samples, ${state.ideas.length} idées, ${state.notes.length} notes, ` +
+    `${state.tasks.length} tâches agent, ${state.releases.length} releases.`;
+  return { ok: true, state, summary };
+}
+
+/**
+ * Validation INTERNE : relecture de nos propres slots IndexedDB, snapshots
+ * d'état complet et backups. Plafond large (voir WORKSPACE_INTERNAL_MAX_CHARS),
+ * jamais le plafond d'import externe de 5 Mo.
+ */
+export function validateInternalWorkspaceState(
+  candidate: unknown,
+  options: { secretScan?: boolean; knownChars?: number } = {},
+): BundleResult {
+  return validateWorkspaceState(candidate, 'internal', options);
+}
+
+/** Valide un bundle importé de l'extérieur : taille, format, version, schéma. */
 export function validateBundle(raw: string): BundleResult {
   if (raw.length > BUNDLE_MAX_BYTES) {
     return { ok: false, error: `Bundle trop gros (${(raw.length / 1024 / 1024).toFixed(1)} Mo, max 5 Mo).` };
@@ -843,51 +991,5 @@ export function validateBundle(raw: string): BundleResult {
   if (parsed.bundleVersion !== 1) {
     return { ok: false, error: `Version de bundle non supportée : ${String(parsed.bundleVersion)}.` };
   }
-  const s = parsed.state;
-  if (!isObj(s)) return { ok: false, error: 'Bundle sans workspace (« state » manquant).' };
-  if (s.version !== 1) return { ok: false, error: `Version de workspace non supportée : ${String(s.version)}.` };
-
-  const checks: [unknown, string, string[]][] = [
-    [s.samples, 'samples', ['name', 'type']],
-    [s.ideas, 'ideas', ['title', 'status']],
-    [s.notes, 'notes', ['title', 'body']],
-    [s.tasks, 'tasks', ['agentId', 'prompt', 'output']],
-    [s.releases, 'releases', ['title', 'status']],
-    [s.files, 'files', ['name', 'kind']],
-    [s.inbox, 'inbox', ['title']],
-    [s.activity, 'activity', ['message']],
-    [s.relations, 'relations', ['label']],
-  ];
-  let totalEntities = 0;
-  for (const [v, name, fields] of checks) {
-    const err = checkEntityArray(v, name, fields);
-    if (err) return { ok: false, error: err };
-    totalEntities += (v as unknown[]).length;
-  }
-  for (const c of MODULE_COLLECTIONS) {
-    if (s[c] !== undefined) {
-      const err = checkEntityArray(s[c], c, ['title', 'status']);
-      if (err) return { ok: false, error: err };
-      totalEntities += (s[c] as unknown[]).length;
-    }
-  }
-  if (totalEntities > 30_000) {
-    return { ok: false, error: `Bundle trop volumineux : ${totalEntities} entités (max 30000).` };
-  }
-  if (!isObj(s.ear)) return { ok: false, error: 'Statistiques EarLab (« ear ») manquantes.' };
-
-  const state = s as unknown as WorkspaceState;
-  // Compatibilité : les anciens bundles sans couche d'apprentissage sont acceptés.
-  if (!isObj(state.learning)) state.learning = emptyLearning();
-  for (const c of MODULE_COLLECTIONS) if (!Array.isArray(state[c])) state[c] = [];
-  // Défense en profondeur : un bundle ne doit jamais transporter de secrets IA.
-  const serialized = JSON.stringify(state);
-  if (/"(api[_-]?key|aiApiKey|access[_-]?token|refresh[_-]?token|client[_-]?secret|private[_-]?key|authorization|secret|password|passwd)"\s*:/i.test(serialized)
-    || /(sk-ant-[A-Za-z0-9_-]{16,}|sk-or-[A-Za-z0-9_-]{16,}|AIza[0-9A-Za-z_-]{20,}|ghp_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|hf_[A-Za-z0-9]{24,}|gsk_[A-Za-z0-9]{24,})/.test(serialized)) {
-    return { ok: false, error: 'Bundle rejeté : il contient un champ ou une valeur ressemblant à un secret (clé API). Les clés ne voyagent jamais dans SyncBridge.' };
-  }
-  const summary =
-    `${state.samples.length} samples, ${state.ideas.length} idées, ${state.notes.length} notes, ` +
-    `${state.tasks.length} tâches agent, ${state.releases.length} releases.`;
-  return { ok: true, state, summary };
+  return validateWorkspaceState(parsed.state, 'external');
 }

@@ -1,11 +1,14 @@
 <?xml version="1.0" encoding="utf-8"?>
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
 
-    <!-- allowBackup : les projets (IndexedDB) suivent l'utilisateur sur un
-         nouveau téléphone via la sauvegarde Android ; la clé API chiffrée et
-         le localStorage en sont exclus (res/xml/*backup*, data_extraction).
-         C'est dit à l'utilisateur dans les réglages. Passer à false
-         supprimerait ce transfert : décision produit à valider (audit S5). -->
+    <!-- allowBackup=true, choix produit explicite (dit dans les réglages) :
+         IndexedDB (projets/samples/banques BeatCrew + workspace CrewOS) est
+         inclus dans la sauvegarde Android et le transfert d'appareil, pour
+         ne pas perdre le travail en changeant de téléphone. Exclus toujours
+         (res/xml/backup_rules.xml + data_extraction_rules.xml) : Local
+         Storage et Session Storage WebView (réglages/session/goût) et les
+         préférences chiffrées de la clé API. L'utilisateur peut couper la
+         sauvegarde de l'app dans les réglages Android. -->
     <application
         android:allowBackup="true"
         android:dataExtractionRules="@xml/data_extraction_rules"
