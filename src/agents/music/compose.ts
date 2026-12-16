@@ -157,6 +157,10 @@ export function composeSong(input: ComposeInput): ComposeResult {
     return tileProgression(ch, 8);
   };
   interface Version { harmony: Harmony; key: KeySignature; hook?: MelodyResult; ear: EarReport; rank: number }
+  log('harmony', 'start', input.sampleChords
+    ? 'Je lis les accords du sample et je construis la grille autour.'
+    : `J’écris 6 grilles candidates pour ${genre.name} / ${mood || 'ambiance libre'} ; l’oreille de Critik tranchera.`);
+  if (mel) log('melody', 'start', `Je chante un motif sur chaque grille candidate (${melodyStyle}) ; je garde celui qui se retient.`);
   const versions: Version[] = [];
   const tries = input.sampleChords ? 2 : 6;
   for (let v = 0; v < tries; v++) {
@@ -217,6 +221,9 @@ export function composeSong(input: ComposeInput): ComposeResult {
   // ---------------------------------------------------------------- every part
   const patterns: Pattern[] = [];
   const automated: string[] = [];
+  const bassReports: string[] = [];
+  let drumHits = 0;
+  let bassNotes = 0;
   const chordsMap: Record<string, ChordInfo[]> = {};
   const patternOf = new Map<string, string>();
   const isClub = dir.form.id === 'club' || dir.form.id === 'clubShort';
@@ -245,6 +252,7 @@ export function composeSong(input: ComposeInput): ComposeResult {
       takes: 6,
     }, prng);
     Object.assign(notes, drums.notes);
+    drumHits += Object.values(drums.notes).reduce((n, ns) => n + ns.length, 0);
     const kickNotes = tracks.kick ? notes[tracks.kick.id] ?? [] : [];
 
     // bass, locked to this part's kick
@@ -264,6 +272,8 @@ export function composeSong(input: ComposeInput): ComposeResult {
         sustain: part.drums === 'sparse' || part.drums === 'none' || part.drums === 'intro',
       }, prng);
       notes[tracks.bass.id] = b.notes;
+      bassNotes += b.notes.length;
+      bassReports.push(`${part.name} : ${b.report}`);
     }
 
     // melody: stated, thinned or developed
@@ -358,6 +368,18 @@ export function composeSong(input: ComposeInput): ComposeResult {
     patternOf.set(part.id, pattern.id);
   }
   if (automated.length) log('arranger', 'info', `Archi dessine des courbes d’automation : ${automated.join(' ; ')}.`);
+  // Chaque rôle rend compte avec des faits mesurés sur les notes écrites :
+  // aucun agent décoratif, aucun silence qui ressemble à une absence.
+  log('drums', 'done', `Batterie écrite : ${drumHits} coups sur ${parts.length} partie(s), groove ${dir.feel.family}.`);
+  if (tracks.bass) {
+    log('bass', 'done', bassNotes
+      ? `Basse écrite : ${bassNotes} notes (${genre.bass.style}), verrouillée sur le kick partie par partie.`
+      : 'Aucune note de basse dans ce plan : les parties demandent de l’air, je laisse le bas vide plutôt que de remplir.',
+      bassReports.join('\n') || undefined);
+  } else {
+    log('bass', 'info', 'Pas de piste de basse dans ce brief (demandée sans basse) : je ne joue pas.');
+  }
+  if (!mel) log('melody', 'info', 'Pas de piste mélodique dans la palette de ce brief : harmonie et rythme portent le morceau.');
 
   // ---------------------------------------------------------------- the song
   const sections: Section[] = dir.form.sections

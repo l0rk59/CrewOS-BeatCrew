@@ -159,8 +159,10 @@ export async function produceBeat(brief: Brief, ctx: AgentContext): Promise<Proj
   const worldBp = explicitWorldBlueprint(brief.prompt, brief);
   const genre = genreById(hints.genre ?? brief.genre);
   const mood = hints.mood ?? (brief.mood || defaultMood(genre, rng));
-  const energy = clamp(brief.energy + (hints.energy ?? 0));
-  const complexity = clamp(hints.complexity ?? brief.complexity);
+  // Penchants appris des retouches de Lorenzo sur ce style (« plus
+  // simple », « plus calme »…) : décalage borné, jamais un brief écrasé.
+  const energy = clamp(brief.energy + (hints.energy ?? 0) + (brief.taste?.energyLean ?? 0));
+  const complexity = clamp((hints.complexity ?? brief.complexity) + (brief.taste?.complexityLean ?? 0));
   const log = ctx.log;
   const full = brief.structure === 'song';
 
@@ -179,6 +181,13 @@ export async function produceBeat(brief: Brief, ctx: AgentContext): Promise<Proj
   const dir = planDirection(genre, mood, rng, { energy, complexity, structure: brief.structure, melodyPreset: hints.melodyPreset, melodicSample, taste: brief.taste });
   if (brief.taste && (Object.keys(brief.taste.lanes).length || Object.keys(brief.taste.presets).length)) {
     log('director', 'info', 'Je tiens compte de tes avis précédents sur ce style (sous-styles, instruments et tempo que tu as aimés).');
+  }
+  if (brief.taste?.energyLean || brief.taste?.complexityLean) {
+    const bits = [
+      brief.taste.complexityLean ? `complexité ${brief.taste.complexityLean > 0 ? '+' : ''}${Math.round(brief.taste.complexityLean * 100)} %` : '',
+      brief.taste.energyLean ? `énergie ${brief.taste.energyLean > 0 ? '+' : ''}${Math.round(brief.taste.energyLean * 100)} %` : '',
+    ].filter(Boolean).join(', ');
+    log('director', 'info', `Tes retouches précédentes sur ce style penchent ce beat : ${bits} (appris sur l’appareil, borné).`);
   }
   // a reference track lends its tempo, key, swing and mix colour; nothing of it is copied
   const ref = brief.reference?.profile;
@@ -270,20 +279,28 @@ export async function produceBeat(brief: Brief, ctx: AgentContext): Promise<Proj
         sampler: { mode: 'slices', slices: dig.slices, pitch: dig.shift, choke: true, attack: 0.003, release: 0.02, sampleBpm: dig.bpm },
       });
       tracks.push(track);
+      const provenance = 'Provenance : disque synthétisé localement par l’équipe (aucun enregistrement externe, aucun droit tiers) — libre d’usage, rien à déclarer.';
       if (digStyle === 'break') {
         const f = flipBreak(dig, 4, genre, rng);
         chops = { track, notes: f.notes, bars: 4 };
-        log('digger', 'done', f.report);
+        log('digger', 'done', f.report, provenance);
       } else {
         const f = flipRecord(dig, 4, rng);
         chops = { track, notes: f.notes, bars: 4 };
         sampleChords = f.chords;
-        log('digger', 'done', f.report);
+        log('digger', 'done', f.report, provenance);
       }
     } catch (e) {
       if ((e as Error).name === 'AbortError') throw e;
       log('digger', 'warn', `Le disque n’a pas pu être pressé (${(e as Error).message}). On continue sans sample.`);
     }
+  }
+  if (!digStyle) {
+    log('digger', 'info', brief.sampling === 'off' || hints.sample === false
+      ? 'Sampling désactivé dans le brief : je ne digge pas, tout est composé et synthétisé sur l’appareil.'
+      : wantSample && !canSample
+        ? 'Sampling demandé mais pas de moteur audio pour presser le disque : je passe mon tour, sans sample inventé.'
+        : 'Pas de sample sur ce beat : la direction tient sans, je garde mes disques pour le prochain.');
   }
   await yieldAndCheckAborted(ctx.signal);
   for (const inst of [chordsInst, melodyInst, counterInst, doubleInst, ambienceInst]) if (inst) tracks.push(inst.track);
@@ -303,7 +320,9 @@ export async function produceBeat(brief: Brief, ctx: AgentContext): Promise<Proj
   });
   for (const pt of composed.patterns) for (const t of tracks) pt.notes[t.id] = pt.notes[t.id] ?? [];
   await yieldAndCheckAborted(ctx.signal);
-  if (full) log('arranger', 'done', describeSections(composed.sections, bpm));
+  log('arranger', 'done', full
+    ? describeSections(composed.sections, bpm)
+    : `Boucle de ${Math.round(composed.patterns[0].length / 16)} mesures tenue : phrase, réponse et fill de relance sont en place.`);
   log('producer', 'info', `Contrôles qualité passés sur ${composed.patterns.length} parties.`, composed.gates.join('\n'));
 
   const now = Date.now();
@@ -383,6 +402,26 @@ export async function produceBeat(brief: Brief, ctx: AgentContext): Promise<Proj
   log('mix', 'start', ctx.render ? 'J’écoute chaque piste et je règle les niveaux…' : 'Je règle le mix selon le style…');
   const mixed = await autoMix(project, genre, ctx, composed.patterns[0].id, brief.reference);
   project = mixed.project;
+  // Envois appris des verrous manuels de Lorenzo : les parties mélodiques
+  // tendent à mi-chemin vers ses valeurs verrouillées (jamais kick/basse,
+  // jamais un écrasement sec).
+  if (brief.taste?.fx && (brief.taste.fx.reverb !== undefined || brief.taste.fx.delay !== undefined)) {
+    const melodic = new Set(['melody', 'chords', 'counter', 'pad', 'arp', 'chops']);
+    project = {
+      ...project,
+      tracks: project.tracks.map((t) => {
+        if (!melodic.has(t.role)) return t;
+        const mixer = { ...t.mixer };
+        if (brief.taste!.fx!.reverb !== undefined) mixer.reverb = Math.round((mixer.reverb + brief.taste!.fx!.reverb) / 2 * 1000) / 1000;
+        if (brief.taste!.fx!.delay !== undefined) mixer.delay = Math.round((mixer.delay + brief.taste!.fx!.delay) / 2 * 1000) / 1000;
+        return { ...t, mixer };
+      }),
+    };
+    log('mix', 'info', `Envois tendus vers tes verrous manuels sur ce style (${[
+      brief.taste.fx.reverb !== undefined ? `reverb ≈ ${Math.round(brief.taste.fx.reverb * 100)} %` : '',
+      brief.taste.fx.delay !== undefined ? `delay ≈ ${Math.round(brief.taste.fx.delay * 100)} %` : '',
+    ].filter(Boolean).join(', ')}) : appris de tes réglages verrouillés, à mi-chemin du mix auto.`);
+  }
   log('mix', 'done', `Mix réglé (${project.tracks.length} pistes).`, mixed.lines.join('\n'));
   await yieldAndCheckAborted(ctx.signal);
   log('master', 'start', 'Mastering…');
@@ -514,7 +553,8 @@ export async function produceBeat(brief: Brief, ctx: AgentContext): Promise<Proj
   const scoreLine = Object.entries(review.scores).map(([k, v]) => `${k} ${v}/100`).join(' · ');
   log('critic', 'done', `Écoute : ${scoreLine}.`, review.lines.join('\n'));
   log('director', 'done', aAndR(review.scores, dir), review.lines.join('\n'));
-  log('producer', 'done', `« ${project.name} » est prêt : ${dir.lane.name}, ${bpm} BPM, ${keyLabel(composed.key)}, ${tracks.length} pistes. Rien n’est figé : tout se modifie à la main ou en demandant à l’équipe.`);
+  log('producer', 'done', `« ${project.name} » est prêt : ${dir.lane.name}, ${bpm} BPM, ${keyLabel(composed.key)}, ${tracks.length} pistes. Rien n’est figé : tout se modifie à la main ou en demandant à l’équipe.`,
+    'Moteur : équipe locale déterministe sur l’appareil (aucun modèle génératif, aucun envoi réseau, coût 0 €). Les notes ci-dessus sont les faits mesurés de cette prise.');
   return project;
 }
 
@@ -824,6 +864,10 @@ export interface Revision {
 
 /** Understands a change request in plain French (offline). */
 export async function reviseBeat(project: Project, instruction: string, ctx: AgentContext, seed?: number): Promise<Revision> {
+  return reviseBeatInner(project, instruction, ctx, seed, true);
+}
+
+async function reviseBeatInner(project: Project, instruction: string, ctx: AgentContext, seed: number | undefined, allowCritiqueRetry: boolean): Promise<Revision> {
   await ensureTrainedData();
   const t = instruction.toLowerCase();
   const genre = genreById(project.genre);
@@ -855,6 +899,13 @@ export async function reviseBeat(project: Project, instruction: string, ctx: Age
       },
     };
   }
+
+  // Écoute avant retouche : Critik mesure la prise actuelle, pour comparer
+  // honnêtement après (mêmes critères mesurés que la génération).
+  const lockExpected = ['808', 'dembow'].includes(genre.bass.style) && !project.crew?.worldDeep;
+  const beforeReview = reviewProject(project, { lockExpected });
+  const beforeVeto = critiqueVeto(beforeReview.scores, { lockExpected });
+  log('critic', 'info', `J’écoute avant retouche : ${Object.entries(beforeReview.scores).map(([k, v]) => `${k} ${v}/100`).join(' · ')}${beforeVeto.active ? ` (veto en cours : ${beforeVeto.reasons.join(' ; ')})` : ''}.`, beforeReview.lines.join('\n'));
 
   if (hints.bpm || /plus rapide|acc[ée]l[èe]re|faster|plus vite/.test(t) || /plus lent|ralen|slower|moins vite/.test(t)) {
     const bpm = hints.bpm ?? Math.round(p.bpm + (/plus rapide|acc[ée]l[èe]re|faster|plus vite/.test(t) ? 8 : -8));
@@ -917,10 +968,43 @@ export async function reviseBeat(project: Project, instruction: string, ctx: Age
     const density = /simple|moins|calme|a[ée]r/.test(t) ? 0.25 : /plus|charg|rapide/.test(t) ? 0.75 : undefined;
     p = redoMelody(p, genre, rng, { density });
     done.push('nouvelle mélodie');
-    log('melody', 'done', 'Nouvelle mélodie écrite et validée par Critik.');
+    log('melody', 'done', 'Nouvelle mélodie écrite ; Critik l’écoutera avec le reste à la fin.');
   }
 
   await yieldAndCheckAborted(ctx.signal);
+  if (/palette|timbre|nouveaux sons|change les sons|sound design/.test(t)) {
+    // Sona renouvelle les timbres : autre preset du style pour chaque
+    // partie mélodique synthétisée, notes/mix/verrous intacts. Les
+    // instruments de banque enregistrés ne sont pas remplacés en douce.
+    const pools: Record<string, string[] | undefined> = {
+      melody: genre.melody?.presets, chords: genre.chords?.presets,
+      counter: genre.counter?.presets, pad: genre.chords?.presets, arp: genre.melody?.presets,
+    };
+    const changes: string[] = [];
+    const tracks = p.tracks.map((track) => {
+      const pool = pools[track.role];
+      if (!pool?.length || track.kind !== 'synth' || !track.synth || track.synth.bank) return track;
+      const alternatives = pool.filter((preset) => preset !== track.synth!.preset);
+      if (!alternatives.length) return track;
+      const preset = rng.pick(alternatives);
+      changes.push(`${track.name} : ${track.synth.preset} → ${preset}`);
+      return { ...track, synth: { ...track.synth, preset, model: undefined, timbre: undefined } };
+    });
+    if (changes.length) {
+      p = { ...p, tracks };
+      done.push('nouvelle palette de sons');
+      log('sound', 'done', `Nouvelle palette : ${changes.join(' ; ')}. Notes, mix et verrous inchangés.`);
+    } else {
+      log('sound', 'warn', 'Aucun timbre synthétisé remplaçable dans ce projet (banques enregistrées ou palette unique) : je ne touche à rien.');
+    }
+  }
+
+  await yieldAndCheckAborted(ctx.signal);
+  let sampleRefused = false;
+  if (/sample|chop|vinyle|disque|digg|flip/.test(t) && !ctx.render) {
+    sampleRefused = true;
+    log('digger', 'warn', 'Pas de moteur audio disponible pour presser un disque : je ne peux pas digger ici, et je ne déguise pas une variation en sample. Le reste de ta demande est traité.');
+  }
   if (/sample|chop|vinyle|disque|digg|flip/.test(t) && ctx.render) {
     const style = rng.pick(genre.digStyles);
     log('digger', 'start', `Je repars digger (${style})…`);
@@ -977,6 +1061,8 @@ export async function reviseBeat(project: Project, instruction: string, ctx: Age
     if (mixAsked) {
       done.push('mix refait');
       log('mix', 'done', 'Mix refait.', mixed.lines.join('\n'));
+    } else {
+      log('mix', 'info', 'Je rééquilibre le mix après la retouche (niveaux mesurés piste par piste).', mixed.lines.join('\n'));
     }
   }
   if (masterAsked || mixAsked) {
@@ -987,12 +1073,48 @@ export async function reviseBeat(project: Project, instruction: string, ctx: Age
   }
 
   await yieldAndCheckAborted(ctx.signal);
-  if (done.length === 0) {
+  if (done.length === 0 && sampleRefused) {
+    done.push('sample impossible sans moteur audio');
+  } else if (done.length === 0) {
     p = redoMelody(redoDrums(p, genre, rng, {}), genre, rng, {});
     done.push('variation de la batterie et de la mélodie');
     log('producer', 'info', 'Je n’ai pas repéré de consigne précise : voici une variation. En mode Claude, l’équipe comprend les demandes libres.');
   }
-  p = { ...p, updatedAt: Date.now() };
+  // Écoute après retouche : si la retouche fait apparaître un motif dur
+  // mesuré (veto) qui n'existait pas avant, Critik impose UNE relance avec
+  // une autre graine et garde la meilleure prise. Jamais de boucle, jamais
+  // un veto de goût : Lorenzo peut toujours annuler (undo) ou redemander.
+  const afterReview = reviewProject(p, { lockExpected });
+  const afterVeto = critiqueVeto(afterReview.scores, { lockExpected });
+  const mean = (scores: Record<string, number>) => {
+    const values = Object.values(scores);
+    return values.length ? values.reduce((a, v) => a + v, 0) / values.length : 0;
+  };
+  const scoreDelta = Object.keys(afterReview.scores)
+    .map((k) => `${k} ${beforeReview.scores[k] ?? '—'} → ${afterReview.scores[k]}/100`).join(' · ');
+  if (allowCritiqueRetry && afterVeto.active && !beforeVeto.active && done.length > 0 && !sampleRefused) {
+    log('critic', 'warn', `La retouche dégrade la prise (${scoreDelta}) : veto mesuré — ${afterVeto.reasons.join(' ; ')}. Je relance une fois avec une autre graine et je garde la meilleure.`, afterReview.lines.join('\n'));
+    try {
+      const retry = await reviseBeatInner(project, instruction, ctx, ((seed ?? 0) ^ 0x51ab3) >>> 0, false);
+      const retryReview = reviewProject(retry.project, { lockExpected });
+      const retryVeto = critiqueVeto(retryReview.scores, { lockExpected });
+      if (!retryVeto.active || mean(retryReview.scores) > mean(afterReview.scores)) {
+        log('critic', 'done', `Relance retenue : ${Object.entries(retryReview.scores).map(([k, v]) => `${k} ${v}/100`).join(' · ')}${retryVeto.active ? ` (veto résiduel : ${retryVeto.reasons.join(' ; ')})` : ', veto levé'}.`, retryReview.lines.join('\n'));
+        return retry;
+      }
+      log('critic', 'warn', `Relance écartée (pas meilleure : ${Object.entries(retryReview.scores).map(([k, v]) => `${k} ${v}/100`).join(' · ')}) ; je garde la première retouche, veto résiduel : ${afterVeto.reasons.join(' ; ')}. À toi de trancher (undo possible).`, afterReview.lines.join('\n'));
+    } catch (e) {
+      if ((e as Error).name === 'AbortError') throw e;
+      log('critic', 'warn', `Relance impossible (${(e as Error).message}) ; je garde la première retouche. Veto : ${afterVeto.reasons.join(' ; ')}.`);
+    }
+  } else if (mean(beforeReview.scores) - mean(afterReview.scores) >= 10) {
+    // Pas de motif dur, mais une dégradation mesurée nette : Critik le dit,
+    // la retouche demandée par Lorenzo reste (c'est son goût qui tranche).
+    log('critic', 'warn', `Écoute après retouche : ${scoreDelta}. Dégradation mesurée nette, sans motif dur : je garde ta retouche, à toi de juger à l’oreille (undo possible).`, afterReview.lines.join('\n'));
+  } else {
+    log('critic', 'done', `Écoute après retouche : ${scoreDelta}${afterVeto.active ? ` (veto : ${afterVeto.reasons.join(' ; ')} — déjà présent avant, ou relance déjà faite)` : ''}.`, afterReview.lines.join('\n'));
+  }
+  p = { ...p, crew: p.crew ? { ...p.crew, review: afterReview.scores } : p.crew, updatedAt: Date.now() };
   const summary = done.join(', ');
   log('producer', 'done', `Fait : ${summary}.`);
   return { project: p, summary };

@@ -11,7 +11,7 @@ import {
   type WorldBlueprint, type WorldCandidate, type WorldExternalEvidence,
 } from '../../crewos/core/worldMusic';
 
-const WORLD_KEYWORDS = /maqam|maghreb|levant|oud|darbuka|bayati|hijaz|raga|tala|tabla|sitar|bansuri|gamelan|pelog|slendro|kenong|koto|guzheng|shakuhachi|erhu|clave|salsa|montuno|dembow|flamenco|compas|palmas|celtique|reel|jig|bodhran|balkan|aksak|afrobeat|amapiano|log drum|cinematique|orchestral/i;
+const WORLD_KEYWORDS = /maqam|maghreb|levant|oud|darbuka|bayati|hijaz|raga|tala|tabla|sitar|bansuri|gamelan|pelog|slendro|kenong|koto|guzheng|shakuhachi|erhu|clave|salsa|montuno|dembow|flamenco|compas|palmas|celtique|reel|jig|bodhran|balkan|aksak|afrobeat|amapiano|log drum|cinematique|orchestral|jazz|swing|walking|classique|latin|caraib|dancehall|afrique|\binde\b|hindoustani|asie/i;
 
 /** Blueprint monde seulement si demandé explicitement (id, flag ou mot-clé). */
 export function explicitWorldBlueprint(

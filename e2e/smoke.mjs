@@ -55,7 +55,7 @@ async function open(ctxOpts) {
 }
 
 // five destinations; Studio and Projet have sub-menus
-const WHERE = { 'Séquenceur': ['Studio BeatCrew', 'Séquenceur'], 'Piano roll': ['Studio BeatCrew', 'Piano roll'], Pads: ['Studio BeatCrew', 'Pads'], Sampler: ['Studio BeatCrew', 'Sampler'], Mixeur: ['Mix / Effets', 'Mixeur BeatCrew'], Morceau: ['Studio BeatCrew', 'Morceau'], Projet: ['Accueil', 'Projet BeatCrew'], 'Réglages': ['Réglages', 'Réglages BeatCrew'], Agents: ['Agents / THE Brain', 'Agents BeatCrew'] };
+const WHERE = { 'Séquenceur': ['Studio', 'Séquenceur'], 'Piano roll': ['Studio', 'Piano roll'], Pads: ['Studio', 'Pads'], Sampler: ['Studio', 'Sampler'], Mixeur: ['Mix et effets', 'Mixeur BeatCrew'], Morceau: ['Studio', 'Morceau'], Projet: ['Accueil', 'Projet BeatCrew'], 'Réglages': ['Réglages', 'Réglages BeatCrew'], Agents: ['Agents', 'Agents BeatCrew'] };
 async function go(page, screen) {
   const [group, sub] = WHERE[screen];
   await page.locator('.unified-nav button', { hasText: group }).first().click();
