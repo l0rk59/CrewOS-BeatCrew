@@ -1174,6 +1174,7 @@ export async function maybeAutoCreateOnBoot(untouchedDefault: boolean): Promise<
   });
   if (decision.action === 'skip') {
     if (!st.settings.autoCrew || st.settings.autonomyLevel < 2) setAutoCrewOff(decision.reason);
+    else st.setAutoCrew({ status: 'idle', message: decision.reason });
     return;
   }
   if (decision.action === 'show-pending') {
@@ -1206,13 +1207,23 @@ async function showPendingAutoProposal(record: AutoCrewRecord): Promise<void> {
     });
   } catch (e) {
     console.warn('proposition autonome illisible', e);
+    st.setAutoCrew({
+      status: 'error',
+      message: 'La proposition de la crew n’a pas pu être relue. Demande-lui un autre morceau ci-dessous — ton projet en cours n’a pas été touché.',
+    });
   }
 }
 
 /** Création autonome complète (pipeline entier, zéro geste). */
 async function runAutoCreation(asCurrent: boolean): Promise<void> {
   const st = useStore.getState();
-  if (st.busy) return;
+  if (st.busy) {
+    st.setAutoCrew({
+      status: 'error',
+      message: 'L’équipe travaille déjà : la crew autonome réessaiera à la prochaine ouverture, ou demande-lui un morceau quand elle aura fini.',
+    });
+    return;
+  }
   const { brief, label } = chooseAutoBrief(loadTaste(), Date.now());
   st.setAutoCrew({
     status: 'working',
@@ -1276,9 +1287,11 @@ async function runAutoCreation(asCurrent: boolean): Promise<void> {
     done = true;
   });
   if (!done && useStore.getState().autoCrew.status === 'working') {
+    // Statut terminal explicite (pas 'idle', indistinguable du boot) :
+    // l'UI et les tests savent que la tentative est terminée en échec/arrêt.
     useStore.getState().setAutoCrew({
-      status: 'idle',
-      message: 'Création autonome arrêtée. La crew réessaiera à la prochaine ouverture, ou demande-lui un morceau ci-dessous.',
+      status: 'error',
+      message: 'Création autonome arrêtée ou en échec. La crew réessaiera à la prochaine ouverture, ou demande-lui un morceau ci-dessous.',
     });
   }
 }
