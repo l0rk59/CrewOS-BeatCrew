@@ -63,6 +63,12 @@ describe('contraste WCAG (X1)', () => {
     expect(contrastRatio('#eef1f6', '#0a0c11'), 'texte Voice Lab / page-head').toBeGreaterThanOrEqual(4.5);
     expect(contrastRatio('#ffd166', '#10131d'), 'voice-warn sur fieldset').toBeGreaterThanOrEqual(4.5);
     expect(contrastRatio('#ff8fa3', '#10131d'), 'voice-error sur fieldset').toBeGreaterThanOrEqual(4.5);
+    // Bannière crew autonome (accueil + Agents, automatique partout) :
+    // fond plein #171b2e, texte #eef1f6 — mesurable par axe, ratio prouvé.
+    const unified = readFileSync(new URL('../src/unified/unified.css', import.meta.url), 'utf8');
+    expect(unified).toMatch(/\.auto-crew-banner\{[^}]*background:#171b2e[^}]*color:#eef1f6/);
+    expect(unified).not.toMatch(/\.auto-crew-banner\{[^}]*gradient/);
+    expect(contrastRatio('#eef1f6', '#171b2e'), 'texte bannière crew autonome').toBeGreaterThanOrEqual(4.5);
   });
 
   it('CI #6/#7 : fonds pleins mesurables et ratios des catégories incomplete', () => {
