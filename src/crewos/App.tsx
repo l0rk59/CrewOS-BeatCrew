@@ -44,7 +44,7 @@ export default function App({ embeddedRoute, hideSidebar = false }: { embeddedRo
   });
   const [autonomy, setAutonomy] = useState<AutonomyLevel>(() => {
     const saved = loadLocalText('crewos-autonomy', '', 'le niveau d’autonomie CrewOS') as AutonomyLevel;
-    return AUTONOMY_LEVELS.includes(saved) ? saved : 'manuel';
+    return AUTONOMY_LEVELS.includes(saved) ? saved : 'autonome créatif';
   });
   const [killSwitch, setKillSwitch] = useState(() =>
     loadLocalText('crewos-autonomy-kill', '', 'le kill switch CrewOS') === '1');
