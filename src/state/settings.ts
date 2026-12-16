@@ -244,16 +244,22 @@ export function saveSettings(s: Settings): boolean {
   return true;
 }
 
-/** The API key from the system's encrypted store (desktop app, Android), if any. */
-export async function loadSecretKey(): Promise<string | null> {
-  // 'basic' inclus : une clé obfusquée par une version précédente doit
-  // continuer de marcher (migration douce) ; les réglages avertissent.
+/**
+ * The API key from the system's encrypted store (desktop app, Android), if any.
+ * En 'basic' (obfuscation), un consentement explicitement refusé
+ * (false) ne charge PAS la copie coffre : décocher doit tenir au
+ * redémarrage. Consentement absent (undefined) = migration douce,
+ * l'appelant présume l'accord pour la clé existante et avertit.
+ */
+export async function loadSecretKey(clearConsent?: boolean): Promise<string | null> {
   if (secretStoreKind() === 'none') return null;
+  if (secretStoreKind() === 'basic' && clearConsent === false) return null;
   return secretGet(SECRET);
 }
 
 /** La clé du fournisseur IA gratuit (AI Gateway), depuis le même coffre. */
-export async function loadSecretAiKey(): Promise<string | null> {
+export async function loadSecretAiKey(clearConsent?: boolean): Promise<string | null> {
   if (secretStoreKind() === 'none') return null;
+  if (secretStoreKind() === 'basic' && clearConsent === false) return null;
   return secretGet(AI_SECRET);
 }

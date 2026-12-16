@@ -23,7 +23,9 @@ import type { AiSensitivity } from '../../integration/ai-gateway';
 import type { FreeProviderPurpose } from '../../unified/freeProviders';
 import { FREE_PROVIDERS } from '../../unified/freeProviders';
 import { secretGet, secretSet, secretStoreKind } from '../../platform';
-import { emitFreeProviderKeyErased, onFreeProviderKeyErased } from '../../integration/free-provider-key-events';
+import {
+  emitFreeProviderKeyErased, freeProviderIdForGateway, onFreeProviderKeyErased,
+} from '../../integration/free-provider-key-events';
 import { loadLocalJson, persistLocalJson } from '../../state/storage-alerts';
 import {
   FREE_QUOTA_KEY as SHARED_FREE_QUOTA_KEY, loadFreeQuotaLedger, saveFreeQuotaLedger,
@@ -105,9 +107,13 @@ export function keyRefFor(providerId: string): string {
 // seulement, perdues à la fermeture, et l'UI le dit.
 const sessionKeys = new Map<string, string>();
 
-// Invalidation croisée : un effacement CrewOS (aiStore) purge aussi la
-// clé de session BeatCrew, sinon elle ressuscite via keyref://.
-onFreeProviderKeyErased((event) => { sessionKeys.delete(event.providerId); });
+// Invalidation croisée : un effacement complet CrewOS (aiStore) purge
+// aussi la clé de session BeatCrew, sinon elle ressuscite via keyref://.
+// Une purge 'vault-only' (décochage consentement basic) la conserve :
+// la clé reste en session, comme promis.
+onFreeProviderKeyErased((event) => {
+  if (event.scope !== 'vault-only') sessionKeys.delete(event.providerId);
+});
 
 export type KeyStoreOutcome = 'vault' | 'session' | 'erased' | 'vault-failed';
 
@@ -120,10 +126,20 @@ export async function storeFreeProviderKey(
   providerId: string,
   key: string,
   clearConsent: boolean,
+  opts: { scope?: 'full' | 'vault-only' } = {},
 ): Promise<KeyStoreOutcome> {
   const clean = key.trim();
   if (!clean) {
-    sessionKeys.delete(providerId);
+    const scope = opts.scope ?? 'full';
+    if (scope === 'full') sessionKeys.delete(providerId);
+    // Invalidation émise SYNCHRONEMENT, avant l'attente du coffre :
+    // l'état React CrewOS + le repli clé AI Gateway (abonné dans
+    // state/store) sont purgés tout de suite — une nouvelle clé saisie
+    // pendant la purge du coffre ne sera pas effacée par un événement
+    // tardif, et l'epoch aiStore bloque toute réinjection d'un
+    // chargement coffre en cours. En 'vault-only', les abonnés gardent
+    // leurs copies de session (seule la copie coffre part).
+    emitFreeProviderKeyErased({ providerId, source: 'settings', scope });
     // Effacement du coffre quel que soit le consentement d'écriture
     // (basic_text sans consentement inclus) : sinon résurrection.
     if (secretStoreKind() !== 'none') {
@@ -132,14 +148,8 @@ export async function storeFreeProviderKey(
       // prétendre « effacée ».
       const ok = await secretSet(freeProviderSecretName(providerId), '');
       const remaining = ok ? await secretGet(freeProviderSecretName(providerId)) : 'inconnu';
-      if (!ok || (remaining !== null && remaining !== '')) {
-        emitFreeProviderKeyErased({ providerId, source: 'settings' });
-        return 'vault-failed';
-      }
+      if (!ok || (remaining !== null && remaining !== '')) return 'vault-failed';
     }
-    // Invalide l'état React CrewOS + le repli clé AI Gateway (abonné
-    // dans state/store) : la clé effacée ne doit pas ressusciter.
-    emitFreeProviderKeyErased({ providerId, source: 'settings' });
     return 'erased';
   }
   const kind = secretStoreKind();
@@ -177,7 +187,7 @@ export function hasSessionFreeProviderKey(providerId: string): boolean {
  * fournisseur correspond (groq / openrouter). Aucune autre source.
  */
 export function makeResolveKeyRef(
-  existingAiKey: { provider: string; key: string },
+  existingAiKey: { provider: string; key: string; baseUrl?: string },
   clearConsent = false,
 ) {
   return async (keyRef: string): Promise<string | null> => {
@@ -192,8 +202,8 @@ export function makeResolveKeyRef(
     }
     const session = sessionKeys.get(providerId);
     if (session) return session;
-    const matchesExisting = (providerId === 'groq' && existingAiKey.provider === 'groq')
-      || (providerId === 'openrouter-free' && existingAiKey.provider === 'openrouter');
+    // Nommé groq/openrouter, ou custom épinglé sur leur hôte exact.
+    const matchesExisting = freeProviderIdForGateway(existingAiKey.provider, existingAiKey.baseUrl) === providerId;
     return matchesExisting && existingAiKey.key.trim() ? existingAiKey.key : null;
   };
 }
@@ -267,7 +277,7 @@ export async function runFreeChatFromSettings(input: {
   sensitivity: AiSensitivity;
   consentCloud: boolean;
   purpose: FreeProviderPurpose;
-  existingAiKey: { provider: string; key: string };
+  existingAiKey: { provider: string; key: string; baseUrl?: string };
   /** Consentement basic_text (lecture coffre obfusqué). */
   clearConsent?: boolean;
   fetchFn?: (input: string, init: RequestInit) => Promise<Response>;

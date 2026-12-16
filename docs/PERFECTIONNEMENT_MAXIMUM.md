@@ -89,3 +89,37 @@ le Chromium sandbox refuse la connexion loopback
 (E2E core desktop/mobile + axe 51 écrans), à revalider en CI réelle.
 Revues finales indépendantes read-only (sécurité/données, cœur)
 lancées après intégration ; verdicts à consigner avant arrêt.
+
+## Vague 5 + arrêt local maximum (2026-12-16)
+
+Revues finales indépendantes après vague 4 : cœur = aucun P0/P1 ;
+sécurité/données = 4 P1 (Spotify StudioOS doublon, projet BeatCrew
+multi-onglet, effacement coffre croisé/basic_text, cluster LAN ws://
+étiqueté réel mais bloqué CSP). Vague 5 (`f8a5e0b`) les a fermés +
+P2 associés (confirmAction partout, adoption/restauration sous verrou,
+seed conditionnel, avertissement export sans worklet, état plugin
+par piste, quota réservé dès tentative). Revue de fermeture
+indépendante : 4/4 P1 fermés, aucun nouveau P0/P1 ; résidus P2
+(purge coffre seule vs effacement, vidage manuel clé, slot conflit
+premier-arrivé gardé, forceSave désarmé, course aiStore epoch,
+wording sans coffre) fermés ensuite.
+
+Preuves finales : **783/783 tests** (77 fichiers), typecheck strict
+OK, lint 0 erreur / 4 warnings préexistants, build OK, budget OK
+(entrée 402 Ko/gzip 130 Ko, graphe initial 446 Ko/gzip 139 Ko,
+total 2 683 Ko/gzip 826 Ko), secret scan OK (390 fichiers).
+E2E core/axe : référence verte vague 2 ; non rejoués vagues 4-5,
+Chromium sandbox refuse loopback — à revalider en CI réelle.
+
+**Critères d'arrêt local maximum atteints** : aucun P0/P1 local connu
+restant selon deux revues indépendantes + revue de fermeture ;
+matrice implémenté/partiel/simulation ci-dessus ; limites restantes
+uniquement appareils (Xiaomi 15T Pro/PC/cluster/DAW/MIDI/micro),
+comptes (Spotify personnel, quotas/clés cloud réels), oreille
+(A/B Lorenzo, praticiens traditions), CI réelle/signature
+(keystore, certificat Windows, premier run, APK/AAB/installateur).
+Rendements décroissants : les dernières vagues ne fermaient plus que
+des doublons/concurrences/résidus ; la valeur suivante exige du réel.
+Aucun push, aucun APK/AAB/installateur produit. Exclusions
+respectées : paroles/LyricLab, AcousticRoom, ChallengeRoom,
+Marketplace.

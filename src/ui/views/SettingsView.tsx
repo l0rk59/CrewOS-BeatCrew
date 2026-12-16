@@ -22,7 +22,9 @@ import {
   type AiPolicy,
   type AiProviderId,
 } from '../../integration/ai-gateway';
-import { freeProviderEraseNote, shouldClearAiGatewayKey } from '../../integration/free-provider-key-events';
+import {
+  freeProviderEraseNote, freeProviderIdForGateway, shouldClearAiGatewayKey,
+} from '../../integration/free-provider-key-events';
 import { FreeProviderError, WIRED_FREE_ENDPOINTS, type FreeQuotaLedgerEntry } from '../../integration/free-provider-gateway';
 import type { FreeProviderPurpose } from '../../unified/freeProviders';
 import { datasetCommercialGate } from '../../unified/datasetProvenance';
@@ -250,7 +252,26 @@ function AiGatewaySettings() {
         <div className="field">
           <label htmlFor="ai-key">Clé API du fournisseur gratuit</label>
           <div className="row">
-            <input id="ai-key" className="input grow" type={showKey ? 'text' : 'password'} value={s.aiApiKey} onChange={(e) => set({ aiApiKey: e.target.value.trim() })} autoComplete="off" spellCheck={false} placeholder="ta clé personnelle" />
+            <input id="ai-key" className="input grow" type={showKey ? 'text' : 'password'} value={s.aiApiKey} onChange={(e) => {
+              const next = e.target.value.trim();
+              if (s.aiApiKey && !next) {
+                // Vidage manuel = effacement : invalider en croix la
+                // copie free-provider du même fournisseur (nommé, ou
+                // custom épinglé sur l'hôte Groq/OpenRouter), sinon
+                // coffre/session/CrewOS la ressuscitent.
+                set({ aiApiKey: '', aiClearKeyConsent: false });
+                const freeId = freeProviderIdForGateway(s.aiProvider, s.aiBaseUrl);
+                if (freeId) {
+                  void storeFreeProviderKey(freeId, '', false).then((outcome) => {
+                    if (outcome !== 'erased') {
+                      useStore.getState().toast('⚠ Clé IA retirée des réglages, mais effacement du coffre free-provider non confirmé : réessaie depuis Fournisseurs IA gratuits.', 'error');
+                    }
+                  });
+                }
+              } else {
+                set({ aiApiKey: next });
+              }
+            }} autoComplete="off" spellCheck={false} placeholder="ta clé personnelle" />
             <button className="btn icon small" aria-pressed={showKey} onClick={() => setShowKey(!showKey)} aria-label={showKey ? 'Masquer la clé IA' : 'Afficher la clé IA'}><Icon name="key" /></button>
           </div>
           {keyStorageWarning(secretStoreKind(), s.aiApiKey, !!s.aiClearKeyConsent) === 'secure' ? (
@@ -258,7 +279,11 @@ function AiGatewaySettings() {
           ) : (
             <div className="col" style={{ gap: 6 }}>
               <p className="small">
-                <strong>⚠ Pas de coffre chiffré sur cet appareil.</strong> Sans ton consentement, cette clé reste en mémoire pour la session seulement.
+                {secretStoreKind() === 'none' ? (
+                  <><strong>⚠ Aucun coffre sur cet appareil</strong> (navigateur) : avec ton consentement, cette clé est gardée en clair dans le stockage local ; sans, elle reste en mémoire pour la session seulement. Effacer retire la session et la copie locale en clair — il n’y a pas de coffre à purger ni à vérifier.</>
+                ) : (
+                  <><strong>⚠ Pas de coffre chiffré sur cet appareil.</strong> Sans ton consentement, cette clé reste en mémoire pour la session seulement.</>
+                )}
               </p>
               <label className="row" style={{ gap: 8, alignItems: 'flex-start' }}>
                 <input type="checkbox" checked={!!s.aiClearKeyConsent} onChange={(e) => {
@@ -266,10 +291,11 @@ function AiGatewaySettings() {
                   if (!e.target.checked && secretStoreKind() === 'basic') {
                     // Décocher purge aussi la copie coffre partagée
                     // free-provider du même fournisseur (vérifié), sinon
-                    // elle ressuscite ; la clé reste en session seulement.
-                    const freeId = s.aiProvider === 'groq' ? 'groq' : s.aiProvider === 'openrouter' ? 'openrouter-free' : null;
+                    // elle ressuscite ; purge COFFRE SEULE ('vault-only') :
+                    // la clé reste en session, comme promis ci-dessus.
+                    const freeId = freeProviderIdForGateway(s.aiProvider, s.aiBaseUrl);
                     if (freeId) {
-                      void storeFreeProviderKey(freeId, '', false).then((outcome) => {
+                      void storeFreeProviderKey(freeId, '', false, { scope: 'vault-only' }).then((outcome) => {
                         if (outcome !== 'erased') {
                           useStore.getState().toast('⚠ Purge du coffre free-provider non confirmée après décochage : efface la clé depuis Fournisseurs IA gratuits.', 'error');
                         }
@@ -282,7 +308,7 @@ function AiGatewaySettings() {
               {s.aiApiKey && (
                 <div className="row wrap">
                   <button className="chip" onClick={() => {
-                  const freeId = s.aiProvider === 'groq' ? 'groq' : s.aiProvider === 'openrouter' ? 'openrouter-free' : null;
+                  const freeId = freeProviderIdForGateway(s.aiProvider, s.aiBaseUrl);
                   set({ aiApiKey: '', aiClearKeyConsent: false });
                   if (freeId) {
                     // Même clé partagée : purger aussi coffre free-provider,
@@ -290,7 +316,9 @@ function AiGatewaySettings() {
                     void storeFreeProviderKey(freeId, '', false).then((outcome) => {
                       useStore.getState().toast(
                         outcome === 'erased'
-                          ? 'Clé IA effacée : repli AI Gateway, coffre free-provider (vérifié), session et état CrewOS purgés.'
+                          ? (secretStoreKind() === 'none'
+                            ? 'Clé IA effacée : repli AI Gateway, copie locale en clair, session et état CrewOS purgés. Aucun coffre sur cet appareil : rien à vérifier au coffre.'
+                            : 'Clé IA effacée : repli AI Gateway, coffre free-provider (vérifié), session et état CrewOS purgés.')
                           : '⚠ Clé IA retirée des réglages, mais effacement du coffre free-provider non confirmé : réessaie depuis Fournisseurs IA gratuits.',
                         outcome === 'erased' ? 'info' : 'error',
                       );
@@ -379,7 +407,7 @@ function FreeProvidersSettings() {
 
   const saveKey = async (providerId: string) => {
     const clearedGateway = !(keyInputs[providerId] ?? '').trim()
-      && !!s.aiApiKey && shouldClearAiGatewayKey(providerId, s.aiProvider);
+      && !!s.aiApiKey && shouldClearAiGatewayKey(providerId, s.aiProvider, s.aiBaseUrl);
     const outcomeKey = await storeFreeProviderKey(providerId, keyInputs[providerId] ?? '', !!s.aiClearKeyConsent);
     setKeyInputs((m) => ({ ...m, [providerId]: '' }));
     setKeyNotes((m) => ({
@@ -387,7 +415,7 @@ function FreeProvidersSettings() {
       [providerId]: outcomeKey === 'vault'
         ? 'Clé rangée dans le coffre système (keyref://' + providerId + '), jamais dans les réglages ni CrewLink.'
         : outcomeKey === 'erased'
-          ? freeProviderEraseNote(outcomeKey, clearedGateway)
+          ? freeProviderEraseNote(outcomeKey, clearedGateway, secretStoreKind() !== 'none')
           : outcomeKey === 'vault-failed'
             ? '⚠ Coffre en échec ou non confirmé par relecture : enregistrement/effacement non garanti, réessaie. Jamais de repli en clair.'
             : 'Pas de coffre chiffré : clé gardée en mémoire de session seulement (perdue à la fermeture), jamais en clair.',
@@ -402,7 +430,7 @@ function FreeProvidersSettings() {
     try {
       const result = await runFreeChatFromSettings({
         configs, ledger, prompt: prompt.trim(), sensitivity, consentCloud: consent, purpose,
-        existingAiKey: { provider: s.aiProvider, key: s.aiApiKey },
+        existingAiKey: { provider: s.aiProvider, key: s.aiApiKey, baseUrl: s.aiBaseUrl },
         clearConsent: !!s.aiClearKeyConsent,
       });
       setLedger(result.ledger);
@@ -484,9 +512,9 @@ function FreeProvidersSettings() {
               <button className="btn small" onClick={() => void saveKey(config.providerId)}>Ranger la clé</button>
               <button className="btn small ghost" onClick={() => {
                 setKeyInputs((m) => ({ ...m, [config.providerId]: '' }));
-                const clearedGateway = !!s.aiApiKey && shouldClearAiGatewayKey(config.providerId, s.aiProvider);
+                const clearedGateway = !!s.aiApiKey && shouldClearAiGatewayKey(config.providerId, s.aiProvider, s.aiBaseUrl);
                 void storeFreeProviderKey(config.providerId, '', false)
-                  .then((outcome) => setKeyNotes((m) => ({ ...m, [config.providerId]: freeProviderEraseNote(outcome, clearedGateway) })))
+                  .then((outcome) => setKeyNotes((m) => ({ ...m, [config.providerId]: freeProviderEraseNote(outcome, clearedGateway, secretStoreKind() !== 'none') })))
                   .catch(() => setKeyNotes((m) => ({ ...m, [config.providerId]: freeProviderEraseNote('vault-failed', false) })));
               }}>Effacer</button>
             </div>

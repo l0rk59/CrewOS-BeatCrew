@@ -248,7 +248,14 @@ interface ProjectEnvelope {
   conflictOnly?: boolean;
 }
 
-/** Refus multi-onglet : le slot courant (plus récent) n'a pas été écrasé. */
+/**
+ * Refus multi-onglet : le slot courant (plus récent) n'a pas été écrasé.
+ * `conflictSlot` dit ce qu'il advient de la version refusée : 'stored'
+ * = conservée dans le slot conflit unique ; 'kept-existing' = le slot
+ * contient déjà la version en conflit d'un AUTRE onglet, conservée
+ * telle quelle (politique premier-arrivé, voir saveProjectAtomic) —
+ * la version refusée n'y a PAS été stockée, l'appelant doit le dire.
+ */
 export class ProjectConflictError extends Error {
   readonly code = 'project-conflict' as const;
   constructor(
@@ -256,14 +263,28 @@ export class ProjectConflictError extends Error {
     readonly baseRevision: number | null,
     readonly storedRevision: number | null,
     readonly storedWriterId: string | null,
+    readonly conflictSlot: 'stored' | 'kept-existing' = 'stored',
   ) {
     super(
-      'Conflit multi-onglet : ce projet a été sauvegardé plus récemment dans un autre onglet, ' +
-      'sa version n’a pas été écrasée. Ta version de cet onglet est conservée dans un slot de ' +
-      'conflit récupérable depuis Projet → Mes projets.',
+      conflictSlot === 'kept-existing'
+        ? 'Conflit multi-onglet : ce projet a été sauvegardé plus récemment dans un autre onglet, ' +
+          'sa version n’a pas été écrasée. Le slot de conflit contient déjà la version d’un autre ' +
+          'onglet périmé, conservée telle quelle : ta version ici n’y a pas été stockée. Récupère ' +
+          'ou efface d’abord la version en conflit depuis Projet → Mes projets, puis réessaie.'
+        : 'Conflit multi-onglet : ce projet a été sauvegardé plus récemment dans un autre onglet, ' +
+          'sa version n’a pas été écrasée. Ta version de cet onglet est conservée dans un slot de ' +
+          'conflit récupérable depuis Projet → Mes projets.',
     );
     this.name = 'ProjectConflictError';
   }
+}
+
+/** Identité du conflit lu, pour n'effacer que celui-là (garde clearProjectConflict). */
+export interface ProjectConflictRef {
+  writerId?: string | null;
+  savedAt?: number;
+  /** Révision de base du writer en conflit (slot.revision). */
+  baseRevision?: number;
 }
 
 export interface ProjectSaveOptions {
@@ -278,8 +299,8 @@ export interface ProjectSaveOptions {
   writerId?: string;
   /** Écrasement explicite demandé par l'utilisateur (import, récupération). */
   force?: boolean;
-  /** Effacer le slot conflit à l'occasion de cette sauvegarde. */
-  clearConflict?: boolean;
+  // Pas d'option d'effacement du slot conflit ici : seul
+  // clearProjectConflict, gardé par l'identité du conflit lu, l'efface.
 }
 
 export interface ProjectSaveResult {
@@ -407,7 +428,7 @@ function parseStoredProject(raw: unknown): StoredProject {
 
 function buildEnvelope(
   project: Project, existing: StoredProject, savedAt: number,
-  writerId: string, clearConflict = false,
+  writerId: string,
 ): ProjectEnvelope {
   if (existing.kind === 'future') throw new Error(existing.reason);
   const future = futureReason(project);
@@ -436,7 +457,7 @@ function buildEnvelope(
     envelopeVersion: PROJECT_ENVELOPE_VERSION,
     current: slotOf(project, baseRevision + 1, savedAt, writerId),
     previous,
-    ...(conflict && !clearConflict ? { conflict } : {}),
+    ...(conflict ? { conflict } : {}),
   };
 }
 
@@ -506,7 +527,21 @@ function saveProjectAtomic(
           || (existing.kind === 'corrupt' && baseRevision === null)
         );
         if (conflicted) {
-          const conflictSlot = slotOf(project, baseRevision ?? 0, now, writerId);
+          // Slot conflit UNIQUE, politique premier-arrivé (résidu vague
+          // 5) : un second onglet périmé (autre writerId) n'écrase pas
+          // silencieusement la version en conflit déjà conservée — elle
+          // reste, et le refus le signale (conflictSlot 'kept-existing',
+          // toast côté session). Le même writer met à jour SON slot à
+          // chaque modification. Contenu identique au slot : rien à
+          // perdre, traité comme conservé. Le slot se libère par
+          // récupération/effacement explicite (clearProjectConflict).
+          const existingConflict = existing.kind === 'ok' ? existing.conflict : null;
+          const keepExisting = !!existingConflict
+            && existingConflict.writerId !== writerId
+            && existingConflict.checksum !== projectChecksum(JSON.stringify(project));
+          const conflictSlot = keepExisting
+            ? existingConflict
+            : slotOf(project, baseRevision ?? 0, now, writerId);
           let envelope: ProjectEnvelope;
           if (existing.kind === 'ok' && existing.envelope) {
             envelope = { ...existing.envelope, conflict: conflictSlot };
@@ -533,11 +568,12 @@ function saveProjectAtomic(
               project.id, baseRevision,
               existing.kind === 'ok' ? existing.revision : null,
               existing.kind === 'ok' ? existing.writerId : null,
+              keepExisting ? 'kept-existing' : 'stored',
             ),
           });
           return;
         }
-        const envelope = buildEnvelope(project, existing, now, writerId, opts.clearConflict);
+        const envelope = buildEnvelope(project, existing, now, writerId);
         projectsStore.put(envelope);
         writeSamples();
         if (writerId === tabWriterId) baseRevisions.set(project.id, envelope.current.revision);
@@ -624,20 +660,38 @@ export const db = {
   /**
    * Efface le slot conflit (après récupération en copie), dans la même
    * discipline atomique : lecture-contrôle-écriture en une transaction.
-   * Un enregistrement conflit-seul disparaît entièrement.
+   * Un enregistrement conflit-seul disparaît entièrement. Avec
+   * `expected` obligatoire (identité du conflit effectivement lu :
+   * writerId, savedAt, révision de base), n'efface QUE ce conflit-là :
+   * si le slot a changé depuis la lecture — ou si l'identité est vide —
+   * rien n'est effacé et false est renvoyé, jamais l'effacement d'une
+   * version jamais vue.
    */
-  clearProjectConflict(id: string): Promise<void> {
-    return txCallback<void>('projects', 'readwrite', (t, settle) => {
+  clearProjectConflict(id: string, expected: ProjectConflictRef): Promise<boolean> {
+    return txCallback<boolean>('projects', 'readwrite', (t, settle) => {
       const store = t.objectStore('projects');
       const getReq = store.get(id) as IDBRequest<unknown>;
       getReq.onerror = () => settle({ error: getReq.error ?? new Error('Lecture du projet impossible') });
       getReq.onsuccess = () => {
         const stored = parseStoredProject(getReq.result);
-        if (stored.kind === 'ok' && stored.envelope && stored.conflict) {
-          if (stored.conflictOnly) store.delete(id);
-          else store.put({ ...stored.envelope, conflict: null });
+        if (stored.kind !== 'ok' || !stored.envelope || !stored.conflict) {
+          settle({ value: false });
+          return;
         }
-        settle({ value: undefined });
+        const slot = stored.conflict;
+        const identified = expected.writerId !== undefined
+          || expected.savedAt !== undefined || expected.baseRevision !== undefined;
+        const matches = identified
+          && (expected.writerId === undefined || (slot.writerId ?? null) === expected.writerId)
+          && (expected.savedAt === undefined || slot.savedAt === expected.savedAt)
+          && (expected.baseRevision === undefined || slot.revision === expected.baseRevision);
+        if (!matches) {
+          settle({ value: false });
+          return;
+        }
+        if (stored.conflictOnly) store.delete(id);
+        else store.put({ ...stored.envelope, conflict: null });
+        settle({ value: true });
       };
     });
   },

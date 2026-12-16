@@ -114,12 +114,16 @@ async function saveOnce(): Promise<void> {
     // garde multi-onglet par révision de base : jamais un projet sauvegardé
     // pointant sur un sample pas encore écrit, jamais un onglet périmé qui
     // écrase la version plus récente d'un autre onglet.
+    // Force à usage unique (résidu vague 5) : désarmée dès la première
+    // tentative, succès OU échec — un échec (quota, conflit…) ne laisse
+    // pas un écrasement forcé armé pour une sauvegarde ultérieure.
+    const force = forceSaveProjectId === project.id;
+    if (force) forceSaveProjectId = null;
     await db.saveProjectAndSamples(
       project,
       changed.map((e) => ({ meta: e.meta, data: e.data })),
-      forceSaveProjectId === project.id ? { force: true } : {},
+      force ? { force: true } : {},
     );
-    if (forceSaveProjectId === project.id) forceSaveProjectId = null;
     // Propre seulement si le projet n'a pas encore changé pendant l'écriture.
     if (useStore.getState().project === project) projectDirty = false;
     for (const e of changed) {
@@ -143,7 +147,9 @@ async function saveOnce(): Promise<void> {
     if (saveFailures.shouldReport()) {
       useStore.getState().toast(
         e instanceof ProjectConflictError
-          ? '⚠️ Ce projet a été modifié plus récemment dans un autre onglet : sa version n’a pas été écrasée. Ta version ici est conservée et récupérable depuis Projet → Mes projets (« Récupérer la version en conflit »).'
+          ? (e.conflictSlot === 'kept-existing'
+            ? '⚠️ Ce projet a été modifié plus récemment dans un autre onglet, et le slot de conflit contient déjà la version d’un autre onglet périmé : elle est conservée telle quelle, ta version ici n’y a pas été stockée. Récupère ou efface d’abord la version en conflit depuis Projet → Mes projets, puis réessaie — en attendant, n’écrase rien et garde cet onglet ouvert.'
+            : '⚠️ Ce projet a été modifié plus récemment dans un autre onglet : sa version n’a pas été écrasée. Ta version ici est conservée et récupérable depuis Projet → Mes projets (« Récupérer la version en conflit »).')
           : 'Sauvegarde automatique impossible : ton travail n’est peut-être pas enregistré sur l’appareil. Vérifie l’espace disponible.',
         'error',
       );
@@ -335,7 +341,7 @@ export async function boot(): Promise<void> {
   setSecretSaveErrorHandler(() =>
     useStore.getState().toast('La clé API n’a pas pu être enregistrée dans le coffre du système. Elle reste utilisable pour cette session, mais ne sera pas gardée après fermeture.', 'error'),
   );
-  const stored = await loadSecretKey();
+  const stored = await loadSecretKey(useStore.getState().settings.clearKeyConsent);
   if (stored) {
     // Migration douce Linux basic_text (audit S4) : une clé obfusquée par une
     // version précédente continue de marcher ; le consentement est présumé
@@ -347,7 +353,7 @@ export async function boot(): Promise<void> {
       useStore.getState().toast('Ton trousseau Linux est indisponible : ta clé API n’est qu’obfusquée sur cet appareil, pas chiffrée. Détails dans Projet → Réglages.', 'error');
     }
   } else if (useStore.getState().settings.apiKey) useStore.getState().setSettings({}); // moves a clear-text key into the secure store (or keeps it clear only with consent)
-  const storedAiKey = await loadSecretAiKey();
+  const storedAiKey = await loadSecretAiKey(useStore.getState().settings.aiClearKeyConsent);
   if (storedAiKey) {
     const grandfatherAi = secretStoreKind() === 'basic' && useStore.getState().settings.aiClearKeyConsent === undefined;
     useStore.getState().setSettings(grandfatherAi ? { aiApiKey: storedAiKey, aiClearKeyConsent: true } : { aiApiKey: storedAiKey });
@@ -464,8 +470,15 @@ export async function recoverProjectConflict(id: string): Promise<void> {
   if (projectDirty) {
     throw new Error('La copie de récupération n’a pas pu être sauvegardée : le slot conflit est conservé, réessaie.');
   }
-  await db.clearProjectConflict(id);
-  useStore.getState().toast(`Version en conflit récupérée en copie : « ${copy.name} ». La version la plus récente reste intacte dans Mes projets.`);
+  // N'effacer que le conflit effectivement lu : s'il a changé depuis
+  // (autre onglet), le conserver et le dire, la copie reste récupérée.
+  const cleared = await db.clearProjectConflict(id, {
+    writerId: conflict.writerId, savedAt: conflict.savedAt, baseRevision: conflict.baseRevision,
+  });
+  useStore.getState().toast(cleared
+    ? `Version en conflit récupérée en copie : « ${copy.name} ». La version la plus récente reste intacte dans Mes projets.`
+    : `Version en conflit récupérée en copie : « ${copy.name} ». Attention : le slot de conflit a changé depuis sa lecture, il est conservé tel quel dans Mes projets.`,
+  cleared ? 'info' : 'error');
 }
 
 export async function importProject(bytes: Uint8Array): Promise<void> {

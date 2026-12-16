@@ -170,10 +170,14 @@ describe('P1-2 projet BeatCrew multi-onglet', () => {
     expect(raw.conflict?.project.name).toBe('B périmé');
     expect(raw.conflict?.writerId).toBe('tab-b');
     // Récupérable + signalé dans la liste, effaçable après récupération.
-    expect((await db.loadProjectConflict('p1'))?.project.name).toBe('B périmé');
+    const readConflict = await db.loadProjectConflict('p1');
+    expect(readConflict?.project.name).toBe('B périmé');
     const infos = await db.listProjects();
     expect(infos[0]?.conflict?.writerId).toBe('tab-b');
-    await db.clearProjectConflict('p1');
+    expect(await db.clearProjectConflict('p1', {
+      writerId: readConflict!.writerId, savedAt: readConflict!.savedAt,
+      baseRevision: readConflict!.baseRevision,
+    })).toBe(true);
     expect(await db.loadProjectConflict('p1')).toBeNull();
     expect((await db.loadProject('p1'))?.name).toBe('A plus récent');
   });
@@ -225,8 +229,11 @@ describe('P1-2 projet BeatCrew multi-onglet', () => {
     expect(await db.loadProject('p1')).toBeUndefined();
     const infos = await db.listProjects();
     expect(infos[0]).toMatchObject({ name: 'B orphelin', conflictOnly: true });
-    expect((await db.loadProjectConflict('p1'))?.project.name).toBe('B orphelin');
-    await db.clearProjectConflict('p1');
+    const orphan = await db.loadProjectConflict('p1');
+    expect(orphan?.project.name).toBe('B orphelin');
+    expect(await db.clearProjectConflict('p1', {
+      writerId: orphan!.writerId, savedAt: orphan!.savedAt, baseRevision: orphan!.baseRevision,
+    })).toBe(true);
     expect(await db.listProjects()).toEqual([]);
   });
 });

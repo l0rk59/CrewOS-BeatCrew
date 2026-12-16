@@ -205,8 +205,11 @@ export function selectedTrack(s: AppState) {
 // fournisseur, sinon makeResolveKeyRef la ressuscite. setSettings
 // purge en plus la copie coffre de cette clé (saveSettings).
 onFreeProviderKeyErased((event) => {
+  // Purge coffre seule (décochage consentement basic) : la clé AI
+  // Gateway reste en session, comme promis — ne pas la vider.
+  if (event.scope === 'vault-only') return;
   const { settings, setSettings } = useStore.getState();
-  if (settings.aiApiKey && shouldClearAiGatewayKey(event.providerId, settings.aiProvider)) {
+  if (settings.aiApiKey && shouldClearAiGatewayKey(event.providerId, settings.aiProvider, settings.aiBaseUrl)) {
     setSettings({ aiApiKey: '', aiClearKeyConsent: false });
   }
 });

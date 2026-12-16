@@ -129,6 +129,25 @@ function todayUsage(): Usage {
 
 type KeyMap = Record<string, string>;
 
+/**
+ * Filtre les clés lues au coffre au démarrage (résidu vague 5) : une
+ * clé dont l'epoch a bougé depuis le début du chargement async a été
+ * effacée (ou remplacée) entre-temps — la réinjecter via setKeys
+ * ressusciterait une clé effacée. Seules les clés à epoch inchangée
+ * sont appliquées.
+ */
+export function filterVaultKeysByEpoch(
+  fromVault: KeyMap,
+  epochAtStart: ReadonlyMap<string, number>,
+  currentEpochs: ReadonlyMap<string, number>,
+): KeyMap {
+  const out: KeyMap = {};
+  for (const [id, value] of Object.entries(fromVault)) {
+    if ((currentEpochs.get(id) ?? 0) === (epochAtStart.get(id) ?? 0)) out[id] = value;
+  }
+  return out;
+}
+
 function readJson<T>(storage: Storage, key: string, fallback: T, label: string, quarantine = true): T {
   // Corrompu : quarantaine + alerte (jamais pour les clés API : la copie
   // dupliquerait un secret, voir storage-alerts).
@@ -186,6 +205,14 @@ export function AiProvider({ children }: { children: ReactNode }) {
   const [keyVaultError, setKeyVaultError] = useState('');
   const keysRef = useRef(keys);
   const rememberRef = useRef(rememberKeys);
+  // Epoch d'effacement par fournisseur : incrémenté à chaque effacement
+  // (complet ou purge coffre seule) et à chaque saisie, pour qu'un
+  // chargement coffre async démarré avant ne réinjecte pas une clé
+  // effacée/remplacée pendant l'attente (voir filterVaultKeysByEpoch).
+  const keyEpochRef = useRef(new Map<string, number>());
+  const bumpKeyEpoch = useCallback((providerId: string) => {
+    keyEpochRef.current.set(providerId, (keyEpochRef.current.get(providerId) ?? 0) + 1);
+  }, []);
   useEffect(() => { keysRef.current = keys; }, [keys]);
   useEffect(() => { rememberRef.current = rememberKeys; }, [rememberKeys]);
 
@@ -224,9 +251,14 @@ export function AiProvider({ children }: { children: ReactNode }) {
   // retire la clé de l'état React CrewOS (et des copies navigateur si
   // elles existent), sinon elle reste utilisable ici après « Effacer ».
   useEffect(() => onFreeProviderKeyErased((event) => {
-    if (event.source === 'crewos') return;
     const id = crewosIdForFreeProvider(event.providerId);
-    if (!id || !keysRef.current[id]) return;
+    if (!id) return;
+    // Même en purge coffre seule : un chargement coffre en cours ne
+    // doit pas réinjecter la copie purgée. Mais la clé de session
+    // reste (promesse du décochage consentement) : on ne vide rien.
+    bumpKeyEpoch(id);
+    if (event.source === 'crewos' || event.scope === 'vault-only') return;
+    if (!keysRef.current[id]) return;
     const next = { ...keysRef.current };
     delete next[id];
     keysRef.current = next;
@@ -236,7 +268,7 @@ export function AiProvider({ children }: { children: ReactNode }) {
         persistBrowserKeys(next, rememberRef.current);
       }
     } catch { /* copies navigateur illisibles : l'état React est déjà purgé */ }
-  }), [persistBrowserKeys]);
+  }), [bumpKeyEpoch, persistBrowserKeys]);
 
   // Démarrage : sonder le coffre, charger les clés du coffre unifié,
   // migrer les anciennes copies navigateur puis les effacer (vérifié).
@@ -253,6 +285,7 @@ export function AiProvider({ children }: { children: ReactNode }) {
         // l'état React) ; les clés navigateur restent telles quelles.
         return;
       }
+      const epochAtStart = new Map(keyEpochRef.current);
       const fromVault: KeyMap = {};
       for (const id of KEY_PROVIDER_IDS) {
         const name = crewosKeySecretName(id)!;
@@ -264,18 +297,25 @@ export function AiProvider({ children }: { children: ReactNode }) {
       // (readback vérifié) avant effacement des copies navigateur.
       let migrationOk = true;
       for (const id of KEY_PROVIDER_IDS) {
+        // Effacée/remplacée pendant le chargement : ne pas migrer
+        // l'ancienne copie navigateur vers le coffre (résurrection).
+        if ((keyEpochRef.current.get(id) ?? 0) !== (epochAtStart.get(id) ?? 0)) continue;
         const legacy = keysRef.current[id];
         if (legacy && !fromVault[id]) {
           const name = crewosKeySecretName(id)!;
           const ok = await secretSet(name, legacy);
           const readBack = ok ? await secretGet(name) : null;
-          if (ok && readBack === legacy) fromVault[id] = legacy;
-          else migrationOk = false;
+          if (ok && readBack === legacy
+            && (keyEpochRef.current.get(id) ?? 0) === (epochAtStart.get(id) ?? 0)) fromVault[id] = legacy;
+          else if ((keyEpochRef.current.get(id) ?? 0) === (epochAtStart.get(id) ?? 0)) migrationOk = false;
         }
       }
       if (cancelled) return;
-      setKeys((prev) => ({ ...prev, ...fromVault }));
-      if (migrationOk && Object.keys(keysRef.current).length > 0) {
+      const epochMoved = KEY_PROVIDER_IDS.some(
+        (id) => (keyEpochRef.current.get(id) ?? 0) !== (epochAtStart.get(id) ?? 0),
+      );
+      setKeys((prev) => ({ ...prev, ...filterVaultKeysByEpoch(fromVault, epochAtStart, keyEpochRef.current) }));
+      if (migrationOk && !epochMoved && Object.keys(keysRef.current).length > 0) {
         if (!eraseBrowserCopies()) {
           setKeyVaultError('Clés migrées au coffre système, mais les anciennes copies navigateur n’ont pas pu être effacées : efface-les via « Mémoriser » décoché puis recoché, ou vide les données du site.');
         }
@@ -289,6 +329,7 @@ export function AiProvider({ children }: { children: ReactNode }) {
   const setSettings = useCallback((s: AiSettings) => setSettingsState(normalizeAiSettings(s)), []);
 
   const setKey = useCallback((providerId: string, key: string) => {
+    bumpKeyEpoch(providerId); // effacement ou remplacement : le chargement coffre en cours est périmé pour ce fournisseur
     const clean = key.trim().slice(0, 1024);
     const next = { ...keysRef.current };
     if (clean) next[providerId] = clean;
@@ -343,7 +384,7 @@ export function AiProvider({ children }: { children: ReactNode }) {
       })();
     }
     persistBrowserKeys(next, rememberRef.current);
-  }, [eraseBrowserCopies, persistBrowserKeys, vaultUsable]);
+  }, [bumpKeyEpoch, eraseBrowserCopies, persistBrowserKeys, vaultUsable]);
 
   const setRememberKeys = useCallback((remember: boolean) => {
     setRememberKeysState(remember);
@@ -363,6 +404,7 @@ export function AiProvider({ children }: { children: ReactNode }) {
       return;
     }
     if (kind === 'basic' && !remember) {
+      for (const id of KEY_PROVIDER_IDS) bumpKeyEpoch(id); // purge coffre : pas de réinjection par un chargement en cours
       // Décocher « mémoriser » purge le coffre basic_text (vérifié par
       // relecture), sinon les clés ressuscitent au prochain démarrage.
       // Les clés restent en session navigateur pour cette session.
@@ -401,7 +443,7 @@ export function AiProvider({ children }: { children: ReactNode }) {
       return;
     }
     persistBrowserKeys(keysRef.current, remember);
-  }, [eraseBrowserCopies, persistBrowserKeys]);
+  }, [bumpKeyEpoch, eraseBrowserCopies, persistBrowserKeys]);
 
   const registerCloudCall = useCallback(() => {
     setUsage((prev) => {

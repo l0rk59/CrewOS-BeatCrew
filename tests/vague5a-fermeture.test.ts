@@ -139,7 +139,7 @@ describe('P1-3 coffre free-provider : effacement croisé et basic_text', () => {
     const store = read('src/state/store.ts');
     expect(store).toContain('shouldClearAiGatewayKey');
     const settings = read('src/ui/views/SettingsView.tsx');
-    expect(settings).toContain('freeProviderEraseNote(outcome, clearedGateway)');
+    expect(settings).toContain("freeProviderEraseNote(outcome, clearedGateway, secretStoreKind() !== 'none')");
     expect(settings).not.toContain(".then(() => setKeyNotes");
   });
 });
