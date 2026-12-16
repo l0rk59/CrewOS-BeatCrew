@@ -16,6 +16,7 @@ import {
   type AutonomousMission,
   type AutonomousState,
 } from '../../integration/autonomous';
+import { AUTONOMOUS_STATE_KEY, readAutonomyFlags, writeAutonomyFlags } from '../../integration/autonomy-source';
 import {
   compareBenchmarks,
   detectHardware,
@@ -128,7 +129,7 @@ import {
 } from './studio-feedback';
 import { Icon } from '../Icon';
 
-const AUTO_KEY = 'beatcrew.autonomous-studio.v1';
+const AUTO_KEY = AUTONOMOUS_STATE_KEY; // source unique autonomie (autonomy-source)
 const MIX_KEY = 'beatcrew.mixer-snapshots.v1';
 const BRAIN_KEY = 'beatcrew.the-brain.v1';
 
@@ -153,7 +154,8 @@ export function StudioOSView() {
   const toast = useStore.getState().toast;
   const [autonomous, setAutonomous] = useState<AutonomousState>(() => {
     const loaded = loadAutonomous();
-    return { ...loaded, level: settings.autonomyLevel };
+    const flags = readAutonomyFlags();
+    return { ...loaded, level: settings.autonomyLevel, paused: flags.paused, killSwitch: flags.killSwitch };
   });
   const [missions, setMissions] = useState<AutonomousMission[]>([]);
   const [busy, setBusy] = useState('');
@@ -266,7 +268,21 @@ export function StudioOSView() {
     const cleanState = normalizeAutonomousState(next);
     setAutonomous(cleanState);
     persistAutonomous(cleanState);
-    useStore.getState().setSettings({ autonomyLevel: cleanState.level });
+    // Source unique : kill switch / pause ici arrêtent aussi la crew
+    // autonome à l'ouverture (réglage autoCrew), et réciproquement
+    // lever le kill ne réactive pas en silence — autoCrew reste tel quel
+    // sauf blocage explicite.
+    writeAutonomyFlags({ paused: cleanState.paused, killSwitch: cleanState.killSwitch });
+    const st = useStore.getState();
+    st.setSettings({
+      autonomyLevel: cleanState.level,
+      ...((cleanState.killSwitch || cleanState.paused) && st.settings.autoCrew ? { autoCrew: false } : {}),
+    });
+    if (cleanState.killSwitch || cleanState.paused) {
+      st.setAutoCrew({ status: 'off', message: cleanState.killSwitch
+        ? 'Kill switch actif : toute autonomie est arrêtée, y compris la crew à l’ouverture.'
+        : 'Autonomie en pause : les agents attendent ta demande.' });
+    }
   };
 
   const [feedbackNote, setFeedbackNote] = useState('');
