@@ -4,20 +4,11 @@ import type { AudioData, KeySignature, Project, ReferenceTrack, BankRef } from '
 import type { RenderOptions } from '../audio/engine/render';
 import type { SampleStore } from '../audio/samples';
 import type { TasteBias } from './taste';
+import type { EffectsRackState } from '../integration/effects-rack';
+import { CREW_ROSTER, type CrewAgentId } from '../crew-roster';
 
-export type AgentId =
-  | 'director'
-  | 'producer'
-  | 'sound'
-  | 'harmony'
-  | 'melody'
-  | 'bass'
-  | 'drums'
-  | 'digger'
-  | 'arranger'
-  | 'mix'
-  | 'master'
-  | 'critic';
+/** Ids canoniques de la crew — source unique : src/crew-roster.ts. */
+export type AgentId = CrewAgentId;
 
 export interface AgentInfo {
   id: AgentId;
@@ -28,20 +19,9 @@ export interface AgentInfo {
   skills: string;
 }
 
-export const CREW: Record<AgentId, AgentInfo> = {
-  director: { id: 'director', name: 'Visio', role: 'Directrice artistique', color: '#f4a6ff', skills: 'Fixe la direction : couleur, palette, signature, groove, plan du morceau. Écoute la version finale comme une A&R.' },
-  producer: { id: 'producer', name: 'Maestro', role: 'Producteur · chef de projet', color: '#ffd166', skills: 'Lit ta demande, planifie, répartit le travail, fait passer les contrôles qualité et renvoie ce qui ne tient pas.' },
-  sound: { id: 'sound', name: 'Sona', role: 'Sound designer', color: '#c3b1e1', skills: 'Fabrique les kits de batterie, la 808 et choisit les synthés.' },
-  harmony: { id: 'harmony', name: 'Harmo', role: 'Harmoniste', color: '#8c9eff', skills: 'Tonalité, grilles d’accords, voicings, rythme des accords.' },
-  melody: { id: 'melody', name: 'Mélo', role: 'Mélodiste', color: '#64ffda', skills: 'Motifs, mélodies, arpèges, contre-chants.' },
-  bass: { id: 'bass', name: 'Subby', role: 'Bassiste', color: '#ff7eb6', skills: '808 glissées, lignes de basse, log drums.' },
-  drums: { id: 'drums', name: 'Kicko', role: 'Batteur', color: '#ff5d73', skills: 'Grooves, rolls de hi-hats, ghost notes, fills.' },
-  digger: { id: 'digger', name: 'Crate', role: 'Digger / sampleur', color: '#ffab91', skills: 'Presse des disques vintage libres de droits, analyse, découpe et retourne les samples.' },
-  arranger: { id: 'arranger', name: 'Archi', role: 'Arrangeur', color: '#9ad1d4', skills: 'Structure du morceau, variations, transitions.' },
-  mix: { id: 'mix', name: 'Mixo', role: 'Ingé mix', color: '#7bdff2', skills: 'Niveaux, EQ, panoramique, envois, sidechain.' },
-  master: { id: 'master', name: 'Masta', role: 'Ingé mastering', color: '#b8f2a6', skills: 'Volume final en LUFS, limiteur, couleur.' },
-  critic: { id: 'critic', name: 'Critik', role: 'Critique', color: '#ff8a65', skills: 'Écoute les versions, les note et garde la meilleure.' },
-};
+export const CREW: Record<AgentId, AgentInfo> = Object.fromEntries(
+  CREW_ROSTER.map((m) => [m.id, { id: m.id, name: m.name, role: m.role, color: m.color, skills: m.skills }]),
+) as Record<AgentId, AgentInfo>;
 
 export type AgentEventKind = 'start' | 'info' | 'done' | 'warn' | 'error' | 'think' | 'tool';
 
@@ -79,6 +59,19 @@ export interface AgentContext {
   signal?: AbortSignal;
   /** recorded instruments the user imported, when they let the crew use them */
   banks?: BankFinder;
+  /**
+   * État du rack d'effets de Lorenzo (mode auto/assisté/manuel, verrous
+   * par piste et par rôle+genre/blueprint). Le pipeline l'applique AVANT
+   * le mix mesuré et le mastering ; absent = rack auto par défaut.
+   */
+  effectsRack?: EffectsRackState;
+  /**
+   * Variante Pareto-diverse du tournoi borné (stade notes), conservée
+   * par la session pour l'A/B de Lorenzo. Absent = journal seul.
+   */
+  onTournamentVariant?: (variant: import('../core/types').Project, info: {
+    seed: string; global: number | null; strengths: string[];
+  }) => void;
 }
 
 export type Structure = 'loop' | 'song';
@@ -111,6 +104,13 @@ export interface Brief {
   worldBlueprintId?: string;
   /** force the deep world-music overlay even without a keyword in the prompt */
   worldDeep?: boolean;
+  /**
+   * Tournoi/itération borné au stade notes (défaut : actif, 3 candidats,
+   * 2 rounds de réparation, budget 3 s). false = première prise livrée.
+   */
+  tournament?: false | {
+    maxCandidates?: number; maxRounds?: number; budgetMs?: number; threshold?: number;
+  };
 }
 
 export type { ReferenceTrack };

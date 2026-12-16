@@ -36,6 +36,12 @@ const LEVELS: Record<DrumType, number> = {
   triangle: 0.45,
   riser: 0.55,
   impact: 0.9,
+  'darbuka-dum': 0.9, 'darbuka-tek': 0.75, 'darbuka-ka': 0.65,
+  'tabla-dayan': 0.8, 'tabla-bayan': 0.85,
+  'djembe-bass': 0.95, 'djembe-tone': 0.85, 'djembe-slap': 0.8,
+  'cajon-bass': 0.9, 'cajon-slap': 0.8, palmas: 0.75,
+  timbale: 0.8, agogo: 0.65, guiro: 0.55, shekere: 0.5, riq: 0.6,
+  'conga-slap': 0.8, 'conga-muted': 0.7,
 };
 
 /** 808-style metallic partials (Hz), scaled for hats and cymbals. */
@@ -280,6 +286,12 @@ function classicDrum(p: DrumSound, sr: number): Float32Array {
       return acoustic(p, ctxOf(p, sr)) ?? new Float32Array(1);
     }
 
+    default: {
+      // percussions articulées monde : un seul mécanisme, l'acoustique
+      if (WORLD_PERC.has(p.type)) return worldPerc(p, ctxOf(p, sr));
+      return new Float32Array(1);
+    }
+
     case 'riser': {
       const len = 3.2 * decay;
       const n = Math.floor(len * sr);
@@ -316,6 +328,116 @@ function classicDrum(p: DrumSound, sr: number): Float32Array {
     }
   }
   return new Float32Array(1);
+}
+
+
+/* ------------------------------------------------------------------ */
+/* Percussions articulées monde (vague 4)                              */
+/* ------------------------------------------------------------------ */
+
+export const WORLD_PERC = new Set<DrumType>([
+  'darbuka-dum', 'darbuka-tek', 'darbuka-ka', 'tabla-dayan', 'tabla-bayan',
+  'djembe-bass', 'djembe-tone', 'djembe-slap', 'cajon-bass', 'cajon-slap',
+  'palmas', 'timbale', 'agogo', 'guiro', 'shekere', 'riq',
+  'conga-slap', 'conga-muted',
+]);
+
+interface PercSpec {
+  /** fondamentale membrane/caisse Hz (0 = bruit seul) */
+  f0: number;
+  /** ratios de modes membrane (chargée au centre = harmoniques tabla) */
+  ratios: number[];
+  /** durée s à decay 1 */
+  dur: number;
+  /** chute de hauteur initiale (rapport) et tau */
+  drop: number;
+  /** bruit d'attaque : [centre BP, tau, niveau] */
+  slap: [number, number, number];
+  /** graines/jingles : [nombre, centre BP, tau] */
+  grains?: [number, number, number];
+  /** raclement güiro : impulsions périodiques descendantes */
+  scrape?: boolean;
+}
+
+const PERC: Partial<Record<DrumType, PercSpec>> = {
+  // darbuka : dum = centre grave résonant, tek = bord sec aigu, ka = main faible
+  'darbuka-dum': { f0: 128, ratios: [1, 1.59, 2.14, 2.65], dur: 0.55, drop: 1.35, slap: [900, 0.004, 0.35] },
+  'darbuka-tek': { f0: 620, ratios: [1, 1.9, 3.1], dur: 0.16, drop: 1.12, slap: [3400, 0.003, 0.8] },
+  'darbuka-ka': { f0: 480, ratios: [1, 2.1], dur: 0.11, drop: 1.08, slap: [2600, 0.0025, 0.6] },
+  // tabla : dayan chargé (syahi) = modes harmoniques chantants ;
+  // bayan = grave modulé par la pression du talon (pitch bend montant)
+  'tabla-dayan': { f0: 262, ratios: [1, 2, 3, 4.02, 5.01], dur: 0.7, drop: 1.04, slap: [2200, 0.003, 0.45] },
+  'tabla-bayan': { f0: 118, ratios: [1, 1.5, 2.2, 3.1], dur: 0.65, drop: 0.82, slap: [700, 0.005, 0.4] },
+  // djembé : basse centre (résonance fût), ton bord, slap claquant harmonique
+  'djembe-bass': { f0: 82, ratios: [1, 1.59, 2.3], dur: 0.7, drop: 1.25, slap: [500, 0.005, 0.3] },
+  'djembe-tone': { f0: 196, ratios: [1, 1.59, 2.14, 2.92], dur: 0.45, drop: 1.15, slap: [1600, 0.003, 0.55] },
+  'djembe-slap': { f0: 340, ratios: [1, 2.4, 3.9, 5.6], dur: 0.28, drop: 1.2, slap: [3800, 0.0025, 1] },
+  // cajón : basse = panneau + port, slap = bord + timbres internes
+  'cajon-bass': { f0: 68, ratios: [1, 2.3, 3.7], dur: 0.5, drop: 1.3, slap: [420, 0.004, 0.5] },
+  'cajon-slap': { f0: 210, ratios: [1, 2.8, 4.6], dur: 0.3, drop: 1.1, slap: [2400, 0.003, 0.9], grains: [40, 5200, 0.03] },
+  // palmas : mains sèches, plusieurs claquements décalés (sordas/claras)
+  palmas: { f0: 0, ratios: [], dur: 0.32, drop: 1, slap: [1500, 0.004, 1], grains: [7, 1500, 0.05] },
+  // timbale : coque métal peu profonde, modes aigus, rimshot
+  timbale: { f0: 392, ratios: [1, 1.59, 2.14, 2.92, 3.6], dur: 0.5, drop: 1.1, slap: [4200, 0.002, 0.7] },
+  // agogô : double cloche, modes métalliques inharmoniques
+  agogo: { f0: 880, ratios: [1, 1.48, 2.51, 3.92], dur: 0.55, drop: 1.02, slap: [3600, 0.002, 0.5] },
+  // güiro : raclement de baguette sur rainures
+  guiro: { f0: 0, ratios: [], dur: 0.42, drop: 1, slap: [2800, 0.002, 0.4], scrape: true },
+  // shekere : graines sur calebasse, grains denses
+  shekere: { f0: 0, ratios: [], dur: 0.3, drop: 1, slap: [5200, 0.002, 0.3], grains: [220, 6400, 0.06] },
+  // riq : peau + cymbalettes (jingles aigus)
+  riq: { f0: 320, ratios: [1, 1.59, 2.4], dur: 0.45, drop: 1.08, slap: [2800, 0.003, 0.7], grains: [60, 7600, 0.12] },
+  // conga : slap = harmonique claquant, muted = main qui étouffe
+  'conga-slap': { f0: 330, ratios: [1, 2.5, 4.1], dur: 0.22, drop: 1.18, slap: [3600, 0.0025, 1] },
+  'conga-muted': { f0: 190, ratios: [1, 1.7], dur: 0.16, drop: 1.06, slap: [1200, 0.004, 0.45] },
+};
+
+function worldPerc(p: DrumSound, c: Ctx): Float32Array {
+  const spec = PERC[p.type]!;
+  const out = buf(c, spec.dur * c.decay + 0.05);
+  const f0 = spec.f0 * c.tune * (0.88 + p.tone * 0.28);
+  if (f0 > 0) {
+    addModes(out, c.sr, spec.ratios.map((r, i) => ({
+      f: f0 * r * c.vary(0.008),
+      a: [1, 0.5, 0.3, 0.18, 0.1][i] ?? 0.08,
+      t60: spec.dur * c.decay * 1.5 / (1 + i * 0.9),
+    })));
+    // tension de peau : la hauteur se pose (ou monte au bayan, talon)
+    addSweep(out, c.sr, f0, f0 * spec.drop, 0.035, spec.dur * c.decay * 0.32, 0.55);
+  }
+  addNoise(out, c, {
+    amp: spec.slap[2] * (0.35 + p.punch * 0.85) * (0.6 + p.noise * 0.7),
+    tau: spec.slap[1], bp: [spec.slap[0] * (0.8 + p.tone * 0.5), 1.1],
+  });
+  if (spec.scrape) {
+    // güiro : la baguette accroche chaque rainure, taux qui ralentit
+    const bp = new Biquad('bandpass', 2400 + p.tone * 1600, 1.4, c.sr);
+    let t = 0;
+    let rate = 95;
+    while (t < spec.dur * c.decay) {
+      const from = Math.floor(t * c.sr);
+      const env = Math.min(1, t / 0.03) * Math.exp(-t / (spec.dur * c.decay * 0.7));
+      for (let i = 0; i < 90 && from + i < out.length; i++) {
+        out[from + i] += bp.process(c.noise()) * env * Math.exp(-i / 22) * 0.9;
+      }
+      t += 1 / rate;
+      rate *= 0.965;
+    }
+  }
+  if (spec.grains) {
+    const [count, centre, tau] = spec.grains;
+    const bp = new Biquad('bandpass', centre * (0.85 + p.tone * 0.4), 0.9, c.sr);
+    const len = out.length / c.sr;
+    for (let g = 0; g < count; g++) {
+      const t = len * Math.pow(c.rng.next(), 1.5);
+      const env = Math.min(1, t / 0.012) * Math.exp(-t / (tau * c.decay + 0.02));
+      const from = Math.floor(t * c.sr);
+      for (let i = 0; i < 28 && from + i < out.length; i++) {
+        out[from + i] += bp.process(c.noise()) * env * Math.exp(-i / 6) * 0.55;
+      }
+    }
+  }
+  return finish(out, c.sr, c.level, p.drive * 0.35);
 }
 
 /** Stable key of a drum sound, for caching its rendered sample. */
@@ -807,6 +929,9 @@ function acoustic(p: DrumSound, c: Ctx): Float32Array | null {
       addNoise(out, c, { amp: 0.3 * p.punch, tau: 0.0015, hp: 2500 });
       return finish(out, c.sr, c.level, p.drive * 0.3);
     }
+    default:
+      if (WORLD_PERC.has(p.type)) return worldPerc(p, c);
+      return null;
     case 'cowbell': {
       const f = 540 * c.tune;
       const out = buf(c, 0.5 * c.decay + 0.1);
@@ -814,8 +939,6 @@ function acoustic(p: DrumSound, c: Ctx): Float32Array | null {
       addNoise(out, c, { amp: 0.3 * p.punch, tau: 0.002, hp: 1500 });
       return finish(out, c.sr, c.level, p.drive * 0.4);
     }
-    default:
-      return null;
   }
 }
 

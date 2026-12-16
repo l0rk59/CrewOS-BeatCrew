@@ -23,6 +23,9 @@ export type { InstrumentModel };
 export const MODELS: InstrumentModel[] = [
   'piano', 'epiano', 'wurli', 'bell', 'celesta', 'musicbox', 'kalimba', 'marimba', 'vibraphone', 'steelpan',
   'guitar', 'nylon', 'eguitar', 'harp', 'koto', 'harpsichord', 'clav', 'pizzicato',
+  'oud', 'qanun', 'sitar', 'tanpura', 'kora', 'ngoni', 'guzheng',
+  'balafon', 'mbira', 'saron', 'gender', 'gong', 'handpan',
+  'xylophone', 'glockenspiel', 'tubular',
 ];
 
 /** Notes are rendered at this rate; the audio context resamples them. */
@@ -352,6 +355,169 @@ function plucked(midi: number, layer: 0 | 1, sr: number, kind: StringKind): Floa
   return finish(out, sr);
 }
 
+
+// ------------------------------------------------------------------ monde (vague 4)
+// Mécanismes distincts, pas des renommages : chœurs de cordes désaccordées
+// (oud double, qanun triple), chevalet jawari qui bourdonne + cordes
+// sympathiques (sitar, tanpura), mirliton/buzz (balafon, mbira, ngoni),
+// bronze en paires ombak désaccordées de quelques cents (saron, gender,
+// gong), modes de coque accordés 1:2:3 (handpan), lames bois/métal et
+// tubes (xylophone, glockenspiel, tubular). Tout est synthèse locale,
+// rendu par note comme les autres modèles : aucun fichier audio.
+
+type WorldStringKind = 'oud' | 'qanun' | 'sitar' | 'tanpura' | 'kora' | 'ngoni' | 'guzheng';
+
+interface WorldStringSpec {
+  dur: number; t60: number; soft: number; hard: number; pick: number;
+  /** cordes du chœur, désaccord en cents */
+  courses: number[];
+  /** jawari/buzz 0..1 : saturation asymétrique + bruit de chevalet */
+  buzz: number;
+  /** cordes sympathiques : ratios excités en retard, niveau relatif */
+  sympathetic?: number[];
+  body: Array<[number, number, number]>; // [freq, Q, gain dB] résonances caisse
+}
+
+const WORLD_STRINGS: Record<WorldStringKind, WorldStringSpec> = {
+  // oud : chœurs doubles, risha (médiator long) brillant, caisse en poire grave
+  oud: { dur: 2.6, t60: 2.8, soft: 2600, hard: 6500, pick: 0.16, courses: [-2.5, 2.5], buzz: 0.08, body: [[140, 2, 6], [320, 2.5, 4], [900, 2, 2]] },
+  // qanun : chœurs triples métalliques, onglet dur, table mince brillante, court
+  qanun: { dur: 2.0, t60: 1.9, soft: 4200, hard: 9500, pick: 0.07, courses: [-3, 0, 3], buzz: 0.05, body: [[420, 2, 4], [1400, 2, 4], [3200, 1.5, 3]] },
+  // sitar : jawari (chevalet plat = buzz harmonique), chikari + sympathiques
+  sitar: { dur: 3.4, t60: 3.6, soft: 3000, hard: 7000, pick: 0.1, courses: [0], buzz: 0.55, sympathetic: [2, 3, 4, 5, 6], body: [[260, 2, 5], [700, 2, 3], [1800, 1.5, 3]] },
+  // tanpura : bourdon jawari long, harmoniques qui « chantent » en tournant
+  tanpura: { dur: 5.0, t60: 6.5, soft: 1800, hard: 3600, pick: 0.22, courses: [-2, 2], buzz: 0.7, sympathetic: [2, 3, 4], body: [[180, 2, 6], [520, 2, 3]] },
+  // kora : cordes nylon sur calebasse, attaque douce, résonance grave ronde
+  kora: { dur: 3.0, t60: 3.4, soft: 2000, hard: 4800, pick: 0.24, courses: [0], buzz: 0.04, body: [[110, 2.5, 7], [240, 2, 4], [600, 2, 2]] },
+  // ngoni : corde peau/calebasse + anneau buzz qui grésille à l'attaque
+  ngoni: { dur: 1.6, t60: 1.5, soft: 2400, hard: 5600, pick: 0.14, courses: [0], buzz: 0.85, body: [[200, 2, 6], [800, 2, 3]] },
+  // guzheng : onglet brillant, longue résonance, ponts mobiles (aigus libres)
+  guzheng: { dur: 3.6, t60: 4.2, soft: 3800, hard: 9000, pick: 0.08, courses: [-2, 2], buzz: 0.03, body: [[300, 2, 4], [1000, 2, 3], [2600, 1.5, 2]] },
+};
+
+function worldString(midi: number, layer: 0 | 1, sr: number, kind: WorldStringKind): Float32Array {
+  const spec = WORLD_STRINGS[kind];
+  const f0 = midiHz(midi);
+  const reg = Math.pow(261.6 / f0, 0.3);
+  const out = new Float32Array(Math.round(clamp(spec.dur * reg, 0.5, 6) * sr));
+  const t60 = clamp(spec.t60 * reg, 0.3, 9);
+  const cutoff = layer ? spec.hard : spec.soft;
+  spec.courses.forEach((cents, i) => {
+    pluck(out, sr, f0 * Math.pow(2, cents / 1200), t60, cutoff, spec.pick,
+      midi * 41 + layer * 7 + i * 131 + kind.length,
+      (i === 0 ? 1 : 0.72) / Math.sqrt(spec.courses.length));
+  });
+  // sympathiques : excitées par la note, elles montent en retard puis tiennent
+  if (spec.sympathetic) {
+    const modes: Mode[] = spec.sympathetic.map((r, i) => ({
+      f: f0 * r, a: 0.16 / r, t60: t60 * (0.75 - i * 0.08),
+    }));
+    const tail = new Float32Array(out.length);
+    addModes(tail, sr, modes);
+    const rise = Math.round(0.09 * sr);
+    for (let i = 0; i < out.length; i++) out[i] += tail[i] * Math.min(1, i / rise) * (layer ? 1 : 0.7);
+  }
+  // jawari : le chevalet mange le fondamental, la corde le garde quand même
+  if (spec.buzz > 0.4) addModes(out, sr, [{ f: f0, a: 0.32, t60: t60 * 0.75 }]);
+  // caisse : résonances fixes du corps
+  const body = spec.body.map(([f, q, g]) => new Biquad('peaking', f, q, sr, g));
+  for (let i = 0; i < out.length; i++) {
+    let x = out[i];
+    for (const b of body) x = b.process(x);
+    out[i] = x;
+  }
+  if (spec.buzz > 0.02) {
+    // jawari / mirliton : la corde frotte le chevalet plat — saturation
+    // asymétrique qui crée les harmoniques + grésillement proportionnel
+    // à l'amplitude (le buzz suit la note, il ne la précède pas).
+    const rng = new Rng(midi * 53 + layer + kind.length);
+    const hp = new Biquad('highpass', 1800, 0.7, sr);
+    const drive = 1 + spec.buzz * 3.2;
+    const norm = Math.tanh(drive);
+    for (let i = 0; i < out.length; i++) {
+      const x = out[i];
+      const shaped = Math.tanh(x * drive + spec.buzz * 0.18 * x * x) / norm;
+      out[i] = shaped * 0.92 + hp.process(rng.float(-1, 1)) * Math.abs(x) * spec.buzz * 0.1;
+    }
+  }
+  addClick(out, sr, layer ? 5 : 3, cutoff, layer ? 0.07 : 0.04, midi * 59 + layer);
+  return finish(out, sr);
+}
+
+type ModalKind = 'balafon' | 'mbira' | 'saron' | 'gender' | 'gong' | 'handpan'
+  | 'xylophone' | 'glockenspiel' | 'tubular';
+
+interface ModalSpec {
+  dur: number;
+  /** [ratio, amplitude, t60 relatif] des modes */
+  modes: Array<[number, number, number]>;
+  /** paire ombak : second jeu désaccordé de N cents (battement lent) */
+  ombakCents: number;
+  /** mirliton/buzz 0..1 */
+  buzz: number;
+  click: [number, number, number];
+  /** montée lente du gong (les modes graves arrivent après l'impact) */
+  swell?: number;
+}
+
+const MODALS: Record<ModalKind, ModalSpec> = {
+  // balafon : lame de bois sur calebasse + mirliton qui bourdonne
+  balafon: { dur: 1.5, modes: [[1, 1, 1], [3.92, 0.32, 0.22], [9.4, 0.08, 0.07], [0.5, 0.12, 0.5]], ombakCents: 0, buzz: 0.8, click: [6, 2200, 0.09] },
+  // mbira : lamelle métal sur caisse, buzz des capsules
+  mbira: { dur: 2.2, modes: [[1, 1, 1], [4.6, 0.24, 0.18], [11.2, 0.06, 0.05], [0.98, 0.2, 0.8]], ombakCents: 0, buzz: 0.65, click: [4, 5200, 0.06] },
+  // saron : lame de bronze épaisse, paire ombak, amortissement main (court)
+  saron: { dur: 2.4, modes: [[1, 1, 1], [2.76, 0.42, 0.5], [5.4, 0.18, 0.22], [8.9, 0.06, 0.1]], ombakCents: 7, buzz: 0, click: [4, 6400, 0.05] },
+  // gender : lame bronze mince sur tubes résonateurs, long et doux, ombak
+  gender: { dur: 4.2, modes: [[1, 1, 1], [2.74, 0.3, 0.55], [5.43, 0.1, 0.25]], ombakCents: 5, buzz: 0, click: [5, 3600, 0.035] },
+  // gong : modes inharmoniques graves, montée après l'impact, ombak large
+  gong: { dur: 6.0, modes: [[1, 1, 1], [1.48, 0.7, 0.9], [2.09, 0.55, 0.8], [2.94, 0.4, 0.65], [4.2, 0.26, 0.5], [5.9, 0.14, 0.35]], ombakCents: 9, buzz: 0.12, click: [8, 1600, 0.06], swell: 0.55 },
+  // handpan : coque acier, modes accordés 1:2:3 (fondamentale/octave/quinte)
+  handpan: { dur: 3.6, modes: [[1, 1, 1], [2, 0.55, 0.8], [3.01, 0.3, 0.55], [4.16, 0.1, 0.3]], ombakCents: 0, buzz: 0, click: [5, 2800, 0.045] },
+  // xylophone : lame bois dure, modes 1:3:6, très court et claquant
+  xylophone: { dur: 0.9, modes: [[1, 1, 1], [3.01, 0.4, 0.25], [6.2, 0.12, 0.08]], ombakCents: 0, buzz: 0, click: [3, 7000, 0.1] },
+  // glockenspiel : lame acier aiguë, modes hauts inharmoniques, brillant long
+  glockenspiel: { dur: 2.8, modes: [[1, 1, 1], [2.99, 0.35, 0.6], [5.8, 0.16, 0.3], [9.7, 0.05, 0.12]], ombakCents: 0, buzz: 0, click: [3, 10000, 0.06] },
+  // tubular : tube suspendu, partiels de cloche étirés, hum grave
+  tubular: { dur: 4.6, modes: [[0.5, 0.35, 1], [1, 1, 0.9], [2.02, 0.5, 0.6], [2.74, 0.34, 0.45], [3.76, 0.2, 0.3], [5.4, 0.08, 0.16]], ombakCents: 0, buzz: 0, click: [4, 4200, 0.05] },
+};
+
+function modal(midi: number, layer: 0 | 1, sr: number, kind: ModalKind): Float32Array {
+  const spec = MODALS[kind];
+  const f0 = midiHz(midi);
+  const reg = Math.pow(523.25 / f0, 0.32);
+  const dur = clamp(spec.dur * reg, 0.4, 7);
+  const out = new Float32Array(Math.round(dur * sr));
+  const bright = layer ? 1 : 0.55;
+  const sets = spec.ombakCents > 0 ? [0, spec.ombakCents] : [0];
+  sets.forEach((cents, setIdx) => {
+    const dt = Math.pow(2, cents / 1200);
+    // le jeu ombak désaccordé bat contre le principal, plus faible que lui
+    const setGain = setIdx === 0 ? 1 : 0.55;
+    addModes(out, sr, spec.modes.map(([r, a, t], i) => ({
+      f: f0 * r * dt,
+      a: a * (i === 0 ? 1 : bright) * setGain / (sets.length > 1 ? 1.55 : 1),
+      t60: Math.max(0.03, dur * 0.82 * t),
+    })));
+  });
+  if (spec.swell) {
+    // le gong « s'ouvre » : les modes graves montent après l'impact
+    const rise = Math.round(spec.swell * sr);
+    for (let i = 0; i < Math.min(rise, out.length); i++) {
+      const x = i / rise;
+      out[i] *= 0.35 + 0.65 * x * x;
+    }
+  }
+  if (spec.buzz > 0.02) {
+    const rng = new Rng(midi * 67 + layer + kind.length);
+    const bp = new Biquad('bandpass', 2600, 0.8, sr);
+    for (let i = 0; i < out.length; i++) {
+      out[i] += bp.process(rng.float(-1, 1)) * Math.abs(out[i]) * spec.buzz * 0.35;
+    }
+  }
+  addClick(out, sr, spec.click[0], spec.click[1], spec.click[2] * bright, midi * 71 + layer + kind.length);
+  return finish(out, sr);
+}
+
 /** Renders one note of a modelled instrument (mono, MODEL_SR unless given). */
 export function renderModelNote(model: InstrumentModel, midi: number, layer: 0 | 1, sr = MODEL_SR): Float32Array {
   const m = clamp(Math.round(midi), 12, 115);
@@ -371,6 +537,24 @@ export function renderModelNote(model: InstrumentModel, midi: number, layer: 0 |
     case 'clav':
     case 'pizzicato':
       return plucked(m, layer, sr, model);
+    case 'oud':
+    case 'qanun':
+    case 'sitar':
+    case 'tanpura':
+    case 'kora':
+    case 'ngoni':
+    case 'guzheng':
+      return worldString(m, layer, sr, model);
+    case 'balafon':
+    case 'mbira':
+    case 'saron':
+    case 'gender':
+    case 'gong':
+    case 'handpan':
+    case 'xylophone':
+    case 'glockenspiel':
+    case 'tubular':
+      return modal(m, layer, sr, model);
     default:
       return bars(m, layer, sr, model);
   }
