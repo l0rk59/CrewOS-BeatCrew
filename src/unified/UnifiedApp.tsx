@@ -5,12 +5,12 @@ import { AiProvider } from '../crewos/core/aiStore';
 import { newId } from '../crewos/core/workspace';
 import { DESTINATIONS, PRIMARY_MOBILE, unifiedSearch, type SearchHit, type Surface } from './navigation';
 import { altDestinationIndex, isTypingTarget, parseQuickIdea } from './shortcuts';
-import { HeroVisualizer } from './HeroVisualizer';
 import type { A11yPrefs } from './MobileChrome';
 const MiniTransport = lazy(() => import('./MobileChrome').then((m) => ({ default: m.MiniTransport })));
 const MenuPanel = lazy(() => import('./MobileChrome').then((m) => ({ default: m.MenuPanel })));
 const PlusPanel = lazy(() => import('./MobileChrome').then((m) => ({ default: m.PlusPanel })));
-import { FIRST_TRACK_5_MIN, PROJECT_TEMPLATES, templatePendingBrief } from './templates';
+const DawHome = lazy(() => import('./MobileChrome').then((m) => ({ default: m.DawHome })));
+import { templatePendingBrief } from './templates';
 import { setSettingsSaveErrorHandler } from '../state/settings';
 import {
   loadLocalJson, loadLocalText, persistLocal, persistLocalJson, setStorageAlertHandler,
@@ -422,29 +422,21 @@ function Shell() {
       )}
 
       {!sessionReady && <p className="unified-state" role="status" aria-live="polite">Restauration de ton dernier projet… les surfaces Studio s’ouvrent dès qu’il est prêt.</p>}
-      {destId === 'accueil' && <HeroVisualizer bpm={project.bpm} onCreate={() => go({ kind: 'beatcrew', view: 'agents' }, 'agents')} onPick={(name, bpm, worldBlueprintId) => { setPendingBrief({ prompt: name, bpm, worldBlueprintId }); go({ kind: 'beatcrew', view: 'agents' }, 'agents'); }} />}
-      {destId === 'accueil' && (
-        <section className="unified-templates" aria-label="Templates de projets musique du monde">
-          <h2>Templates monde — premier morceau en 5 minutes</h2>
-          <p>Chaque template branche son blueprint profond et son BPM dans le brief des agents (modifiable avant lancement).</p>
-          <ul className="unified-hero-tags">
-            {PROJECT_TEMPLATES.map((t) => (
-              <li key={t.id}>
-                <button type="button" title={`${t.world} · ${t.keyHint} · pistes : ${t.tracks.join(', ')}`}
-                  onClick={() => {
-                    setPendingBrief(templatePendingBrief(t));
-                    go({ kind: 'beatcrew', view: 'agents' }, 'agents');
-                  }}>
-                  {t.name} · {t.world}{t.bpm > 0 ? ` · ${t.bpm} BPM` : ''}
-                </button>
-              </li>
-            ))}
-          </ul>
-          <details>
-            <summary>Parcours premier morceau en 5 minutes</summary>
-            <ol>{FIRST_TRACK_5_MIN.map((step) => <li key={step}>{step}</li>)}</ol>
-          </details>
-        </section>
+      {destId === 'accueil' && surface.kind === 'crewos' && surface.app === 'hub' && (
+        <Suspense fallback={<p className="unified-state" role="status">Chargement de l’accueil studio…</p>}>
+        <DawHome sessionReady={sessionReady}
+          onGo={(s, d) => go(s, d)}
+          onCreate={() => go({ kind: 'beatcrew', view: 'agents' }, 'agents')}
+          onCapture={openCapture}
+          onPickBlueprint={(name, bpm, worldBlueprintId) => { setPendingBrief({ prompt: name, bpm, worldBlueprintId }); go({ kind: 'beatcrew', view: 'agents' }, 'agents'); }}
+          onTemplate={(t) => { setPendingBrief(templatePendingBrief(t)); go({ kind: 'beatcrew', view: 'agents' }, 'agents'); }}
+          onOpenRecent={(id) => {
+            void import('../state/session')
+              .then((m) => m.openStoredProject(id))
+              .then(() => go({ kind: 'beatcrew', view: 'sequencer' }, 'studio'))
+              .catch((e: unknown) => setNotice(`Projet non ouvert : ${e instanceof Error ? e.message : 'erreur inconnue'}. Tes autres projets locaux sont intacts.`));
+          }} />
+        </Suspense>
       )}
 
         <SurfaceBoundary key={JSON.stringify(surface)} onRetry={() => setSurfaces(makeSurfaces())}>
@@ -468,7 +460,7 @@ function Shell() {
         </Suspense>
       )}
 
-      <Suspense fallback={null}><MiniTransport /></Suspense>
+      <Suspense fallback={null}><MiniTransport onAgents={() => go({ kind: 'beatcrew', view: 'agents' }, 'agents')} /></Suspense>
 
       <nav className="unified-bottom-nav" aria-label="Navigation principale">
         {PRIMARY_MOBILE.map((p) => {

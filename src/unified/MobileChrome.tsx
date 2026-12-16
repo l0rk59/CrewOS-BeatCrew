@@ -1,11 +1,15 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { useStore as useBeatCrewStore } from '../state/store';
+import { keyLabel } from '../core/theory';
+import { CREW } from '../agents/types';
+import { ALL_MUSIC_BLUEPRINTS } from './musicBlueprints';
+import { FIRST_TRACK_5_MIN, PROJECT_TEMPLATES } from './templates';
 import { DESTINATIONS, PRIMARY_MOBILE, type Surface } from './navigation';
 
 /**
- * Chrome mobile chargé en chunk paresseux (budget entrée) : transport
- * mini, menu ⋯ et panneau « Plus ». La bottom nav elle-même reste dans
- * la coquille pour être visible dès le premier rendu.
+ * Chrome + accueil Studio natif chargés en chunk paresseux (budget
+ * entrée ≤420 Ko) : transport, menu ⋯, panneau « Plus », DawHome.
+ * La bottom nav elle-même reste dans la coquille (premier rendu).
  */
 const PLUS_SUBTITLES: Record<string, string> = {
   bibliotheque: 'Samples, voix et plugins internes',
@@ -23,11 +27,17 @@ export interface A11yPrefs { large?: boolean; motion?: boolean; contrast?: boole
  * lecture/stop, projet, BPM éditable, Pattern/Morceau. Le moteur audio
  * (../ui/Transport) n'est importé qu'au premier appui.
  */
-export function MiniTransport() {
+export function MiniTransport({ onAgents }: { onAgents?: () => void }) {
   const playing = useBeatCrewStore((s) => s.playing);
   const playMode = useBeatCrewStore((s) => s.playMode);
   const name = useBeatCrewStore((s) => s.project.name);
   const bpm = useBeatCrewStore((s) => s.project.bpm);
+  const musicalKey = useBeatCrewStore((s) => s.project.key);
+  const swing = useBeatCrewStore((s) => s.project.swing);
+  const busy = useBeatCrewStore((s) => s.busy);
+  const busyLabel = useBeatCrewStore((s) => s.busyLabel);
+  const canUndo = useBeatCrewStore((s) => s.past.length > 0);
+  const canRedo = useBeatCrewStore((s) => s.future.length > 0);
   const [bpmText, setBpmText] = useState(String(bpm));
   const [prevBpm, setPrevBpm] = useState(bpm);
   if (bpm !== prevBpm) { setPrevBpm(bpm); setBpmText(String(bpm)); }
@@ -59,6 +69,289 @@ export function MiniTransport() {
         <button type="button" className={playMode === 'song' ? 'on' : ''} aria-pressed={playMode === 'song'}
           onClick={() => { void import('../ui/Transport').then((m) => m.switchPlayMode('song')); }}>Morceau</button>
       </span>
+      {/* Desktop : transport riche omniprésent (masqué en mobile compact) */}
+      <span className="unified-transport-extra">
+        <span className="unified-transport-key">{keyLabel(musicalKey)} · swing {swing}%</span>
+        <button type="button" disabled={!canUndo} onClick={() => useBeatCrewStore.getState().undo()}>
+          <span aria-hidden="true">↩</span> Annuler
+        </button>
+        <button type="button" disabled={!canRedo} onClick={() => useBeatCrewStore.getState().redo()}>
+          <span aria-hidden="true">↪</span> Rétablir
+        </button>
+        <button type="button" className={`unified-transport-crew${busy ? ' working' : ''}`} onClick={onAgents}>
+          <span className="daw-status-dot" aria-hidden="true" />
+          {busy ? (busyLabel || 'La crew travaille') : 'Crew au repos'}
+        </button>
+      </span>
+    </div>
+  );
+}
+
+const SECTION_COLORS = ['#5b4bdb', '#0f766e', '#92400e', '#be185d', '#166534', '#1d4ed8', '#6d28d9', '#b91c1c'];
+const DAW_TOOLS: { label: string; sub: string; icon: string; surface: Surface; dest: string }[] = [
+  { label: 'Séquenceur', sub: 'Steps & groove', icon: '▦', surface: { kind: 'beatcrew', view: 'sequencer' }, dest: 'studio' },
+  { label: 'Pads', sub: 'Jouer au doigt', icon: '▩', surface: { kind: 'beatcrew', view: 'pads' }, dest: 'studio' },
+  { label: 'Piano roll', sub: 'Notes & accords', icon: '▤', surface: { kind: 'beatcrew', view: 'pianoroll' }, dest: 'studio' },
+  { label: 'Sampler', sub: 'Chop & voix', icon: '∿', surface: { kind: 'beatcrew', view: 'sampler' }, dest: 'studio' },
+  { label: 'Mixeur', sub: 'Niveaux & effets', icon: '≋', surface: { kind: 'beatcrew', view: 'mixer' }, dest: 'mix' },
+  { label: 'Morceau', sub: 'Sections & arrangement', icon: '▬', surface: { kind: 'beatcrew', view: 'song' }, dest: 'studio' },
+];
+
+interface RecentProject { id: string; name: string; genre?: string; bpm: number; updatedAt: number }
+
+function relativeDay(ts: number): string {
+  const d = new Date(ts); const now = new Date();
+  const same = (a: Date, b: Date) => a.getFullYear() === b.getFullYear() && a.getMonth() === b.getMonth() && a.getDate() === b.getDate();
+  const time = d.toLocaleTimeString('fr-FR', { hour: '2-digit', minute: '2-digit' });
+  if (same(d, now)) return `aujourd’hui ${time}`;
+  const yesterday = new Date(now); yesterday.setDate(now.getDate() - 1);
+  if (same(d, yesterday)) return `hier ${time}`;
+  return d.toLocaleDateString('fr-FR', { day: 'numeric', month: 'short' });
+}
+
+/**
+ * Accueil « Studio natif » (direction A) + crew visible (direction C),
+ * mobile et PC : en-tête projet réel, aperçu morceau (sections/pistes
+ * du projet), outils en 1 tap, les 12 agents avec état réel (busy/log
+ * du store), styles du monde, templates et projets récents (IndexedDB
+ * en import paresseux, hors budget d'entrée). Le Hub CrewOS reste rendu
+ * en dessous : aucune fonction de l'ancien accueil n'est perdue.
+ */
+export function DawHome({ sessionReady, onGo, onCreate, onCapture, onPickBlueprint, onTemplate, onOpenRecent }: {
+  sessionReady: boolean;
+  onGo: (surface: Surface, dest: string) => void;
+  onCreate: () => void;
+  onCapture: () => void;
+  onPickBlueprint: (name: string, bpm: number, id: string) => void;
+  onTemplate: (t: (typeof PROJECT_TEMPLATES)[number]) => void;
+  onOpenRecent: (id: string) => void;
+}) {
+  const project = useBeatCrewStore((s) => s.project);
+  const busy = useBeatCrewStore((s) => s.busy);
+  const busyLabel = useBeatCrewStore((s) => s.busyLabel);
+  const log = useBeatCrewStore((s) => s.log);
+  const patternId = useBeatCrewStore((s) => s.patternId);
+  const selectedTrackId = useBeatCrewStore((s) => s.selectedTrackId);
+  const selectTrack = useBeatCrewStore((s) => s.selectTrack);
+  const [recents, setRecents] = useState<RecentProject[] | null>(null);
+
+  useEffect(() => {
+    if (!sessionReady) return;
+    let alive = true;
+    void import('../state/db')
+      .then(({ db }) => (db.available() ? db.listProjects() : []))
+      .then((list) => { if (alive) setRecents([...list].sort((a, b) => b.updatedAt - a.updatedAt).slice(0, 6)); })
+      .catch(() => { if (alive) setRecents([]); });
+    return () => { alive = false; };
+  }, [sessionReady, project.id]);
+
+  const pattern = project.patterns.find((p) => p.id === patternId) ?? project.patterns[0];
+  const totalSteps = project.sections.reduce((sum, s) => {
+    const p = project.patterns.find((x) => x.id === s.patternId);
+    return sum + s.bars * (p?.length ?? 16);
+  }, 0);
+  const seconds = project.bpm > 0 ? Math.round((totalSteps / 4) * (60 / project.bpm)) : 0;
+  const lastKind = new Map<string, string>();
+  for (const e of log) lastKind.set(e.agent, e.kind);
+  const agentStatus = (id: string): string => {
+    if (!busy) return 'Au repos';
+    const kind = lastKind.get(id);
+    if (kind === 'done') return 'Terminé';
+    if (kind && kind !== 'error') return 'Travaille';
+    return 'Au repos';
+  };
+  const working = Object.values(CREW).filter((a) => agentStatus(a.id) === 'Travaille').length;
+
+  return (
+    <div className="daw-home">
+      <div className="daw-main">
+        <section className="daw-project" aria-label="Projet en cours">
+          <div className="daw-project-head">
+            <div className="daw-project-title">
+              <p className="daw-eyebrow">Projet en cours{project.genre ? ` · ${project.genre}` : ''}{project.mood ? ` · ${project.mood}` : ''}</p>
+              <h1>{project.name}</h1>
+              <p className="daw-save">
+                {sessionReady
+                  ? `Sauvegarde locale auto · modifié ${relativeDay(project.updatedAt)}`
+                  : 'Restauration du dernier projet…'}
+              </p>
+            </div>
+            <dl className="daw-meta">
+              <div><dt>Tempo</dt><dd>{project.bpm} BPM</dd></div>
+              <div><dt>Tonalité</dt><dd>{keyLabel(project.key)}</dd></div>
+              <div><dt>Swing</dt><dd>{project.swing}%</dd></div>
+              <div><dt>Durée</dt><dd>{Math.floor(seconds / 60)}:{String(seconds % 60).padStart(2, '0')}</dd></div>
+              <div><dt>Pistes</dt><dd>{project.tracks.length}</dd></div>
+              <div><dt>Sections</dt><dd>{project.sections.length}</dd></div>
+            </dl>
+          </div>
+          <div className="daw-project-actions">
+            <button type="button" className="daw-cta" onClick={onCreate}>Créer un morceau</button>
+            <button type="button" onClick={() => onGo({ kind: 'beatcrew', view: 'project' }, 'accueil')}>Projet / Export</button>
+            <button type="button" onClick={onCapture}>+ Idée express</button>
+          </div>
+        </section>
+
+        <section className="daw-panel" aria-label="Aperçu du morceau">
+          <div className="daw-panel-head">
+            <h2>Morceau</h2>
+            <button type="button" className="daw-link" onClick={() => onGo({ kind: 'beatcrew', view: 'song' }, 'studio')}>Ouvrir l’arrangement</button>
+          </div>
+          {project.sections.length > 0 ? (
+            <div className="daw-sections">
+              {project.sections.map((s, i) => (
+                <button key={s.id} type="button" className="daw-section"
+                  style={{ flexGrow: Math.max(1, s.bars), background: SECTION_COLORS[i % SECTION_COLORS.length] }}
+                  onClick={() => onGo({ kind: 'beatcrew', view: 'song' }, 'studio')}>
+                  <span>{s.name}</span><small>{s.bars} mesure{s.bars > 1 ? 's' : ''}</small>
+                </button>
+              ))}
+            </div>
+          ) : (
+            <p className="daw-empty">Pas encore de sections : lance la crew ou ouvre le Morceau pour arranger tes patterns.</p>
+          )}
+          <ul className="daw-tracks">
+            {project.tracks.map((t) => {
+              const notes = pattern?.notes[t.id] ?? [];
+              const steps = Math.min(pattern?.length ?? 16, 32);
+              const filled = new Set(notes.map((n) => Math.floor(n.step)));
+              return (
+                <li key={t.id}>
+                  <button type="button" className={`daw-track${t.id === selectedTrackId ? ' on' : ''}`}
+                    onClick={() => { selectTrack(t.id); onGo({ kind: 'beatcrew', view: 'sequencer' }, 'studio'); }}>
+                    <span className="daw-track-dot" style={{ background: t.color }} aria-hidden="true" />
+                    <span className="daw-track-name">{t.name}</span>
+                    <span className="daw-track-cells" aria-hidden="true">
+                      {Array.from({ length: steps }, (_, i) => (
+                        <span key={i} className={filled.has(i) ? 'fill' : ''} style={filled.has(i) ? { background: t.color } : undefined} />
+                      ))}
+                    </span>
+                    <span className="daw-track-state">
+                      {t.mixer.mute ? 'Muet' : t.mixer.solo ? 'Solo' : `${notes.length} note${notes.length > 1 ? 's' : ''}`}
+                    </span>
+                  </button>
+                </li>
+              );
+            })}
+          </ul>
+        </section>
+
+        <section className="daw-panel" aria-label="Outils du studio">
+          <h2>Studio</h2>
+          <div className="daw-tools">
+            {DAW_TOOLS.map((tool) => (
+              <button key={tool.label} type="button" onClick={() => onGo(tool.surface, tool.dest)}>
+                <span className="daw-tool-icon" aria-hidden="true">{tool.icon}</span>
+                <span className="daw-tool-label">{tool.label}</span>
+                <small>{tool.sub}</small>
+              </button>
+            ))}
+          </div>
+        </section>
+
+        <section className="daw-panel" aria-label="Styles musique du monde">
+          <h2>Styles du monde</h2>
+          <ul className="daw-styles">
+            {ALL_MUSIC_BLUEPRINTS.map((b) => (
+              <li key={b.id}>
+                <button type="button" onClick={() => onPickBlueprint(b.name, Math.round((b.bpm[0] + b.bpm[1]) / 2), b.id)}>
+                  <span>{b.name}</span>
+                  <small>{b.bpm[0]}–{b.bpm[1]} BPM · {b.mode}</small>
+                </button>
+              </li>
+            ))}
+          </ul>
+        </section>
+
+        <section className="daw-panel" aria-label="Templates de projets">
+          <div className="daw-panel-head">
+            <h2>Templates — premier morceau en 5 minutes</h2>
+          </div>
+          <ul className="daw-templates">
+            {PROJECT_TEMPLATES.map((t) => (
+              <li key={t.id}>
+                <button type="button" onClick={() => onTemplate(t)}>
+                  <span className="daw-template-name">{t.name}</span>
+                  <small>{t.world}{t.bpm > 0 ? ` · ${t.bpm} BPM` : ''} · {t.keyHint}</small>
+                  <small className="daw-template-tracks">{t.tracks.join(' · ')}</small>
+                </button>
+              </li>
+            ))}
+          </ul>
+          <details className="daw-first-track">
+            <summary>Parcours premier morceau en 5 minutes</summary>
+            <ol>{FIRST_TRACK_5_MIN.map((step) => <li key={step}>{step}</li>)}</ol>
+          </details>
+        </section>
+
+        <section className="daw-panel" aria-label="Projets récents">
+          <div className="daw-panel-head">
+            <h2>Projets récents</h2>
+            <button type="button" className="daw-link" onClick={() => onGo({ kind: 'beatcrew', view: 'project' }, 'accueil')}>Tous les projets</button>
+          </div>
+          {recents === null ? (
+            <p className="daw-empty" role="status">Lecture des projets locaux…</p>
+          ) : recents.length === 0 ? (
+            <p className="daw-empty">Aucun projet sauvegardé pour l’instant : ton projet en cours apparaîtra ici après sa première sauvegarde locale.</p>
+          ) : (
+            <ul className="daw-recents">
+              {recents.map((r) => (
+                <li key={r.id}>
+                  <button type="button" onClick={() => (r.id === project.id
+                    ? onGo({ kind: 'beatcrew', view: 'sequencer' }, 'studio')
+                    : onOpenRecent(r.id))}>
+                    <span className="daw-recent-name">{r.name}{r.id === project.id ? ' · En cours' : ''}</span>
+                    <small>{r.bpm} BPM{r.genre ? ` · ${r.genre}` : ''} · {relativeDay(r.updatedAt)}</small>
+                  </button>
+                </li>
+              ))}
+            </ul>
+          )}
+        </section>
+      </div>
+
+      <aside className="daw-crew" aria-label="La crew">
+        <div className="daw-panel-head">
+          <h2>La crew</h2>
+          <button type="button" className="daw-link" onClick={() => onGo({ kind: 'beatcrew', view: 'agents' }, 'agents')}>Ouvrir les agents</button>
+        </div>
+        <p className="daw-crew-status" role="status">
+          {busy ? (busyLabel || `La crew travaille${working ? ` · ${working} agent${working > 1 ? 's' : ''} en action` : ''}`)
+            : '12 agents au repos — prêts à créer.'}
+        </p>
+        <ul className="daw-agents">
+          {Object.values(CREW).map((a) => {
+            const status = agentStatus(a.id);
+            return (
+              <li key={a.id}>
+                <button type="button" className="daw-agent" onClick={() => onGo({ kind: 'beatcrew', view: 'agents' }, 'agents')}>
+                  <span className="daw-avatar" style={{ background: a.color }} aria-hidden="true">
+                    {a.name.slice(0, 2).toUpperCase()}
+                  </span>
+                  <span className="daw-agent-text">
+                    <span className="daw-agent-name">{a.name}</span>
+                    <small>{a.role}</small>
+                  </span>
+                  <span className={`daw-agent-status${status === 'Travaille' ? ' working' : ''}`}>
+                    <span className="daw-status-dot" aria-hidden="true" />{status}
+                  </span>
+                </button>
+              </li>
+            );
+          })}
+        </ul>
+        <button type="button" className="daw-cta daw-crew-cta" onClick={onCreate}>Créer avec la crew</button>
+        <div className="daw-shortcuts">
+          <h3>Raccourcis clavier</h3>
+          <ul>
+            <li><strong>Ctrl+K</strong> recherche globale</li>
+            <li><strong>Alt+I</strong> idée express</li>
+            <li><strong>Alt+1…9, Alt+0</strong> changer de section</li>
+            <li><strong>Espace</strong> lecture/pause (Studio)</li>
+            <li><strong>Ctrl+Z</strong> annuler</li>
+          </ul>
+        </div>
+      </aside>
     </div>
   );
 }

@@ -208,3 +208,152 @@
   .unified-transport-seg button{padding:.4rem .45rem;font-size:.85rem}
   .unified-bottom-nav button{font-size:.72rem}
 }
+
+/* ===== Accueil Studio natif (A) + crew visible (C), mobile & PC =====
+   Couleurs pleines uniquement (contrastes mesurables par axe, pas de
+   dégradé), cibles ≥44 mobile / ≥40 desktop, focus toujours visible. */
+.daw-home{display:grid;grid-template-columns:minmax(0,1fr) 320px;gap:1rem;align-items:start;
+  padding:1rem;max-width:1600px;margin:0 auto;width:100%;box-sizing:border-box}
+.daw-main{display:flex;flex-direction:column;gap:1rem;min-width:0}
+.daw-home section,.daw-crew{background:#12151f;border:1px solid #2b3247;border-radius:16px;padding:1rem}
+.daw-home h2{margin:0;font-size:1rem}
+.daw-home button{font:inherit;color:#eef1f6;cursor:pointer}
+.daw-home button:focus-visible,.unified-transport-mini button:focus-visible,
+.unified-transport-mini input:focus-visible{outline:3px solid #8ee6b0;outline-offset:2px}
+.daw-home button:hover{border-color:#5b4bdb}
+.daw-project{border-left:4px solid #5b4bdb!important}
+.daw-project-head{display:flex;gap:1rem;justify-content:space-between;flex-wrap:wrap}
+.daw-eyebrow{margin:0;color:#aeb8cc;font-size:.82rem;text-transform:uppercase;letter-spacing:.06em}
+.daw-project h1{margin:.15rem 0;font-size:clamp(1.4rem,2.6vw,2rem);line-height:1.15;overflow-wrap:anywhere}
+.daw-save{margin:0;color:#8ee6b0;font-size:.88rem}
+.daw-meta{display:grid;grid-template-columns:repeat(3,minmax(84px,auto));gap:.5rem 1.1rem;margin:0}
+.daw-meta dt{color:#aeb8cc;font-size:.75rem;text-transform:uppercase;letter-spacing:.05em}
+.daw-meta dd{margin:0;font-weight:650;font-variant-numeric:tabular-nums}
+.daw-project-actions{display:flex;gap:.5rem;flex-wrap:wrap;margin-top:.9rem}
+.daw-project-actions button{min-height:44px;padding:.55rem 1rem;border-radius:12px;border:1px solid #2b3247;background:#0e1119}
+.daw-cta{background:#5b4bdb!important;border:1px solid #5b4bdb!important;color:#fff!important;font-weight:700;
+  min-height:48px;padding:.6rem 1.2rem;border-radius:12px}
+.daw-cta:hover{background:#4a3bc4!important}
+.daw-panel-head{display:flex;align-items:center;justify-content:space-between;gap:.6rem;margin-bottom:.7rem}
+.daw-link{min-height:40px;padding:.4rem .7rem;border-radius:10px;border:1px solid #2b3247;background:#0e1119}
+.daw-empty{margin:0;color:#c7cedd;line-height:1.5}
+.daw-sections{display:flex;gap:.35rem;overflow-x:auto;padding-bottom:.3rem;scrollbar-width:thin}
+.daw-section{flex:1 1 0;min-width:82px;min-height:56px;border:0;border-radius:10px;color:#fff!important;
+  display:flex;flex-direction:column;align-items:flex-start;justify-content:center;gap:.1rem;padding:.45rem .6rem;text-align:left}
+.daw-section span{font-weight:700;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;max-width:100%}
+.daw-section small{color:#fff}
+.daw-tracks{list-style:none;margin:.6rem 0 0;padding:0;display:flex;flex-direction:column;gap:.3rem}
+.daw-track{width:100%;min-height:44px;display:flex;align-items:center;gap:.6rem;padding:.4rem .6rem;
+  border:1px solid #232838;border-radius:10px;background:#0e1119;text-align:left}
+.daw-track.on{border-color:#5b4bdb;background:#1d1845}
+.daw-track-dot{flex:none;width:12px;height:12px;border-radius:4px}
+.daw-track-name{flex:none;min-width:96px;max-width:180px;font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.daw-track-cells{flex:1;display:flex;gap:2px;min-width:0}
+.daw-track-cells span{flex:1;height:14px;border-radius:3px;background:#232838}
+.daw-track-state{flex:none;color:#aeb8cc;font-size:.85rem;font-variant-numeric:tabular-nums}
+.daw-tools{display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:.6rem;margin-top:.7rem}
+.daw-tools button{min-height:76px;display:flex;flex-direction:column;align-items:flex-start;gap:.15rem;
+  padding:.7rem .8rem;border:1px solid #2b3247;border-radius:14px;background:#0e1119;text-align:left}
+.daw-tool-icon{font-size:1.3rem;line-height:1;color:#2dd4bf}
+.daw-tool-label{font-weight:700}
+.daw-tools small,.daw-styles small,.daw-templates small,.daw-recents small,.daw-agent small{color:#aeb8cc;line-height:1.35}
+.daw-styles{list-style:none;margin:.7rem 0 0;padding:0;display:flex;flex-wrap:wrap;gap:.5rem}
+.daw-styles li{flex:1 1 200px}
+.daw-styles button{width:100%;min-height:56px;display:flex;flex-direction:column;align-items:flex-start;gap:.15rem;
+  padding:.55rem .75rem;border:1px solid #2b3247;border-radius:12px;background:#0e1119;text-align:left;font-weight:600}
+.daw-templates{list-style:none;margin:0;padding:0;display:grid;grid-template-columns:repeat(auto-fill,minmax(230px,1fr));gap:.6rem}
+.daw-templates button{width:100%;height:100%;min-height:92px;display:flex;flex-direction:column;align-items:flex-start;gap:.2rem;
+  padding:.7rem .8rem;border:1px solid #2b3247;border-radius:14px;background:#0e1119;text-align:left}
+.daw-template-name{font-weight:700}
+.daw-template-tracks{color:#8ee6b0!important}
+.daw-first-track{margin-top:.8rem;color:#c7cedd}
+.daw-first-track summary{min-height:40px;display:flex;align-items:center;cursor:pointer;font-weight:600;color:#eef1f6}
+.daw-recents{list-style:none;margin:0;padding:0;display:grid;grid-template-columns:repeat(auto-fill,minmax(230px,1fr));gap:.6rem}
+.daw-recents button{width:100%;min-height:64px;display:flex;flex-direction:column;align-items:flex-start;gap:.2rem;
+  padding:.65rem .8rem;border:1px solid #2b3247;border-radius:14px;background:#0e1119;text-align:left}
+.daw-recent-name{font-weight:700;overflow-wrap:anywhere}
+.daw-crew{position:sticky;top:1rem}
+.daw-crew-status{margin:0 0 .7rem;color:#c7cedd;line-height:1.45}
+.daw-agents{list-style:none;margin:0;padding:0;display:flex;flex-direction:column;gap:.35rem}
+.daw-agent{width:100%;min-height:52px;display:flex;align-items:center;gap:.6rem;padding:.4rem .55rem;
+  border:1px solid #232838;border-radius:12px;background:#0e1119;text-align:left}
+.daw-avatar{flex:none;width:38px;height:38px;border-radius:50%;display:flex;align-items:center;justify-content:center;
+  color:#10131c;font-weight:800;font-size:.85rem}
+.daw-agent-text{flex:1;min-width:0;display:flex;flex-direction:column}
+.daw-agent-name{font-weight:700}
+.daw-agent small{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.daw-agent-status{flex:none;display:flex;align-items:center;gap:.35rem;color:#aeb8cc;font-size:.82rem}
+.daw-status-dot{flex:none;width:9px;height:9px;border-radius:50%;background:#64748b;display:inline-block}
+.daw-agent-status.working{color:#8ee6b0}
+.daw-agent-status.working .daw-status-dot,.unified-transport-crew.working .daw-status-dot{background:#2dd4bf}
+@media (prefers-reduced-motion:no-preference){
+  .daw-agent-status.working .daw-status-dot{animation:daw-pulse 1.2s ease-in-out infinite}
+  @keyframes daw-pulse{50%{opacity:.35}}
+}
+.daw-crew-cta{width:100%;margin-top:.8rem}
+.daw-shortcuts{margin-top:1rem;border-top:1px solid #232838;padding-top:.7rem}
+.daw-shortcuts h3{margin:0 0 .4rem;font-size:.9rem}
+.daw-shortcuts ul{list-style:none;margin:0;padding:0;color:#c7cedd;line-height:1.9;font-size:.9rem}
+.daw-shortcuts strong{color:#eef1f6;background:#232838;border-radius:6px;padding:.1rem .4rem;font-size:.82rem}
+.unified-transport-extra{display:none}
+
+/* PC : transport omniprésent riche en bas de coquille */
+@media (min-width:821px){
+  .unified-transport-mini{flex:none;display:flex;align-items:center;gap:.7rem;
+    padding:.45rem max(1rem,env(safe-area-inset-right)) calc(.45rem + env(safe-area-inset-bottom)) max(1rem,env(safe-area-inset-left));
+    background:#0e1119;border-top:1px solid #232838}
+  .unified-play{flex:none;width:48px;height:48px;border-radius:50%;border:0;background:#5b4bdb;color:#fff;
+    font-size:1.05rem;cursor:pointer;display:flex;align-items:center;justify-content:center}
+  .unified-play.on{background:#2dd4bf;color:#04261d}
+  .unified-transport-title{flex:0 1 320px;min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;font-weight:650}
+  .unified-transport-bpm{flex:none;display:flex;align-items:center;gap:.3rem;color:#aeb8cc;font-size:.82rem}
+  .unified-transport-bpm input{width:58px;min-height:40px;text-align:center;border-radius:10px;
+    border:1px solid #2b3247;background:#12151f;color:#eef1f6;padding:.3rem;font-variant-numeric:tabular-nums}
+  .unified-transport-seg{flex:none;display:flex;border:1px solid #2b3247;border-radius:999px;overflow:hidden}
+  .unified-transport-seg button{min-height:40px;padding:.4rem .8rem;border:0;background:#12151f;color:#cfd6e4;cursor:pointer}
+  .unified-transport-seg button.on{background:#5b4bdb;color:#fff}
+  .unified-transport-extra{display:flex;align-items:center;gap:.6rem;margin-left:auto}
+  .unified-transport-key{color:#aeb8cc;white-space:nowrap}
+  .unified-transport-extra button{min-height:40px;padding:.4rem .8rem;border-radius:10px;
+    border:1px solid #2b3247;background:#12151f;color:#eef1f6;cursor:pointer;display:flex;align-items:center;gap:.4rem}
+  .unified-transport-extra button:disabled{opacity:.45;cursor:default}
+  .unified-transport-crew{max-width:360px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+  .unified-transport-crew.working{color:#8ee6b0;border-color:#245c38}
+}
+@media (min-width:821px) and (max-width:1180px){
+  .daw-home{grid-template-columns:minmax(0,1fr) 272px;padding:.8rem;gap:.8rem}
+  .unified-transport-key{display:none}
+}
+
+/* Mobile : DAW natif dense, crew et cartes en rangées horizontales */
+@media (max-width:820px){
+  .daw-home{grid-template-columns:minmax(0,1fr);gap:.6rem;padding:.6rem}
+  .daw-main{gap:.6rem}
+  .daw-home section,.daw-crew{padding:.8rem;border-radius:14px}
+  .daw-crew{position:static;order:2}
+  .daw-meta{grid-template-columns:repeat(3,1fr);width:100%;gap:.45rem .7rem}
+  .daw-project-actions{display:grid;grid-template-columns:1fr 1fr}
+  .daw-project-actions .daw-cta{grid-column:1/-1;width:100%}
+  .daw-project-actions button{min-height:48px}
+  .daw-track-name{min-width:76px;max-width:110px}
+  .daw-tools{grid-template-columns:repeat(3,1fr);gap:.5rem}
+  .daw-tools button{min-height:72px;padding:.6rem}
+  .daw-styles{flex-wrap:nowrap;overflow-x:auto;padding-bottom:.3rem;scrollbar-width:none;margin-inline:-.2rem;padding-inline:.2rem}
+  .daw-styles::-webkit-scrollbar,.daw-templates::-webkit-scrollbar,.daw-agents::-webkit-scrollbar,.daw-recents::-webkit-scrollbar{display:none}
+  .daw-styles li{flex:0 0 190px}
+  .daw-templates{display:flex;overflow-x:auto;padding-bottom:.3rem;scrollbar-width:none;scroll-snap-type:x proximity}
+  .daw-templates li{flex:0 0 240px;scroll-snap-align:start}
+  .daw-recents{display:flex;overflow-x:auto;padding-bottom:.3rem;scrollbar-width:none}
+  .daw-recents li{flex:0 0 230px}
+  .daw-agents{flex-direction:row;overflow-x:auto;padding-bottom:.3rem;scrollbar-width:none}
+  .daw-agents li{flex:0 0 168px}
+  .daw-agent{min-height:64px;align-items:flex-start;flex-wrap:wrap}
+  .daw-agent-status{width:100%}
+  .daw-shortcuts{display:none}
+  .daw-crew-cta{min-height:52px}
+}
+@media (max-width:420px){
+  .daw-tools{grid-template-columns:repeat(2,1fr)}
+  .daw-track-cells{display:none}
+  .daw-track-name{flex:1;max-width:none}
+}
