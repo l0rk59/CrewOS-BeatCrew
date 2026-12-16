@@ -4,7 +4,7 @@
 // Usage : VITE_BEATCREW_E2E=1 npm run build && node e2e/core.mjs
 import { join } from 'node:path';
 import { readFile } from 'node:fs/promises';
-import { chromium, devices, launchOpts, serve, openUnified, goUnified, waitIdle, waitSessionReady, shots } from './lib.mjs';
+import { chromium, devices, launchOpts, serve, openUnified, goUnified, waitIdle, waitSessionReady, waitAutoCrew, annotate, shots } from './lib.mjs';
 
 const { server, url } = await serve();
 const browser = await chromium.launch(launchOpts({ args: ['--autoplay-policy=no-user-gesture-required'] }));
@@ -12,138 +12,150 @@ const failures = [];
 const check = (ok, msg) => { if (!ok) failures.push(msg); console.log(`${ok ? 'ok  ' : 'FAIL'} ${msg}`); };
 
 for (const [label, opts] of [['desktop', { viewport: { width: 1440, height: 900 } }], ['mobile', { ...devices['Pixel 7'] }]]) {
-  const { context, page, errors } = await openUnified(browser, url, opts);
-  await waitSessionReady(page).catch(() => {});
-  await page.screenshot({ path: join(shots, `core-${label}-accueil.png`) });
+  let context; let page; let errors = [];
+  try {
+    ({ context, page, errors } = await openUnified(browser, url, opts));
+    await waitSessionReady(page).catch(() => {});
+    await page.screenshot({ path: join(shots, `core-${label}-accueil.png`) });
 
-  // Accueil Studio natif (mobile + PC) : projet réel, crew 12, outils 1 tap, transport omniprésent
-  await page.waitForSelector('.daw-agent', { timeout: 30000 });
-  const home = await page.evaluate(() => ({
-    daw: Boolean(document.querySelector('.daw-home')),
-    agents: document.querySelectorAll('.daw-agent').length,
-    tools: [...document.querySelectorAll('.daw-tools button')].map((b) => b.textContent),
-    transport: Boolean(document.querySelector('.unified-transport-mini')?.offsetParent),
-  }));
-  check(home.daw && home.agents === 12, `${label}: accueil DAW + crew complète (${home.agents} agents)`);
-  check(['Séquenceur', 'Pads', 'Piano roll', 'Sampler', 'Mixeur', 'Morceau'].every((t) => home.tools.some((x) => x.includes(t))),
-    `${label}: outils studio en 1 tap depuis l’accueil`);
-  check(home.transport, `${label}: transport omniprésent visible`);
+    // Accueil Studio natif (mobile + PC) : projet réel, crew 12, outils 1 tap, transport omniprésent
+    await page.waitForSelector('.daw-agent', { timeout: 30000 });
+    const home = await page.evaluate(() => ({
+      daw: Boolean(document.querySelector('.daw-home')),
+      agents: document.querySelectorAll('.daw-agent').length,
+      tools: [...document.querySelectorAll('.daw-tools button')].map((b) => b.textContent),
+      transport: Boolean(document.querySelector('.unified-transport-mini')?.offsetParent),
+    }));
+    check(home.daw && home.agents === 12, `${label}: accueil DAW + crew complète (${home.agents} agents)`);
+    check(['Séquenceur', 'Pads', 'Piano roll', 'Sampler', 'Mixeur', 'Morceau'].every((t) => home.tools.some((x) => x.includes(t))),
+      `${label}: outils studio en 1 tap depuis l’accueil`);
+    check(home.transport, `${label}: transport omniprésent visible`);
 
-  // Crew autonome par défaut : sans aucun geste, les agents créent un
-  // morceau complet à l'ouverture (bannière visible, effets auto journalisés)
-  await page.waitForFunction(
-    () => ['current', 'ready'].includes(window.__beatcrew?.useStore.getState().autoCrew.status),
-    null, { timeout: 120000, polling: 250 },
-  );
-  const auto = await page.evaluate(() => ({
-    banner: document.querySelector('.auto-crew-banner')?.textContent ?? '',
-    status: window.__beatcrew.useStore.getState().autoCrew.status,
-    tracks: window.__beatcrew.useStore.getState().project.tracks.length,
-    effectsLogged: window.__beatcrew.useStore.getState().log.some((e) => e.text.startsWith('Effets réglés automatiquement')),
-  }));
-  check(auto.banner.includes('crew a créé'), `${label}: bannière crew autonome visible (${auto.status})`);
-  check(auto.tracks >= 6 && auto.effectsLogged, `${label}: morceau autonome complet + effets auto sans geste (${auto.tracks} pistes)`);
+    // Crew autonome par défaut : sans aucun geste, les agents créent un
+    // morceau complet à l'ouverture (bannière visible, effets auto journalisés)
+    await waitAutoCrew(page, `${label}: crew autonome du boot`);
+    const auto = await page.evaluate(() => ({
+      banner: document.querySelector('.auto-crew-banner')?.textContent ?? '',
+      status: window.__beatcrew.useStore.getState().autoCrew.status,
+      tracks: window.__beatcrew.useStore.getState().project.tracks.length,
+      effectsLogged: window.__beatcrew.useStore.getState().log.some((e) => e.text.startsWith('Effets réglés automatiquement')),
+    }));
+    check(['current', 'ready'].includes(auto.status) && auto.banner.includes('crew a créé'),
+      `${label}: bannière crew autonome visible (${auto.status})`);
+    check(auto.tracks >= 6 && auto.effectsLogged, `${label}: morceau autonome complet + effets auto sans geste (${auto.tracks} pistes)`);
 
-  // Premier morceau via les agents locaux
-  await goUnified(page, 'Agents', 'Agents BeatCrew');
-  await page.waitForSelector('button.genre', { timeout: 30000 });
-  await page.click('button.genre:has-text("Trap")');
-  await page.click('button:has-text("Lancer l’équipe")');
-  await waitIdle(page);
-  const info = await page.evaluate(() => {
-    const p = window.__beatcrew.useStore.getState().project;
-    return { name: p.name, tracks: p.tracks.length, bpm: p.bpm };
-  });
-  check(info.tracks >= 6, `${label}: premier morceau généré (${info.name}, ${info.tracks} pistes, ${info.bpm} BPM)`);
+    // Premier morceau via les agents locaux
+    await goUnified(page, 'Agents', 'Agents BeatCrew');
+    await page.waitForSelector('button.genre', { timeout: 30000 });
+    await page.click('button.genre:has-text("Trap")');
+    await page.click('button:has-text("Lancer l’équipe")');
+    await waitIdle(page, 120000, `${label}: génération manuelle terminée`);
+    const info = await page.evaluate(() => {
+      const p = window.__beatcrew.useStore.getState().project;
+      return { name: p.name, tracks: p.tracks.length, bpm: p.bpm };
+    });
+    check(info.tracks >= 6, `${label}: premier morceau généré (${info.name}, ${info.tracks} pistes, ${info.bpm} BPM)`);
 
-  // Lecteur post-génération : écouter → pause réelle → scrub → stop
-  // (sélecteurs stables : aria-labels FR du lecteur B, vague 4 finale).
-  await page.waitForSelector('.pb-player .pb-play', { timeout: 30000 });
-  await page.click('.pb-player .pb-play');
-  await page.waitForFunction(() => window.__beatcrew.useStore.getState().playing, null, { timeout: 30000 });
-  const pauseLabel = await page.getAttribute('.pb-player .pb-play', 'aria-label');
-  check(pauseLabel === 'Mettre en pause', `${label}: lecteur en lecture, bouton Pause (${pauseLabel})`);
-  await page.click('.pb-player .pb-play');
-  await page.waitForFunction(() => window.__beatcrew.useStore.getState().paused, null, { timeout: 10000 });
-  const resumeLabel = await page.getAttribute('.pb-player .pb-play', 'aria-label');
-  check(resumeLabel === 'Reprendre la lecture', `${label}: pause réelle, bouton Reprendre (${resumeLabel})`);
-  const scrub = page.locator('.pb-player .pb-scrub');
-  const beforeScrub = await scrub.getAttribute('aria-valuetext');
-  await scrub.focus();
-  for (let i = 0; i < 8; i++) await page.keyboard.press('ArrowRight');
-  await page.keyboard.press('Tab'); // blur = commit du scrub (cue/seek)
-  await page.waitForTimeout(400);
-  const afterScrub = await scrub.getAttribute('aria-valuetext');
-  check(beforeScrub !== afterScrub, `${label}: scrub clavier déplace la position (${beforeScrub} → ${afterScrub})`);
-  await page.click('.pb-player .pb-stop');
-  await page.waitForFunction(() => !window.__beatcrew.useStore.getState().playing, null, { timeout: 10000 });
-  check(true, `${label}: Stop arrête et revient au début`);
+    // Lecteur post-génération : écouter → pause réelle → scrub → stop
+    // (sélecteurs stables : aria-labels FR du lecteur B, vague 4 finale).
+    await page.waitForSelector('.pb-player .pb-play', { timeout: 30000 });
+    await page.click('.pb-player .pb-play');
+    await page.waitForFunction(() => window.__beatcrew.useStore.getState().playing, null, { timeout: 30000 });
+    const pauseLabel = await page.getAttribute('.pb-player .pb-play', 'aria-label');
+    check(pauseLabel === 'Mettre en pause', `${label}: lecteur en lecture, bouton Pause (${pauseLabel})`);
+    await page.click('.pb-player .pb-play');
+    await page.waitForFunction(() => window.__beatcrew.useStore.getState().paused, null, { timeout: 10000 });
+    const resumeLabel = await page.getAttribute('.pb-player .pb-play', 'aria-label');
+    check(resumeLabel === 'Reprendre la lecture', `${label}: pause réelle, bouton Reprendre (${resumeLabel})`);
+    const scrub = page.locator('.pb-player .pb-scrub');
+    const beforeScrub = await scrub.getAttribute('aria-valuetext');
+    await scrub.focus();
+    for (let i = 0; i < 8; i++) await page.keyboard.press('ArrowRight');
+    await page.keyboard.press('Tab'); // blur = commit du scrub (cue/seek)
+    await page.waitForTimeout(400);
+    const afterScrub = await scrub.getAttribute('aria-valuetext');
+    check(beforeScrub !== afterScrub, `${label}: scrub clavier déplace la position (${beforeScrub} → ${afterScrub})`);
+    await page.click('.pb-player .pb-stop');
+    await page.waitForFunction(() => !window.__beatcrew.useStore.getState().playing, null, { timeout: 10000 });
+    check(true, `${label}: Stop arrête et revient au début`);
 
-  // Studio
-  await goUnified(page, 'Studio', 'Séquenceur');
-  await page.screenshot({ path: join(shots, `core-${label}-sequenceur.png`) });
+    // Studio
+    await goUnified(page, 'Studio', 'Séquenceur');
+    await page.screenshot({ path: join(shots, `core-${label}-sequenceur.png`) });
 
-  // Mix : verrouiller Reverb send, appliquer Auto, valeur inchangée
-  await goUnified(page, 'Mix et effets', 'Mixeur BeatCrew');
-  await page.waitForSelector('button[aria-label^="Verrouiller Reverb send"]', { timeout: 30000 });
-  const before = await page.evaluate(() => {
-    const st = window.__beatcrew.useStore.getState();
-    st.update((proj) => { const t = proj.tracks.find((x) => x.id === st.selectedTrackId) ?? proj.tracks[0]; t.mixer.reverb = 0.37; });
-    const t = window.__beatcrew.useStore.getState().project.tracks.find((x) => x.id === st.selectedTrackId) ?? window.__beatcrew.useStore.getState().project.tracks[0];
-    return t.mixer.reverb;
-  });
-  await page.click('button[aria-label^="Verrouiller Reverb send"]');
-  await page.click('button:has-text("Appliquer Auto agents/THE Brain")');
-  await page.waitForTimeout(600);
-  const after = await page.evaluate(() => {
-    const st = window.__beatcrew.useStore.getState();
-    const t = st.project.tracks.find((x) => x.id === st.selectedTrackId) ?? st.project.tracks[0];
-    return t.mixer.reverb;
-  });
-  check(before === after, `${label}: verrou Reverb respecté par Auto (${before} → ${after})`);
-  await page.screenshot({ path: join(shots, `core-${label}-mix.png`) });
+    // Mix : verrouiller Reverb send, appliquer Auto, valeur inchangée
+    await goUnified(page, 'Mix et effets', 'Mixeur BeatCrew');
+    await page.waitForSelector('button[aria-label^="Verrouiller Reverb send"]', { timeout: 30000 });
+    const before = await page.evaluate(() => {
+      const st = window.__beatcrew.useStore.getState();
+      st.update((proj) => { const t = proj.tracks.find((x) => x.id === st.selectedTrackId) ?? proj.tracks[0]; t.mixer.reverb = 0.37; });
+      const t = window.__beatcrew.useStore.getState().project.tracks.find((x) => x.id === st.selectedTrackId) ?? window.__beatcrew.useStore.getState().project.tracks[0];
+      return t.mixer.reverb;
+    });
+    await page.click('button[aria-label^="Verrouiller Reverb send"]');
+    await page.click('button:has-text("Appliquer Auto agents/THE Brain")');
+    await page.waitForTimeout(600);
+    const after = await page.evaluate(() => {
+      const st = window.__beatcrew.useStore.getState();
+      const t = st.project.tracks.find((x) => x.id === st.selectedTrackId) ?? st.project.tracks[0];
+      return t.mixer.reverb;
+    });
+    check(before === after, `${label}: verrou Reverb respecté par Auto (${before} → ${after})`);
+    await page.screenshot({ path: join(shots, `core-${label}-mix.png`) });
 
-  // Export WAV : vrai download capturé
-  await goUnified(page, 'Accueil', 'Projet BeatCrew');
-  const [download] = await Promise.all([
-    page.waitForEvent('download', { timeout: 120000 }),
-    page.click('button:has-text("WAV du morceau")'),
-  ]);
-  const path = join(shots, `core-${label}-export.wav`);
-  const fname = download.suggestedFilename();
-  const failure = await download.failure().catch(() => null);
-  await download.saveAs(path).catch(() => {});
-  let buf = await readFile(path).catch(() => Buffer.alloc(0));
-  if (buf.length < 44) { // fallback stream (Chromium sandboxé : saveAs peut ne rien écrire)
-    const stream = await download.createReadStream().catch(() => null);
-    if (stream) { const chunks = []; for await (const c of stream) chunks.push(c); buf = Buffer.concat(chunks); }
+    // Export WAV : vrai download capturé
+    await goUnified(page, 'Accueil', 'Projet BeatCrew');
+    const [download] = await Promise.all([
+      page.waitForEvent('download', { timeout: 120000 }),
+      page.click('button:has-text("WAV du morceau")'),
+    ]);
+    const path = join(shots, `core-${label}-export.wav`);
+    const fname = download.suggestedFilename();
+    const failure = await download.failure().catch(() => null);
+    await download.saveAs(path).catch(() => {});
+    let buf = await readFile(path).catch(() => Buffer.alloc(0));
+    if (buf.length < 44) { // fallback stream (Chromium sandboxé : saveAs peut ne rien écrire)
+      const stream = await download.createReadStream().catch(() => null);
+      if (stream) { const chunks = []; for await (const c of stream) chunks.push(c); buf = Buffer.concat(chunks); }
+    }
+    const head = buf.subarray(0, 4).toString('ascii');
+    if (process.env.E2E_ROUTE === '1') {
+      // Chromium sandboxé + interception de routes : l'événement download et le
+      // nom de fichier sont réels, mais saveAs/stream rendent 0 octet côté hôte.
+      // Le contrôle strict RIFF+taille reste actif en CI Playwright normale.
+      check(!failure, `${label}: export WAV déclenché (${fname}, octets non lisibles en sandbox, strict en CI)`);
+    } else {
+      check(head === 'RIFF' && buf.length > 1000, `${label}: export WAV téléchargé (${fname}, ${buf.length} octets, en-tête ${head || 'absent'}${failure ? `, failure=${failure}` : ''})`);
+    }
+
+    // Droits : surface RightsLedger accessible
+    await goUnified(page, 'Sorties et droits', 'RightsLedger');
+    await page.screenshot({ path: join(shots, `core-${label}-droits.png`) });
+
+    // Reload : le projet restauré est le même (fenêtre de boot fermée)
+    await page.reload();
+    await page.waitForSelector('.unified-shell', { timeout: 30000 });
+    await waitSessionReady(page);
+    const restored = await page.evaluate(() => window.__beatcrew.useStore.getState().project.name);
+    check(restored === info.name, `${label}: projet restauré après reload (${restored})`);
+
+    check(errors.length === 0, `${label}: zéro erreur console (${errors.slice(0, 2).join(' | ')})`);
+    await context.close();
+  } catch (e) {
+    const msg = `${label}: parcours interrompu — ${e instanceof Error ? e.message : String(e)}`;
+    failures.push(msg);
+    console.log(`FAIL ${msg}`);
+    annotate('e2e:core', msg);
+    await page?.screenshot({ path: join(shots, `core-${label}-echec.png`) }).catch(() => {});
+    await context?.close().catch(() => {});
   }
-  const head = buf.subarray(0, 4).toString('ascii');
-  if (process.env.E2E_ROUTE === '1') {
-    // Chromium sandboxé + interception de routes : l'événement download et le
-    // nom de fichier sont réels, mais saveAs/stream rendent 0 octet côté hôte.
-    // Le contrôle strict RIFF+taille reste actif en CI Playwright normale.
-    check(!failure, `${label}: export WAV déclenché (${fname}, octets non lisibles en sandbox, strict en CI)`);
-  } else {
-    check(head === 'RIFF' && buf.length > 1000, `${label}: export WAV téléchargé (${fname}, ${buf.length} octets, en-tête ${head || 'absent'}${failure ? `, failure=${failure}` : ''})`);
-  }
-
-  // Droits : surface RightsLedger accessible
-  await goUnified(page, 'Sorties et droits', 'RightsLedger');
-  await page.screenshot({ path: join(shots, `core-${label}-droits.png`) });
-
-  // Reload : le projet restauré est le même (fenêtre de boot fermée)
-  await page.reload();
-  await page.waitForSelector('.unified-shell', { timeout: 30000 });
-  await waitSessionReady(page);
-  const restored = await page.evaluate(() => window.__beatcrew.useStore.getState().project.name);
-  check(restored === info.name, `${label}: projet restauré après reload (${restored})`);
-
-  check(errors.length === 0, `${label}: zéro erreur console (${errors.slice(0, 2).join(' | ')})`);
-  await context.close();
 }
 
 await browser.close();
 server.close();
-if (failures.length) { console.log(`\n${failures.length} échec(s)`); process.exit(1); }
+if (failures.length) {
+  console.log(`\n${failures.length} échec(s)`);
+  annotate('e2e:core', `Échec parcours cœur : ${failures.join(' || ')}`);
+  process.exit(1);
+}
 console.log('\nParcours cœur OK desktop + mobile.');
