@@ -7,12 +7,18 @@ import {
   type PhraseKind, type VoiceEffect, type VoiceRights, type VoiceSourceKind,
 } from './voiceLab';
 import './voiceLab.css';
+import { CrewMini } from './CrewMini';
 
 /**
  * Voice Sample Lab : import manuel, micro, TTS français, archétypes
  * originaux, DSP voix et export pads/séquenceur/SampleVault.
  * Aucun téléchargement d'extraits protégés ; RightsLedger obligatoire.
  */
+/** Bornes mémoire du labo voix (vague 4) : un fichier compressé de 100 Mo
+ * peut décoder des heures d'audio, et un micro oublié accumule sans fin. */
+export const MAX_VOICE_SECONDS = 600;
+export const MAX_RECORD_SECONDS = 300;
+
 export function VoiceSampleLab() {
   const crew = useCrewStore();
   const [phrase, setPhrase] = useState('CrewOS BeatCrew, on arrive');
@@ -51,6 +57,10 @@ export function VoiceSampleLab() {
     const ctx = new AudioContext();
     try {
       const buf = await ctx.decodeAudioData(await blob.arrayBuffer());
+      if (buf.duration > MAX_VOICE_SECONDS) {
+        setMsg(`« ${name} » dure ${Math.round(buf.duration / 60)} min : maximum ${MAX_VOICE_SECONDS / 60} min pour le labo voix, découpe-le d'abord. Rien n'a été chargé.`);
+        return;
+      }
       setAudio(buf.getChannelData(0).slice());
       setAudioName(name);
       setMsg(`Audio chargé : ${name} (${buf.duration.toFixed(2)} s). Analyse silence/chops prête.`);
@@ -75,6 +85,14 @@ export function VoiceSampleLab() {
       };
       recorderRef.current = rec;
       rec.start();
+      // Arrêt automatique : un enregistrement oublié ne doit pas remplir
+      // la mémoire du téléphone (les chunks s'accumulent en RAM).
+      window.setTimeout(() => {
+        if (rec.state === 'recording') {
+          setMsg(`Enregistrement arrêté automatiquement à ${MAX_RECORD_SECONDS / 60} min (borne mémoire du labo voix).`);
+          rec.stop();
+        }
+      }, MAX_RECORD_SECONDS * 1000);
       setRecording(true);
       setRights((r) => ({ ...r, source: 'personnelle', provenance: r.provenance || 'Enregistrement micro personnel' }));
     } catch {
@@ -135,16 +153,20 @@ export function VoiceSampleLab() {
       } as never,
     });
     setMsg(payload.rights.commercialAllowed
-      ? 'Exporté vers SampleVault + RightsLedger, prêt pour pads/séquenceur.'
+      ? 'Exporté vers les Samples + registre des droits, prêt pour pads/séquenceur.'
       : `Exporté en local avec blocage monétisation : ${payload.rights.blockers.join(' ')}`);
   };
 
   return (
     <main className="voice-lab" aria-label="Voice Sample Lab">
-      <header>
-        <h1>Voice Sample Lab</h1>
-        <p>Phrases courtes, tags, intros et dialogues fictifs. Archétypes originaux cinéma/anime/radio, jamais l’imitation d’un acteur ou personnage identifiable. Pas d’atelier d’écriture de paroles.</p>
-        <p className="voice-warn">Aucun téléchargement ni scraping d’extraits film/série/anime. Import manuel seulement, avec provenance, licence et consentement dans le RightsLedger.</p>
+      <header className="voice-head">
+        <div>
+          <p className="ux-eyebrow">Bibliothèque · Voice Sample Lab</p>
+          <h1>Voix et tags</h1>
+          <p>Phrases courtes, tags, intros et dialogues fictifs. Archétypes originaux cinéma/anime/radio, jamais l’imitation d’un acteur ou personnage identifiable. Pas d’atelier d’écriture de paroles.</p>
+          <p className="voice-warn">Aucun téléchargement ni scraping d’extraits film/série/anime. Import manuel seulement, avec provenance, licence et consentement dans le registre des droits.</p>
+        </div>
+        <CrewMini />
       </header>
 
       <div className="voice-grid">
@@ -196,7 +218,7 @@ export function VoiceSampleLab() {
         </fieldset>
 
         <fieldset>
-          <legend>RightsLedger obligatoire</legend>
+          <legend>Droits obligatoires · RightsLedger</legend>
           <label>Source
             <select value={rights.source} onChange={(e) => setRights({ ...rights, source: e.target.value as VoiceSourceKind })}>
               <option value="personnelle">Personnelle</option><option value="licenciee">Licenciée</option>
@@ -213,7 +235,7 @@ export function VoiceSampleLab() {
           {decision.blockers.map((b) => <p key={b} role="alert" className="voice-error">{b}</p>)}
           {decision.warnings.map((w) => <p key={w} className="voice-warn">{w}</p>)}
           <p>{decision.commercialAllowed ? 'Release monétisée autorisée selon les droits déclarés.' : 'Release monétisée bloquée tant que les droits ne sont pas complets.'}</p>
-          <button type="button" onClick={exportToVault}>Exporter pads / séquenceur / SampleVault + RightsLedger</button>
+          <button type="button" className="voice-primary" onClick={exportToVault}>Exporter vers pads / séquenceur / Samples + droits</button>
         </fieldset>
       </div>
       {msg && <p role="status" className="voice-msg">{msg}</p>}
