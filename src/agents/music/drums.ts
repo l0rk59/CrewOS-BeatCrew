@@ -193,8 +193,12 @@ function toNotes(cells: Array<number | null>, spec: DrumSpec | undefined, humani
     let vel = v;
     if (spec?.accentByBeat && v > 0.6) vel = v * accent(i);
     vel = Math.max(0.15, Math.min(1, vel + rng.gauss() * 0.04));
-    const shift = i % 16 === 0 ? 0 : rng.gauss() * humanize;
-    out.push({ step: Math.max(0, i + shift), len: 1, pitch: 60, vel: Math.round(vel * 100) / 100 });
+    // Pas de jitter ici : il déplaçait les frappes hors grille AVANT
+    // applyFeel, qui ne reconnaissait plus la position et sautait le
+    // pocket appris (32-82 % des frappes selon le genre). Le timing
+    // humain vient du pocket corrélé, pas d'un bruit iid.
+    void humanize;
+    out.push({ step: i, len: 1, pitch: 60, vel: Math.round(vel * 100) / 100 });
   }
   return out;
 }

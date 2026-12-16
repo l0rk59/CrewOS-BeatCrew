@@ -108,12 +108,16 @@ export function applyFeel(notes: Note[], role: TrackRole, type: DrumType | undef
   const top = strongest(m);
   const timing = opts.timing !== false;
   return notes.map((n) => {
-    const onGrid = Math.abs(n.step - Math.round(n.step)) < 0.02;
-    const pos = ((Math.round(n.step) % 16) + 16) % 16;
+    // Frappes de grille (même déjà légèrement déplacées) : le pocket
+    // s'applique depuis la position de grille. Rolls/fractions
+    // volontaires (écart > 0,35) gardent leur timing écrit.
+    const gridStep = Math.round(n.step);
+    const onGrid = Math.abs(n.step - gridStep) < 0.35;
+    const pos = ((gridStep % 16) + 16) % 16;
     let step = n.step;
     if (timing && onGrid && !(role === 'kick' && pos === 0)) {
       const dt = m.dt[pos] * feel.pocket + rng.gauss() * m.sd[pos] * feel.loose * 0.55;
-      step = Math.max(0, n.step + Math.max(-0.3, Math.min(0.3, dt)));
+      step = Math.max(0, gridStep + Math.max(-0.3, Math.min(0.3, dt)));
     }
     let vel = n.vel;
     if (feel.dynamics > 0 && m.p[pos] > 0.01 && m.v[pos] > 0) {
