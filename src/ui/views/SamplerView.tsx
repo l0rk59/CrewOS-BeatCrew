@@ -19,6 +19,22 @@ import { pickFile, confirmAction } from '../../platform';
 import { useFrame, useSamples } from '../hooks';
 import { setSelectionBound } from '../a11y';
 import { Icon } from '../Icon';
+import { CREW, type AgentId } from '../../agents/types';
+
+
+/** Mini-présence agents (direction C discrète, locale à cette vue). */
+function CrewMini({ ids }: { ids: AgentId[] }) {
+  return (
+    <ul className="sb-crew" aria-label="Agents présents sur cet écran">
+      {ids.map((id) => (
+        <li key={id}>
+          <span className="sb-avatar" style={{ ['--agent' as string]: CREW[id].color }} aria-hidden="true">{CREW[id].name.charAt(0)}</span>
+          <span className="sb-crew-who"><b>{CREW[id].name}</b><span>{CREW[id].role}</span></span>
+        </li>
+      ))}
+    </ul>
+  );
+}
 
 const DIG: Array<{ id: DigStyle; label: string }> = [
   { id: 'soul', label: 'Soul' },
@@ -175,6 +191,7 @@ export function SamplerView() {
   const rec = useRef<MicRecorder | null>(null);
   const [recLevel, setRecLevel] = useState(0);
   const [recording, setRecording] = useState(false);
+  const [editOpen, setEditOpen] = useState(() => window.innerWidth > 820);
 
   // Changement de sample : réinitialisation pendant le rendu (motif React)
   // plutôt qu'un effet setState + dépendance manquante sur `sel` entier —
@@ -324,24 +341,35 @@ export function SamplerView() {
   const stretchFactor = useMemo(() => (sampleBpm ? sampleBpm / project.bpm : 1), [sampleBpm, project.bpm]);
 
   return (
-    <div className="view">
-      <div className="sampler">
-        <div className="col">
-          <div className="row wrap">
-            <button className="btn small" onClick={() => void pickFile('audio/*,.wav,.mp3,.ogg,.flac,.m4a,.aac', true).then((f) => void (f.length > 0 && work('Import…', async () => {
+    <div className="view sb-view sb-sampler-view">
+      <header className="sb-hero">
+        <div className="sb-hero-main">
+          <span className="sb-eyebrow">Studio · Étape 4 — la matière</span>
+          <h2 className="sb-title">Sampler</h2>
+          <p className="sb-guide">Écoute la forme d’onde, découpe en chops, puis crée la piste : pads ou piano roll la jouent aussitôt.</p>
+          <CrewMini ids={['digger']} />
+        </div>
+        <div className="sb-hero-side">
+          <span className="sb-stats">{list.length} sample{list.length > 1 ? 's' : ''} dans la bibliothèque</span>
+          <div className="sb-hero-actions">
+            <button className="btn accent sb-cta" onClick={() => void pickFile('audio/*,.wav,.mp3,.ogg,.flac,.m4a,.aac', true).then((f) => void (f.length > 0 && work('Import…', async () => {
               const metas = await importAudio(f);
               if (metas[0]) useStore.getState().selectSample(metas[0].id);
             })))}>
               <Icon name="upload" /> Importer
             </button>
             {recording ? (
-              <button className="btn small danger" onClick={() => void stopRec()}><Icon name="stop" /> Stop ({Math.round(recLevel * 100)} %)</button>
+              <button className="btn danger sb-cta" onClick={() => void stopRec()}><Icon name="stop" /> Stop ({Math.round(recLevel * 100)} %)</button>
             ) : (
-              <button className="btn small" onClick={() => void startRec()}><Icon name="mic" /> Micro</button>
+              <button className="btn sb-cta" onClick={() => void startRec()}><Icon name="mic" /> Micro</button>
             )}
-            <button className="btn small" onClick={bounce}><Icon name="layers" /> Bounce</button>
+            <button className="btn sb-cta" onClick={bounce}><Icon name="layers" /> Bounce</button>
           </div>
-          <div className="card tight col">
+        </div>
+      </header>
+      <div className={`sampler sb-sampler ${list.length ? 'has-samples' : ''}`}>
+        <div className="col sb-sampler-side">
+          <div className="card tight col sb-card">
             <span className="label">Digger un disque (Crate)</span>
             <div className="row">
               <select value={digStyle} onChange={(e) => setDigStyle(e.target.value as DigStyle)} className="grow" aria-label="Style du disque">
@@ -365,7 +393,7 @@ export function SamplerView() {
           </div>
         </div>
 
-        <div className="col" style={{ gap: 12 }}>
+        <div className="col sb-sampler-main" style={{ gap: 12 }}>
           {busy && <div className="row small"><span className="spinner" /> {busy}</div>}
           {!sel || !entry ? (
             <div className="empty">Choisis un sample dans la bibliothèque.</div>
@@ -373,9 +401,9 @@ export function SamplerView() {
             <>
               <div className="row">
                 <input className="input grow" value={sel.name} onChange={(e) => samples.rename(sel.id, e.target.value)} aria-label="Nom du sample" />
-                <button className="btn icon small" onClick={() => void engine.previewAudio(entry.data, range?.[0] ?? 0, range ? range[1] - range[0] : undefined)} aria-label={`Écouter ${sel.name}${range ? ' (sélection)' : ''}`}><Icon name="play" /></button>
-                <button className="btn icon small" onClick={() => engine.stopPreview()} aria-label="Arrêter l’écoute"><Icon name="stop" /></button>
-                <button className="btn icon small danger" onClick={remove} aria-label={`Supprimer le sample ${sel.name}`}><Icon name="trash" /></button>
+                <button className="btn icon" onClick={() => void engine.previewAudio(entry.data, range?.[0] ?? 0, range ? range[1] - range[0] : undefined)} aria-label={`Écouter ${sel.name}${range ? ' (sélection)' : ''}`}><Icon name="play" /></button>
+                <button className="btn icon" onClick={() => engine.stopPreview()} aria-label="Arrêter l’écoute"><Icon name="stop" /></button>
+                <button className="btn icon danger" onClick={remove} aria-label={`Supprimer le sample ${sel.name}`}><Icon name="trash" /></button>
               </div>
               <Waveform data={entry.data} slices={slices} sel={range} onSel={setRange} onTap={(t) => void engine.previewAudio(entry.data, t)} />
               <div className="row wrap small muted">
@@ -408,7 +436,7 @@ export function SamplerView() {
                 <button className="btn small ghost" onClick={() => setRange([0, Math.round(dur * 1000) / 1000])}>Tout sélectionner</button>
                 {range && <button className="btn small ghost" onClick={() => setRange(null)}>Effacer la sélection</button>}
               </div>
-              <div className="card col">
+              <section className="card col sb-card" aria-label="Découper en chops">
                 <span className="label">Découper (chops)</span>
                 <div className="row wrap">
                   <button className="btn small" onClick={() => chop('transients')}><Icon name="scissors" /> Transitoires</button>
@@ -439,13 +467,13 @@ export function SamplerView() {
                   </div>
                 )}
                 <div className="row wrap">
-                  <button className="btn small primary" onClick={() => makeTrack('slices', true)}><Icon name="wand" /> Créer + flipper les chops</button>
+                  <button className="btn primary sb-cta" onClick={() => makeTrack('slices', true)}><Icon name="wand" /> Créer + flipper les chops</button>
                   <button className="btn small" onClick={() => makeTrack('slices', false)}>Piste de chops (pads)</button>
                   <button className="btn small" onClick={() => makeTrack('chromatic', false)}>Piste chromatique</button>
                 </div>
-              </div>
-              <div className="card col">
-                <span className="label">Éditer</span>
+              </section>
+              <details className="card col sb-card" open={editOpen} onToggle={(e) => setEditOpen(e.currentTarget.open)}>
+                <summary className="label" style={{ cursor: 'pointer' }}>Éditer le sample</summary>
                 <div className="row wrap">
                   {range && <button className="btn small" onClick={() => apply((a) => sliceAudio(a, range[0], range[1]), 'Rognage…')}>Garder la sélection</button>}
                   <button className="btn small" onClick={() => apply((a) => normalizeAudio(a), 'Normalisation…')}>Normaliser</button>
@@ -465,7 +493,7 @@ export function SamplerView() {
                   <input className="input" type="number" value={sampleBpm ?? ''} placeholder="BPM ?" onChange={(e) => samples.setInfo(sel.id, { bpm: e.target.value ? +e.target.value : undefined })} style={{ width: 90 }} aria-label="BPM du sample" />
                   <button className="btn small" disabled={!sampleBpm} onClick={() => apply((a) => timeStretch(a, stretchFactor), 'Étirement…', { bpm: project.bpm })}>Caler sur {Math.round(project.bpm)} BPM</button>
                 </div>
-              </div>
+              </details>
             </>
           )}
         </div>

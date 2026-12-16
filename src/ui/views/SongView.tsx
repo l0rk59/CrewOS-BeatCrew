@@ -5,6 +5,22 @@ import { useStore } from '../../state/store';
 import { quickAction, startPlayback } from '../../state/session';
 import { usePlayhead } from '../hooks';
 import { Icon } from '../Icon';
+import { CREW, type AgentId } from '../../agents/types';
+
+
+/** Mini-présence agents (direction C discrète, locale à cette vue). */
+function CrewMini({ ids }: { ids: AgentId[] }) {
+  return (
+    <ul className="sb-crew" aria-label="Agents présents sur cet écran">
+      {ids.map((id) => (
+        <li key={id}>
+          <span className="sb-avatar" style={{ ['--agent' as string]: CREW[id].color }} aria-hidden="true">{CREW[id].name.charAt(0)}</span>
+          <span className="sb-crew-who"><b>{CREW[id].name}</b><span>{CREW[id].role}</span></span>
+        </li>
+      ))}
+    </ul>
+  );
+}
 
 const FX: Array<{ key: keyof SectionFx; label: string }> = [
   { key: 'filterSweep', label: 'Filtre qui s’ouvre' },
@@ -88,13 +104,24 @@ export function SongView() {
   };
 
   return (
-    <div className="view">
-      <div className="row wrap">
-        <h2 className="grow">Structure du morceau</h2>
-        <span className="small muted">{project.sections.length} sections · {hasCycles ? `${total} pas (cycles monde)` : `${total / 16} mesures`} · {fmtTime(total, project.bpm)}</span>
-        <button className="btn small accent" onClick={() => void quickAction('song')}><Icon name="wand" /> Structure auto</button>
-        <button className="btn small" onClick={add}><Icon name="plus" /> Section</button>
-      </div>
+    <div className="view sb-view sb-song">
+      <header className="sb-hero">
+        <div className="sb-hero-main">
+          <span className="sb-eyebrow">Morceau · Structure du morceau</span>
+          <h2 className="sb-title">Morceau</h2>
+          <p className="sb-guide">La frise est proportionnelle à la durée réelle. Touche une section pour régler son pattern, ses pistes et ses transitions.</p>
+          <CrewMini ids={['arranger', 'director']} />
+        </div>
+        <div className="sb-hero-side">
+          <span className="sb-stats">{project.sections.length} sections · {hasCycles ? `${total} pas (cycles monde)` : `${total / 16} mesures`} · {fmtTime(total, project.bpm)}</span>
+          <div className="sb-hero-actions">
+            <button className="btn accent sb-cta" onClick={() => void quickAction('song')}><Icon name="wand" /> Structure auto</button>
+            <button className="btn sb-cta" onClick={() => playFrom(0)}><Icon name="play" /> Jouer le morceau</button>
+            <button className="btn sb-cta" onClick={add}><Icon name="plus" /> Section</button>
+          </div>
+        </div>
+      </header>
+      <div className="sb-stage">
       <div className="timeline" tabIndex={0} role="region" aria-label="Frise du morceau (défile avec les flèches)">
         {project.sections.map((s, i) => {
           const pattern = project.patterns.find((p) => p.id === s.patternId);
@@ -103,14 +130,17 @@ export function SongView() {
             <button type="button" key={s.id} className={`sec ${s.id === sel?.id ? 'sel' : ''}`} style={{ width: Math.max(80, sectionSteps(s, pattern) * 9 / 16), flexGrow: sectionSteps(s, pattern) }} aria-pressed={s.id === sel?.id} onClick={() => setSelId(s.id)}>
               <b>{s.name}</b>
               <span>{sectionLabel(s)} · {pattern?.name ?? '?'}</span>
+              <span className="sb-sec-time">à {fmtTime(starts[i], project.bpm)}</span>
               {s.muted.length > 0 && <span>{s.muted.length} piste{s.muted.length > 1 ? 's' : ''} coupée{s.muted.length > 1 ? 's' : ''}</span>}
               {here && <span className="fill" style={{ width: `${((pos - starts[i]) / sectionSteps(s, pattern)) * 100}%` }} />}
             </button>
           );
         })}
       </div>
+      </div>
+      <div className="sb-song-body">
       {sel && (
-        <div className="card col" style={{ gap: 12 }}>
+        <section className="card col sb-inspector" style={{ gap: 12 }} aria-label="Section sélectionnée">
           <div className="row wrap">
             <input className="input" value={sel.name} onChange={(e) => edit((s) => { s.name = e.target.value; }, `sname:${sel.id}`)} aria-label="Nom de la section" style={{ width: 160 }} />
             <select value={sel.patternId} onChange={(e) => edit((s) => { s.patternId = e.target.value; })} aria-label="Pattern">
@@ -134,7 +164,7 @@ export function SongView() {
             <button className="btn icon small" onClick={duplicate} aria-label={`Dupliquer la section ${sel.name}`}><Icon name="copy" /></button>
             <button className="btn icon small danger" onClick={remove} aria-label={`Supprimer la section ${sel.name}`}><Icon name="trash" /></button>
           </div>
-          <div className="field">
+          <div className="field" role="group" aria-label="Pistes jouées dans cette section">
             <label>Pistes jouées dans cette section</label>
             <div className="row wrap">
               {project.tracks.map((t) => {
@@ -148,7 +178,7 @@ export function SongView() {
               })}
             </div>
           </div>
-          <div className="field">
+          <div className="field" role="group" aria-label="Transitions">
             <label>Transitions</label>
             <div className="row wrap">
               {FX.map((f) => (
@@ -156,8 +186,27 @@ export function SongView() {
               ))}
             </div>
           </div>
-        </div>
+        </section>
       )}
+      <aside className="sb-card sb-song-summary" aria-label="Résumé du morceau">
+        <h3 className="h3">Résumé</h3>
+        <dl className="kv" style={{ marginTop: 10 }}>
+          <dt>Durée</dt><dd>{fmtTime(total, project.bpm)} à {Math.round(project.bpm)} BPM</dd>
+          <dt>Sections</dt><dd>{project.sections.length}</dd>
+          <dt>Patterns</dt><dd>{project.patterns.length}</dd>
+          <dt>Pistes</dt><dd>{project.tracks.length}</dd>
+        </dl>
+        <ol className="small muted" style={{ margin: '12px 0', paddingLeft: 20, lineHeight: 1.7 }}>
+          {project.sections.map((sec, i) => (
+            <li key={sec.id}>{sec.name} — {sectionLabel(sec)} · à {fmtTime(starts[i], project.bpm)}</li>
+          ))}
+        </ol>
+        <div className="row wrap">
+          <button className="btn small" onClick={() => useStore.getState().setView('mixer')}><Icon name="sliders" /> Aller au Mix</button>
+          <button className="btn small" onClick={() => useStore.getState().setView('project')}><Icon name="download" /> Exporter</button>
+        </div>
+      </aside>
+      </div>
     </div>
   );
 }

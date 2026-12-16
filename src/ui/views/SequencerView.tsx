@@ -8,6 +8,23 @@ import { useStore, currentPattern } from '../../state/store';
 import { usePlayhead, useSamples } from '../hooks';
 import { Icon } from '../Icon';
 import { TrackEditor } from '../TrackEditor';
+import { CREW, type AgentId } from '../../agents/types';
+
+
+/** Mini-présence agents (direction C discrète, locale à cette vue ;
+ *  données CREW, sans dépendre de CrewPresence créé en parallèle). */
+function CrewMini({ ids }: { ids: AgentId[] }) {
+  return (
+    <ul className="sb-crew" aria-label="Agents présents sur cet écran">
+      {ids.map((id) => (
+        <li key={id}>
+          <span className="sb-avatar" style={{ ['--agent' as string]: CREW[id].color }} aria-hidden="true">{CREW[id].name.charAt(0)}</span>
+          <span className="sb-crew-who"><b>{CREW[id].name}</b><span>{CREW[id].role}</span></span>
+        </li>
+      ))}
+    </ul>
+  );
+}
 
 type Tool = 'note' | 'accent' | 'ghost' | 'roll2' | 'roll3' | 'trip';
 
@@ -215,6 +232,7 @@ export function SequencerView() {
   // horizontal. Les cycles monde ne sont jamais coupés (voir perPage).
   const [narrow, setNarrow] = useState(() => window.innerWidth <= 820);
   const [editorOpen, setEditorOpen] = useState(() => window.innerWidth > 820);
+  const [moreOpen, setMoreOpen] = useState(() => window.innerWidth > 820);
   useEffect(() => {
     const on = () => { setWide(window.innerWidth >= 1300); setNarrow(window.innerWidth <= 820); };
     window.addEventListener('resize', on);
@@ -319,8 +337,20 @@ export function SequencerView() {
   };
 
   return (
-    <div className="view">
-      <div className="row seq-toolbar">
+    <div className="view sb-view sb-seq">
+      <header className="sb-hero">
+        <div className="sb-hero-main">
+          <span className="sb-eyebrow">Studio · Étape 1 — le groove</span>
+          <h2 className="sb-title">Séquenceur</h2>
+          <p className="sb-guide">Touche un pas pour poser ou retirer un coup. Les pistes mélodiques s’ouvrent dans le piano roll d’un tap.</p>
+          <CrewMini ids={['drums', 'bass']} />
+        </div>
+        <div className="sb-hero-side">
+          <span className="sb-stats">{pattern.length} pas · {project.tracks.length} piste{project.tracks.length > 1 ? 's' : ''}{cycle ? ` · cycle ${cycle.name}` : ''}</span>
+        </div>
+      </header>
+      <section className="sb-panel sb-seq-tools" aria-label="Pattern et outils">
+      <div className="row seq-toolbar sb-primary-row">
         <input className="input" value={pattern.name} onChange={(e) => renamePattern(e.target.value)} style={{ width: 150 }} aria-label="Nom du pattern" />
         <select value={pattern.length} onChange={(e) => setLength(+e.target.value)} aria-label="Longueur">
           {cycle
@@ -330,12 +360,8 @@ export function SequencerView() {
             : [16, 32, 64, 128].map((n) => <option key={n} value={n}>{n / 16} mesure{n > 16 ? 's' : ''}</option>)}
         </select>
         {cycle && <span className="small muted">Cycle {cycle.name} · {cycle.cycleSteps} pas · accents {cycle.accents.map((a) => a + 1).join('-')}</span>}
-        <button className="btn small" onClick={() => newPattern(false)}><Icon name="plus" /> Pattern</button>
-        <button className="btn small" onClick={() => newPattern(true)}><Icon name="copy" /> Dupliquer</button>
-        <div className="spacer" />
-        <AddTrack />
       </div>
-      <div className="row seq-toolbar">
+      <div className="row seq-toolbar sb-primary-row">
         <div className="seg" role="group" aria-label="Outil">
           {TOOLS.map((t) => (
             <button key={t.id} className={tool === t.id ? 'on' : ''} aria-pressed={tool === t.id} onClick={() => setTool(t.id)}>{t.label}</button>
@@ -354,6 +380,17 @@ export function SequencerView() {
           <button className="btn icon small" disabled={curPage >= pages - 1} onClick={() => useStore.getState().setPage(curPage + 1)} aria-label={cycle ? 'Cycles suivants' : 'Mesures suivantes'}><Icon name="chevronR" /></button>
         </div>
       </div>
+      <details className="sb-more" open={moreOpen} onToggle={(e) => setMoreOpen(e.currentTarget.open)}>
+        <summary>Patterns et pistes</summary>
+        <div className="sb-more-body">
+          <button className="btn small" onClick={() => newPattern(false)}><Icon name="plus" /> Pattern</button>
+          <button className="btn small" onClick={() => newPattern(true)}><Icon name="copy" /> Dupliquer</button>
+          <AddTrack />
+          <span className="small muted">Ajoute batterie, synthé, basse ou sample ; le nouvel instrument devient la piste sélectionnée.</span>
+        </div>
+      </details>
+      </section>
+      <div className="sb-stage sb-seq-stage">
       <div className="seq-scroll">
       <div className="seq" onKeyDown={onGridKey}>
         {project.tracks.map((t, i) => (
@@ -380,9 +417,10 @@ export function SequencerView() {
         </div>
       </div>
       </div>
-      {project.tracks.length === 0 && <div className="empty">Aucune piste. Ajoute-en une, ou demande un beat aux agents.</div>}
+      </div>
+      {project.tracks.length === 0 && <div className="empty sb-seq-empty">Aucune piste. Ajoute-en une, ou demande un beat aux agents.</div>}
       {selected && (
-        <>
+        <section className="sb-inspector" aria-label="Inspecteur de piste">
           <div className="row">
             <span className="small muted grow">Piste sélectionnée : réglages du son et du mixage. Les pistes mélodiques s’éditent dans le piano roll.</span>
             <button className="btn small" onClick={clearTrack}><Icon name="eraser" /> Vider dans ce pattern</button>
@@ -393,7 +431,7 @@ export function SequencerView() {
             <summary>Réglages de la piste {selected.name}</summary>
             <TrackEditor track={selected} />
           </details>
-        </>
+        </section>
       )}
     </div>
   );
