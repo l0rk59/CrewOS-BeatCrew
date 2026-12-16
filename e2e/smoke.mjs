@@ -93,6 +93,7 @@ const audioStats = (page, mode = 'pattern') =>
   await page.waitForSelector('button.genre');
   await page.click('button.genre:has-text("Trap")');
   await page.click('button.chip:has-text("Sombre")');
+  await waitIdle(page); // crew autonome du boot terminée avant le geste manuel
   await page.click('button:has-text("Lancer l’équipe")');
   await page.waitForFunction(() => window.__beatcrew.useStore.getState().busy, null, { timeout: 5000 }).catch(() => {});
   await waitIdle(page);
@@ -358,6 +359,7 @@ const audioStats = (page, mode = 'pattern') =>
   await go(page, 'Agents');
   await page.waitForSelector('button.genre');
   await page.click('button.genre:has-text("Drill")');
+  await waitIdle(page);
   await page.click('button:has-text("Lancer l’équipe")');
   await page.waitForFunction(() => window.__beatcrew.useStore.getState().busy, null, { timeout: 5000 }).catch(() => {});
   await waitIdle(page);
