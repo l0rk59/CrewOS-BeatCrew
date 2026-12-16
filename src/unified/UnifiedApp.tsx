@@ -6,6 +6,10 @@ import { newId } from '../crewos/core/workspace';
 import { DESTINATIONS, unifiedSearch, type SearchHit, type Surface } from './navigation';
 import { altDestinationIndex, isTypingTarget, parseQuickIdea } from './shortcuts';
 import { HeroVisualizer } from './HeroVisualizer';
+import { setSettingsSaveErrorHandler } from '../state/settings';
+import {
+  loadLocalJson, loadLocalText, persistLocal, persistLocalJson, setStorageAlertHandler,
+} from '../state/storage-alerts';
 import '../crewos/styles.css';
 import './unified.css';
 
@@ -18,6 +22,15 @@ const VoiceSampleLab = lazy(() => import('./VoiceSampleLab').then((m) => ({ defa
 const InternalPlugins = lazy(() => import('./InternalPlugins').then((m) => ({ default: m.InternalPlugins })));
 
 const ONBOARDING_KEY = 'crewos-beatcrew-onboarding-v1';
+/** Même clé que CrewOS : les réglages a11y suivent dans toute la coquille. */
+const A11Y_KEY = 'crewos-a11y';
+interface A11yPrefs { large?: boolean; motion?: boolean; contrast?: boolean }
+function loadA11y(): A11yPrefs {
+  const raw = loadLocalJson<unknown>(A11Y_KEY, {}, { label: 'les réglages d’accessibilité' });
+  if (typeof raw !== 'object' || raw === null || Array.isArray(raw)) return {};
+  const r = raw as Record<string, unknown>;
+  return { large: r.large === true, motion: r.motion === true, contrast: r.contrast === true };
+}
 
 class SurfaceBoundary extends Component<{ children: ReactNode }, { error: string | null }> {
   state = { error: null as string | null };
@@ -54,9 +67,9 @@ function Shell() {
   const [captureText, setCaptureText] = useState('');
   const [captureError, setCaptureError] = useState('');
   const [notice, setNotice] = useState('');
-  const [onboarded, setOnboarded] = useState(() => {
-    try { return localStorage.getItem(ONBOARDING_KEY) === 'done'; } catch { return true; }
-  });
+  const [onboarded, setOnboarded] = useState(() =>
+    loadLocalText(ONBOARDING_KEY, '', 'l’onboarding unifié') === 'done');
+  const [a11y, setA11y] = useState<A11yPrefs>(loadA11y);
   const searchRef = useRef<HTMLInputElement>(null);
   const captureRef = useRef<HTMLInputElement>(null);
   const goRef = useRef<(s: Surface, d?: string, hit?: SearchHit) => void>(() => {});
@@ -128,6 +141,30 @@ function Shell() {
 
   useEffect(() => { goRef.current = go; });
 
+  // Échecs de sauvegarde jamais muets : réglages (quota) et stockage
+  // local des vues -> toast BeatCrew + notice de la coquille (visible
+  // même hors surface Studio).
+  useEffect(() => {
+    setSettingsSaveErrorHandler(() => {
+      const message = 'Réglages non sauvegardés : stockage local plein ou indisponible. Ils restent actifs pour cette session ; libère de l’espace puis retouche un réglage.';
+      setNotice(message);
+      useBeatCrewStore.getState().toast(message, 'error');
+    });
+    setStorageAlertHandler((message) => {
+      setNotice(message);
+      useBeatCrewStore.getState().toast(message, 'error');
+    });
+    return () => {
+      setSettingsSaveErrorHandler(null);
+      setStorageAlertHandler(null);
+    };
+  }, []);
+
+  const updateA11y = (next: A11yPrefs) => {
+    setA11y(next);
+    persistLocalJson(A11Y_KEY, next, 'les réglages d’accessibilité');
+  };
+
   const openCapture = () => {
     setCaptureOpen(true);
     setCaptureError('');
@@ -158,7 +195,7 @@ function Shell() {
 
   const dismissOnboarding = () => {
     setOnboarded(true);
-    try { localStorage.setItem(ONBOARDING_KEY, 'done'); } catch { /* stockage indisponible */ }
+    persistLocal(ONBOARDING_KEY, 'done', 'l’onboarding unifié');
   };
 
   const onSearchKey = (e: React.KeyboardEvent) => {
@@ -169,7 +206,7 @@ function Shell() {
   };
 
   return (
-    <div className="unified-shell">
+    <div className={`unified-shell${a11y.large ? ' a11y-large' : ''}${a11y.motion ? ' a11y-reduce-motion' : ''}${a11y.contrast ? ' a11y-contrast' : ''}`}>
       <a className="unified-skip" href="#unified-main">Aller au contenu</a>
       <div className="unified-top" role="region" aria-label="Barre CrewOS BeatCrew">
         <div className="unified-brand">
@@ -212,6 +249,15 @@ function Shell() {
           + Idée express
         </button>
         <span className="unified-offline" title="Local-first : fonctionne hors ligne, cloud seulement en renfort consenti">Local-first</span>
+        <details className="unified-a11y">
+          <summary>Accessibilité</summary>
+          <label><input type="checkbox" checked={Boolean(a11y.large)}
+            onChange={(e) => updateA11y({ ...a11y, large: e.target.checked })} /> Texte agrandi</label>
+          <label><input type="checkbox" checked={Boolean(a11y.motion)}
+            onChange={(e) => updateA11y({ ...a11y, motion: e.target.checked })} /> Réduire animations</label>
+          <label><input type="checkbox" checked={Boolean(a11y.contrast)}
+            onChange={(e) => updateA11y({ ...a11y, contrast: e.target.checked })} /> Contraste renforcé</label>
+        </details>
         <button type="button" id="unified-help-btn" className="unified-help-btn" aria-expanded={showHelp}
           onClick={() => setShowHelp((v) => !v)}>Aide</button>
       </div>

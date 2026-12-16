@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react';
+import { useRef, useState } from 'react';
 import { engine } from '../audio/engine/engine';
 import { keyShort } from '../core/theory';
 import { useStore } from '../state/store';
@@ -27,7 +27,14 @@ export function Transport() {
   const metronome = useStore((s) => s.settings.metronome);
   const pos = usePlayhead();
   const [bpmText, setBpmText] = useState(String(bpm));
-  useEffect(() => setBpmText(String(bpm)), [bpm]);
+  // Resynchronisation quand le BPM change ailleurs (agents, tap tempo) :
+  // ajustement d'état pendant le rendu, motif recommandé par React,
+  // plutôt qu'un effet qui déclenche un rendu en cascade.
+  const [prevBpm, setPrevBpm] = useState(bpm);
+  if (bpm !== prevBpm) {
+    setPrevBpm(bpm);
+    setBpmText(String(bpm));
+  }
 
   const setBpm = (v: number) => {
     if (!Number.isFinite(v)) return;

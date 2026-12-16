@@ -7,10 +7,9 @@ import { CREW } from '../../agents/types';
 import {
   agentEvaluation,
   AUTONOMY_LEVELS,
-  defaultAutonomousState,
   normalizeAutonomousState,
   planAutonomousCycle,
-  recordAgentFeedback,
+  recordAttributedFeedback,
   runAutonomousCycle,
   type AutonomousMission,
   type AutonomousState,
@@ -112,6 +111,10 @@ import { APP_VERSION, confirmAction, openExternal, saveFile } from '../../platfo
 import { exportStems, exportWav, safeName } from '../../state/files';
 import { askCrew, generateBeat, loadTaste, quickAction, rateBeat } from '../../state/session';
 import { useStore } from '../../state/store';
+import { loadLocalJson, persistLocalJson } from '../../state/storage-alerts';
+import {
+  missionCompletedEvents, userFeedbackContributions, userFeedbackEventId,
+} from './studio-feedback';
 import { Icon } from '../Icon';
 
 const AUTO_KEY = 'beatcrew.autonomous-studio.v1';
@@ -119,16 +122,12 @@ const MIX_KEY = 'beatcrew.mixer-snapshots.v1';
 const BRAIN_KEY = 'beatcrew.the-brain.v1';
 
 function loadAutonomous(): AutonomousState {
-  try {
-    const raw = localStorage.getItem(AUTO_KEY);
-    return raw ? normalizeAutonomousState(JSON.parse(raw) as unknown) : defaultAutonomousState();
-  } catch {
-    return defaultAutonomousState();
-  }
+  // JSON corrompu : quarantaine + alerte (storage-alerts), pas de reset muet.
+  return normalizeAutonomousState(loadLocalJson(AUTO_KEY, null, { label: 'l’état autonome Studio OS' }));
 }
 
 function persistAutonomous(state: AutonomousState): void {
-  try { localStorage.setItem(AUTO_KEY, JSON.stringify(state)); } catch { /* stockage plein */ }
+  persistLocalJson(AUTO_KEY, state, 'l’état autonome Studio OS');
 }
 
 async function downloadJson(name: string, value: unknown): Promise<void> {
@@ -158,22 +157,17 @@ export function StudioOSView() {
   const [voiceText, setVoiceText] = useState('');
   const [midiLog, setMidiLog] = useState<string[]>([]);
   const [mixSnapshots, setMixSnapshots] = useState<MixerSnapshot[]>(() => {
-    try { return JSON.parse(localStorage.getItem(MIX_KEY) ?? '[]') as MixerSnapshot[]; } catch { return []; }
+    const loaded = loadLocalJson<unknown>(MIX_KEY, [], { label: 'les snapshots mixer A/B' });
+    return Array.isArray(loaded) ? loaded as MixerSnapshot[] : [];
   });
   const beforeCycle = useRef<typeof project | null>(null);
   const [deviceBenchmark, setDeviceBenchmark] = useState<ReturnType<typeof benchmarkDevice> | null>(null);
   const [meshLog, setMeshLog] = useState<string[]>([]);
-  const [onboarding, setOnboarding] = useState(() => {
-    try { return normalizeOnboarding(JSON.parse(localStorage.getItem('beatcrew.onboarding.v1') ?? 'null') as unknown); }
-    catch { return normalizeOnboarding(null); }
-  });
+  const [onboarding, setOnboarding] = useState(() =>
+    normalizeOnboarding(loadLocalJson('beatcrew.onboarding.v1', null, { label: 'l’onboarding Studio OS' })));
   const [brainMemory, setBrainMemory] = useState<BrainMemory>(() => {
-    try {
-      const raw = localStorage.getItem(BRAIN_KEY);
-      return raw ? normalizeBrainMemory(JSON.parse(raw) as unknown) : defaultBrainMemory();
-    } catch {
-      return defaultBrainMemory();
-    }
+    const raw = loadLocalJson(BRAIN_KEY, null, { label: 'la mémoire THE Brain' });
+    return raw ? normalizeBrainMemory(raw) : defaultBrainMemory();
   });
 
   const library = samples.list();
@@ -241,6 +235,23 @@ export function StudioOSView() {
     useStore.getState().setSettings({ autonomyLevel: cleanState.level });
   };
 
+  const [feedbackNote, setFeedbackNote] = useState('');
+  const voteBeat = (liked: boolean) => {
+    rateBeat(liked);
+    const contributions = userFeedbackContributions(project, autonomous.journal);
+    if (!contributions.length) {
+      setFeedbackNote('Aucune contribution réelle à attribuer pour ce projet : goût appris, scores agents inchangés.');
+      return;
+    }
+    const outcome = recordAttributedFeedback(autonomous, {
+      source: 'user', eventId: userFeedbackEventId(project), liked, contributions,
+    });
+    if (outcome.counted) updateAutonomous(outcome.state);
+    setFeedbackNote(outcome.counted
+      ? `Vote réparti : ${contributions.map((c) => `${CREW[c.agent].name} (${c.why})`).join(' · ')}.`
+      : outcome.reason);
+  };
+
   const plan = () => {
     const planned = planAutonomousCycle(autonomous, {
       project,
@@ -300,7 +311,16 @@ export function StudioOSView() {
           : goal),
         updatedAt: new Date().toISOString(),
       };
-      updateAutonomous(recordAgentFeedback(next, result.completed.map((m) => ({ agent: m.agent, liked: true }))));
+      // Terminé ≠ aimé : chaque mission compte comme mission, sans vote.
+      // Seul le « J’aime / Pas pour moi » de Lorenzo déplace les scores.
+      let attributed = next;
+      for (const event of missionCompletedEvents(result.completed, result.journal)) {
+        attributed = recordAttributedFeedback(attributed, {
+          source: 'mission-completed', eventId: event.eventId, liked: false,
+          contributions: event.contributions,
+        }).state;
+      }
+      updateAutonomous(attributed);
       toast(`Cycle terminé : ${result.completed.length} mission(s), ${result.blocked.length} bloquée(s)${result.stoppedReason ? ` — ${result.stoppedReason}` : ''}.`);
     } finally {
       setBusy('');
@@ -381,7 +401,7 @@ export function StudioOSView() {
     const snapshot = mixerSnapshot(project, `Mix ${new Date().toLocaleTimeString('fr-FR')}`);
     const next = [snapshot, ...mixSnapshots].slice(0, 24);
     setMixSnapshots(next);
-    try { localStorage.setItem(MIX_KEY, JSON.stringify(next)); } catch { /* stockage plein */ }
+    persistLocalJson(MIX_KEY, next, 'les snapshots mixer A/B');
     toast('Snapshot mixer A/B enregistré localement.');
   };
 
@@ -461,7 +481,7 @@ export function StudioOSView() {
       storageBudgets,
     }).updatedMemory;
     setBrainMemory(next);
-    try { localStorage.setItem(BRAIN_KEY, JSON.stringify(next)); } catch { /* stockage plein */ }
+    persistLocalJson(BRAIN_KEY, next, 'la mémoire THE Brain');
     toast(liked ? 'THE Brain a appris ce goût contextuel.' : 'THE Brain a corrigé ses préférences contextuelles.');
   };
 
@@ -493,7 +513,7 @@ export function StudioOSView() {
     thermal: 'unknown', clusterNodesOnline: 0, // nœuds ci-dessous = simulation, aucun cluster réel détecté
     cloudConfigured: false, cloudQuotaRemaining: 0, cloudLicenseConfirmed: false,
     localModelInstalled: false, effectsMode: 'assisted', lockedEffectParams: [],
-  }), [hardware, meshNodes]);
+  }), [hardware]);
   const exportRealisticPreview = async () => {
     const sr = 44100;
     const string = renderPluckedString(57, { sampleRate: sr, seconds: 3, velocity: 0.82, body: 0.55 });
@@ -604,9 +624,14 @@ export function StudioOSView() {
             </p>
           ))}
           <div className="row wrap">
-            <button className="btn small ghost" onClick={() => { rateBeat(true); updateAutonomous(recordAgentFeedback(autonomous, [{ agent: 'producer', liked: true }, { agent: 'critic', liked: true }])); }}>J’aime : apprendre</button>
-            <button className="btn small ghost" onClick={() => { rateBeat(false); updateAutonomous(recordAgentFeedback(autonomous, [{ agent: 'producer', liked: false }])); }}>Pas pour moi : corriger</button>
+            <button className="btn small ghost" onClick={() => voteBeat(true)}>J’aime : apprendre</button>
+            <button className="btn small ghost" onClick={() => voteBeat(false)}>Pas pour moi : corriger</button>
           </div>
+          <p className="tiny muted" style={{ margin: 0 }}>
+            Ton vote est réparti selon les contributions réelles (notes par rôle, missions terminées au journal),
+            une fois par version du projet. Un cycle terminé compte les missions, sans vote : l’équipe ne se note pas elle-même.
+            {feedbackNote ? ` ${feedbackNote}` : ''}
+          </p>
           <p className="tiny muted" style={{ margin: 0 }}>
             Évaluation agents : {agentEvaluation(autonomous).slice(0, 5).map((a) => `${a.name} ${a.score}/100`).join(' · ')}
           </p>
@@ -945,7 +970,7 @@ export function StudioOSView() {
                     : [...onboarding.done, step.id];
                   const next = { ...onboarding, done };
                   setOnboarding(next);
-                  try { localStorage.setItem('beatcrew.onboarding.v1', JSON.stringify(next)); } catch { /* stockage plein */ }
+                  persistLocalJson('beatcrew.onboarding.v1', next, 'l’onboarding Studio OS');
                 }}>
                 {onboarding.done.includes(step.id) ? '✓ ' : ''}{step.label}
               </button>

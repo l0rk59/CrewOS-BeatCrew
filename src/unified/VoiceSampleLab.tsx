@@ -42,12 +42,23 @@ export function VoiceSampleLab() {
   const chops = useMemo(() => (audio ? chopBySilence(audio).length : 0), [audio]);
 
   const decode = async (blob: Blob, name: string) => {
+    // Plafond avant lecture/décodage (aligné import sample) + erreur dite
+    // à l'utilisateur plutôt qu'un rejet de promesse silencieux (vague 2).
+    if (blob.size > 100 * 1024 * 1024) {
+      setMsg(`« ${name} » est trop lourd : ${(blob.size / 1024 / 1024).toFixed(0)} Mo (maximum 100 Mo). Découpe-le d'abord.`);
+      return;
+    }
     const ctx = new AudioContext();
-    const buf = await ctx.decodeAudioData(await blob.arrayBuffer());
-    setAudio(buf.getChannelData(0).slice());
-    setAudioName(name);
-    setMsg(`Audio chargé : ${name} (${buf.duration.toFixed(2)} s). Analyse silence/chops prête.`);
-    await ctx.close();
+    try {
+      const buf = await ctx.decodeAudioData(await blob.arrayBuffer());
+      setAudio(buf.getChannelData(0).slice());
+      setAudioName(name);
+      setMsg(`Audio chargé : ${name} (${buf.duration.toFixed(2)} s). Analyse silence/chops prête.`);
+    } catch {
+      setMsg(`« ${name} » : format audio non reconnu ou fichier corrompu.`);
+    } finally {
+      await ctx.close().catch(() => { /* déjà fermé */ });
+    }
   };
 
   const record = async () => {

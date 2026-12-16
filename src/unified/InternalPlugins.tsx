@@ -1,9 +1,20 @@
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import { useStore } from '../state/store';
 import {
   INTERNAL_PLUGINS, instantiatePlugin, measurePluginQuality, setPluginParam,
   suiteReport, type PluginInstance,
 } from '../audio/plugins/internalSuite';
+import { engine } from '../audio/engine/engine';
+import { INSTRUMENT_PLUGIN_FAMILIES } from '../audio/plugins/realtime';
+
+type WorkletStatus = 'not-needed' | 'pending' | 'ready' | 'unavailable' | 'no-context';
+const WORKLET_LABELS: Record<WorkletStatus, string> = {
+  'no-context': 'moteur audio pas encore démarré (premier toucher/lecture)',
+  'not-needed': 'aucun insert worklet requis par ce projet',
+  pending: 'chargement du worklet d’inserts…',
+  ready: 'worklet d’inserts prêt (gate, de-esser, restauration, pitch/formant audibles)',
+  unavailable: '⚠ worklet indisponible : ces inserts sonnent secs, le reste de la chaîne joue',
+};
 
 /** Suite de plugins internes : registre, paramètres, verrous, A/B, qualité. */
 export function InternalPlugins() {
@@ -30,15 +41,42 @@ export function InternalPlugins() {
       if (list && i >= 0) list[i] = next;
     });
   };
+  const [workletStatus, setWorkletStatus] = useState<WorkletStatus>('no-context');
+  useEffect(() => {
+    const read = () => setWorkletStatus(engine.graph?.pluginWorkletStatus ?? 'no-context');
+    read();
+    const timer = window.setInterval(read, 1000);
+    return () => window.clearInterval(timer);
+  }, []);
+  const checkWorklet = async () => {
+    try {
+      await engine.ensure();
+      setWorkletStatus(engine.graph?.pluginWorkletStatus ?? 'no-context');
+    } catch {
+      setWorkletStatus(engine.graph?.pluginWorkletStatus ?? 'unavailable');
+    }
+  };
+  // Instrument déjà branché sur la piste (le scheduler joue le premier
+  // non-bypassé) : attacher un autre le remplace, jamais d'empilement muet.
+  const attachedInstrument = track?.plugins?.find(
+    (x) => !x.bypass && x.pluginId in INSTRUMENT_PLUGIN_FAMILIES,
+  );
   const attach = () => {
     useStore.getState().update((draft) => {
       if (plugin.kind === 'mastering') {
         draft.masterPlugins = [...(draft.masterPlugins ?? []).filter((x) => x.pluginId !== selectedId), inst];
       } else {
         const t = draft.tracks.find((x) => x.id === track?.id);
-        if (t) t.plugins = [...(t.plugins ?? []).filter((x) => x.pluginId !== selectedId), inst];
+        if (t) {
+          t.plugins = [
+            ...(t.plugins ?? []).filter((x) => x.pluginId !== selectedId
+              && (plugin.kind !== 'instrument' || !(x.pluginId in INSTRUMENT_PLUGIN_FAMILIES))),
+            inst,
+          ];
+        }
       }
     });
+    void checkWorklet();
   };
   const detach = () => {
     useStore.getState().update((draft) => {
@@ -76,18 +114,24 @@ export function InternalPlugins() {
         </p>
         <p role="status">
           {plugin.kind === 'instrument'
-            ? 'Instrument : noyau DSP mesuré + presets blueprints ; le jeu passe par les pistes synth/sampler du studio.'
+            ? attached
+              ? `Instrument branché sur la piste ${track?.name ?? ''} : le scheduler le joue en temps réel (famille ${INSTRUMENT_PLUGIN_FAMILIES[selectedId] ?? plugin.family}, paramètres/automation/verrous ci-dessous).`
+              : `Instrument non branché : attache-le à la piste ${track?.name ?? ''} pour qu'elle le joue${attachedInstrument ? ` (remplacera « ${INTERNAL_PLUGINS.find((x) => x.id === attachedInstrument.pluginId)?.name ?? attachedInstrument.pluginId} », un seul instrument par piste)` : ''}.`
             : attached
               ? `Branché en temps réel sur ${plugin.kind === 'mastering' ? 'le bus master' : `la piste ${track?.name ?? ''}`} (live + export, automation au step, bypass, verrous).`
               : `Non branché : attache-le à ${plugin.kind === 'mastering' ? 'le bus master' : `la piste ${track?.name ?? ''}`} pour l'entendre en temps réel.`}
         </p>
-        {plugin.kind !== 'instrument' && (
-          <div className="row wrap">
-            {attached
-              ? <button type="button" className="chip" onClick={detach}>Détacher</button>
-              : <button type="button" className="chip on" onClick={attach}>Attacher en temps réel</button>}
-          </div>
-        )}
+        <div className="row wrap">
+          {attached
+            ? <button type="button" className="chip" onClick={detach}>Détacher</button>
+            : <button type="button" className="chip on" onClick={attach}>
+                {plugin.kind === 'instrument' ? `Attacher l’instrument à ${track?.name ?? 'la piste'}` : 'Attacher en temps réel'}
+              </button>}
+        </div>
+        <p role={workletStatus === 'unavailable' ? 'alert' : 'status'}>
+          Worklet d’inserts : {WORKLET_LABELS[workletStatus]}.
+          {' '}<button type="button" className="chip" onClick={() => void checkWorklet()}>Vérifier / préparer</button>
+        </p>
         <div className="row wrap">
           {(['auto', 'assisté', 'manuel'] as const).map((m) => (
             <button key={m} type="button" className={inst.mode === m ? 'chip on' : 'chip'}

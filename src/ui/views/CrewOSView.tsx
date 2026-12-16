@@ -56,6 +56,8 @@ import { APP_VERSION, confirmAction, DEMO, pickFile, saveFile } from '../../plat
 import { exportProjectFile, safeName } from '../../state/files';
 import { applyCrewTaste, loadTaste, openProject, saveNow } from '../../state/session';
 import { useStore } from '../../state/store';
+import { loadLocalJson, loadLocalText, persistLocal, removeLocal, reportStorageFailure } from '../../state/storage-alerts';
+import { quarantineRaw } from '../../state/quarantine';
 import { Icon } from '../Icon';
 
 const INBOX_KEY = 'beatcrew.crewos.inbox.v1';
@@ -77,21 +79,23 @@ function stripAudio(bundle: CrewLinkBundle): CrewLinkBundle {
 }
 
 function loadInbox(): CrewLinkBundle | null {
+  const raw = loadLocalJson<unknown>(INBOX_KEY, null, { label: 'l’inbox CrewOS CrewLink' });
+  if (!raw) return null;
   try {
-    const raw = localStorage.getItem(INBOX_KEY);
-    return raw ? parseCrewLink(JSON.parse(raw) as unknown) : null;
+    return parseCrewLink(raw);
   } catch {
+    // JSON lisible mais bundle invalide : quarantaine + alerte, pas de perte muette.
+    const kept = quarantineRaw(INBOX_KEY, JSON.stringify(raw), 'Bundle CrewLink inbox invalide à la relecture.');
+    reportStorageFailure('l’inbox CrewOS CrewLink',
+      kept ? 'Bundle invalide mis en quarantaine.' : 'Bundle invalide, quarantaine impossible (quota).');
     return null;
   }
 }
 
 function persistInbox(bundle: CrewLinkBundle | null): void {
-  try {
-    if (bundle) localStorage.setItem(INBOX_KEY, serializeCrewLink(stripAudio(bundle)));
-    else localStorage.removeItem(INBOX_KEY);
-  } catch {
-    /* inbox trop grosse ou stockage indisponible : elle reste en mémoire */
-  }
+  // Échec quota = alerte visible ; l'inbox reste en mémoire pour la session.
+  if (bundle) persistLocal(INBOX_KEY, serializeCrewLink(stripAudio(bundle)), 'l’inbox CrewOS CrewLink');
+  else removeLocal(INBOX_KEY, 'l’inbox CrewOS CrewLink');
 }
 
 async function copyText(text: string): Promise<boolean> {
@@ -132,9 +136,8 @@ export function CrewOSView() {
   const [report, setReport] = useState('');
   const [busy, setBusy] = useState('');
   const [includeAudio, setIncludeAudio] = useState(false);
-  const [appliedTaste, setAppliedTaste] = useState<string>(() => {
-    try { return localStorage.getItem(APPLIED_KEY) ?? ''; } catch { return ''; }
-  });
+  const [appliedTaste, setAppliedTaste] = useState<string>(() =>
+    loadLocalText(APPLIED_KEY, '', 'le marqueur de goût CrewOS appliqué'));
   const [aiPrompt, setAiPrompt] = useState('');
   const [aiSensitivity, setAiSensitivity] = useState<AiSensitivity>('personal');
   const [aiHeavy, setAiHeavy] = useState(false);
@@ -260,7 +263,7 @@ export function CrewOSView() {
     const applied = applyCrewTaste(bundle.taste, bundle.entities.feedback);
     const identity = bundleIdentity(bundle);
     setAppliedTaste(identity);
-    try { localStorage.setItem(APPLIED_KEY, identity); } catch { /* mémoire seulement */ }
+    persistLocal(APPLIED_KEY, identity, 'le marqueur de goût CrewOS appliqué');
     toast(applied ? 'Goût et feedback CrewOS fusionnés avec ceux de BeatCrew.' : 'Aucun goût exploitable dans ce bundle.');
   };
 

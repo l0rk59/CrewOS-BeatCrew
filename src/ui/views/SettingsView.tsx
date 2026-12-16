@@ -20,6 +20,13 @@ import {
   type AiPolicy,
   type AiProviderId,
 } from '../../integration/ai-gateway';
+import { FreeProviderError, WIRED_FREE_ENDPOINTS, type FreeQuotaLedgerEntry } from '../../integration/free-provider-gateway';
+import type { FreeProviderPurpose } from '../../unified/freeProviders';
+import {
+  hasSessionFreeProviderKey, loadCandidateConfigs, loadQuotaLedger, providerLabel,
+  runFreeChatFromSettings, saveCandidateConfigs, saveQuotaLedger, storeFreeProviderKey,
+  type FreeCandidateConfig,
+} from './free-provider-ui';
 
 const EFFORTS: Array<{ id: Effort; label: string }> = [
   { id: 'low', label: 'Rapide' },
@@ -296,6 +303,211 @@ function AiGatewaySettings() {
   );
 }
 
+/**
+ * Fournisseurs IA gratuits branchés (budget strictement 0 €) : candidats
+ * Groq / OpenRouter :free / Gemini / Cloudflare, clés au coffre système
+ * (keyref://), registre de quotas persisté, erreurs et tentatives
+ * affichées telles quelles. Sensible = refus local, rien ne part.
+ */
+function FreeProvidersSettings() {
+  const s = useStore((st) => st.settings);
+  const [configs, setConfigs] = useState<FreeCandidateConfig[]>(loadCandidateConfigs);
+  const [ledger, setLedger] = useState<FreeQuotaLedgerEntry[]>(loadQuotaLedger);
+  const [keyInputs, setKeyInputs] = useState<Record<string, string>>({});
+  const [keyNotes, setKeyNotes] = useState<Record<string, string>>({});
+  const [prompt, setPrompt] = useState('');
+  const [sensitivity, setSensitivity] = useState<'public' | 'personal' | 'private-notes' | 'raw-audio'>('public');
+  const [purpose, setPurpose] = useState<FreeProviderPurpose>('prototype');
+  const [consent, setConsent] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const [outcome, setOutcome] = useState<{
+    text: string; provenance: string; quotaNote: string;
+    attempts: Array<{ providerId: string; ok: boolean; detail: string }>;
+    distillation?: string;
+  } | null>(null);
+  const [error, setError] = useState<{ message: string; attempts: Array<{ providerId: string; ok: boolean; detail: string }> } | null>(null);
+
+  const updateConfigs = (next: FreeCandidateConfig[]) => { setConfigs(next); saveCandidateConfigs(next); };
+  const patchConfig = (providerId: string, patch: Partial<FreeCandidateConfig>) =>
+    updateConfigs(configs.map((c) => (c.providerId === providerId ? { ...c, ...patch } : c)));
+  const patchLedger = (providerId: string, patch: Partial<FreeQuotaLedgerEntry>) => {
+    const existing = ledger.find((e) => e.providerId === providerId);
+    const entry: FreeQuotaLedgerEntry = {
+      providerId, left: existing?.left ?? 0,
+      resetAt: existing?.resetAt ?? new Date(Date.now() + 86_400_000).toISOString(), ...patch,
+    };
+    const next = [...ledger.filter((e) => e.providerId !== providerId), entry];
+    setLedger(next);
+    saveQuotaLedger(next);
+  };
+
+  const saveKey = async (providerId: string) => {
+    const outcomeKey = await storeFreeProviderKey(providerId, keyInputs[providerId] ?? '', !!s.aiClearKeyConsent);
+    setKeyInputs((m) => ({ ...m, [providerId]: '' }));
+    setKeyNotes((m) => ({
+      ...m,
+      [providerId]: outcomeKey === 'vault'
+        ? 'Clé rangée dans le coffre système (keyref://' + providerId + '), jamais dans les réglages ni CrewLink.'
+        : outcomeKey === 'erased'
+          ? 'Clé effacée du coffre et de la session.'
+          : outcomeKey === 'vault-failed'
+            ? '⚠ Coffre en échec : clé gardée en mémoire de session seulement, pas en clair.'
+            : 'Pas de coffre chiffré : clé gardée en mémoire de session seulement (perdue à la fermeture), jamais en clair.',
+    }));
+  };
+
+  const send = async () => {
+    if (!prompt.trim()) { useStore.getState().toast('Écris d’abord ta demande non sensible.', 'error'); return; }
+    setBusy(true);
+    setOutcome(null);
+    setError(null);
+    try {
+      const result = await runFreeChatFromSettings({
+        configs, ledger, prompt: prompt.trim(), sensitivity, consentCloud: consent, purpose,
+        existingAiKey: { provider: s.aiProvider, key: s.aiApiKey },
+      });
+      setLedger(result.ledger);
+      saveQuotaLedger(result.ledger);
+      setOutcome({
+        text: result.result.text,
+        provenance: `${result.result.providerId} · ${result.result.model} · ${result.result.provenance}`,
+        quotaNote: result.quotaNote,
+        attempts: result.result.attempts,
+        distillation: `Distillé localement : ${result.result.distillation.providerName}, licence « ${result.result.distillation.licence} », quota « ${result.result.distillation.quota} », vérifié ${result.result.distillation.verified}.`,
+      });
+    } catch (e) {
+      setError({
+        message: e instanceof Error ? e.message : String(e),
+        attempts: e instanceof FreeProviderError ? e.attempts : [],
+      });
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  return (
+    <div className="card col" style={{ gap: 12 }}>
+      <h2 className="h3">Fournisseurs IA gratuits — budget 0 €</h2>
+      <p className="small muted">
+        <strong>Budget : 0 €, strictement.</strong> Aucun repli payant, aucun multi-compte, aucun contournement de quota.
+        Seuls les endpoints vérifiés sont branchés ; les clés vivent dans le coffre système (référence keyref://),
+        le sensible reste local, et chaque tentative — réussie ou refusée — est affichée ci-dessous.
+        La clé AI Gateway déjà saisie est réutilisée pour Groq/OpenRouter.
+      </p>
+      {configs.map((config) => {
+        const entry = ledger.find((e) => e.providerId === config.providerId);
+        const wired = WIRED_FREE_ENDPOINTS[config.providerId];
+        return (
+          <div key={config.providerId} className="col" style={{ gap: 6, borderTop: '1px solid var(--border, #2b3247)', paddingTop: 8 }}>
+            <label className="row" style={{ gap: 8 }}>
+              <input type="checkbox" checked={config.enabled}
+                onChange={(e) => patchConfig(config.providerId, { enabled: e.target.checked })} />
+              <span><strong>{providerLabel(config.providerId)}</strong> · hôte {wired?.host} · keyref://{config.providerId}
+                {hasSessionFreeProviderKey(config.providerId) ? ' · clé de session présente' : ''}</span>
+            </label>
+            <div className="row wrap" style={{ gap: 8 }}>
+              <div className="field">
+                <label htmlFor={`free-model-${config.providerId}`}>Modèle{config.providerId === 'openrouter-free' ? ' (:free obligatoire)' : ''}</label>
+                <input id={`free-model-${config.providerId}`} className="input" value={config.model}
+                  onChange={(e) => patchConfig(config.providerId, { model: e.target.value })}
+                  autoComplete="off" spellCheck={false} placeholder="nom exact chez le fournisseur" />
+              </div>
+              <div className="field">
+                <label htmlFor={`free-base-${config.providerId}`}>Base URL{wired?.requiresUserBaseUrl ? ' (requise : ton compte)' : ' (optionnel)'}</label>
+                <input id={`free-base-${config.providerId}`} className="input" value={config.baseUrl}
+                  onChange={(e) => patchConfig(config.providerId, { baseUrl: e.target.value })}
+                  autoComplete="off" spellCheck={false} placeholder={wired?.defaultBaseUrl || 'https://api.cloudflare.com/client/v4/accounts/…/ai/v1'} />
+              </div>
+              <div className="field">
+                <label htmlFor={`free-quota-${config.providerId}`}>Appels gratuits restants (suivis)</label>
+                <input id={`free-quota-${config.providerId}`} className="input" type="number" min={0}
+                  value={entry?.left ?? ''} placeholder="non suivi"
+                  onChange={(e) => patchLedger(config.providerId, { left: Math.max(0, Math.floor(Number(e.target.value) || 0)) })} />
+              </div>
+              <div className="field">
+                <label htmlFor={`free-reset-${config.providerId}`}>Reset du quota</label>
+                <input id={`free-reset-${config.providerId}`} className="input" type="datetime-local"
+                  value={entry ? entry.resetAt.slice(0, 16) : ''}
+                  onChange={(e) => {
+                    const at = new Date(e.target.value);
+                    if (!Number.isNaN(at.getTime())) patchLedger(config.providerId, { resetAt: at.toISOString() });
+                  }} />
+              </div>
+            </div>
+            <div className="row wrap" style={{ gap: 8 }}>
+              <div className="field grow">
+                <label htmlFor={`free-key-${config.providerId}`}>Clé API {providerLabel(config.providerId)} (coffre)</label>
+                <input id={`free-key-${config.providerId}`} className="input" type="password"
+                  value={keyInputs[config.providerId] ?? ''}
+                  onChange={(e) => setKeyInputs((m) => ({ ...m, [config.providerId]: e.target.value }))}
+                  autoComplete="off" spellCheck={false} placeholder="coller puis ranger au coffre" />
+              </div>
+              <button className="btn small" onClick={() => void saveKey(config.providerId)}>Ranger la clé</button>
+              <button className="btn small ghost" onClick={() => { setKeyInputs((m) => ({ ...m, [config.providerId]: '' })); void storeFreeProviderKey(config.providerId, '', false).then(() => setKeyNotes((m) => ({ ...m, [config.providerId]: 'Clé effacée du coffre et de la session.' }))); }}>Effacer</button>
+            </div>
+            {keyNotes[config.providerId] && <p className="tiny muted">{keyNotes[config.providerId]}</p>}
+            {!entry && <p className="tiny muted">Quota non suivi : ce candidat sera refusé tant que restants + reset ne sont pas renseignés (aucun appel deviné).</p>}
+          </div>
+        );
+      })}
+      <div className="field">
+        <label htmlFor="free-prompt">Demande au cloud gratuit (non sensible)</label>
+        <textarea id="free-prompt" className="input" rows={3} value={prompt}
+          onChange={(e) => setPrompt(e.target.value)}
+          placeholder="Ex. : trois idées d’arrangement pour un beat drill sombre 142 BPM" />
+      </div>
+      <div className="row wrap" style={{ gap: 8 }}>
+        <div className="field">
+          <label htmlFor="free-sensitivity">Sensibilité</label>
+          <select id="free-sensitivity" value={sensitivity} onChange={(e) => setSensitivity(e.target.value as typeof sensitivity)}>
+            <option value="public">Publique / non sensible</option>
+            <option value="personal">Personnelle (local uniquement)</option>
+            <option value="private-notes">Notes privées (local uniquement)</option>
+            <option value="raw-audio">Audio brut (local uniquement)</option>
+          </select>
+        </div>
+        <div className="field">
+          <label htmlFor="free-purpose">Usage</label>
+          <select id="free-purpose" value={purpose} onChange={(e) => setPurpose(e.target.value as FreeProviderPurpose)}>
+            <option value="prototype">Prototype</option>
+            <option value="production">Production</option>
+            <option value="commercial">Commercial</option>
+          </select>
+        </div>
+        <label className="row" style={{ gap: 8, alignItems: 'flex-start' }}>
+          <input type="checkbox" checked={consent} onChange={(e) => setConsent(e.target.checked)} style={{ marginTop: 3 }} />
+          <span className="small">J’autorise cet envoi précis au fournisseur gratuit coché (budget 0 €).</span>
+        </label>
+      </div>
+      <div className="row wrap">
+        <button className="btn small primary" disabled={busy || DEMO} onClick={() => void send()}>
+          {busy ? <span className="spinner" /> : <Icon name="bolt" />} Envoyer (0 €)
+        </button>
+        {DEMO && <span className="tiny muted">Démo web : aucun appel réseau.</span>}
+      </div>
+      {outcome && (
+        <div className="col" style={{ gap: 6 }} role="status">
+          <p className="small"><strong>{outcome.provenance}</strong> · {outcome.quotaNote}</p>
+          <p className="small" style={{ whiteSpace: 'pre-wrap' }}>{outcome.text}</p>
+          {outcome.distillation && <p className="tiny muted">{outcome.distillation}</p>}
+          {outcome.attempts.map((a, i) => (
+            <p key={i} className="tiny muted" style={{ margin: 0 }}>{a.ok ? '✓' : '✗'} {a.providerId} — {a.detail}</p>
+          ))}
+        </div>
+      )}
+      {error && (
+        <div className="col" style={{ gap: 6 }} role="alert">
+          <p className="small">⚠ {error.message}</p>
+          {error.attempts.map((a, i) => (
+            <p key={i} className="tiny muted" style={{ margin: 0 }}>✗ {a.providerId} — {a.detail}</p>
+          ))}
+          <p className="tiny muted">Aucun repli inventé : corrige la cause ci-dessus, ou reste sur THE Brain local.</p>
+        </div>
+      )}
+    </div>
+  );
+}
+
 export function SettingsView() {
   const s = useStore((st) => st.settings);
   const set = useStore.getState().setSettings;
@@ -472,6 +684,8 @@ export function SettingsView() {
 
         <AiGatewaySettings />
 
+        <FreeProvidersSettings />
+
         <Banks />
 
         <div className="card col" style={{ gap: 12 }}>
@@ -506,6 +720,9 @@ export function SettingsView() {
           </p>
           <p className="small muted">
             Références de mix et d’arrangement : Mixo, Masta et Visio visent les mesures (volume, punch, largeur, courbe tonale, mouvement de l’énergie) de {credits ? credits.heard : '…'} productions publiées par des netlabels sous licences Creative Commons sur l’Internet Archive, écoutées par l’oreille de l’équipe. Seules des statistiques par style sont embarquées : aucun son ni aucune note. Merci à leurs artistes ; la liste complète est dans le dépôt (training/CORPUS.md).
+          </p>
+          <p className="small muted">
+            Progressions d’accords : statistiques issues de Chordonomicon (Kantarelis et al., 2024, arXiv:2410.22046), sous licence CC BY-NC 4.0, et références de mix majoritairement CC NC/ND. Avant toute release monétisée : validation juridique ou désactivation de ces sources — le registre de provenance embarqué bloque la revendication « libre commercial » tant que ce n’est pas fait.
           </p>
           <Notices />
           <p className="small muted">

@@ -8,7 +8,11 @@ import { useStore } from '../state/store';
 /** Calls fn on every animation frame while active. */
 export function useFrame(fn: () => void, active = true): void {
   const ref = useRef(fn);
-  ref.current = fn;
+  // Mise à jour après commit, pas pendant le rendu (react-hooks/refs) :
+  // la boucle rAF lit toujours la dernière closure committée.
+  useEffect(() => {
+    ref.current = fn;
+  });
   useEffect(() => {
     if (!active) return;
     let id = 0;
@@ -32,10 +36,8 @@ export function usePlayhead(): number {
     last.current = now;
     setPos(engine.position());
   }, playing);
-  useEffect(() => {
-    if (!playing) setPos(-1);
-  }, [playing]);
-  return pos;
+  // Dérivé plutôt que synchronisé par effet : arrêté = -1, sans rendu en plus.
+  return playing ? pos : -1;
 }
 
 export function useSamples(): SampleMeta[] {

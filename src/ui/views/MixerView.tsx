@@ -4,6 +4,7 @@ import { engine } from '../../audio/engine/engine';
 import { renderProject } from '../../audio/engine/render';
 import { measureLoudness } from '../../audio/dsp/analysis';
 import { useStore } from '../../state/store';
+import { loadLocalJson, persistLocalJson } from '../../state/storage-alerts';
 import { quickAction } from '../../state/session';
 import { useFrame } from '../hooks';
 import { distributeLevels, meterHeight, type MeterElement } from '../meters';
@@ -157,12 +158,8 @@ function MasterPanel() {
 const RACK_KEY = 'beatcrew.effects-rack.v1';
 
 function loadRack(): EffectsRackState {
-  try {
-    const raw = localStorage.getItem(RACK_KEY);
-    return normalizeEffectsRackState(raw ? JSON.parse(raw) as unknown : null);
-  } catch {
-    return normalizeEffectsRackState(null);
-  }
+  // Rack corrompu : quarantaine + alerte, pas de reset muet.
+  return normalizeEffectsRackState(loadLocalJson(RACK_KEY, null, { label: 'le rack d’effets du mixer' }));
 }
 
 function EffectsRackPanel({ track }: { track: Track }) {
@@ -179,7 +176,7 @@ function EffectsRackPanel({ track }: { track: Track }) {
 
   const persist = (next: EffectsRackState) => {
     setRack(next);
-    try { localStorage.setItem(RACK_KEY, JSON.stringify(next)); } catch { /* stockage plein */ }
+    persistLocalJson(RACK_KEY, next, 'le rack d’effets du mixer');
   };
 
   useEffect(() => onMidiMessage((msg) => {

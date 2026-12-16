@@ -167,7 +167,8 @@ export function SamplerView() {
   const [range, setRange] = useState<[number, number] | null>(null);
   const [sens, setSens] = useState(0.5);
   const [count, setCount] = useState(8);
-  const [info, setInfo] = useState<string>('');
+  const sampleInfo = (s: typeof sel) => (s ? [s.bpm ? `${Math.round(s.bpm * 10) / 10} BPM` : '', s.key ?? ''].filter(Boolean).join(' · ') : '');
+  const [info, setInfo] = useState<string>(() => sampleInfo(sel));
   const [semis, setSemis] = useState(0);
   const [digStyle, setDigStyle] = useState<DigStyle>('soul');
   const [busy, setBusy] = useState('');
@@ -175,11 +176,16 @@ export function SamplerView() {
   const [recLevel, setRecLevel] = useState(0);
   const [recording, setRecording] = useState(false);
 
-  useEffect(() => {
+  // Changement de sample : réinitialisation pendant le rendu (motif React)
+  // plutôt qu'un effet setState + dépendance manquante sur `sel` entier —
+  // seul l'id déclenche, un BPM détecté ensuite n'efface pas les chops.
+  const [prevSelId, setPrevSelId] = useState(sel?.id);
+  if (sel?.id !== prevSelId) {
+    setPrevSelId(sel?.id);
     setSlices([]);
     setRange(null);
-    setInfo(sel ? [sel.bpm ? `${Math.round(sel.bpm * 10) / 10} BPM` : '', sel.key ?? ''].filter(Boolean).join(' · ') : '');
-  }, [sel?.id]);
+    setInfo(sampleInfo(sel));
+  }
 
   useFrame(() => {
     if (rec.current) setRecLevel(rec.current.level());

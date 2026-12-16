@@ -140,9 +140,11 @@ export function AgentsView() {
 
   const active = useMemo(() => {
     const set = new Set<AgentId>();
-    if (!busy) return set;
-    const now = Date.now();
-    for (let i = log.length - 1; i >= 0 && i >= log.length - 6; i--) if (now - log[i].time < 8000) set.add(log[i].agent);
+    if (!busy || log.length === 0) return set;
+    // Référence = dernier événement du log, pas Date.now() pendant le
+    // rendu (purity) : agents intervenus dans les 8 s avant lui.
+    const latest = log[log.length - 1]!.time;
+    for (let i = log.length - 1; i >= 0 && i >= log.length - 6; i--) if (latest - log[i].time < 8000) set.add(log[i].agent);
     return set;
   }, [busy, log]);
 

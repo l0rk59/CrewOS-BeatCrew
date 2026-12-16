@@ -70,7 +70,7 @@ export function PianoRollView() {
     bounds,
   );
 
-  const yOf = (pitch: number) => (high - pitch) * rowH;
+  const yOf = useCallback((pitch: number) => (high - pitch) * rowH, [high, rowH]);
   const pitchAt = (y: number) => high - Math.floor(y / rowH);
   const stepAt = (x: number) => x / cellW;
   const snapStep = (s: number) => Math.max(0, Math.floor(s / snap + 1e-6) * snap);
@@ -182,7 +182,7 @@ export function PianoRollView() {
       const label = slices ? `Chop ${p - 59}` : pc === 0 || rowH >= 18 ? midiToName(p, frenchNotes) : '';
       if (label) kg.fillText(label, 4, y + rowH - 5);
     }
-  }, [width, height, rowH, cellW, low, high, notes, pattern, project.tracks, project.key, scale, scaleOnly, ghosts, track, snap, slices, frenchNotes, sel, gridFocused, cursorEff.step, cursorEff.pitch]);
+  }, [width, height, rowH, cellW, low, high, notes, pattern, project.tracks, project.key, scale, scaleOnly, ghosts, track, snap, slices, frenchNotes, sel, gridFocused, cursorEff.step, cursorEff.pitch, yOf]);
 
   // keep the keys aligned with the grid
   useEffect(() => {

@@ -18,6 +18,7 @@ import {
   defaultAiSettings, providerById,
   type AiSettings, type Capability, type ProviderSlot,
 } from './ai';
+import { loadLocalJson, loadLocalText, persistLocalJson, removeLocal } from '../../state/storage-alerts';
 
 const SETTINGS_KEY = 'crewos-ai-settings-v1';
 const KEYS_SESSION = 'crewos-ai-keys-session';
@@ -65,19 +66,16 @@ function migrateSettings(loaded: unknown): AiSettings {
 interface Usage { date: string; cloudCalls: number }
 function todayUsage(): Usage {
   const today = new Date().toISOString().slice(0, 10);
-  const loaded = readJson<Usage>(localStorage, USAGE_KEY, { date: today, cloudCalls: 0 });
+  const loaded = readJson<Usage>(localStorage, USAGE_KEY, { date: today, cloudCalls: 0 }, 'le compteur d’appels cloud CrewOS');
   return loaded.date === today ? loaded : { date: today, cloudCalls: 0 };
 }
 
 type KeyMap = Record<string, string>;
 
-function readJson<T>(storage: Storage, key: string, fallback: T): T {
-  try {
-    const raw = storage.getItem(key);
-    return raw ? (JSON.parse(raw) as T) : fallback;
-  } catch {
-    return fallback;
-  }
+function readJson<T>(storage: Storage, key: string, fallback: T, label: string, quarantine = true): T {
+  // Corrompu : quarantaine + alerte (jamais pour les clés API : la copie
+  // dupliquerait un secret, voir storage-alerts).
+  return loadLocalJson(key, fallback, { label, quarantine, storage });
 }
 
 interface AiStoreValue {
@@ -98,33 +96,30 @@ const AiContext = createContext<AiStoreValue | null>(null);
 
 export function AiProvider({ children }: { children: ReactNode }) {
   const [settings, setSettingsState] = useState<AiSettings>(() =>
-    migrateSettings(readJson<unknown>(localStorage, SETTINGS_KEY, null)),
+    migrateSettings(readJson<unknown>(localStorage, SETTINGS_KEY, null, 'les réglages IA CrewOS')),
   );
   const [usage, setUsage] = useState<Usage>(() => todayUsage());
   const [rememberKeys, setRememberKeysState] = useState<boolean>(
-    () => localStorage.getItem(KEYS_LOCAL) !== null,
+    () => loadLocalText(KEYS_LOCAL, '\0absent', 'les clés IA CrewOS mémorisées') !== '\0absent',
   );
   const [keys, setKeys] = useState<KeyMap>(() => ({
-    ...readJson<KeyMap>(localStorage, KEYS_LOCAL, {}),
-    ...readJson<KeyMap>(sessionStorage, KEYS_SESSION, {}),
+    ...readJson<KeyMap>(localStorage, KEYS_LOCAL, {}, 'les clés IA CrewOS mémorisées', false),
+    ...readJson<KeyMap>(sessionStorage, KEYS_SESSION, {}, 'les clés IA CrewOS de session', false),
   }));
 
   useEffect(() => {
-    try {
-      localStorage.setItem(SETTINGS_KEY, JSON.stringify(settings));
-    } catch { /* stockage plein/indisponible */ }
+    persistLocalJson(SETTINGS_KEY, settings, 'les réglages IA CrewOS');
   }, [settings]);
 
   const persistKeys = useCallback((next: KeyMap, remember: boolean) => {
-    try {
-      if (remember) {
-        localStorage.setItem(KEYS_LOCAL, JSON.stringify(next));
-        sessionStorage.removeItem(KEYS_SESSION);
-      } else {
-        sessionStorage.setItem(KEYS_SESSION, JSON.stringify(next));
-        localStorage.removeItem(KEYS_LOCAL);
-      }
-    } catch { /* idem */ }
+    // Échec quota = alerte visible ; les clés restent en mémoire de session.
+    if (remember) {
+      persistLocalJson(KEYS_LOCAL, next, 'les clés IA CrewOS mémorisées');
+      removeLocal(KEYS_SESSION, 'les clés IA CrewOS de session', sessionStorage);
+    } else {
+      persistLocalJson(KEYS_SESSION, next, 'les clés IA CrewOS de session', sessionStorage);
+      removeLocal(KEYS_LOCAL, 'les clés IA CrewOS mémorisées');
+    }
   }, []);
 
   const setSettings = useCallback((s: AiSettings) => setSettingsState(s), []);
@@ -149,7 +144,7 @@ export function AiProvider({ children }: { children: ReactNode }) {
       const base = prev.date === new Date().toISOString().slice(0, 10)
         ? prev : { date: new Date().toISOString().slice(0, 10), cloudCalls: 0 };
       const next = { ...base, cloudCalls: base.cloudCalls + 1 };
-      try { localStorage.setItem(USAGE_KEY, JSON.stringify(next)); } catch { /* ignore */ }
+      persistLocalJson(USAGE_KEY, next, 'le compteur d’appels cloud CrewOS');
       return next;
     });
   }, []);

@@ -72,3 +72,14 @@
 .unified-hits button.active{background:#1e2436}
 .unified-nav button:disabled,.unified-subnav button:disabled{opacity:.45;cursor:wait}
 @media (max-width:720px){.unified-capture,.unified-notice{margin-inline:.6rem}}
+
+/* Accessibilité liftée de CrewOS vers toute la coquille unifiée (même clé
+   crewos-a11y) : studio, plugins, voix et CrewOS en bénéficient. */
+.unified-shell.a11y-large{font-size:112.5%}
+.unified-shell.a11y-reduce-motion *{animation:none!important;transition:none!important;scroll-behavior:auto!important}
+.unified-shell.a11y-contrast{color:#fff}
+.unified-shell.a11y-contrast .unified-top,.unified-shell.a11y-contrast .unified-nav,.unified-shell.a11y-contrast .unified-subnav{border-color:#fff}
+.unified-shell.a11y-contrast button,.unified-shell.a11y-contrast input{border-color:#fff}
+.unified-a11y{position:relative}
+.unified-a11y summary{cursor:pointer;min-height:44px;display:flex;align-items:center;padding:.5rem .9rem;border:1px solid #2b3247;border-radius:999px;background:#12151f}
+.unified-a11y label{display:flex;gap:.5rem;align-items:center;padding:.35rem .6rem;background:#151926;border:1px solid #2b3247}

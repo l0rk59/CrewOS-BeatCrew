@@ -17,6 +17,7 @@ import { PHASE_MODULES } from './core/modules';
 import { useEffect, useState } from 'react';
 import { INTENTIONS, runAutonomousStudio, type AutonomyLevel } from './core/connectivity';
 import { altDestinationIndex, foldSearchText, isTypingTarget } from '../unified/shortcuts';
+import { loadLocalJson, loadLocalText, persistLocal, persistLocalJson } from '../state/storage-alerts';
 
 const AUTONOMY_LEVELS: AutonomyLevel[] = ['manuel', 'assisté', 'autonome créatif', 'autonome studio'];
 
@@ -35,17 +36,20 @@ const NAV: { id: AppId; emoji: string }[] = [
 export default function App({ embeddedRoute, hideSidebar = false }: { embeddedRoute?: AppId; hideSidebar?: boolean } = {}) {
   const { route, navigate, state, dispatch, undo, canUndo } = useStore();
   useEffect(() => { if (embeddedRoute && route.app !== embeddedRoute) navigate(embeddedRoute); }, [embeddedRoute, route.app, navigate]);
-  const [a11y, setA11y] = useState(() => {
-    try { return JSON.parse(localStorage.getItem('crewos-a11y') ?? '{}') as { large?: boolean; motion?: boolean; contrast?: boolean }; } catch { return {}; }
+  const [a11y, setA11y] = useState<{ large?: boolean; motion?: boolean; contrast?: boolean }>(() => {
+    const raw = loadLocalJson<unknown>('crewos-a11y', {}, { label: 'les réglages d’accessibilité CrewOS' });
+    return typeof raw === 'object' && raw !== null && !Array.isArray(raw)
+      ? raw as { large?: boolean; motion?: boolean; contrast?: boolean } : {};
   });
   const [autonomy, setAutonomy] = useState<AutonomyLevel>(() => {
-    const saved = localStorage.getItem('crewos-autonomy') as AutonomyLevel | null;
-    return saved && AUTONOMY_LEVELS.includes(saved) ? saved : 'manuel';
+    const saved = loadLocalText('crewos-autonomy', '', 'le niveau d’autonomie CrewOS') as AutonomyLevel;
+    return AUTONOMY_LEVELS.includes(saved) ? saved : 'manuel';
   });
-  const [killSwitch, setKillSwitch] = useState(() => localStorage.getItem('crewos-autonomy-kill') === '1');
-  useEffect(() => { localStorage.setItem('crewos-a11y', JSON.stringify(a11y)); }, [a11y]);
-  useEffect(() => { localStorage.setItem('crewos-autonomy', autonomy); }, [autonomy]);
-  useEffect(() => { localStorage.setItem('crewos-autonomy-kill', killSwitch ? '1' : '0'); }, [killSwitch]);
+  const [killSwitch, setKillSwitch] = useState(() =>
+    loadLocalText('crewos-autonomy-kill', '', 'le kill switch CrewOS') === '1');
+  useEffect(() => { persistLocalJson('crewos-a11y', a11y, 'les réglages d’accessibilité CrewOS'); }, [a11y]);
+  useEffect(() => { persistLocal('crewos-autonomy', autonomy, 'le niveau d’autonomie CrewOS'); }, [autonomy]);
+  useEffect(() => { persistLocal('crewos-autonomy-kill', killSwitch ? '1' : '0', 'le kill switch CrewOS'); }, [killSwitch]);
   // Raccourcis CrewOS. En fusionné (hideSidebar), Ctrl+K et Alt+chiffre
   // appartiennent à la coquille unifiée : on ne garde que Ctrl+Z (undo
   // workspace), jamais pendant une saisie (le Ctrl+Z du champ doit

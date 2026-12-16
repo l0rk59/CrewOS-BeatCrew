@@ -25,12 +25,11 @@ export function SongView() {
   const pos = usePlayhead();
   const sel = project.sections.find((s) => s.id === selId) ?? project.sections[0];
   const total = project.sections.reduce((a, s) => a + sectionSteps(s, project.patterns.find((p) => p.id === s.patternId)), 0);
-  let acc = 0;
-  const starts = project.sections.map((s) => {
-    const st = acc;
-    acc += sectionSteps(s, project.patterns.find((p) => p.id === s.patternId));
-    return st;
-  });
+  const starts: number[] = [];
+  project.sections.reduce((acc, s) => {
+    starts.push(acc);
+    return acc + sectionSteps(s, project.patterns.find((p) => p.id === s.patternId));
+  }, 0);
 
   const edit = (fn: (s: Section, all: Section[]) => void, coalesce?: string) =>
     useStore.getState().update((p) => {
