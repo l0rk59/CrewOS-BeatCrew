@@ -9,7 +9,7 @@ import { renderProject } from '../audio/engine/render';
 import { samples, SampleStore } from '../audio/samples';
 import { banks } from '../audio/banks';
 import { interpretPrompt, produceBeat, reviseBeat } from '../agents/producer';
-import { biasFor, emptyTaste, feedbackFor, mergeTaste, normalizeTaste, recordFeedback, verdictFor, type Taste } from '../agents/taste';
+import { biasFor, crewTastePrompt, emptyTaste, feedbackFor, mergeTaste, normalizeTaste, recordCorrection, recordFeedback, recordManualLocks, verdictFor, type Taste } from '../agents/taste';
 import { abortable, type AgentContext, type Brief } from '../agents/types';
 import type { ClaudeCrew } from '../agents/claude/crew';
 import type { Workspace } from '../agents/claude/tools';
@@ -281,7 +281,9 @@ export async function deleteStoredProject(id: string): Promise<number> {
 export async function boot(): Promise<void> {
   const bootProject = useStore.getState().project;
   engine.bind(() => useStore.getState().project);
-  engine.subscribe(() => useStore.getState().setPlaying(engine.playing));
+  engine.subscribe(() => useStore.getState().setTransport(
+    engine.playing, engine.paused, engine.cue?.step ?? -1, engine.cue?.mode ?? null,
+  ));
   useStore.subscribe((s, prev) => {
     if (s.project !== prev.project) {
       engine.sync(s.project);
@@ -307,6 +309,9 @@ export async function boot(): Promise<void> {
     window.addEventListener('pagehide', flushSave);
     document.addEventListener('visibilitychange', () => {
       if (document.visibilityState === 'hidden') flushSave();
+      // retour au premier plan : relance un contexte suspendu par le
+      // système pendant la lecture (jamais une pause utilisateur)
+      else engine.onVisible();
     });
   }
   // the list of imported sound banks (their files are read when a track plays them)
@@ -336,7 +341,8 @@ export async function boot(): Promise<void> {
   } finally {
     useStore.getState().setSessionReady(true);
   }
-  await initSecureStore();
+  try {
+    await initSecureStore();
   // Le coffre a refusé la clé : le dire, ne jamais rebascule en clair (S4).
   setSecretSaveErrorHandler(() =>
     useStore.getState().toast('La clé API n’a pas pu être enregistrée dans le coffre du système. Elle reste utilisable pour cette session, mais ne sera pas gardée après fermeture.', 'error'),
@@ -362,6 +368,12 @@ export async function boot(): Promise<void> {
   // (audit R7), sans bloquer le démarrage. Prudente par construction :
   // tout ce qu'un projet enregistré, le projet ouvert, son historique ou
   // une génération en cours référence est conservé.
+  } catch (e) {
+    // Coffre/clés illisibles : l'app reste utilisable, mais jamais en
+    // silence — l'utilisateur doit savoir que ses clés ne sont pas chargées.
+    console.warn('coffre de clés indisponible au démarrage', e);
+    useStore.getState().toast('Le coffre de clés n’a pas pu être lu : tes clés API ne sont pas chargées pour cette session. Tes projets ne sont pas touchés ; réessaie en rouvrant l’app.', 'error');
+  }
   void purgeOrphanSamples().catch((e: unknown) => console.warn('purge des samples orphelins impossible', e));
 }
 
@@ -561,7 +573,9 @@ async function askGatewayCrew(text: string, ctx: AgentContext): Promise<void> {
   });
   st.replaceProject({ ...st.project }, { history: true });
   st.pushLog({ agent: 'producer', kind: 'start', text: `AI Gateway hybride : « ${text} »`, ai: true });
-  const result = await runAiToolLoop({
+  let result: Awaited<ReturnType<typeof runAiToolLoop>>;
+  try {
+    result = await runAiToolLoop({
     config: {
       enabled: settings.aiGatewayEnabled,
       policy: settings.aiPolicy,
@@ -570,7 +584,7 @@ async function askGatewayCrew(text: string, ctx: AgentContext): Promise<void> {
       model: settings.aiModel,
     },
     apiKey: settings.aiApiKey,
-    system: agentSystemPrompt('producer', 'Goût : rap FR mélancolique, So La Lune/Bouss/Jul/SCH comme références de goût seulement. Signature : centre solide, 808 lisible, mélodie mémorable.'),
+    system: agentSystemPrompt('producer', crewTastePrompt(loadTaste(), st.project.genre ?? '')),
     prompt: text,
     sensitivity: 'personal',
     heavy: true,
@@ -579,14 +593,18 @@ async function askGatewayCrew(text: string, ctx: AgentContext): Promise<void> {
     maxToolCalls: 32,
     maxTokens: 8192,
     signal: ctx.signal,
-  });
-  for (const entry of audit) {
-    st.pushLog({
-      agent: 'producer',
-      kind: entry.ok ? 'tool' : 'warn',
-      text: `${entry.tool} — ${entry.detail.slice(0, 180)}`,
-      ai: true,
     });
+  } finally {
+    // L'audit des outils réellement exécutés est journalisé même si la
+    // boucle échoue ensuite : le fil ne perd jamais un fait.
+    for (const entry of audit) {
+      st.pushLog({
+        agent: 'producer',
+        kind: entry.ok ? 'tool' : 'warn',
+        text: `${entry.tool} — ${entry.detail.slice(0, 180)}`,
+        ai: true,
+      });
+    }
   }
   st.pushLog({
     agent: 'producer',
@@ -749,6 +767,36 @@ export function rateBeat(liked: boolean): void {
     : `Noté : Visio s’éloignera de « ${p.crew?.vision?.lane ?? 'cette direction'} » la prochaine fois.`);
 }
 
+/**
+ * Une retouche réussie apprend au goût du style (« plus simple »,
+ * « plus calme »…) : les générations suivantes penchent en conséquence.
+ * Échec de stockage dit honnêtement, jamais avalé.
+ */
+export function learnFromCorrection(genreId: string, instruction: string): void {
+  const { taste, labels } = recordCorrection(loadTaste(), genreId, instruction);
+  if (!labels.length) return;
+  if (!saveTaste(taste)) {
+    useStore.getState().toast('⚠️ Stockage plein : ta retouche n’a pas pu être apprise pour les prochains beats.', 'error');
+    return;
+  }
+  useStore.getState().pushLog({
+    agent: 'director', kind: 'info',
+    text: `Noté pour tes prochains beats de ce style : ${labels.join(', ')} (appris de ta retouche, sur l’appareil).`,
+  });
+}
+
+/** Verrou manuel posé dans le mixer : ses valeurs deviennent référence du style. */
+export function learnManualLocks(): void {
+  const st = useStore.getState();
+  const { taste, learned } = recordManualLocks(loadTaste(), st.project);
+  if (!learned.length) return;
+  if (!saveTaste(taste)) {
+    st.toast('⚠️ Stockage plein : ton verrou manuel n’a pas pu être appris pour les prochains beats.', 'error');
+    return;
+  }
+  st.toast(`Verrou appris pour ce style : ${learned.join(', ')} — le mix auto des prochains beats tendra vers tes valeurs.`);
+}
+
 export function resetTaste(): void {
   saveTaste(emptyTaste());
 }
@@ -845,7 +893,7 @@ async function produceStaged(brief: Brief, ctx: AgentContext): Promise<Project> 
 export async function generateBeat(brief: Brief, autoplay = true, signal?: AbortSignal): Promise<void> {
   await withRun('L’équipe fabrique ton beat…', async (ctx) => {
     const st = useStore.getState();
-    const wasPlaying = engine.playing;
+    const wasPlaying = engine.playing && !engine.paused; // une pause ne repart pas toute seule
     const resumeMode = st.playMode;
     const resumePattern = st.patternId;
     engine.stop();
@@ -869,11 +917,22 @@ export async function generateBeat(brief: Brief, autoplay = true, signal?: Abort
       if (autoplay) startPlayback(useStore.getState().playMode, project.patterns[0].id);
       // the staged library is live now: Claude works on the real one
       const c = await getCrew(agentContext(ctx.signal));
-      await c.ask(
+      try {
+        await c.ask(
         `Brief de l'utilisateur : style ${brief.genre}, ambiance ${brief.mood}, ${brief.structure === 'song' ? 'morceau complet' : 'boucle'}, énergie ${Math.round(brief.energy * 100)} %, complexité ${Math.round(brief.complexity * 100)} %${brief.prompt ? `. Sa demande : « ${brief.prompt} »` : ''}.\n` +
           (brief.reference ? `Morceau de référence mesuré sur l'appareil (« ${brief.reference.name} ») : ${describeReference(brief.reference)}. Vise sa couleur et son énergie sans rien copier.\n` : '') +
           'La première version a été faite par les moteurs locaux de l’équipe (ci-dessous). Fais-en un beat qui colle parfaitement au brief : réécris ce qui est faible (mélodie et batterie en priorité), délègue aux spécialistes quand il faut du savoir-faire, garde ce qui marche, vérifie le mix à l’écoute. Termine par un résumé court.',
-      );
+        );
+      } catch (e) {
+        if ((e as Error).name === 'AbortError') throw e;
+        // Reprise après échec : la version locale est déjà là et jouable,
+        // on la garde et on le dit — pas d'erreur qui écrase le beat.
+        const msg = crewModule ? crewModule.describeApiError(e) : e instanceof Error ? e.message : String(e);
+        st.pushLog({ agent: 'producer', kind: 'warn', text: `Peaufine Claude impossible (${msg}) : je garde la version de l’équipe locale, déjà prête et jouable.` });
+      }
+    } else if (gatewayReady()) {
+      st.pushLog({ agent: 'producer', kind: 'info', text: 'Moteur de génération : équipe locale (0 €, rien n’a quitté l’appareil). Ton AI Gateway hybride sert aux retouches demandées dans le chat, selon ta politique local/cloud.' });
+      if (autoplay) startPlayback(useStore.getState().playMode, project.patterns[0].id);
     } else if (autoplay) {
       startPlayback(useStore.getState().playMode, project.patterns[0].id);
     }
@@ -900,27 +959,44 @@ export async function askCrew(text: string, signal?: AbortSignal): Promise<void>
   await withRun('L’équipe travaille…', async (ctx) => {
     const st = useStore.getState();
     const beforeEffects = st.project;
-    if (claudeReady()) {
-      st.replaceProject({ ...st.project }, { history: true });
-      st.pushLog({ agent: 'producer', kind: 'start', text: `« ${text} »` });
-      await (await getCrew(ctx)).ask(text);
-      restoreManualEffects(beforeEffects);
-      return;
-    }
-    if (gatewayReady()) {
-      await askGatewayCrew(text, ctx);
-      restoreManualEffects(beforeEffects);
-      return;
+    if (claudeReady() || gatewayReady()) {
+      const engineLabel = claudeReady() ? 'Claude' : 'AI Gateway hybride';
+      try {
+        if (claudeReady()) {
+          st.replaceProject({ ...st.project }, { history: true });
+          st.pushLog({ agent: 'producer', kind: 'start', text: `« ${text} »` });
+          await (await getCrew(ctx)).ask(text);
+        } else {
+          await askGatewayCrew(text, ctx);
+        }
+        restoreManualEffects(beforeEffects);
+        learnFromCorrection(useStore.getState().project.genre ?? '', text);
+        return;
+      } catch (e) {
+        if ((e as Error).name === 'AbortError') throw e;
+        // Repli local propre : routage refusé (sensible vers cloud),
+        // quota, réseau, modèle sans outils… la demande est traitée par
+        // l'équipe locale au lieu de mourir en erreur. Rien de sensible
+        // n'est renvoyé ailleurs pour « réessayer ».
+        const msg = crewModule && engineLabel === 'Claude'
+          ? crewModule.describeApiError(e)
+          : e instanceof Error ? e.message : String(e);
+        st.pushLog({
+          agent: 'producer', kind: 'warn',
+          text: `${engineLabel} indisponible ou refusé (${msg}) Repli sur l’équipe locale : je traite ta demande sur l’appareil, sans nouvel envoi.`,
+        });
+        restoreManualEffects(beforeEffects);
+      }
     }
     const r = await reviseBeat(st.project, text, ctx);
     if (r.restart) {
-      const wasPlaying = engine.playing;
+      const wasPlaying = engine.playing && !engine.paused; // une pause ne repart pas toute seule
       const resumeMode = st.playMode;
       const resumePattern = st.patternId;
       engine.stop();
       let project: Project;
       try {
-        project = await produceStaged({ ...r.restart, recentProgressions: r.restart.recentProgressions ?? recentProgressions(r.restart.genre) }, ctx);
+        project = await produceStaged({ ...r.restart, taste: r.restart.taste ?? biasFor(loadTaste(), r.restart.genre), feedback: r.restart.feedback ?? feedbackFor(loadTaste(), r.restart.genre), recentProgressions: r.restart.recentProgressions ?? recentProgressions(r.restart.genre) }, ctx);
       } catch (e) {
         if (wasPlaying && !engine.playing && !engine.starting) startPlayback(resumeMode, resumePattern);
         throw e;
@@ -933,6 +1009,7 @@ export async function askCrew(text: string, signal?: AbortSignal): Promise<void>
     }
     st.replaceProject(r.project);
     restoreManualEffects(beforeEffects);
+    learnFromCorrection(r.project.genre ?? st.project.genre ?? '', text);
   }, signal);
 }
 

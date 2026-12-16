@@ -6,7 +6,7 @@
 // paramètre, bypass, A/B, presets, automation, explications et
 // apprentissage depuis les corrections manuelles.
 
-import type { ChannelSettings, FxReturns, MasterSettings, Project, Track } from '../core/types';
+import type { ChannelSettings, FxReturns, InternalPluginInstance, MasterSettings, Project, Track } from '../core/types';
 
 export type EffectsMode = 'auto' | 'assisted' | 'manual';
 export type EffectId =
@@ -175,12 +175,33 @@ function roleSuggestion(track: Track, project: Project): Array<Omit<EffectSugges
 }
 
 export function suggestEffects(project: Project, state: EffectsRackState): EffectSuggestion[] {
+  // Corrections manuelles apprises : le delta moyen que Lorenzo applique
+  // à la main sur ce rôle+paramètre déplace la suggestion auto (borné
+  // ±0,3, paramètres 0..1 seulement). Sans cela, l'apprentissage était
+  // stocké mais jamais relu — décoratif.
+  const learnedDelta = (role: string, param: string): { delta: number; count: number } => {
+    const hits = state.learnedCorrections.filter((c) => c.trackRole === role && c.param === param && Number.isFinite(c.delta));
+    if (!hits.length) return { delta: 0, count: 0 };
+    const mean = hits.reduce((a, c) => a + c.delta, 0) / hits.length;
+    return { delta: Math.max(-0.3, Math.min(0.3, mean)), count: hits.length };
+  };
   return project.tracks.flatMap((track) =>
     roleSuggestion(track, project).map((suggestion) => {
       const mode = effectiveEffectsMode(state, track, suggestion.effect);
       const blockedByLock = Object.keys(suggestion.params).some((param) => isParamLocked(state, track, param));
+      const params: Partial<ChannelSettings> = { ...suggestion.params };
+      const notes: string[] = [];
+      for (const [param, value] of Object.entries(params)) {
+        if (typeof value !== 'number' || value < 0 || value > 1) continue;
+        const { delta, count } = learnedDelta(track.role, param);
+        if (!count || Math.abs(delta) < 0.01) continue;
+        (params as Record<string, number>)[param] = Math.round(clamp01(value + delta) * 1000) / 1000;
+        notes.push(`${param} ${delta > 0 ? '+' : ''}${Math.round(delta * 100)} % (tes ${count} correction(s) manuelle(s) sur ce rôle)`);
+      }
       return {
         ...suggestion,
+        params,
+        reason: notes.length ? `${suggestion.reason} · ajusté par tes corrections : ${notes.join(', ')}` : suggestion.reason,
         trackId: track.id,
         trackName: track.name,
         mode,
@@ -199,15 +220,20 @@ export function applyEffectSuggestions(
   const tracks = project.tracks.map((track) => ({ ...track, mixer: { ...track.mixer } }));
   for (const suggestion of suggestions) {
     const track = tracks.find((t) => t.id === suggestion.trackId);
-    if (!track || suggestion.mode !== 'auto' || suggestion.blockedByLock || state.bypassed[`${suggestion.trackId}:${suggestion.effect}`]) {
+    if (!track || suggestion.mode !== 'auto' || state.bypassed[`${suggestion.trackId}:${suggestion.effect}`]) {
       skipped.push(suggestion);
       continue;
     }
+    // Verrou partiel : les paramètres libres s'appliquent, les verrouillés
+    // ne bougent jamais (avant, un seul verrou bloquait toute la suggestion).
+    let touched = 0;
     for (const [param, value] of Object.entries(suggestion.params)) {
       if (isParamLocked(state, track, param)) continue;
       (track.mixer as unknown as Record<string, unknown>)[param] = value;
+      touched++;
     }
-    applied.push(suggestion);
+    if (touched) applied.push(suggestion);
+    else skipped.push(suggestion);
   }
   return {
     project: { ...project, tracks },
@@ -275,23 +301,57 @@ export function applyReturnsAndMaster(
 }
 
 /** Restaure les réglages verrouillés/manuels après une action agent. */
+/**
+ * Restaure les verrous d'une liste de plugins internes après une action
+ * agent : paramètre verrouillé = valeur manuelle intacte, instance en
+ * mode manuel = instance entière intacte, instance verrouillée supprimée
+ * par l'agent = ré-attachée telle quelle. Sans cela, un agent qui
+ * remplace le projet entier contournait les verrous plugin.
+ */
+function restorePluginLocks(
+  before: InternalPluginInstance[] | undefined,
+  after: InternalPluginInstance[] | undefined,
+): InternalPluginInstance[] | undefined {
+  if (!before?.length) return after;
+  const result = (after ?? []).map((inst) => {
+    const orig = before.find((b) => b.pluginId === inst.pluginId);
+    if (!orig) return inst;
+    if (orig.mode === 'manuel') return orig;
+    if (!orig.locked.length) return inst;
+    const params = { ...inst.params };
+    for (const param of orig.locked) {
+      if (param in orig.params) params[param] = orig.params[param];
+    }
+    return { ...inst, params, locked: [...new Set([...inst.locked, ...orig.locked])] };
+  });
+  for (const orig of before) {
+    if ((orig.mode === 'manuel' || orig.locked.length) && !result.some((inst) => inst.pluginId === orig.pluginId)) {
+      result.push(orig);
+    }
+  }
+  return result.length ? result : after;
+}
+
 export function restoreLockedEffects(before: Project, after: Project, state: EffectsRackState): Project {
   const beforeById = new Map(before.tracks.map((track) => [track.id, track]));
   const tracks = after.tracks.map((track) => {
     const original = beforeById.get(track.id);
     if (!original) return track;
+    const plugins = restorePluginLocks(original.plugins, track.plugins);
     const mixer = { ...track.mixer };
     const mode = effectiveEffectsMode(state, original);
-    if (mode === 'manual') return { ...track, mixer: { ...original.mixer } };
+    if (mode === 'manual') return { ...track, mixer: { ...original.mixer }, ...(plugins ? { plugins } : {}) };
     for (const param of [...(original.mixer.lockedFxParams ?? []), ...(state.lockedParams[track.id] ?? [])]) {
       (mixer as unknown as Record<string, unknown>)[param] =
         (original.mixer as unknown as Record<string, unknown>)[param];
     }
-    return { ...track, mixer };
+    return { ...track, mixer, ...(plugins ? { plugins } : {}) };
   });
+  const masterPlugins = restorePluginLocks(before.masterPlugins, after.masterPlugins);
   return {
     ...after,
     tracks,
+    ...(masterPlugins ? { masterPlugins } : {}),
     ...(state.projectMode === 'manual' ? { fx: before.fx, master: before.master } : {}),
   };
 }

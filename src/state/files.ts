@@ -13,6 +13,7 @@ import { decodeAudioBytes, decodeAudioFile } from '../audio/io';
 import { saveFile } from '../platform';
 import { detectWatermark, embedWatermark, type WatermarkResult } from '../audio/dsp/watermark';
 import { encodeMp3 } from '../audio/mp3';
+import { approximateTruePeakDb, gainStageToCeiling } from '../audio/dsp/excellence';
 
 /**
  * Import quotas, checked on file.size before anything is read into memory.
@@ -92,14 +93,25 @@ export function wavInfo(p: Project, part?: string): WavInfo {
   };
 }
 
-/** Rendered and marked: every exported audio file carries the inaudible AI watermark (see watermark.ts). */
+/**
+ * Rendered and marked: every exported audio file carries the inaudible AI watermark (see watermark.ts).
+ * Puis trim true-peak approximatif au plafond demandé : le volume master
+ * peut pousser le rendu au-dessus de 0 dBFS, et l'encodeur le clipperait
+ * en dur sans un mot. Le trim ne baisse que ce qui dépasse, et le dit.
+ */
 async function renderMarked(
   p: Project, mode: PlayMode, patternId?: string, onWarning?: (message: string) => void,
+  ceilingDb: number | null = null, onInfo?: (message: string) => void,
 ): Promise<AudioData> {
   const audio = await renderProject(p, {
     mode, patternId, loops: mode === 'pattern' ? 2 : 1, sampleRate: 44100, tail: 2, onWarning,
   });
-  return embedWatermark(audio);
+  const marked = embedWatermark(audio);
+  if (ceilingDb === null) return marked;
+  const tp = approximateTruePeakDb(marked);
+  if (!Number.isFinite(tp) || tp <= ceilingDb) return marked;
+  onInfo?.(`Export ramené de ${(tp - ceilingDb).toFixed(1)} dB pour tenir le plafond ${ceilingDb} dBTP approximatif (évite le clipping inter-échantillons).`);
+  return gainStageToCeiling(marked, ceilingDb);
 }
 
 /**
@@ -115,17 +127,22 @@ export const STEMS_EXPORT_NOTE =
 
 export async function exportWav(
   p: Project, mode: PlayMode, patternId?: string, bits: 16 | 24 | 32 = 24,
-  onWarning?: (message: string) => void,
+  onWarning?: (message: string) => void, onInfo?: (message: string) => void,
 ): Promise<string | null> {
-  const audio = await renderMarked(p, mode, patternId, onWarning);
+  // 32-bit float : headroom préservé pour le DAW, pas de trim.
+  const ceiling = bits === 32 ? null : Math.max(-12, Math.min(0, p.master.ceiling ?? -1));
+  const audio = await renderMarked(p, mode, patternId, onWarning, ceiling, onInfo);
   return saveFile(`${baseName(p)}${mode === 'pattern' ? ` (${PATTERN_EXPORT_LABEL})` : ''}.wav`, encodeWav(audio, bits, wavInfo(p)), 'audio/wav');
 }
 
 /** MP3 at 320 kbit/s, tagged (title, BeatCrew, AI-generated) and watermarked. */
 export async function exportMp3(
   p: Project, mode: PlayMode, patternId?: string, onWarning?: (message: string) => void,
+  onInfo?: (message: string) => void,
 ): Promise<string | null> {
-  const audio = await renderMarked(p, mode, patternId, onWarning);
+  // L'encodage MP3 fait overshooter les crêtes : plafond -1 dBTP minimum.
+  const ceiling = Math.min(-1, Math.max(-12, p.master.ceiling ?? -1));
+  const audio = await renderMarked(p, mode, patternId, onWarning, ceiling, onInfo);
   const info = wavInfo(p);
   const bytes = await encodeMp3(audio, 320, { title: info.title, genre: info.genre, software: info.software, comment: info.comment, date: info.date, aiGenerated: true });
   return saveFile(`${baseName(p)}${mode === 'pattern' ? ` (${PATTERN_EXPORT_LABEL})` : ''}.mp3`, bytes, 'audio/mpeg');
@@ -170,14 +187,23 @@ export async function exportStems(
     mode, patternId, loops: mode === 'pattern' ? 2 : 1, sampleRate: 44100, tail: 2,
     onWarning: (message) => { renderWarning = message; onWarning?.(message); },
   }, onProgress);
+  // Gain commun à tous les stems si l'un dépasse -1 dBTP approximatif :
+  // l'équilibre entre pistes est préservé, aucun stem ne clippe en dur.
+  const marked = stems.map((s) => embedWatermark(s.audio));
+  const worstTp = Math.max(...marked.map((a) => approximateTruePeakDb(a)), -Infinity);
+  const trimDb = Number.isFinite(worstTp) && worstTp > -1 ? -1 - worstTp : 0;
   const files: Record<string, Uint8Array> = {};
   files['LISEZ-MOI stems.txt'] = strToU8(
     `${p.name} — stems BeatCrew\nMode : ${mode === 'pattern' ? PATTERN_EXPORT_LABEL : 'morceau complet + queue 2 s'}\n`
     + `${STEMS_EXPORT_NOTE}\nChaque fichier porte le filigrane IA BeatCrew.\n`
+    + (trimDb < 0 ? `Gain commun appliqué à tous les stems : ${trimDb.toFixed(1)} dB (plafond -1 dBTP approximatif, équilibre préservé).\n` : '')
     + (renderWarning ? `${renderWarning}\n` : ''),
   );
   stems.forEach((s, i) => {
-    files[`${String(i + 1).padStart(2, '0')} ${safeName(s.track.name)}.wav`] = encodeWav(embedWatermark(s.audio), 24, wavInfo(p, s.track.name));
+    const audio = trimDb < 0
+      ? { sampleRate: marked[i].sampleRate, channels: marked[i].channels.map((ch) => Float32Array.from(ch, (x) => x * Math.pow(10, trimDb / 20))) }
+      : marked[i];
+    files[`${String(i + 1).padStart(2, '0')} ${safeName(s.track.name)}.wav`] = encodeWav(audio, 24, wavInfo(p, s.track.name));
   });
   const zip = zipSync(files, { level: 0 });
   return saveFile(`${baseName(p)} (stems).zip`, zip, 'application/zip');
