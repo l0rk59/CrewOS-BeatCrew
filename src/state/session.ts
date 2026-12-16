@@ -1288,6 +1288,8 @@ function saveAutoCrewRecord(record: AutoCrewRecord): void {
 
 /** Proposition stagée en mémoire (samples non commités) en attente d'écoute. */
 let autoProposal: { project: Project; staged: SampleStore } | null = null;
+/** Projet de Lorenzo pendant l'écoute en aperçu d'une proposition. */
+let previewPrevious: Project | null = null;
 
 function setAutoCrewOff(message: string): void {
   useStore.getState().setAutoCrew({ status: 'off', message });
@@ -1453,9 +1455,75 @@ export async function requestAutoProposal(): Promise<void> {
   await runAutoCreation(false);
 }
 
+/**
+ * Écouter la proposition SANS la garder : elle s'ouvre en aperçu,
+ * le projet de Lorenzo est sauvegardé et restaurable en un tap
+ * (« Revenir à mon projet »). Avant, écouter = garder d'abord.
+ */
+export async function previewAutoProposal(): Promise<void> {
+  const st = useStore.getState();
+  if (!autoProposal) {
+    if (st.autoCrew.status === 'current') startPlayback('song', st.project.patterns[0]?.id);
+    return;
+  }
+  const { project, staged } = autoProposal;
+  await saveNow();
+  previewPrevious = st.project;
+  await openProject(project, { staged });
+  useStore.setState({ playMode: 'song' });
+  st.setAutoCrew({
+    status: 'preview',
+    message: `Aperçu de « ${project.name} » : écoute, puis garde-la ou reviens à « ${previewPrevious.name} » — rien n’est perdu.`,
+    proposalName: project.name,
+    proposalGenre: project.genre,
+    previousName: previewPrevious.name,
+    at: loadAutoCrewRecord().lastRunAt,
+  });
+  startPlayback('song', project.patterns[0]?.id);
+}
+
+/** Revenir au projet de Lorenzo après un aperçu (proposition conservée). */
+export async function returnFromAutoPreview(): Promise<void> {
+  const st = useStore.getState();
+  const previous = previewPrevious;
+  previewPrevious = null;
+  if (!previous) return;
+  engine.stop();
+  await openProject(previous, { fromDb: db.available() });
+  const proposal = autoProposal?.project;
+  st.setAutoCrew({
+    status: proposal ? 'ready' : 'idle',
+    message: proposal
+      ? `Tu es revenu à « ${previous.name} ». La proposition « ${proposal.name} » t’attend : écoute-la, garde-la ou jette-la.`
+      : `Tu es revenu à « ${previous.name} ».`,
+    proposalName: proposal?.name,
+    proposalGenre: proposal?.genre,
+    at: loadAutoCrewRecord().lastRunAt,
+  });
+}
+
 /** Écouter + garder la proposition : elle devient le projet ouvert. */
 export async function keepAutoProposal(play = true): Promise<void> {
   const st = useStore.getState();
+  if (st.autoCrew.status === 'preview' && autoProposal) {
+    // Déjà ouverte en aperçu : garder = confirmer, sans réouvrir.
+    const { project } = autoProposal;
+    const previousName = previewPrevious?.name ?? 'ton projet précédent';
+    autoProposal = null;
+    previewPrevious = null;
+    const record = loadAutoCrewRecord();
+    saveAutoCrewRecord({ ...record, proposalId: null, proposalName: null });
+    st.setAutoCrew({
+      status: 'current',
+      message: `« ${project.name} » est à toi. Ton projet précédent « ${previousName} » reste dans Mes projets.`,
+      proposalName: project.name,
+      proposalGenre: project.genre,
+      at: record.lastRunAt,
+    });
+    st.toast(`Proposition gardée : « ${project.name} ». « ${previousName} » reste dans Mes projets.`);
+    if (play) startPlayback('song', project.patterns[0]?.id);
+    return;
+  }
   if (!autoProposal) {
     // Morceau autonome déjà ouvert (premier lancement) : juste écouter.
     if (st.autoCrew.status === 'current' && play) {
@@ -1482,18 +1550,20 @@ export async function keepAutoProposal(play = true): Promise<void> {
   if (play) startPlayback('song', project.patterns[0]?.id);
 }
 
-/** Jeter la proposition : la bannière disparaît, le fichier reste dans Mes projets. */
-export function discardAutoProposal(): void {
+/** Jeter la proposition : le fichier reste dans Mes projets, et la
+ * crew pourra en créer une autre dès la prochaine ouverture (le
+ * rythme quotidien ne punit pas un rejet) ou tout de suite sur demande. */
+export async function discardAutoProposal(): Promise<void> {
   const st = useStore.getState();
+  if (st.autoCrew.status === 'preview') await returnFromAutoPreview();
   if (autoProposal) {
     activeStagedStores.delete(autoProposal.staged);
     autoProposal = null;
   }
-  const record = loadAutoCrewRecord();
-  saveAutoCrewRecord({ ...record, proposalId: null, proposalName: null });
+  saveAutoCrewRecord({ lastRunAt: 0, proposalId: null, proposalName: null });
   st.setAutoCrew({
     status: 'idle',
-    message: 'Proposition écartée (elle reste retrouvable dans Mes projets). La crew en créera une autre à la prochaine ouverture.',
+    message: 'Proposition écartée (elle reste retrouvable dans Mes projets). La crew en créera une autre à la prochaine ouverture — ou tout de suite si tu lui demandes.',
   });
 }
 
@@ -1506,16 +1576,20 @@ export function pauseAutoCrew(): void {
   setAutoCrewOff('Crew autonome en pause : les agents attendent ta demande. Réactive-la quand tu veux.');
 }
 
-/** Réactivation depuis la bannière ou les réglages. */
-export function resumeAutoCrew(): void {
+/** Réactivation depuis la bannière ou les réglages : relance réelle. */
+export async function resumeAutoCrew(): Promise<void> {
   const st = useStore.getState();
   // Réactiver depuis la bannière lève pause ET kill switch : un seul geste,
   // une seule vérité (sinon la bannière promettrait ce que le kill bloque).
   writeAutonomyFlags({ paused: false, killSwitch: false });
   st.setSettings({ autoCrew: true });
   if (st.settings.autonomyLevel < 2) st.setSettings({ autonomyLevel: 2 });
+  if (!st.busy && !autoProposal && st.autoCrew.status !== 'current') {
+    await runAutoCreation(false);
+    return;
+  }
   st.setAutoCrew({
-    status: 'idle',
+    status: st.autoCrew.status === 'off' ? 'idle' : st.autoCrew.status,
     message: 'Crew autonome réactivée : elle créera un morceau à la prochaine ouverture — ou tout de suite si tu lui demandes.',
   });
 }
