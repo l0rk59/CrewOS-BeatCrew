@@ -90,7 +90,9 @@ export const pluginById = (id: string) => INTERNAL_PLUGINS.find((p) => p.id === 
  * « non branché » au lieu de laisser croire qu'il agit. Les retours
  * reverb/delay sont partagés par toutes les pistes : leurs paramètres de
  * retour (decay, division…) vivent dans les réglages FX du projet, pas
- * par piste — seul le mix (envoi) est branché ici.
+ * par piste : le mix est l'envoi de la piste, les autres paramètres
+ * pilotent le retour partagé (priorité manuelle/verrouillée, sinon
+ * première instance attachée, journalisée par MixGraph).
  */
 export const WIRED_PLUGIN_PARAMS: Record<string, readonly string[]> = {
   'sub-synth': ['wave', 'cutoff', 'resonance', 'detune', 'attack', 'decay', 'sustain', 'release'],
@@ -99,7 +101,7 @@ export const WIRED_PLUGIN_PARAMS: Record<string, readonly string[]> = {
   additive: ['partials', 'brightness', 'inharmonicity', 'attack', 'decay', 'sustain', 'release'],
   granular: ['grainMs', 'density', 'spray', 'freeze', 'attack', 'decay', 'sustain', 'release'],
   physical: ['brightness', 'damping', 'body', 'breath', 'attack', 'decay', 'sustain', 'release'],
-  sampler: ['root', 'stretch', 'pitch', 'attack', 'release'],
+  sampler: ['root', 'stretch', 'pitch', 'rr', 'attack', 'decay', 'sustain', 'release'],
   drums: ['tune', 'punch', 'decay808', 'glideMs'],
   bass: ['sub', 'drive', 'cutoff', 'glideMs'],
   'keys-strings': ['hammer', 'pedal', 'bow', 'attack', 'decay', 'sustain', 'release'],
@@ -107,22 +109,58 @@ export const WIRED_PLUGIN_PARAMS: Record<string, readonly string[]> = {
   winds: ['breath', 'vibrato', 'growl', 'attack', 'decay', 'sustain', 'release'],
   'world-perc': ['skin', 'room', 'accent'],
   voice: ['formant', 'pitch', 'breath', 'emotion'],
-  'dynamic-eq': ['freq', 'gain', 'q'],
+  'dynamic-eq': ['freq', 'gain', 'threshold', 'q'],
   compressor: ['threshold', 'ratio', 'attack', 'release', 'makeup'],
   gate: ['threshold', 'range', 'hold', 'attack', 'release'],
   deesser: ['freq', 'threshold', 'range', 'attack', 'release'],
   saturation: ['drive', 'tone', 'mix', 'output'],
-  exciter: ['amount', 'freq', 'output'],
-  modulation: ['rate', 'depth', 'mix', 'output'],
-  delay: ['mix'],
-  reverb: ['mix'],
-  spatial: ['width'],
+  exciter: ['amount', 'freq', 'mix', 'output'],
+  modulation: ['rate', 'depth', 'feedback', 'mix', 'output'],
+  delay: ['division', 'feedback', 'duckDb', 'lowCut', 'mix', 'output'],
+  reverb: ['decay', 'preDelay', 'damping', 'duckDb', 'mix', 'output'],
+  spatial: ['width', 'monoBelow', 'rotation'],
   transient: ['attack', 'sustain', 'sensitivity'],
   sidechain: ['amountDb', 'attack', 'release'],
   'pitch-formant': ['semitones', 'cents', 'formant', 'mix', 'output'],
   restoration: ['declick', 'denoise', 'dehum', 'humFreq'],
-  mastering: ['ceiling', 'glue', 'width'],
+  mastering: ['ceiling', 'loudness', 'glue', 'width'],
 };
+
+/**
+ * Matrice piste/master EXPLICITE (vague 4) : où chaque plugin agit
+ * réellement. L'UI propose le choix quand les deux sont vrais, refuse
+ * et explique sinon ; le graphe ignore + journalise les placements
+ * impossibles des anciens projets.
+ */
+export interface PluginPlacement { track: boolean; master: boolean; note: string }
+export const PLUGIN_PLACEMENT: Record<string, PluginPlacement> = Object.fromEntries(
+  INTERNAL_PLUGINS.map((plugin) => {
+    if (plugin.kind === 'instrument') {
+      return [plugin.id, { track: true, master: false, note: 'Instrument : voix d’une piste, jamais sur le master.' }];
+    }
+    if (plugin.id === 'mastering') {
+      return [plugin.id, { track: false, master: true, note: 'Mastering : bus master uniquement.' }];
+    }
+    if (['dynamic-eq', 'compressor', 'saturation', 'exciter', 'gate', 'deesser', 'restoration', 'pitch-formant'].includes(plugin.id)) {
+      return [plugin.id, { track: true, master: true, note: 'Piste ou master : mêmes paramètres branchés des deux côtés.' }];
+    }
+    if (plugin.id === 'reverb' || plugin.id === 'delay') {
+      return [plugin.id, { track: true, master: true, note: 'Envoi par piste ; les paramètres de retour pilotent le retour partagé (priorité manuelle/verrouillée).' }];
+    }
+    return [plugin.id, { track: true, master: false, note: 'Effet de piste uniquement (le master a sa propre chaîne).' }];
+  }),
+);
+
+export function pluginPlacement(pluginId: string): PluginPlacement {
+  return PLUGIN_PLACEMENT[pluginId] ?? { track: true, master: false, note: '' };
+}
+
+/** Règle de conflit de nœuds, affichée dans l'UI (priorité explicite). */
+export const PLUGIN_CONFLICT_RULE =
+  'Conflits de nœuds : le premier plugin attaché qui réclame un nœud le garde, '
+  + 'les suivants sont ignorés et journalisés. Un plugin attaché prime sur le '
+  + 'réglage mixer/master du même nœud (EQ aigu, chorus, largeur, saturation…) '
+  + 'jusqu’à son détachement, qui restaure les réglages du projet.';
 
 export function isPluginParamWired(pluginId: string, paramId: string): boolean {
   return (WIRED_PLUGIN_PARAMS[pluginId] ?? []).includes(paramId);

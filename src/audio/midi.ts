@@ -31,6 +31,13 @@ export const GM_DRUMS: Record<DrumType, number> = {
   triangle: 81,
   riser: 55,
   impact: 57,
+  // articulations monde -> touches GM les plus proches (export/banques)
+  'darbuka-dum': 61, 'darbuka-tek': 62, 'darbuka-ka': 63,
+  'tabla-dayan': 64, 'tabla-bayan': 65,
+  'djembe-bass': 66, 'djembe-tone': 67, 'djembe-slap': 68,
+  'cajon-bass': 36, 'cajon-slap': 39, palmas: 39,
+  timbale: 65, agogo: 67, guiro: 73, shekere: 69, riq: 54,
+  'conga-slap': 63, 'conga-muted': 62,
 };
 
 /** The General MIDI drum map (keys 35 to 81), as most SoundFont kits follow it. */
@@ -126,7 +133,6 @@ export function projectToMidi(project: Project, mode: PlayMode, patternId?: stri
     flat: true,
   });
   const tracks: number[][] = [];
-  const tempo = Math.round(60000000 / Math.max(20, Math.min(400, Number.isFinite(project.bpm) ? project.bpm : 120)));
   // Signatures par section : un morceau peut enchaîner des cycles
   // différents (compás 3/4 puis aksak 7/8) ; chaque changement est émis
   // au tick de la section, avec un marqueur nommant le cycle. En mode
@@ -147,16 +153,29 @@ export function projectToMidi(project: Project, mode: PlayMode, patternId?: stri
     }
     if (!sigEvents.length) sigEvents.push({ tick: 0, stepsPerBar: 16 });
   }
-  const conductor: number[] = [
-    0, ...textMeta(0x03, project.name),
-    0, 0xff, 0x51, 0x03, (tempo >> 16) & 0xff, (tempo >> 8) & 0xff, tempo & 0xff,
+  // carte tempo/signature du projet (import MIDI ou édition) : elle prime
+  // sur la signature de cycle, événements aux ticks exacts
+  const tempoEvents = (project.tempoMap?.length ? project.tempoMap : [{ step: 0, bpm: project.bpm }])
+    .map((t) => ({ tick: Math.round(t.step * TICKS_PER_STEP), mpq: Math.round(60000000 / Math.max(20, Math.min(400, t.bpm))) }))
+    .sort((a, b) => a.tick - b.tick);
+  const sigMapEvents = project.timeSigMap?.length
+    ? project.timeSigMap.map((t) => ({ tick: Math.round(t.step * TICKS_PER_STEP), stepsPerBar: t.stepsPerBar, cycleName: undefined as string | undefined }))
+    : sigEvents;
+  const conductorEvents: Array<{ tick: number; bytes: number[] }> = [
+    { tick: 0, bytes: textMeta(0x03, project.name) },
+    ...tempoEvents.map((t) => ({ tick: t.tick, bytes: [0xff, 0x51, 0x03, (t.mpq >> 16) & 0xff, (t.mpq >> 8) & 0xff, t.mpq & 0xff] })),
   ];
-  let lastTick = 0;
-  for (const sig of sigEvents) {
+  for (const sig of sigMapEvents) {
     const { numerator, denominatorPower } = timeSignatureForStepsPerBar(sig.stepsPerBar);
-    conductor.push(...vlq(sig.tick - lastTick), 0xff, 0x58, 0x04, numerator, denominatorPower, 24, 8);
-    lastTick = sig.tick;
-    if (sig.cycleName) conductor.push(0, ...textMeta(0x06, `Cycle : ${sig.cycleName}`));
+    conductorEvents.push({ tick: sig.tick, bytes: [0xff, 0x58, 0x04, numerator, denominatorPower, 24, 8] });
+    if (sig.cycleName) conductorEvents.push({ tick: sig.tick, bytes: textMeta(0x06, `Cycle : ${sig.cycleName}`) });
+  }
+  conductorEvents.sort((a, b) => a.tick - b.tick);
+  const conductor: number[] = [];
+  let lastTick = 0;
+  for (const ev of conductorEvents) {
+    conductor.push(...vlq(ev.tick - lastTick), ...ev.bytes);
+    lastTick = ev.tick;
   }
   conductor.push(0, 0xff, 0x2f, 0x00);
   tracks.push(chunk('MTrk', conductor));

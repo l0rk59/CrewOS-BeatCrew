@@ -457,4 +457,9 @@ export const GM_PROGRAM: Record<string, number> = {
   koto: 107,
   kalimba: 108,
   steelpan: 114,
+  // banque monde vague 4 -> programmes GM approchés si banque importée
+  oud: 105, qanun: 107, sitar: 104, tanpura: 104, kora: 108, ngoni: 107,
+  guzheng: 107, balafon: 12, mbira: 108, saron: 14, gender: 14, gong: 14,
+  handpan: 114, xylophone: 13, glockenspiel: 9, tubular: 14,
+  organfull: 19, choirmorph: 52, stringmachine: 50, fmkeys: 4,
 };
