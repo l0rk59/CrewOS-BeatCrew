@@ -23,13 +23,49 @@ export const FREE_PROVIDERS: FreeProvider[] = [
   {id:'tts-cloud',name:'Azure/Google TTS',usage:'Voice Sample Lab TTS',quota:'tiers gratuits mensuels limités selon service',cardRequired:true,dataTraining:'texte envoyé : phrases courtes non sensibles',production:'selon plan/licence voix',region:'selon région choisie',source:'docs Azure Speech / Google Cloud TTS pricing',verified:V},
   {id:'stt-credits',name:'Deepgram/AssemblyAI',usage:'transcription voix/idées',quota:'crédits d inscription limités (montants variables)',cardRequired:false,dataTraining:'audio envoyé : jamais sensible sans consentement',production:'selon conditions, crédits épuisables',region:'cloud US/EU selon option',source:'pages pricing Deepgram/AssemblyAI',verified:V},
 ];
-export function routeFreeProvider(o:{sensitive:boolean;consentCloud:boolean;budgetEur:number;providerId:string;keyRef?:string;quotaLeft?:number}):{allowed:boolean;reason:string;fallback:string}{
-  const fallback='THE Brain local intégré (toujours disponible, hors ligne)';
-  const p=FREE_PROVIDERS.find(x=>x.id===o.providerId);
-  if(!p) return {allowed:false,reason:'fournisseur inconnu',fallback};
-  if(o.sensitive) return {allowed:false,reason:'sensible : local uniquement',fallback};
-  if(!o.consentCloud) return {allowed:false,reason:'consentement cloud requis',fallback};
-  if(o.keyRef && !o.keyRef.startsWith('keyref://')) return {allowed:false,reason:'clé brute refusée : coffre keyref://',fallback};
-  if(o.quotaLeft!==undefined && o.quotaLeft<=0) return {allowed:false,reason:`quota ${p.name} épuisé : attendre reset, aucun multi-compte/contournement`,fallback};
-  return {allowed:true,reason:`${p.name} dans quota gratuit, budget ${o.budgetEur} €, résultat distillé localement avec provenance`,fallback};
+export type FreeProviderPurpose = 'prototype' | 'production' | 'commercial';
+
+/** Fournisseurs dont le palier gratuit interdit production/commercial. */
+export const PROTOTYPE_ONLY_PROVIDERS: ReadonlySet<string> = new Set([
+  'nvidia-nim', 'cohere-trial', 'jina', 'openrouter-free', 'hf-zerogpu', 'gemini',
+]);
+
+export interface FreeProviderRouteInput {
+  sensitive: boolean;
+  consentCloud: boolean;
+  budgetEur: number;
+  providerId: string;
+  keyRef?: string;
+  quotaLeft?: number;
+  purpose?: FreeProviderPurpose;
+  model?: string;
+}
+
+export function routeFreeProvider(o: FreeProviderRouteInput): { allowed: boolean; reason: string; fallback: string } {
+  const fallback = 'THE Brain local intégré (toujours disponible, hors ligne)';
+  const p = FREE_PROVIDERS.find((x) => x.id === o.providerId);
+  if (!p) return { allowed: false, reason: 'fournisseur inconnu', fallback };
+  if (o.sensitive) return { allowed: false, reason: 'sensible : local uniquement', fallback };
+  if (!o.consentCloud) return { allowed: false, reason: 'consentement cloud requis', fallback };
+  // Budget strictement 0 € : un budget positif n'est pas une autorisation de
+  // dépenser ici, c'est une erreur de configuration à signaler.
+  if (!Number.isFinite(o.budgetEur) || o.budgetEur !== 0) {
+    return { allowed: false, reason: `budget ${o.budgetEur} € refusé : ce routeur est strictement 0 €, aucun repli payant`, fallback };
+  }
+  if (p.cardRequired === true) {
+    return { allowed: false, reason: `${p.name} exige une carte : incompatible budget 0 € sans moyen de paiement`, fallback };
+  }
+  const purpose = o.purpose ?? 'prototype';
+  if (purpose !== 'prototype' && PROTOTYPE_ONLY_PROVIDERS.has(p.id)) {
+    return { allowed: false, reason: `${p.name} : palier gratuit réservé au prototypage (${p.production}) ; usage ${purpose} refusé`, fallback };
+  }
+  if (o.providerId === 'openrouter-free' && o.model !== undefined && !o.model.trim().endsWith(':free')) {
+    return { allowed: false, reason: 'OpenRouter budget 0 € : modèle :free obligatoire', fallback };
+  }
+  if (o.quotaLeft !== undefined && (!Number.isFinite(o.quotaLeft) || o.quotaLeft <= 0)) {
+    return { allowed: false, reason: `quota ${p.name} épuisé ou inconnu : attendre reset, aucun multi-compte/contournement`, fallback };
+  }
+  if (!o.keyRef) return { allowed: false, reason: 'clé requise via le coffre (keyref://…), aucune clé codée en dur', fallback };
+  if (!o.keyRef.startsWith('keyref://')) return { allowed: false, reason: 'clé brute refusée : coffre keyref://', fallback };
+  return { allowed: true, reason: `${p.name} dans quota gratuit, budget 0 €, résultat distillé localement avec provenance`, fallback };
 }

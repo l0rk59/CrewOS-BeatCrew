@@ -30,7 +30,7 @@ export interface AiToolExecutor {
    * (schéma) avant tout effet : ils viennent du modèle, donc d'une source
    * non fiable. Le résultat renvoyé au modèle est tronqué par la boucle.
    */
-  run(call: AiToolCall, args: unknown): Promise<string> | string;
+  run(call: AiToolCall, args: unknown, signal?: AbortSignal): Promise<string> | string;
 }
 
 export interface AiToolAuditEntry {
@@ -83,6 +83,8 @@ export async function runAiToolLoop(input: {
   maxToolCalls?: number;
   fetchFn?: (input: string, init: RequestInit) => Promise<Response>;
   timeoutMs?: number;
+  /** Délai total de la boucle (modèle + outils), ms. Défaut borné. */
+  overallTimeoutMs?: number;
   maxTokens?: number;
   signal?: AbortSignal;
 }): Promise<AiToolLoopResult> {
@@ -118,6 +120,10 @@ export async function runAiToolLoop(input: {
   }
 
   const maxIterations = Math.max(1, Math.min(MAX_ITERATIONS_CAP, Math.round(input.maxIterations ?? 4)));
+  const perCallMs = Math.max(1000, Math.min(120000, Math.round(input.timeoutMs ?? 60000)));
+  const overallMs = Math.max(perCallMs, Math.min(10 * 60000, Math.round(input.overallTimeoutMs ?? perCallMs * maxIterations)));
+  const deadline = Date.now() + overallMs;
+  const remainingMs = () => deadline - Date.now();
   const maxToolCalls = Math.max(0, Math.min(MAX_TOOL_CALLS_CAP, Math.round(input.maxToolCalls ?? 16)));
   const known = new Set(input.executor.definitions.map((d) => d.name));
   const messages: AiToolMessage[] = [
@@ -132,9 +138,16 @@ export async function runAiToolLoop(input: {
 
   for (let iteration = 1; iteration <= maxIterations; iteration++) {
     if (input.signal?.aborted) throw new DOMException('Arrêté', 'AbortError');
+    if (remainingMs() <= 0) {
+      audit.push({ iteration, tool: '(boucle)', ok: false, detail: `délai total de ${Math.round(overallMs / 1000)} s épuisé avant l’itération ${iteration}` });
+      return {
+        text: lastText || 'Boucle d’outils arrêtée au délai total, sans réponse finale du modèle.',
+        provenance, model, iterations: iteration - 1, audit, truncated: true,
+      };
+    }
     const result = await aiChatWithTools(config, input.apiKey, messages, input.executor.definitions, {
       fetchFn: input.fetchFn,
-      timeoutMs: input.timeoutMs,
+      timeoutMs: Math.min(perCallMs, remainingMs()),
       maxTokens: input.maxTokens ?? 4096,
       signal: input.signal,
     });
@@ -166,7 +179,25 @@ export async function runAiToolLoop(input: {
         } else {
           toolCallsRun += 1;
           try {
-            const output = await input.executor.run(call, args);
+            // Outil borné par le délai restant : un outil pendu ne pend pas
+            // la boucle ; le signal lui est transmis pour annulation propre.
+            const toolController = new AbortController();
+            const onAbort = () => toolController.abort();
+            if (input.signal?.aborted) toolController.abort();
+            else input.signal?.addEventListener('abort', onAbort, { once: true });
+            let toolTimer: ReturnType<typeof setTimeout> | undefined;
+            const output = await Promise.race([
+              Promise.resolve().then(() => input.executor.run(call, args, toolController.signal)),
+              new Promise<never>((_resolve, reject) => {
+                toolTimer = setTimeout(() => {
+                  toolController.abort();
+                  reject(new Error(`outil ${call.name} interrompu : délai total de la boucle épuisé`));
+                }, Math.max(1, remainingMs()));
+              }),
+            ]).finally(() => {
+              if (toolTimer) clearTimeout(toolTimer);
+              input.signal?.removeEventListener('abort', onAbort);
+            });
             content = String(output).slice(0, MAX_TOOL_RESULT_CHARS);
             audit.push({ iteration, tool: call.name, ok: true, detail: content.slice(0, 160) });
           } catch (e) {

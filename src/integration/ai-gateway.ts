@@ -120,6 +120,12 @@ const SENSITIVE: ReadonlySet<AiSensitivity> = new Set(['personal', 'private-note
  */
 export function routeAiTask(req: AiRouteRequest): AiRoute {
   const sensitive = SENSITIVE.has(req.sensitivity);
+  // Notes privées et audio brut : jamais de cloud, même avec un drapeau
+  // d'approbation (trop facile à poser par erreur dans un appelant).
+  if (req.sensitivity === 'private-notes' || req.sensitivity === 'raw-audio') {
+    if (req.localAvailable) return { target: 'local', reason: 'Notes privées/audio brut : IA locale uniquement, sans exception.' };
+    return { target: 'rules', reason: 'Notes privées/audio brut et pas d’IA locale : règles locales, aucun envoi cloud.' };
+  }
   if (sensitive && !req.userApprovedCloud) {
     if (req.localAvailable) return { target: 'local', reason: 'Données sensibles : IA locale uniquement.' };
     return { target: 'rules', reason: 'Données sensibles et pas d’IA locale : règles locales, aucun envoi cloud.' };
@@ -191,7 +197,7 @@ export interface AiToolChatResult extends AiChatResult {
 }
 
 export class AiGatewayError extends Error {
-  readonly kind: 'config' | 'auth' | 'rate-limit' | 'provider' | 'network' | 'timeout' | 'shape';
+  readonly kind: 'config' | 'auth' | 'rate-limit' | 'provider' | 'network' | 'timeout' | 'aborted' | 'shape';
   readonly retryAfterSeconds?: number;
   constructor(kind: AiGatewayError['kind'], message: string, retryAfterSeconds?: number) {
     super(message);
@@ -206,12 +212,20 @@ type FetchLike = (input: string, init: RequestInit) => Promise<Response>;
 const MAX_PROMPT_CHARS = 24000;
 const MAX_RESPONSE_CHARS = 60000;
 
-function endpoint(config: AiGatewayConfig): { baseUrl: string; model: string } {
+function endpoint(config: AiGatewayConfig, apiKey = ''): { baseUrl: string; model: string } {
   const baseUrl = normalizeAiBaseUrl(config.baseUrl);
   if (!config.enabled) throw new AiGatewayError('config', 'AI Gateway désactivé dans les réglages.');
   if (!baseUrl) throw new AiGatewayError('config', 'Adresse du fournisseur IA invalide (https requis hors réseau local).');
   const model = config.model.trim().slice(0, 200);
   if (!model) throw new AiGatewayError('config', 'Choisis un modèle IA dans les réglages.');
+  // Budget 0 € : sur OpenRouter, seuls les modèles :free sont autorisés —
+  // un modèle payant saisi par erreur ne doit jamais partir en facturation.
+  if (config.provider === 'openrouter' && !model.endsWith(':free')) {
+    throw new AiGatewayError('config', 'Budget 0 € : choisis un modèle OpenRouter dont l’identifiant se termine par :free.');
+  }
+  if ((config.provider === 'groq' || config.provider === 'openrouter') && !apiKey.trim()) {
+    throw new AiGatewayError('config', 'Clé personnelle requise pour ce fournisseur cloud gratuit (coffre système).');
+  }
   return { baseUrl, model };
 }
 
@@ -223,15 +237,20 @@ async function callJson(
   externalSignal?: AbortSignal,
 ): Promise<unknown> {
   const controller = new AbortController();
+  let timedOut = false;
   const onExternalAbort = () => controller.abort();
   if (externalSignal?.aborted) controller.abort();
   else externalSignal?.addEventListener('abort', onExternalAbort, { once: true });
-  const timer = setTimeout(() => controller.abort(), Math.max(1000, Math.min(120000, timeoutMs)));
+  const timer = setTimeout(() => { timedOut = true; controller.abort(); }, Math.max(1000, Math.min(120000, timeoutMs)));
   let response: Response;
   try {
     response = await fetchFn(url, { ...init, signal: controller.signal });
   } catch (e) {
     if ((e as Error)?.name === 'AbortError') {
+      // Distinguer l'arrêt demandé par Lorenzo du vrai timeout fournisseur.
+      if (!timedOut && externalSignal?.aborted) {
+        throw new AiGatewayError('aborted', 'Appel IA arrêté avant la réponse du fournisseur.');
+      }
       throw new AiGatewayError('timeout', 'Le fournisseur IA n’a pas répondu à temps.');
     }
     throw new AiGatewayError('network', 'Fournisseur IA injoignable (réseau ou serveur arrêté).');
@@ -253,7 +272,12 @@ async function callJson(
   if (!response.ok) {
     throw new AiGatewayError('provider', `Le fournisseur IA a répondu ${response.status}.`);
   }
-  const text = await response.text().catch(() => '');
+  let text: string;
+  try {
+    text = await response.text();
+  } catch {
+    throw new AiGatewayError('network', 'Réponse du fournisseur IA interrompue pendant la lecture.');
+  }
   if (text.length > 1024 * 1024) throw new AiGatewayError('shape', 'Réponse du fournisseur IA anormalement grosse : refusée.');
   try {
     return JSON.parse(text) as unknown;
@@ -276,7 +300,7 @@ export async function aiChat(
   messages: AiChatMessage[],
   opts: { fetchFn?: FetchLike; timeoutMs?: number; maxTokens?: number; temperature?: number; signal?: AbortSignal } = {},
 ): Promise<AiChatResult> {
-  const { baseUrl, model } = endpoint(config);
+  const { baseUrl, model } = endpoint(config, apiKey);
   const cleanMessages = messages
     .filter((m) => m && typeof m.content === 'string' && m.content.trim())
     .slice(-12)
@@ -339,7 +363,7 @@ export async function aiChatWithTools(
   tools: AiToolDefinition[],
   opts: { fetchFn?: FetchLike; timeoutMs?: number; maxTokens?: number; temperature?: number; signal?: AbortSignal } = {},
 ): Promise<AiToolChatResult> {
-  const { baseUrl, model } = endpoint(config);
+  const { baseUrl, model } = endpoint(config, apiKey);
   const cleanTools = tools
     .filter((t) => t && /^[A-Za-z0-9_-]{1,64}$/.test(t.name))
     .slice(0, 64)

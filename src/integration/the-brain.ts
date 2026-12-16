@@ -14,6 +14,7 @@ import type { Project, SampleMeta } from '../core/types';
 import type { AgentId } from '../agents/types';
 import { CREW } from '../agents/types';
 import type { AutonomousState } from './autonomous';
+import { normalizeTaste, type Taste } from '../agents/taste';
 import { EMBEDDED_INTELLIGENCE_BUDGET } from './local-intelligence';
 import {
   generateBestCandidate,
@@ -82,6 +83,22 @@ export interface BrainCritique {
   signature: number;
   verdict: 'iterate' | 'ready-local-pack' | 'blocked-approval' | 'needs-listening';
   objections: string[];
+  /**
+   * Score calibré par l'évidence externe (QC mesuré, feedback utilisateur,
+   * observations de goût) : le candidat généré ET noté par les mêmes
+   * heuristiques ne peut pas s'auto-décerner un 90. Sans évidence externe,
+   * le score est ramené vers 50 et plafonné.
+   */
+  calibratedScore: number;
+  /** Preuves externes réellement disponibles pour ce score. */
+  evidence: string[];
+  /**
+   * Veto adverse borné : ne bloque que sur des motifs durs (droits, QC
+   * mesuré sous le plancher, originalité effondrée), au plus
+   * maxIterations relances, et toujours levable par Lorenzo — jamais une
+   * boucle de critique infinie ni un veto de goût déguisé.
+   */
+  veto: { active: boolean; reasons: string[]; maxIterations: number; overridableBy: 'user' };
 }
 
 export interface BrainAction {
@@ -119,24 +136,25 @@ export function defaultBrainMemory(): BrainMemory {
   return {
     episodic: [],
     semantic: [
-      { id: 'semantic-rap-fr', concept: 'rap FR mélancolique', facts: ['mineur', 'piano/keys sombres', '808 lisible', 'espace voix'], confidence: 0.9 },
-      { id: 'semantic-signature', concept: 'signature Lorenzo', facts: ['centre solide', 'motif mémorable', 'hats précis', 'mono compatible'], confidence: 0.88 },
+      // Aucun genre codé en dur : la signature s'apprend des feedbacks,
+      // des références choisies et des projets — musique du monde incluse.
+      { id: 'semantic-signature', concept: 'signature personnelle', facts: ['motif mémorable', 'centre solide', 'mono compatible', 'espace pour l’élément principal'], confidence: 0.6 },
     ],
     procedural: [
       { id: 'proc-qc', when: ['avant export'], then: 'Rendre, mesurer QC, corriger peak/mono/DC, exporter 24 bits + 32 float', confidence: 0.92 },
       { id: 'proc-rights', when: ['ressource externe'], then: 'Licence + provenance + quarantaine avant import', confidence: 0.95 },
     ],
     taste: {
-      artists: ['So La Lune', 'Bouss', 'Jul', 'SCH', 'Maes', 'PNL', 'Vald', 'Souffrance'],
-      genres: ['trap', 'drill', 'rap FR'],
-      moods: ['mélancolique', 'sombre'],
-      likedTags: ['piano', '808', 'mineur'],
+      artists: [],
+      genres: [],
+      moods: [],
+      likedTags: [],
       dislikedTags: [],
     },
     signature: {
-      label: 'Signature Lorenzo — rap FR mélancolique',
-      descriptors: ['mélodies mineures mémorables', 'piano/keys sombres', '808 lisible et accordée', 'hats précis', 'centre solide', 'espace pour la voix'],
-      avoid: ['copier une référence', '808 qui masque le kick', 'largeur mono fragile', 'loudness sans punch'],
+      label: 'Signature personnelle — à apprendre',
+      descriptors: ['motif mémorable', 'centre solide', 'espace pour l’élément principal'],
+      avoid: ['copier une référence', 'basse qui masque le kick', 'largeur mono fragile', 'loudness sans punch'],
     },
     agents: Object.fromEntries((Object.keys(CREW) as AgentId[]).map((agent) => [agent, {
       wins: 0, losses: 0, missions: 0, specialty: CREW[agent].role,
@@ -145,23 +163,169 @@ export function defaultBrainMemory(): BrainMemory {
   };
 }
 
+/**
+ * Frontière de confiance de la mémoire relue (stockage, import, CrewLink) :
+ * chaque champ est revalidé et borné — aucun cast d'objet arbitraire, aucun
+ * NaN, aucun compteur négatif ou géant ne survit à la relecture.
+ */
 export function normalizeBrainMemory(raw: unknown): BrainMemory {
   const base = defaultBrainMemory();
   if (typeof raw !== 'object' || raw === null || Array.isArray(raw)) return base;
-  const r = raw as Partial<BrainMemory>;
-  const cleanList = (value: unknown, max = 200) => Array.isArray(value) ? value.slice(0, max) : [];
+  const r = raw as Record<string, unknown>;
+  const str = (v: unknown, max: number, fallback = ''): string =>
+    // eslint-disable-next-line no-control-regex -- frontière d'import : on retire les caractères de contrôle
+    typeof v === 'string' ? v.replace(/[\u0000-\u001f\u007f]/g, ' ').trim().slice(0, max) || fallback : fallback;
+  const strList = (v: unknown, maxItems: number, maxLen: number): string[] =>
+    Array.isArray(v)
+      ? [...new Set(v.map((x) => str(x, maxLen)).filter(Boolean))].slice(0, maxItems)
+      : [];
+  const conf = (v: unknown, fallback: number): number =>
+    typeof v === 'number' && Number.isFinite(v) ? Math.max(0, Math.min(1, v)) : fallback;
+  const count = (v: unknown): number =>
+    typeof v === 'number' && Number.isFinite(v) ? Math.round(Math.max(0, Math.min(100000, v)) * 1000) / 1000 : 0;
+  const rows = (v: unknown, max: number): Array<Record<string, unknown>> =>
+    Array.isArray(v)
+      ? v.filter((x): x is Record<string, unknown> => typeof x === 'object' && x !== null && !Array.isArray(x)).slice(0, max)
+      : [];
+
+  const episodic = rows(r.episodic, 200).map((e, i) => ({
+    id: str(e.id, 80, `episode-${i + 1}`),
+    at: str(e.at, 40, new Date(0).toISOString()),
+    event: str(e.event, 300),
+    outcome: str(e.outcome, 300),
+  })).filter((e) => e.event || e.outcome);
+  const semantic = rows(r.semantic, 200).map((e, i) => ({
+    id: str(e.id, 80, `semantic-${i + 1}`),
+    concept: str(e.concept, 120),
+    facts: strList(e.facts, 24, 160),
+    confidence: conf(e.confidence, 0.5),
+  })).filter((e) => e.concept);
+  const procedural = rows(r.procedural, 200).map((e, i) => ({
+    id: str(e.id, 80, `proc-${i + 1}`),
+    when: strList(e.when, 12, 120),
+    then: str(e.then, 400),
+    confidence: conf(e.confidence, 0.5),
+  })).filter((e) => e.then);
+
+  const tasteRaw = typeof r.taste === 'object' && r.taste !== null && !Array.isArray(r.taste)
+    ? r.taste as Record<string, unknown> : {};
+  const signatureRaw = typeof r.signature === 'object' && r.signature !== null && !Array.isArray(r.signature)
+    ? r.signature as Record<string, unknown> : {};
+  const agentsRaw = typeof r.agents === 'object' && r.agents !== null && !Array.isArray(r.agents)
+    ? r.agents as Record<string, unknown> : {};
+  const agents: BrainMemory['agents'] = {};
+  for (const id of Object.keys(CREW) as AgentId[]) {
+    const a = agentsRaw[id];
+    const row = typeof a === 'object' && a !== null && !Array.isArray(a) ? a as Record<string, unknown> : {};
+    agents[id] = {
+      wins: count(row.wins),
+      losses: count(row.losses),
+      missions: Math.floor(count(row.missions)),
+      specialty: str(row.specialty, 160, CREW[id].role),
+    };
+  }
+  const prefRaw = typeof r.preferences === 'object' && r.preferences !== null && !Array.isArray(r.preferences)
+    ? r.preferences as Record<string, unknown> : {};
+  const weights: Record<string, number> = {};
+  if (typeof prefRaw.weights === 'object' && prefRaw.weights !== null && !Array.isArray(prefRaw.weights)) {
+    for (const [key, value] of Object.entries(prefRaw.weights as Record<string, unknown>)) {
+      if (Object.keys(weights).length >= 512) break;
+      const cleanKey = str(key, 120);
+      if (!cleanKey || typeof value !== 'number' || !Number.isFinite(value)) continue;
+      weights[cleanKey] = Math.max(-10, Math.min(10, value));
+    }
+  }
   return {
-    episodic: cleanList(r.episodic) as BrainMemory['episodic'],
-    semantic: cleanList(r.semantic).length ? cleanList(r.semantic) as BrainMemory['semantic'] : base.semantic,
-    procedural: cleanList(r.procedural).length ? cleanList(r.procedural) as BrainMemory['procedural'] : base.procedural,
-    taste: { ...base.taste, ...(typeof r.taste === 'object' && r.taste ? r.taste : {}) },
-    signature: { ...base.signature, ...(typeof r.signature === 'object' && r.signature ? r.signature : {}) },
-    agents: { ...base.agents, ...(typeof r.agents === 'object' && r.agents ? r.agents : {}) },
+    episodic,
+    semantic: semantic.length ? semantic : base.semantic,
+    procedural: procedural.length ? procedural : base.procedural,
+    taste: {
+      artists: strList(tasteRaw.artists, 64, 120),
+      genres: strList(tasteRaw.genres, 64, 80),
+      moods: strList(tasteRaw.moods, 64, 80),
+      likedTags: strList(tasteRaw.likedTags, 128, 80),
+      dislikedTags: strList(tasteRaw.dislikedTags, 128, 80),
+    },
+    signature: {
+      label: str(signatureRaw.label, 160, base.signature.label),
+      descriptors: strList(signatureRaw.descriptors, 32, 160).length
+        ? strList(signatureRaw.descriptors, 32, 160) : base.signature.descriptors,
+      avoid: strList(signatureRaw.avoid, 32, 160).length
+        ? strList(signatureRaw.avoid, 32, 160) : base.signature.avoid,
+    },
+    agents,
     preferences: {
-      weights: typeof r.preferences?.weights === 'object' && r.preferences.weights ? r.preferences.weights : {},
-      observations: Math.max(0, Math.floor(r.preferences?.observations ?? 0)),
+      weights,
+      observations: Math.floor(count(prefRaw.observations)),
     },
   };
+}
+
+/**
+ * Mémoire/goût unifiés : le goût BeatCrew (lanes/presets par genre), les
+ * scores agents autonomes et la mémoire THE Brain racontent la même
+ * histoire au lieu de trois copies divergentes. Fusion sans double
+ * comptage : les compteurs agents prennent le max des deux sources (même
+ * événement vu des deux côtés), les tags de goût viennent des lanes et
+ * presets réellement aimés/rejetés.
+ */
+export function syncBrainWithTasteAndAgents(
+  memory: BrainMemory,
+  input: { taste?: Taste; agentScores?: AutonomousState['agentScores'] },
+): BrainMemory {
+  const base = normalizeBrainMemory(memory);
+  const liked = new Set(base.taste.likedTags);
+  const disliked = new Set(base.taste.dislikedTags);
+  const genres = new Set(base.taste.genres);
+  if (input.taste) {
+    const taste = normalizeTaste(input.taste);
+    for (const [genre, g] of Object.entries(taste.genres)) {
+      if (g.likes > g.dislikes) genres.add(genre);
+      for (const [lane, score] of Object.entries(g.lanes)) {
+        if (score >= 2) { liked.add(lane); disliked.delete(lane); }
+        else if (score <= -2) { disliked.add(lane); liked.delete(lane); }
+      }
+      for (const [preset, score] of Object.entries(g.presets)) {
+        if (score >= 2) { liked.add(preset); disliked.delete(preset); }
+        else if (score <= -2) { disliked.add(preset); liked.delete(preset); }
+      }
+    }
+  }
+  const agents = { ...base.agents };
+  if (input.agentScores) {
+    for (const id of Object.keys(CREW) as AgentId[]) {
+      const external = input.agentScores[id];
+      const current = agents[id] ?? { wins: 0, losses: 0, missions: 0, specialty: CREW[id].role };
+      if (!external) { agents[id] = current; continue; }
+      agents[id] = {
+        ...current,
+        wins: Math.max(current.wins, external.wins),
+        losses: Math.max(current.losses, external.losses),
+        missions: Math.max(current.missions, external.missions),
+      };
+    }
+  }
+  return normalizeBrainMemory({
+    ...base,
+    taste: {
+      ...base.taste,
+      genres: [...genres],
+      likedTags: [...liked],
+      dislikedTags: [...disliked],
+    },
+    agents,
+  });
+}
+
+/** Scores agents vus par THE Brain, réinjectables dans l'état autonome. */
+export function agentScoresFromBrain(memory: BrainMemory): AutonomousState['agentScores'] {
+  const base = normalizeBrainMemory(memory);
+  const out: AutonomousState['agentScores'] = {};
+  for (const id of Object.keys(CREW) as AgentId[]) {
+    const a = base.agents[id];
+    if (a) out[id] = { wins: a.wins, losses: a.losses, missions: a.missions };
+  }
+  return out;
 }
 
 export function perceiveStudio(input: {
@@ -194,8 +358,8 @@ export function perceiveStudio(input: {
       id: input.project.id,
       title: input.project.name,
       bpm: Math.round(input.project.bpm),
-      genre: input.project.genre ?? 'trap',
-      mood: input.project.mood ?? 'mélancolique',
+      genre: input.project.genre ?? 'à définir',
+      mood: input.project.mood ?? 'à définir',
       tracks: input.project.tracks.length,
       patterns: input.project.patterns.length,
       sections: input.project.sections.length,
@@ -205,8 +369,8 @@ export function perceiveStudio(input: {
     audio: { qualityScore: input.qualityScore ?? null, issues: input.qualityIssues ?? [] },
     midi: { inputs: input.midiInputs ?? [], lastMessage: input.lastMidiMessage ?? null },
     taste: {
-      artists: input.tasteArtists?.length ? input.tasteArtists : defaultBrainMemory().taste.artists,
-      source: input.tasteArtists?.length ? 'spotify-import' : 'spotify-seed',
+      artists: input.tasteArtists?.length ? input.tasteArtists.slice(0, 64) : [],
+      source: input.tasteArtists?.length ? 'spotify-import' : 'local-feedback',
     },
     context: {
       autonomyLevel: input.autonomous.level,
@@ -229,6 +393,7 @@ export function buildWorldModel(perception: BrainPerception, rightsAlerts = 0): 
   else if (perception.audio.qualityScore < 78) bottlenecks.push(`QC audio ${perception.audio.qualityScore}/100 à corriger`);
   if (perception.library.samples < 8) opportunities.push('Bibliothèque légère : ressources libres en quarantaine à proposer');
   if (perception.taste.artists.length) opportunities.push(`Goût ${perception.taste.artists.slice(0, 3).join(', ')} exploitable comme direction, sans copie`);
+  else opportunities.push('Goût pas encore appris : demander un feedback ou importer des références choisies, sans genre imposé');
   if (rightsAlerts > 0) risks.push(`${rightsAlerts} alerte(s) droits : publication/placement bloqués sans approbation`);
   if (perception.context.killSwitch) risks.push('Kill switch actif');
   if (perception.context.paused) risks.push('Autonomie en pause');
@@ -261,12 +426,12 @@ export function thinkWithBrain(input: {
   charging?: boolean | null;
   storageEntries?: IntelligenceStorageEntry[];
   storageBudgets?: Partial<IntelligenceStorageBudgets>;
-  feedback?: { liked: boolean };
+  feedback?: { liked: boolean; contributions?: Array<{ agent: AgentId; share: number }> };
 }): BrainThought {
   const memory = normalizeBrainMemory(input.memory ?? defaultBrainMemory());
   const perception = perceiveStudio(input);
   const world = buildWorldModel(perception, input.rightsAlerts ?? 0);
-  const briefText = input.briefText?.trim() || `Beat ${perception.project.genre} ${perception.project.mood} ${perception.project.bpm} BPM piano sombre 808 lisible, espace pour la voix, signature Lorenzo`;
+  const briefText = input.briefText?.trim() || `Morceau ${perception.project.genre} ${perception.project.mood} ${perception.project.bpm} BPM, motif mémorable, espace pour l’élément principal, signature personnelle apprise`;
   const brief = parseRichBrief(briefText);
   const preference = predictContextualPreference(memory.preferences, {
     genre: brief.genre,
@@ -284,20 +449,51 @@ export function thinkWithBrain(input: {
     taste: Math.max(0, Math.min(100, Math.round(best.score.taste * 0.8 + preference.score * 0.2))),
   };
   score.total = Math.round(score.taste * 0.3 + score.signature * 0.3 + score.originality * 0.2 + score.qcProxy * 0.2);
+  // Critique adverse : cherche ce qui invalide le score auto-référentiel.
+  const evidence: string[] = [];
+  let evidenceWeight = 0.25; // heuristiques internes seules
+  if (input.qualityScore !== null && input.qualityScore !== undefined) {
+    evidence.push(`QC audio mesuré ${input.qualityScore}/100`);
+    evidenceWeight += 0.35;
+  }
+  if (input.feedback) {
+    evidence.push(input.feedback.liked ? 'feedback utilisateur positif' : 'feedback utilisateur négatif');
+    evidenceWeight += 0.25;
+  }
+  if (memory.preferences.observations > 0) {
+    evidence.push(`${memory.preferences.observations} observation(s) de goût passées`);
+    evidenceWeight += 0.15;
+  }
+  if (!evidence.length) evidence.push('aucune évidence externe : score interne seulement, plafonné');
+  const calibratedScore = Math.max(0, Math.min(
+    evidenceWeight <= 0.25 ? 74 : 100,
+    Math.round(50 + (score.total - 50) * Math.min(1, evidenceWeight)),
+  ));
+  const vetoReasons: string[] = [];
+  if ((input.rightsAlerts ?? 0) > 0) vetoReasons.push('droits bloquants : publication/vente interdites sans validation');
+  if (input.qualityScore !== null && input.qualityScore !== undefined && input.qualityScore < 55) {
+    vetoReasons.push(`QC mesuré ${input.qualityScore}/100 sous le plancher 55`);
+  }
+  if (score.originality < 35) vetoReasons.push(`originalité ${score.originality}/100 : trop proche d’une référence`);
   const critique: BrainCritique = {
     qc: input.qualityScore ?? score.qcProxy,
     originality: score.originality,
     rights: (input.rightsAlerts ?? 0) > 0 ? 'blocked' : 'unknown',
     taste: score.taste,
     signature: score.signature,
-    verdict: (input.rightsAlerts ?? 0) > 0 ? 'blocked-approval'
-      : input.qualityScore === null || input.qualityScore === undefined ? 'needs-listening'
-        : score.total >= 80 && input.qualityScore >= 78 ? 'ready-local-pack' : 'iterate',
+    verdict: vetoReasons.length && (input.rightsAlerts ?? 0) > 0 ? 'blocked-approval'
+      : vetoReasons.length ? 'iterate'
+        : input.qualityScore === null || input.qualityScore === undefined ? 'needs-listening'
+          : calibratedScore >= 80 && input.qualityScore >= 78 ? 'ready-local-pack' : 'iterate',
     objections: [
       ...score.weaknesses,
       ...world.risks,
+      ...vetoReasons,
       ...(critiqueRightsObjection(input.rightsAlerts ?? 0)),
     ],
+    calibratedScore,
+    evidence,
+    veto: { active: vetoReasons.length > 0, reasons: vetoReasons, maxIterations: 2, overridableBy: 'user' },
   };
   const hierarchicalPlan = planTwelveAgents(brief);
   const actions: BrainAction[] = hierarchicalPlan.tasks.map((task) => ({
@@ -318,8 +514,25 @@ export function thinkWithBrain(input: {
       verification: 'RightsLedger relu par Lorenzo',
     });
   }
+  const creditedAgents = { ...memory.agents };
+  if (input.feedback?.contributions?.length) {
+    const valid = input.feedback.contributions.filter(
+      (c) => (Object.keys(CREW) as AgentId[]).includes(c.agent) && Number.isFinite(c.share) && c.share > 0,
+    );
+    const totalShare = valid.reduce((sum, c) => sum + c.share, 0);
+    for (const c of valid) {
+      const share = c.share / totalShare;
+      const current = creditedAgents[c.agent] ?? { wins: 0, losses: 0, missions: 0, specialty: CREW[c.agent].role };
+      creditedAgents[c.agent] = {
+        ...current,
+        wins: Math.round((current.wins + (input.feedback.liked ? share : 0)) * 1000) / 1000,
+        losses: Math.round((current.losses + (input.feedback.liked ? 0 : share)) * 1000) / 1000,
+      };
+    }
+  }
   const updatedMemory: BrainMemory = {
     ...memory,
+    agents: creditedAgents,
     episodic: [
       ...memory.episodic,
       {
@@ -362,7 +575,7 @@ export function thinkWithBrain(input: {
       `Je perçois « ${perception.project.title} » en état ${world.studioState}.`,
       `Prochaine meilleure action : ${world.nextBestAction}.`,
       `Candidat local ${score.total}/100 après ${best.evaluated} graines probabilistes.`,
-      `Critique : QC ${critique.qc}, originalité ${critique.originality}, goût ${critique.taste}, signature ${critique.signature}, droits ${critique.rights}.`,
+      `Critique : QC ${critique.qc}, originalité ${critique.originality}, goût ${critique.taste}, signature ${critique.signature}, droits ${critique.rights}, score calibré ${critique.calibratedScore}/100 (évidence : ${critique.evidence.join(' ; ')})${critique.veto.active ? `, veto borné actif : ${critique.veto.reasons.join(' ; ')}` : ''}.`,
       critique.objections.length ? `Objections : ${critique.objections.join(' ; ')}.` : 'Aucune objection bloquante locale.',
       'Aucun modèle externe requis ; cloud gratuit seulement en renfort distillé.',
     ].join(' '),

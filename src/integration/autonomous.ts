@@ -37,6 +37,8 @@ export interface AutonomousState {
   goals: AutonomousGoal[];
   journal: AutonomousJournalEntry[];
   agentScores: Partial<Record<AgentId, { wins: number; losses: number; missions: number }>>;
+  /** Clés de feedback déjà comptées (anti double-comptage, borné). */
+  feedbackLedger?: string[];
   budget: { maxMissionsPerCycle: number; maxIterations: number; maxAiCalls: number; maxMinutes: number };
   updatedAt: string;
 }
@@ -53,10 +55,10 @@ export interface AutonomousJournalEntry {
 
 export const DEFAULT_AUTONOMOUS_GOALS: AutonomousGoal[] = [
   {
-    id: 'goal-rap-fr-signature',
-    title: 'Construire un catalogue rap FR mélancolique signature',
+    id: 'goal-catalogue-signature',
+    title: 'Construire un catalogue signature personnel',
     genre: 'trap',
-    mood: 'mélancolique',
+    mood: 'à définir par le goût appris',
     targetBeats: 12,
     completedBeats: 0,
     minQuality: 78,
@@ -67,7 +69,7 @@ export const DEFAULT_AUTONOMOUS_GOALS: AutonomousGoal[] = [
     id: 'goal-versions-pretes',
     title: 'Préparer des versions propres, stems et packs prêts à placer',
     genre: 'trap',
-    mood: 'sombre',
+    mood: 'à définir par le goût appris',
     targetBeats: 6,
     completedBeats: 0,
     minQuality: 82,
@@ -109,7 +111,7 @@ export function normalizeAutonomousState(raw: unknown, now = new Date()): Autono
       id: clean(g.id, 80, `goal-${i + 1}`),
       title: clean(g.title, 180, 'Objectif studio'),
       genre: clean(g.genre, 40, 'trap'),
-      mood: clean(g.mood, 60, 'mélancolique'),
+      mood: clean(g.mood, 60, 'à définir par le goût appris'),
       targetBeats: clampInt(g.targetBeats, 1, 500, 12),
       completedBeats: clampInt(g.completedBeats, 0, 500, 0),
       minQuality: clampInt(g.minQuality, 0, 100, 78),
@@ -142,11 +144,9 @@ export function normalizeAutonomousState(raw: unknown, now = new Date()): Autono
       const s = (r.agentScores as Record<string, unknown>)[id];
       if (typeof s !== 'object' || s === null || Array.isArray(s)) continue;
       const v = s as Record<string, unknown>;
-      scores[id] = {
-        wins: clampInt(v.wins, 0, 100000, 0),
-        losses: clampInt(v.losses, 0, 100000, 0),
-        missions: clampInt(v.missions, 0, 100000, 0),
-      };
+      const frac = (x: unknown) => typeof x === 'number' && Number.isFinite(x)
+        ? Math.round(Math.max(0, Math.min(100000, x)) * 1000) / 1000 : 0;
+      scores[id] = { wins: frac(v.wins), losses: frac(v.losses), missions: clampInt(v.missions, 0, 100000, 0) };
     }
   }
   return {
@@ -157,6 +157,9 @@ export function normalizeAutonomousState(raw: unknown, now = new Date()): Autono
     goals: goals.length ? goals : base.goals,
     journal,
     agentScores: scores,
+    feedbackLedger: Array.isArray(r.feedbackLedger)
+      ? [...new Set(r.feedbackLedger.filter((x): x is string => typeof x === 'string' && x.length > 0 && x.length <= 160))].slice(-500)
+      : [],
     budget: {
       maxMissionsPerCycle: clampInt(budgetRaw.maxMissionsPerCycle, 1, 24, base.budget.maxMissionsPerCycle),
       maxIterations: clampInt(budgetRaw.maxIterations, 1, 8, base.budget.maxIterations),
@@ -182,11 +185,12 @@ export function actionNeedsApproval(action: GuardedAction): boolean {
 
 export function classifyGuardedAction(text: string): GuardedAction {
   const t = text.toLowerCase();
-  if (/publi|poster|mettre en ligne|release/.test(t)) return 'publish';
+  // Destructif d'abord : « supprimer puis publier » reste destructif.
+  if (/supprim|effacer|vider|purger|[ée]craser|formater|r[ée]initialiser|delete|erase|wipe|overwrite|destroy|remove permanently/.test(t)) return 'delete';
+  if (/publi|poster|mettre en ligne|release|upload publicly/.test(t)) return 'publish';
   if (/vend|factur|licence payante|beatstore/.test(t)) return 'sell';
   if (/achet|payer|d[ée]pens|abonnement/.test(t)) return 'spend';
   if (/contacter|envoyer un message|e-?mail|dm\b/.test(t)) return 'contact';
-  if (/supprim|effacer|vider/.test(t)) return 'delete';
   if (/partager|envoyer.*(projet|stems|priv)/.test(t)) return 'share-sensitive';
   if (/t[ée]l[ée]charger.*(licence|sample|pack)/.test(t)) return 'download-ambiguous-license';
   if (/export|stems|pack/.test(t)) return 'export-local';
@@ -260,9 +264,11 @@ export function planAutonomousCycle(state: AutonomousState, ctx: AutonomousConte
   if (state.killSwitch || state.paused || state.level === 0) return [];
   const goal = state.goals.find((g) => g.enabled && g.completedBeats < g.targetBeats) ?? state.goals.find((g) => g.enabled);
   const genre = goal?.genre ?? ctx.project.genre ?? 'trap';
-  const mood = goal?.mood ?? ctx.project.mood ?? 'mélancolique';
-  const taste = (ctx.tasteArtists?.length ? ctx.tasteArtists : ['So La Lune', 'Bouss', 'Jul', 'SCH']).slice(0, 6).join(', ');
-  const signature = ctx.signature || 'rap FR mélodique, mélancolique, centre solide, 808 lisible';
+  const mood = goal?.mood ?? ctx.project.mood ?? 'à définir par le goût appris';
+  // Signature/goût appris ou fournis, jamais codés en dur (musique du monde) :
+  // sans référence explicite, on dit honnêtement qu'elle reste à apprendre.
+  const taste = (ctx.tasteArtists ?? []).slice(0, 6).join(', ');
+  const signature = ctx.signature?.trim() || `signature personnelle ${genre} / ${mood}, à affiner par les feedbacks de Lorenzo`;
   const notes = projectNoteCount(ctx.project);
   const quality = ctx.qualityScore ?? (notes > 80 ? 76 : notes > 0 ? 62 : 0);
   const aiRemaining = Math.max(0, Math.min(state.budget.maxAiCalls, ctx.aiCallsRemaining ?? state.budget.maxAiCalls));
@@ -271,7 +277,7 @@ export function planAutonomousCycle(state: AutonomousState, ctx: AutonomousConte
   missions.push(mission(
     'director',
     'Fixer la direction du cycle',
-    `Objectif « ${goal?.title ?? 'catalogue signature'} » ; goût de référence : ${taste}. Signature visée : ${signature}.`,
+    `Objectif « ${goal?.title ?? 'catalogue signature'} » ; ${taste ? `goût de référence : ${taste}. ` : 'aucune référence de goût fournie : ne pas en inventer. '}Signature visée : ${signature}.`,
     `Direction autonome : ${genre} ${mood}, signature ${signature}, sans copier un artiste de référence.`,
     100,
   ));
@@ -292,16 +298,16 @@ export function planAutonomousCycle(state: AutonomousState, ctx: AutonomousConte
           structure: 'song',
           sampling: 'auto',
           complexity: 0.62,
-          energy: mood === 'énergique' ? 0.78 : 0.55,
-          prompt: `Autonomous Studio : ${signature}. Références de goût seulement : ${taste}. Ne copie aucun morceau.`,
+          energy: /énergique|energique|festif|dansant/.test(mood) ? 0.78 : 0.55,
+          prompt: `Autonomous Studio : ${signature}.${taste ? ` Références de goût seulement : ${taste}.` : ''} Ne copie aucun morceau.`,
         },
       },
     ));
   } else if (quality < (goal?.minQuality ?? 78)) {
     missions.push(
       mission('drums', 'Renforcer le groove', `Qualité estimée ${quality}/100, sous le seuil ${goal?.minQuality ?? 78}.`, 'refais la batterie avec plus de pocket, ghost notes et rolls contrôlés', 90),
-      mission('bass', 'Verrouiller la 808', 'Le bas doit porter le morceau sans masquer le kick.', 'refais la basse, 808 accordée, slides musicaux, espace pour le kick', 88),
-      mission('melody', 'Rendre le motif mémorable', 'La signature a besoin d’un motif simple et identifiable.', 'nouvelle mélodie mélancolique mémorable, peu de notes, beaucoup d’espace', 86),
+      mission('bass', 'Verrouiller le bas', 'Le bas doit porter le morceau sans masquer le kick, dans le langage du genre visé.', `refais la basse ${genre}, accordée à la tonalité, espace pour le kick`, 88),
+      mission('melody', 'Rendre le motif mémorable', 'La signature a besoin d’un motif simple et identifiable.', `nouvelle mélodie ${mood} mémorable, peu de notes, beaucoup d’espace`, 86),
       mission('arranger', 'Créer de la respiration', 'Éviter la boucle statique : intro, hook, break et outro doivent raconter quelque chose.', 'fais-en un morceau complet avec une structure, transitions et respiration', 82),
     );
   } else {
@@ -358,18 +364,73 @@ export interface AutonomousRunResult {
   stoppedReason?: string;
 }
 
+export class MissionTimeoutError extends Error {
+  readonly missionId: string;
+  readonly timeoutMs: number;
+  constructor(missionId: string, timeoutMs: number) {
+    super(`Mission ${missionId} interrompue : délai maximal de ${Math.round(timeoutMs / 1000)} s dépassé.`);
+    this.name = 'MissionTimeoutError';
+    this.missionId = missionId;
+    this.timeoutMs = timeoutMs;
+  }
+}
+
+/**
+ * Course bornée : le signal est transmis à l'exécutant (coopératif), et la
+ * promesse est abandonnée au délai même s'il l'ignore — le cycle ne peut
+ * jamais rester pendu sur une mission. L'abandon est journalisé, pas avalé.
+ */
+async function withMissionDeadline<T>(
+  missionId: string,
+  timeoutMs: number,
+  external: AbortSignal | undefined,
+  run: (signal: AbortSignal) => Promise<T> | T,
+): Promise<T> {
+  const controller = new AbortController();
+  const onExternal = () => controller.abort(external?.reason);
+  if (external?.aborted) controller.abort(external.reason);
+  else external?.addEventListener('abort', onExternal, { once: true });
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    return await Promise.race([
+      Promise.resolve().then(() => run(controller.signal)),
+      new Promise<never>((_resolve, reject) => {
+        timer = setTimeout(() => {
+          const err = new MissionTimeoutError(missionId, timeoutMs);
+          controller.abort(err);
+          reject(err);
+        }, timeoutMs);
+        controller.signal.addEventListener('abort', () => {
+          if (!(controller.signal.reason instanceof MissionTimeoutError)) {
+            reject(controller.signal.reason instanceof Error ? controller.signal.reason : new DOMException('Arrêté', 'AbortError'));
+          }
+        }, { once: true });
+      }),
+    ]);
+  } finally {
+    if (timer) clearTimeout(timer);
+    external?.removeEventListener('abort', onExternal);
+  }
+}
+
 /**
  * Exécuteur borné injectable : pause/kill switch, budget temps/appels,
- * approbations et journal. L'appelant fournit l'exécution réelle et le
- * snapshot/rollback ; aucun effet externe n'est contourné ici.
+ * délai maximal PAR mission (défaut : reste du budget du cycle, plafond
+ * 10 min), approbations et journal. Chaque mission du plan est comptée :
+ * terminée, bloquée ou en attente d'approbation — aucune ne disparaît, et
+ * un échec d'approbation ou d'exécution est journalisé sans perdre le reste
+ * du cycle. L'appelant fournit l'exécution réelle et le snapshot/rollback ;
+ * aucun effet externe n'est contourné ici.
  */
 export async function runAutonomousCycle(input: {
   state: AutonomousState;
   missions: AutonomousMission[];
-  execute: (mission: AutonomousMission) => Promise<string>;
-  approve?: (mission: AutonomousMission) => Promise<boolean> | boolean;
+  execute: (mission: AutonomousMission, signal: AbortSignal) => Promise<string>;
+  approve?: (mission: AutonomousMission, signal: AbortSignal) => Promise<boolean> | boolean;
   now?: () => number;
   signal?: AbortSignal;
+  /** Délai maximal par mission (approbation + exécution), ms. */
+  missionTimeoutMs?: number;
 }): Promise<AutonomousRunResult> {
   const now = input.now ?? Date.now;
   const started = now();
@@ -388,29 +449,54 @@ export async function runAutonomousCycle(input: {
       detail: detail.slice(0, 800),
     });
   };
-
-  if (input.state.killSwitch) return { completed, blocked: input.missions, journal, stoppedReason: 'Kill switch actif.' };
-  if (input.state.paused) return { completed, blocked: input.missions, journal, stoppedReason: 'Mode autonome en pause.' };
-  if (input.state.level === 0) return { completed, blocked: input.missions, journal, stoppedReason: 'Niveau manuel.' };
-
-  for (const m of input.missions.slice(0, input.state.budget.maxMissionsPerCycle)) {
-    if (input.signal?.aborted) {
+  const planned = input.missions.slice(0, input.state.budget.maxMissionsPerCycle);
+  const overflow = input.missions.slice(input.state.budget.maxMissionsPerCycle);
+  for (const m of overflow) {
+    blocked.push(m);
+    push(m, 'blocked', 'Hors budget de missions du cycle : reportée, pas exécutée.');
+  }
+  const blockAll = (missions: AutonomousMission[], detail: string, stoppedReason: string): AutonomousRunResult => {
+    for (const m of missions) {
       blocked.push(m);
-      push(m, 'blocked', 'Arrêté par Lorenzo.');
-      return { completed, blocked, journal, stoppedReason: 'Arrêté par Lorenzo.' };
+      push(m, 'blocked', detail);
     }
-    if ((now() - started) / 60000 > input.state.budget.maxMinutes) {
-      blocked.push(m);
-      push(m, 'blocked', 'Budget temps du cycle épuisé.');
-      return { completed, blocked, journal, stoppedReason: 'Budget temps épuisé.' };
+    return { completed, blocked, journal, stoppedReason };
+  };
+
+  if (input.state.killSwitch) return blockAll(planned, 'Kill switch actif.', 'Kill switch actif.');
+  if (input.state.paused) return blockAll(planned, 'Mode autonome en pause.', 'Mode autonome en pause.');
+  if (input.state.level === 0) return blockAll(planned, 'Niveau manuel.', 'Niveau manuel.');
+
+  const cycleBudgetMs = input.state.budget.maxMinutes * 60000;
+  const perMissionCap = Math.max(1000, Math.min(10 * 60000, Math.round(input.missionTimeoutMs ?? 10 * 60000)));
+
+  for (let i = 0; i < planned.length; i++) {
+    const m = planned[i];
+    const remaining = planned.slice(i);
+    if (input.signal?.aborted) return blockAll(remaining, 'Arrêté par Lorenzo.', 'Arrêté par Lorenzo.');
+    const elapsedMs = now() - started;
+    if (elapsedMs >= cycleBudgetMs) {
+      return blockAll(remaining, 'Budget temps du cycle épuisé.', 'Budget temps épuisé.');
     }
     if (aiCalls + m.aiCalls > input.state.budget.maxAiCalls) {
       blocked.push(m);
       push(m, 'blocked', 'Budget d’appels IA épuisé : fallback règles/local requis.');
       continue;
     }
+    const deadlineMs = Math.max(1, Math.min(perMissionCap, cycleBudgetMs - elapsedMs));
     if (input.state.level === 1 || m.needsApproval) {
-      const approved = input.approve ? await input.approve(m) : false;
+      let approved: boolean;
+      try {
+        approved = input.approve
+          ? await withMissionDeadline(m.id, deadlineMs, input.signal, (signal) => input.approve!(m, signal))
+          : false;
+      } catch (e) {
+        // Approbation en échec/timeout : journalisée, jamais avalée, et le
+        // cycle continue sur les missions suivantes au lieu de tout perdre.
+        blocked.push(m);
+        push(m, 'needs-approval', `Approbation impossible : ${e instanceof Error ? e.message : String(e)} Aucune exécution.`);
+        continue;
+      }
       if (!approved) {
         blocked.push(m);
         push(m, 'needs-approval', m.needsApproval
@@ -421,18 +507,24 @@ export async function runAutonomousCycle(input: {
     }
     aiCalls += m.aiCalls;
     try {
-      const detail = await input.execute(m);
+      const detail = await withMissionDeadline(m.id, deadlineMs, input.signal, (signal) => input.execute(m, signal));
       completed.push(m);
       push(m, 'done', detail || 'Mission terminée.');
     } catch (e) {
       blocked.push(m);
-      push(m, 'blocked', e instanceof Error ? e.message : String(e));
+      push(m, 'blocked', e instanceof MissionTimeoutError
+        ? `${e.message} Signal d’annulation transmis à l’exécutant ; vérifier l’état avant de relancer.`
+        : e instanceof Error ? e.message : String(e));
     }
   }
   return { completed, blocked, journal };
 }
 
-/** Apprentissage : votes/feedback → scores agents bornés et explicables. */
+/**
+ * Apprentissage historique (compatibilité) : votes directs par agent.
+ * Préférer recordAttributedFeedback, qui sait d'où vient le signal et ne
+ * confond jamais « mission terminée » avec « Lorenzo a aimé ».
+ */
 export function recordAgentFeedback(
   state: AutonomousState,
   feedback: Array<{ agent: AgentId; liked: boolean }>,
@@ -450,15 +542,89 @@ export function recordAgentFeedback(
   return { ...state, agentScores, updatedAt: now.toISOString() };
 }
 
-export function agentEvaluation(state: AutonomousState): Array<{ agent: AgentId; name: string; score: number; missions: number }> {
+export type FeedbackSource = 'user' | 'mission-completed' | 'critic';
+
+export interface AttributedFeedback {
+  source: FeedbackSource;
+  /** Identifiant stable de l'événement (mission, beat…) : dédupliqué. */
+  eventId: string;
+  liked: boolean;
+  /** Qui a réellement contribué, avec part relative (normalisée, total ≤ 1). */
+  contributions: Array<{ agent: AgentId; share: number }>;
+}
+
+/**
+ * Attribution honnête du feedback :
+ * - seul un signal `user` (J'aime / Pas pour moi de Lorenzo) déplace
+ *   victoires/défaites ; une mission terminée compte comme mission, pas
+ *   comme un like (sinon l'équipe se note elle-même) ;
+ * - un signal `critic` vaut un quart de vote utilisateur au maximum ;
+ * - le crédit est réparti selon les contributions réelles, total borné à 1 ;
+ * - le même eventId+source n'est jamais compté deux fois.
+ */
+export function recordAttributedFeedback(
+  state: AutonomousState,
+  feedback: AttributedFeedback,
+  now = new Date(),
+): { state: AutonomousState; counted: boolean; reason: string } {
+  const eventId = feedback.eventId.trim().slice(0, 120);
+  if (!eventId) return { state, counted: false, reason: 'eventId manquant : feedback non attribuable, ignoré.' };
+  const key = `${feedback.source}:${eventId}`;
+  const ledger = state.feedbackLedger ?? [];
+  if (ledger.includes(key)) return { state, counted: false, reason: 'Feedback déjà compté pour cet événement.' };
+  const valid = feedback.contributions.filter(
+    (c) => (Object.keys(CREW) as AgentId[]).includes(c.agent) && Number.isFinite(c.share) && c.share > 0,
+  );
+  if (!valid.length) return { state, counted: false, reason: 'Aucune contribution valide : rien à attribuer.' };
+  const totalShare = valid.reduce((sum, c) => sum + c.share, 0);
+  const weight = feedback.source === 'user' ? 1 : feedback.source === 'critic' ? 0.25 : 0;
+  const agentScores = { ...state.agentScores };
+  for (const c of valid) {
+    const share = c.share / totalShare;
+    const current = agentScores[c.agent] ?? { wins: 0, losses: 0, missions: 0 };
+    agentScores[c.agent] = {
+      wins: Math.round((current.wins + (feedback.liked ? weight * share : 0)) * 1000) / 1000,
+      losses: Math.round((current.losses + (feedback.liked ? 0 : weight * share)) * 1000) / 1000,
+      missions: current.missions + (feedback.source === 'mission-completed' ? 1 : 0),
+    };
+  }
+  return {
+    state: {
+      ...state,
+      agentScores,
+      feedbackLedger: [...ledger, key].slice(-500),
+      updatedAt: now.toISOString(),
+    },
+    counted: true,
+    reason: feedback.source === 'mission-completed'
+      ? 'Mission comptée, sans vote : terminer n’est pas être aimé.'
+      : `Vote ${feedback.source} réparti entre ${valid.length} contributeur(s), total borné à ${weight}.`,
+  };
+}
+
+export interface AgentEvaluation {
+  agent: AgentId;
+  name: string;
+  /** Score lissé (prior 50, 10 pseudo-votes) : 1 like ne vaut pas 100/100. */
+  score: number;
+  missions: number;
+  /** Nombre de votes effectifs derrière le score. */
+  sample: number;
+  /** 0..1 : croît avec l'échantillon, jamais 1 sur quelques votes. */
+  confidence: number;
+}
+
+export function agentEvaluation(state: AutonomousState): AgentEvaluation[] {
   return (Object.keys(CREW) as AgentId[]).map((agent) => {
     const s = state.agentScores[agent] ?? { wins: 0, losses: 0, missions: 0 };
-    const total = s.wins + s.losses;
+    const sample = s.wins + s.losses;
     return {
       agent,
       name: CREW[agent].name,
-      score: total ? Math.round((s.wins / total) * 100) : 50,
+      score: Math.round(((s.wins + 5) / (sample + 10)) * 100),
       missions: s.missions,
+      sample: Math.round(sample * 1000) / 1000,
+      confidence: Math.round((sample / (sample + 10)) * 1000) / 1000,
     };
-  }).sort((a, b) => b.score - a.score || b.missions - a.missions);
+  }).sort((a, b) => b.score - a.score || b.confidence - a.confidence || b.missions - a.missions);
 }
