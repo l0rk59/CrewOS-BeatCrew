@@ -3,7 +3,8 @@
 // Costly stages (saturation, compression, chorus, reverb) are only wired in
 // when they are used, which keeps phones and offline renders light.
 
-import type { AudioData, ChannelSettings, FxReturns, InternalPluginInstance, MasterSettings, Project, Track } from '../../core/types';
+import type { AudioData, ChannelSettings, FxReturns, InternalPluginInstance, MasterSettings, MixBus, Project, Track, TrackRouting } from '../../core/types';
+import { wouldCycle } from '../../core/routing';
 import { dbToGain } from '../../core/theory';
 import { audibleTracks, stepSeconds } from '../../core/project';
 import { LruCache } from '../../core/lru';
@@ -282,6 +283,14 @@ export class ChannelStrip {
   /** pré-gain automatisable devant le shaper (drive plugin en rampe) */
   private satIn: GainNode;
   private inserts: InsertChain;
+  /** inserts post-fader (position 'post'), entre mute et sortie */
+  private postInserts: InsertChain;
+  /** sortie routable (master ou bus) */
+  private outputNode: GainNode;
+  private sendGains = new Map<string, GainNode>();
+  private sendKey = '';
+  private outputDest: AudioNode | null = null;
+  routing: TrackRouting | undefined;
   private pluginBindings: PluginBinding[] = [];
   private lastSettings: ChannelSettings | null = null;
   private lastAudible = true;
@@ -310,8 +319,17 @@ export class ChannelStrip {
   private muteGain: GainNode;
   private sendRev: GainNode;
   private sendDel: GainNode;
-  /** gain de sortie des plugins strip (paramètre output), neutre sinon */
-  private pluginGain: GainNode;
+  /** gains de sortie DÉDIÉS par plugin (output) : plus de conflit partagé */
+  private satGain: GainNode;
+  private excGain: GainNode;
+  private modGain: GainNode;
+  private chorusFbL: GainNode | null = null;
+  private chorusFbR: GainNode | null = null;
+  private sideHp: BiquadFilterNode | null = null;
+  private sidePan: StereoPannerNode | null = null;
+  private dynEq: { bp: BiquadFilterNode; comp: DynamicsCompressorNode; inv: GainNode } | null = null;
+  /** conflits de nœuds résolus par priorité explicite (premier attaché gagne) */
+  lastPluginConflicts: string[] = [];
   /** compensation de latence des inserts (PDC) : retarde cette piste
    *  pour l'aligner sur la piste la plus lente du projet */
   private compDelay: DelayNode;
@@ -345,6 +363,8 @@ export class ChannelStrip {
     this.shaper = c.createWaveShaper();
     this.satIn = c.createGain();
     this.inserts = new InsertChain(c);
+    this.postInserts = new InsertChain(c);
+    this.outputNode = c.createGain();
     this.comp = c.createDynamicsCompressor();
     this.comp.attack.value = 0.006;
     this.comp.release.value = 0.14;
@@ -369,7 +389,9 @@ export class ChannelStrip {
     this.analyser.fftSize = 512;
     this.sendRev = c.createGain();
     this.sendDel = c.createGain();
-    this.pluginGain = c.createGain();
+    this.satGain = c.createGain();
+    this.excGain = c.createGain();
+    this.modGain = c.createGain();
     this.compDelay = c.createDelay(0.25);
     this.compDelay.delayTime.value = 0;
 
@@ -380,15 +402,45 @@ export class ChannelStrip {
     this.fader.connect(this.autoFilter).connect(this.autoPan).connect(this.autoGain).connect(this.muteGain);
     // sortie plugin + compensation de latence avant master ET envois :
     // le sec et ses retours restent alignés entre pistes
-    this.muteGain.connect(this.pluginGain).connect(this.compDelay);
-    this.compDelay.connect(master);
+    this.muteGain.connect(this.postInserts.input);
+    this.postInserts.output.connect(this.satGain).connect(this.excGain).connect(this.modGain).connect(this.compDelay);
+    this.compDelay.connect(this.outputNode);
+    this.outputNode.connect(master);
+    this.outputDest = master;
     if (!(ctx instanceof OfflineAudioContext)) this.compDelay.connect(this.analyser);
     // drawn send curves (delay throws, reverb swells) multiply the mixed sends
     this.compDelay.connect(this.autoRev).connect(this.sendRev).connect(reverb);
     this.compDelay.connect(this.autoDel).connect(this.sendDel).connect(delay);
   }
 
-  /** Wires the insert chain, skipping saturation / crusher / compression when off. */
+  /** Sortie routée : master ou entrée d'un bus (groupe/aux). */
+  setOutput(dest: AudioNode): void {
+    if (this.outputDest === dest) return;
+    this.outputNode.disconnect();
+    this.outputNode.connect(dest);
+    this.outputDest = dest;
+  }
+
+  /**
+   * Envois multiples vers des bus : pré-fader (tap au duck, avant pan/
+   * fader) ou post-fader (tap après compensation). Réconciliés par clé :
+   * aucun recâblage si rien n'a changé.
+   */
+  setSends(sends: Array<{ busId: string; level: number; preFader: boolean; dest: AudioNode }>): void {
+    const key = sends.map((x) => `${x.busId}:${x.level.toFixed(3)}:${x.preFader ? 'pre' : 'post'}`).join('|');
+    if (key === this.sendKey) return;
+    this.sendKey = key;
+    for (const g of this.sendGains.values()) g.disconnect();
+    this.sendGains.clear();
+    for (const send of sends) {
+      const g = this.ctx.createGain();
+      g.gain.value = Math.max(0, Math.min(1.5, send.level));
+      (send.preFader ? this.duck : this.compDelay).connect(g);
+      g.connect(send.dest);
+      this.sendGains.set(`${send.busId}:${send.preFader ? 'pre' : 'post'}`, g);
+    }
+  }
+
   /** The audio parameter a drawn curve moves. */
   automation(param: 'volume' | 'pan' | 'filter' | 'reverb' | 'delay'): AudioParam {
     switch (param) {
@@ -503,6 +555,12 @@ export class ChannelStrip {
     pr.pan.value = 1;
     this.chorusWet = c.createGain();
     this.chorusWet.gain.value = 0;
+    this.chorusFbL = c.createGain();
+    this.chorusFbR = c.createGain();
+    this.chorusFbL.gain.value = 0;
+    this.chorusFbR.gain.value = 0;
+    dl.connect(this.chorusFbL).connect(dl);
+    dr.connect(this.chorusFbR).connect(dr);
     this.duck.connect(dl).connect(pl).connect(this.chorusWet);
     this.duck.connect(dr).connect(pr).connect(this.chorusWet);
     this.chorusWet.connect(this.fader);
@@ -529,16 +587,44 @@ export class ChannelStrip {
     hp.type = 'highpass';
     hp.frequency.value = 250;
     hp.Q.value = 0.6;
+    this.sideHp = hp;
     this.side = c.createGain();
     this.side.gain.value = 0;
     const invert = c.createGain();
     invert.gain.value = -1;
     const merge = c.createChannelMerger(2);
+    this.sidePan = c.createStereoPanner();
     this.duck.connect(dl).connect(hp).connect(this.side);
     this.side.connect(merge, 0, 0);
     this.side.connect(invert).connect(merge, 0, 1);
-    merge.connect(this.fader);
+    merge.connect(this.sidePan).connect(this.fader);
     return this.side;
+  }
+
+  /**
+   * Dynamic-EQ RÉEL (vague 4) : chemin parallèle bande -> compresseur ->
+   * réinjection signée. Le seuil pilote le compresseur de bande : la
+   * bande ne bouge que quand le signal dépasse le seuil (live + export,
+   * même graphe). Nœuds dédiés : le mid EQ du mixer reste libre.
+   */
+  private ensureDynEq(): { bp: BiquadFilterNode; comp: DynamicsCompressorNode; inv: GainNode } {
+    if (this.dynEq) return this.dynEq;
+    const c = this.ctx;
+    const bp = c.createBiquadFilter();
+    bp.type = 'bandpass';
+    bp.frequency.value = 300;
+    bp.Q.value = 1.2;
+    const comp = c.createDynamicsCompressor();
+    comp.threshold.value = -24;
+    comp.ratio.value = 4;
+    comp.attack.value = 0.005;
+    comp.release.value = 0.12;
+    comp.knee.value = 6;
+    const inv = c.createGain();
+    inv.gain.value = 0;
+    this.duck.connect(bp).connect(comp).connect(inv).connect(this.fader);
+    this.dynEq = { bp, comp, inv };
+    return this.dynEq;
   }
 
   apply(s: ChannelSettings, audible: boolean, immediate = false): void {
@@ -601,12 +687,26 @@ export class ChannelStrip {
     const c = this.ctx;
     const list = (instances ?? []).filter((inst) => !inst.bypass);
     const has = (id: string) => list.some((inst) => inst.pluginId === id);
-    const insertNodes = this.inserts.sync(list);
+    const insertNodes = new Map([
+      ...this.inserts.sync(list.filter((inst) => inst.position !== 'post')),
+      ...this.postInserts.sync(list.filter((inst) => inst.position === 'post')),
+    ]);
     const bindings: PluginBinding[] = [];
+    // Priorité explicite vague 4 : un AudioParam partagé appartient au
+    // PREMIER plugin attaché qui le réclame ; les suivants sont ignorés
+    // et le conflit est journalisé (jamais d'écrasement silencieux).
+    const claimed = new Map<AudioParam, InternalPluginInstance>();
+    const conflicts: string[] = [];
     const bind = (
       inst: InternalPluginInstance, param: string, audioParam: AudioParam,
       transform: (value: number) => number, fallback: number, exponential = false,
     ) => {
+      const owner = claimed.get(audioParam);
+      if (owner && owner !== inst) {
+        conflicts.push(`${inst.pluginId}.${param} ignoré : nœud déjà piloté par ${owner.pluginId} (premier attaché gagne)`);
+        return;
+      }
+      claimed.set(audioParam, inst);
       bindings.push({ inst, param, audioParam, transform, exponential });
       const automated = !inst.locked.includes(param)
         && inst.automation.some((a) => a.param === param && a.points.length);
@@ -636,11 +736,14 @@ export class ChannelStrip {
         continue;
       }
       switch (inst.pluginId) {
-        case 'dynamic-eq':
-          bind(inst, 'freq', this.mid.frequency, (x) => clamp(x, 40, 16000), 300, true);
-          bind(inst, 'q', this.mid.Q, (x) => clamp(x, 0.3, 12), 1.2);
-          bind(inst, 'gain', this.mid.gain, (x) => clamp(x, -18, 18), -3);
+        case 'dynamic-eq': {
+          const dyn = this.ensureDynEq();
+          bind(inst, 'freq', dyn.bp.frequency, (x) => clamp(x, 40, 16000), 300, true);
+          bind(inst, 'q', dyn.bp.Q, (x) => clamp(x, 0.3, 12), 1.2);
+          bind(inst, 'threshold', dyn.comp.threshold, (x) => clamp(x, -60, 0), -24);
+          bind(inst, 'gain', dyn.inv.gain, (x) => clamp(x, -18, 18) / 20, -3);
           break;
+        }
         case 'compressor':
           this.rewire(this.wiredDrive, true, this.wiredCrush);
           bind(inst, 'threshold', this.comp.threshold, (x) => clamp(x, -60, 0), -16);
@@ -659,30 +762,43 @@ export class ChannelStrip {
           bind(inst, 'drive', this.satIn.gain, (x) => 0.25 + clamp(x, 0, 1) * mix * 2.2, 0.3);
           bind(inst, 'mix', this.satIn.gain, (x) => 0.25 + drive * clamp(x, 0, 1) * 2.2, 0.3);
           bind(inst, 'tone', this.lp.frequency, (x) => 800 * Math.pow(18000 / 800, clamp(x, 0, 1)), 0.5, true);
-          bind(inst, 'output', this.pluginGain.gain, (x) => dbToGain(clamp(x, -24, 12)), 0);
+          bind(inst, 'output', this.satGain.gain, (x) => dbToGain(clamp(x, -24, 12)), 0);
           break;
         }
-        case 'exciter':
+        case 'exciter': {
+          const excMix = clamp(v('mix', 0.3), 0, 1);
+          const excAmount = clamp(v('amount', 0.25), 0, 1);
           bind(inst, 'freq', this.high.frequency, (x) => clamp(x, 2000, 16000), 8000, true);
-          bind(inst, 'amount', this.high.gain, (x) => clamp(x, 0, 1) * 6, 0.25);
-          bind(inst, 'output', this.pluginGain.gain, (x) => dbToGain(clamp(x, -24, 12)), 0);
+          bind(inst, 'amount', this.high.gain, (x) => clamp(x, 0, 1) * 6 * excMix, 0.25);
+          bind(inst, 'mix', this.high.gain, (x) => excAmount * 6 * clamp(x, 0, 1), 0.3);
+          bind(inst, 'output', this.excGain.gain, (x) => dbToGain(clamp(x, -24, 12)), 0);
           break;
+        }
         case 'modulation':
           bind(inst, 'mix', this.ensureChorus().gain, (x) => clamp(x, 0, 1) * 0.8, 0.3);
           if (this.chorusLfo) bind(inst, 'rate', this.chorusLfo.frequency, (x) => clamp(x, 0.01, 8), 0.3, true);
           if (this.chorusDepthL) bind(inst, 'depth', this.chorusDepthL.gain, (x) => clamp(x, 0, 1) * 0.006, 0.4);
           if (this.chorusDepthR) bind(inst, 'depth', this.chorusDepthR.gain, (x) => -clamp(x, 0, 1) * 0.006, 0.4);
-          bind(inst, 'output', this.pluginGain.gain, (x) => dbToGain(clamp(x, -24, 12)), 0);
+          if (this.chorusFbL) bind(inst, 'feedback', this.chorusFbL.gain, (x) => clamp(x, 0, 0.85), 0.25);
+          if (this.chorusFbR) bind(inst, 'feedback', this.chorusFbR.gain, (x) => clamp(x, 0, 0.85), 0.25);
+          bind(inst, 'output', this.modGain.gain, (x) => dbToGain(clamp(x, -24, 12)), 0);
           break;
-        case 'spatial':
+        case 'spatial': {
           bind(inst, 'width', this.ensureSide().gain, (x) => clamp(x - 0.5, 0, 1.5) * 0.6, 1);
+          if (this.sideHp) bind(inst, 'monoBelow', this.sideHp.frequency, (x) => clamp(x, 40, 500), 130, true);
+          if (this.sidePan) bind(inst, 'rotation', this.sidePan.pan, (x) => clamp(x / 45, -1, 1) * 0.7, 0);
           break;
+        }
         case 'transient':
           bind(inst, 'attack', this.comp.attack, (x) => clamp(0.006 - x * 0.004, 0.0005, 0.05), 0.25);
-          // sustain : release du compresseur (plus long = corps entretenu)
-          bind(inst, 'sustain', this.comp.release, (x) => clamp(0.14 + x * 0.3, 0.02, 0.8), -0.1);
-          // sensibilité : seuil de détection du compresseur
-          bind(inst, 'sensitivity', this.comp.threshold, (x) => -6 - clamp(x, 0, 1) * 30, 0.55);
+          if (has('compressor')) {
+            // priorité explicite : le compresseur garde seuil/release,
+            // le transient ne garde que l'attaque (journalisé)
+            conflicts.push('transient.sustain/sensitivity ignorés : compresseur présent (il garde seuil et release)');
+          } else {
+            bind(inst, 'sustain', this.comp.release, (x) => clamp(0.14 + x * 0.3, 0.02, 0.8), -0.1);
+            bind(inst, 'sensitivity', this.comp.threshold, (x) => -6 - clamp(x, 0, 1) * 30, 0.55);
+          }
           break;
         case 'sidechain':
           this.sidechain = clamp(Math.abs(v('amountDb', -5)) / 24, 0, 1);
@@ -696,6 +812,9 @@ export class ChannelStrip {
         case 'delay':
           bind(inst, 'mix', this.sendDel.gain, (x) => clamp(x, 0, 1), 0.3);
           break;
+        case 'mastering':
+          conflicts.push('mastering sur une piste ignoré : il ne vit que sur le bus master (matrice piste/master)');
+          break;
         default:
           break; // instruments : joués par le scheduler (voices.ts), pas d'insert
       }
@@ -703,10 +822,8 @@ export class ChannelStrip {
     // Détachement : sans le plugin, le mixer reprend exactement ses valeurs.
     const s = this.lastSettings;
     if (s) {
-      if (!has('dynamic-eq')) {
-        setSmooth(this.mid.frequency, 1100, c, false);
-        setSmooth(this.mid.Q, 0.8, c, false);
-        setSmooth(this.mid.gain, s.fxBypass ? 0 : s.eqMid, c, false);
+      if (!has('dynamic-eq') && this.dynEq) {
+        setSmooth(this.dynEq.inv.gain, 0, c, false);
       }
       if (!has('exciter')) {
         setSmooth(this.high.frequency, 7000, c, false);
@@ -723,8 +840,16 @@ export class ChannelStrip {
         this.satIn.gain.value = 1;
         setSmooth(this.lp.frequency, Math.min(20000, Math.max(200, s.highCut)), c, false);
       }
-      if (!has('saturation') && !has('exciter') && !has('modulation')) {
-        setSmooth(this.pluginGain.gain, 1, c, false);
+      if (!has('saturation')) setSmooth(this.satGain.gain, 1, c, false);
+      if (!has('exciter')) setSmooth(this.excGain.gain, 1, c, false);
+      if (!has('modulation')) {
+        setSmooth(this.modGain.gain, 1, c, false);
+        if (this.chorusFbL) setSmooth(this.chorusFbL.gain, 0, c, false);
+        if (this.chorusFbR) setSmooth(this.chorusFbR.gain, 0, c, false);
+      }
+      if (!has('spatial')) {
+        if (this.sideHp) setSmooth(this.sideHp.frequency, 250, c, false);
+        if (this.sidePan) setSmooth(this.sidePan.pan, 0, c, false);
       }
       if (!has('sidechain')) { this.sidechainAttackSec = 0.004; this.sidechainReleaseSec = null; }
       if (!has('reverb')) {
@@ -737,6 +862,7 @@ export class ChannelStrip {
       if (!has('modulation') && this.chorusWet) setSmooth(this.chorusWet.gain, s.fxBypass ? 0 : s.chorus * 0.55, c, false);
     }
     this.pluginBindings = bindings;
+    this.lastPluginConflicts = conflicts;
   }
 
   /** Automation plugin en rampes exactes sur [from, to] (live + offline). */
@@ -752,10 +878,11 @@ export class ChannelStrip {
   }
 
   /** Ducks the channel at time t (sidechain from the kick). */
-  duckAt(t: number, releaseSec: number): void {
-    if (this.sidechain <= 0.001) return;
+  duckAt(t: number, releaseSec: number, amount?: number): void {
+    const depth = amount ?? this.sidechain;
+    if (depth <= 0.001) return;
     const g = this.duck.gain;
-    g.setTargetAtTime(1 - this.sidechain * 0.9, t, Math.max(0.0005, this.sidechainAttackSec / 3));
+    g.setTargetAtTime(1 - depth * 0.9, t, Math.max(0.0005, this.sidechainAttackSec / 3));
     g.setTargetAtTime(1, t + 0.03, (this.sidechainReleaseSec ?? releaseSec) / 3);
   }
 
@@ -788,6 +915,9 @@ export class ChannelStrip {
       }
     }
     this.inserts.dispose();
+    this.postInserts.dispose();
+    for (const g of this.sendGains.values()) g.disconnect();
+    this.outputNode.disconnect();
     this.muteGain.disconnect();
     this.input.disconnect();
   }
@@ -824,11 +954,20 @@ export class MasterBus {
   private clip: WaveShaperNode;
   private vinylGain: GainNode;
   private vinylSource: AudioBufferSourceNode | null = null;
+  /** automation master dessinée : filtre/pan/gain après le limiteur */
+  private autoFilter: BiquadFilterNode;
+  private autoPan: StereoPannerNode;
+  private autoGain: GainNode;
   private lastSat = -1;
   private lastCeiling = 99;
   private inserts: InsertChain;
   private pluginBindings: PluginBinding[] = [];
   private lastMaster: MasterSettings | null = null;
+  private satTone: BiquadFilterNode;
+  private satOut: GainNode;
+  private excOut: GainNode;
+  private dynEq: { bp: BiquadFilterNode; comp: DynamicsCompressorNode; inv: GainNode } | null = null;
+  lastPluginConflicts: string[] = [];
   private lofi = 0;
 
   constructor(private ctx: BaseAudioContext, destination: AudioNode) {
@@ -856,6 +995,11 @@ export class MasterBus {
     this.presence.Q.value = 0.8;
     this.sat = c.createWaveShaper();
     this.satIn = c.createGain();
+    this.satTone = c.createBiquadFilter();
+    this.satTone.type = 'lowpass';
+    this.satTone.frequency.value = 20000;
+    this.satOut = c.createGain();
+    this.excOut = c.createGain();
     this.sweep = c.createBiquadFilter();
     this.sweep.type = 'lowpass';
     this.sweep.frequency.value = 20000;
@@ -883,6 +1027,11 @@ export class MasterBus {
     // même chemin pour tout le signal (aucun déphasage entre pistes).
     this.clip.oversample = '2x';
     this.gate = c.createGain();
+    this.autoFilter = c.createBiquadFilter();
+    this.autoFilter.type = 'lowpass';
+    this.autoFilter.frequency.value = 20000;
+    this.autoPan = c.createStereoPanner();
+    this.autoGain = c.createGain();
     this.output = c.createGain();
     this.analyser = c.createAnalyser();
     this.analyser.fftSize = 2048;
@@ -890,7 +1039,7 @@ export class MasterBus {
     this.vinylGain.gain.value = 0;
 
     this.input.connect(this.glue).connect(this.glueMakeup).connect(this.low).connect(this.lowMid).connect(this.presence).connect(this.high).connect(this.satIn).connect(this.sat)
-      .connect(this.sweep).connect(this.lofiLp).connect(split);
+      .connect(this.satTone).connect(this.sweep).connect(this.lofiLp).connect(split);
     split.connect(this.widthLL, 0);
     split.connect(this.widthLR, 0);
     split.connect(this.widthRL, 1);
@@ -902,9 +1051,10 @@ export class MasterBus {
     merge.connect(this.pre);
     this.vinylGain.connect(this.pre);
     this.inserts = new InsertChain(c);
-    this.pre.connect(this.inserts.input);
+    this.pre.connect(this.satOut).connect(this.excOut).connect(this.inserts.input);
     this.inserts.output.connect(this.limiter);
-    this.limiter.connect(this.clipIn).connect(this.clip).connect(this.gate).connect(this.output);
+    this.limiter.connect(this.clipIn).connect(this.clip).connect(this.gate)
+      .connect(this.autoFilter).connect(this.autoPan).connect(this.autoGain).connect(this.output);
     if (!(ctx instanceof OfflineAudioContext)) this.output.connect(this.analyser);
     this.output.connect(destination);
   }
@@ -942,6 +1092,39 @@ export class MasterBus {
     this.lofi = m.lofi;
   }
 
+  /** Paramètre d'automation master dessinée (volume/pan/filtre). */
+  automation(param: 'volume' | 'pan' | 'filter'): AudioParam {
+    return param === 'volume' ? this.autoGain.gain : param === 'pan' ? this.autoPan.pan : this.autoFilter.frequency;
+  }
+
+  resetAutomation(t: number): void {
+    for (const [p, v] of [[this.autoGain.gain, 1], [this.autoPan.pan, 0], [this.autoFilter.frequency, 20000]] as Array<[AudioParam, number]>) {
+      p.cancelScheduledValues(t);
+      p.setValueAtTime(v, t);
+    }
+  }
+
+  /** Dynamic-EQ master réel : bande parallèle compressée réinjectée signée. */
+  private ensureDynEq(): { bp: BiquadFilterNode; comp: DynamicsCompressorNode; inv: GainNode } {
+    if (this.dynEq) return this.dynEq;
+    const c = this.ctx;
+    const bp = c.createBiquadFilter();
+    bp.type = 'bandpass';
+    bp.frequency.value = 3000;
+    bp.Q.value = 0.8;
+    const comp = c.createDynamicsCompressor();
+    comp.threshold.value = -24;
+    comp.ratio.value = 4;
+    comp.attack.value = 0.005;
+    comp.release.value = 0.12;
+    comp.knee.value = 6;
+    const inv = c.createGain();
+    inv.gain.value = 0;
+    this.input.connect(bp).connect(comp).connect(inv).connect(this.pre);
+    this.dynEq = { bp, comp, inv };
+    return this.dynEq;
+  }
+
   /**
    * Chaîne mastering interne sur le bus master : mastering (glue/largeur/
    * ceiling), saturation, compresseur, dynamic-EQ, exciter en nœuds natifs ;
@@ -959,10 +1142,21 @@ export class MasterBus {
     const has = (id: string) => list.some((inst) => inst.pluginId === id);
     const insertNodes = this.inserts.sync(list);
     const bindings: PluginBinding[] = [];
+    // Priorité explicite vague 4 : un AudioParam partagé appartient au
+    // PREMIER plugin attaché qui le réclame ; les suivants sont ignorés
+    // et le conflit est journalisé (jamais d'écrasement silencieux).
+    const claimed = new Map<AudioParam, InternalPluginInstance>();
+    const conflicts: string[] = [];
     const bind = (
       inst: InternalPluginInstance, param: string, audioParam: AudioParam,
       transform: (value: number) => number, fallback: number, exponential = false,
     ) => {
+      const owner = claimed.get(audioParam);
+      if (owner && owner !== inst) {
+        conflicts.push(`${inst.pluginId}.${param} ignoré : nœud déjà piloté par ${owner.pluginId} (premier attaché gagne)`);
+        return;
+      }
+      claimed.set(audioParam, inst);
       bindings.push({ inst, param, audioParam, transform, exponential });
       const automated = !inst.locked.includes(param)
         && inst.automation.some((a) => a.param === param && a.points.length);
@@ -992,8 +1186,16 @@ export class MasterBus {
       }
       switch (inst.pluginId) {
         case 'mastering': {
-          bind(inst, 'glue', this.glue.threshold, (x) => -clamp(x, 0, 1) * 22, 0.4);
-          bind(inst, 'glue', this.glue.ratio, (x) => 1 + clamp(x, 0, 1) * 2.5, 0.4);
+          if (has('compressor')) {
+            conflicts.push('mastering.glue ignoré : compresseur master présent (il garde seuil et ratio)');
+          } else {
+            bind(inst, 'glue', this.glue.threshold, (x) => -clamp(x, 0, 1) * 22, 0.4);
+            bind(inst, 'glue', this.glue.ratio, (x) => 1 + clamp(x, 0, 1) * 2.5, 0.4);
+          }
+          // loudness : gain pré-limiteur dérivé de la cible (approx. assumée,
+          // unité « LUFS approx. »), par-dessus le drive du projet
+          bind(inst, 'loudness', this.pre.gain,
+            (x) => dbToGain(clamp((clamp(x, -23, -8) + 14) * 0.7, -6, 6) + (this.lastMaster?.drive ?? 0)), -14);
           bind(inst, 'width', this.widthLL.gain, (x) => (1 + clamp(x, 0, 1.5)) / 2, 0.95);
           bind(inst, 'width', this.widthRR.gain, (x) => (1 + clamp(x, 0, 1.5)) / 2, 0.95);
           bind(inst, 'width', this.widthLR.gain, (x) => (1 - clamp(x, 0, 1.5)) / 2, 0.95);
@@ -1004,26 +1206,57 @@ export class MasterBus {
           this.lastCeiling = ceiling;
           break;
         }
-        case 'saturation':
+        case 'saturation': {
           this.sat.curve = tapeCurve(0.5);
           this.sat.oversample = '4x';
           this.lastSat = -1;
-          bind(inst, 'drive', this.satIn.gain, (x) => 0.15 + clamp(x, 0, 1) * 0.85, 0.3);
+          const satMix = clamp(v('mix', 0.3), 0, 1);
+          const satDrive = clamp(v('drive', 0.3), 0, 1);
+          bind(inst, 'drive', this.satIn.gain, (x) => 0.15 + clamp(x, 0, 1) * satMix * 1.6, 0.3);
+          bind(inst, 'mix', this.satIn.gain, (x) => 0.15 + satDrive * clamp(x, 0, 1) * 1.6, 0.3);
+          bind(inst, 'tone', this.satTone.frequency, (x) => 800 * Math.pow(20000 / 800, clamp(x, 0, 1)), 0.5, true);
+          bind(inst, 'output', this.satOut.gain, (x) => dbToGain(clamp(x, -24, 12)), 0);
           break;
+        }
         case 'compressor':
           bind(inst, 'threshold', this.glue.threshold, (x) => clamp(x, -60, 0), -16);
           bind(inst, 'ratio', this.glue.ratio, (x) => clamp(x, 1, 20), 3);
+          bind(inst, 'attack', this.glue.attack, (x) => clamp(x / 1000, 0.0001, 0.5), 18);
+          bind(inst, 'release', this.glue.release, (x) => clamp(x / 1000, 0.01, 1), 180);
+          bind(inst, 'makeup', this.glueMakeup.gain, (x) => dbToGain(clamp(x, 0, 24)), 2);
           break;
-        case 'dynamic-eq':
-          bind(inst, 'freq', this.presence.frequency, (x) => clamp(x, 40, 16000), 3000, true);
-          bind(inst, 'q', this.presence.Q, (x) => clamp(x, 0.3, 12), 0.8);
-          bind(inst, 'gain', this.presence.gain, (x) => clamp(x, -18, 18), 0);
+        case 'dynamic-eq': {
+          const dyn = this.ensureDynEq();
+          bind(inst, 'freq', dyn.bp.frequency, (x) => clamp(x, 40, 16000), 3000, true);
+          bind(inst, 'q', dyn.bp.Q, (x) => clamp(x, 0.3, 12), 0.8);
+          bind(inst, 'threshold', dyn.comp.threshold, (x) => clamp(x, -60, 0), -24);
+          bind(inst, 'gain', dyn.inv.gain, (x) => clamp(x, -18, 18) / 20, -3);
           break;
-        case 'exciter':
+        }
+        case 'exciter': {
+          const excMix = clamp(v('mix', 0.3), 0, 1);
+          const excAmount = clamp(v('amount', 0.25), 0, 1);
           bind(inst, 'freq', this.high.frequency, (x) => clamp(x, 2000, 16000), 9000, true);
-          bind(inst, 'amount', this.high.gain, (x) => clamp(x, 0, 1) * 6, 0.25);
+          bind(inst, 'amount', this.high.gain, (x) => clamp(x, 0, 1) * 6 * excMix, 0.25);
+          bind(inst, 'mix', this.high.gain, (x) => excAmount * 6 * clamp(x, 0, 1), 0.3);
+          bind(inst, 'output', this.excOut.gain, (x) => dbToGain(clamp(x, -24, 12)), 0);
+          break;
+        }
+        case 'modulation':
+        case 'spatial':
+        case 'transient':
+        case 'sidechain':
+          conflicts.push(`${inst.pluginId} sur le master ignoré : effet de piste (matrice piste/master)`);
+          break;
+        case 'reverb':
+        case 'delay':
+          // pas un insert master : ses paramètres pilotent le retour
+          // partagé (resolveFxPluginOverrides dans MixGraph.sync)
           break;
         default:
+          if (!['gate', 'deesser', 'restoration', 'pitch-formant'].includes(inst.pluginId)) {
+            conflicts.push(`${inst.pluginId} sur le master ignoré : instrument de piste (matrice piste/master)`);
+          }
           break;
       }
     }
@@ -1046,17 +1279,29 @@ export class MasterBus {
           this.lastCeiling = ceiling;
         }
       }
-      if (!has('dynamic-eq')) {
-        setSmooth(this.presence.frequency, 3000, c, false);
-        setSmooth(this.presence.Q, 0.8, c, false);
-        setSmooth(this.presence.gain, m.eqPresence ?? 0, c, false);
-      }
+      if (!has('dynamic-eq') && this.dynEq) setSmooth(this.dynEq.inv.gain, 0, c, false);
       if (!has('exciter')) {
         setSmooth(this.high.frequency, 9000, c, false);
         setSmooth(this.high.gain, m.eqHigh, c, false);
+        setSmooth(this.excOut.gain, 1, c, false);
+      }
+      if (!has('saturation')) {
+        setSmooth(this.satTone.frequency, 20000, c, false);
+        setSmooth(this.satOut.gain, 1, c, false);
+        this.sat.curve = m.saturation > 0.001 ? tapeCurve(m.saturation) : null;
+        this.sat.oversample = m.saturation > 0.001 ? '2x' : 'none';
+        this.satIn.gain.value = m.saturation > 0.001 ? 0.5 : 1;
+        this.lastSat = m.saturation;
+      }
+      if (!has('mastering')) setSmooth(this.pre.gain, dbToGain(m.drive), c, false);
+      if (!has('compressor')) {
+        setSmooth(this.glue.attack, 0.03, c, false);
+        setSmooth(this.glue.release, 0.2, c, false);
+        setSmooth(this.glueMakeup.gain, dbToGain(m.glue * 5), c, false);
       }
     }
     this.pluginBindings = bindings;
+    this.lastPluginConflicts = conflicts;
   }
 
   /** Automation master en rampes exactes sur [from, to] (live + offline). */
@@ -1101,10 +1346,67 @@ export class MasterBus {
   }
 }
 
+export interface FxPluginOverrides {
+  fx: Partial<FxReturns>;
+  reverbOutputDb?: number;
+  delayOutputDb?: number;
+  reverbDucking?: number;
+  delayLowCut?: number;
+  reasons: string[];
+}
+
+/**
+ * Retours partagés pilotés par les plugins reverb/delay attachés
+ * (vague 4) : decay/pré-delay/damping/ducking/output et division/
+ * feedback/low-cut/ducking/output agissent enfin sur le retour commun.
+ * Priorité explicite : instance manuelle/verrouillée d'abord, sinon la
+ * première attachée ; le choix est journalisé dans `reasons`.
+ */
+export function resolveFxPluginOverrides(project: Project): FxPluginOverrides {
+  const all: Array<{ inst: InternalPluginInstance; where: string }> = [
+    ...project.tracks.flatMap((t) => (t.plugins ?? []).map((inst) => ({ inst, where: `piste ${t.name}` }))),
+    ...(project.masterPlugins ?? []).map((inst) => ({ inst, where: 'master' })),
+  ].filter(({ inst }) => !inst.bypass && (inst.pluginId === 'reverb' || inst.pluginId === 'delay'));
+  const rank = (inst: InternalPluginInstance) =>
+    (inst.mode === 'manuel' ? 2 : 0) + (inst.locked.length ? 1 : 0);
+  const pick = (id: string) => all
+    .filter(({ inst }) => inst.pluginId === id)
+    .sort((a, b) => rank(b.inst) - rank(a.inst))[0];
+  const out: FxPluginOverrides = { fx: {}, reasons: [] };
+  const val = (inst: InternalPluginInstance, param: string, fallback: number) => {
+    const v = pluginParamAt(inst, param, 0);
+    return Number.isFinite(v) ? v : fallback;
+  };
+  const rev = pick('reverb');
+  if (rev) {
+    out.fx.reverbSize = clamp(val(rev.inst, 'decay', 2.4), 0.2, 8);
+    out.fx.reverbPredelayMs = clamp(val(rev.inst, 'preDelay', 34), 0, 200);
+    out.fx.reverbTone = clamp(1 - val(rev.inst, 'damping', 0.45), 0.05, 1);
+    out.reverbDucking = clamp(Math.abs(val(rev.inst, 'duckDb', -4)) / 18, 0, 1);
+    out.reverbOutputDb = clamp(val(rev.inst, 'output', 0), -24, 12);
+    out.reasons.push(`Retour reverb piloté par le plugin de ${rev.where} (decay ${out.fx.reverbSize.toFixed(1)} s, pré-delay ${Math.round(out.fx.reverbPredelayMs)} ms, damping, ducking, sortie) — retour partagé, priorité ${rev.inst.mode === 'manuel' || rev.inst.locked.length ? 'manuelle/verrouillée' : 'première attachée'}.`);
+  }
+  const del = pick('delay');
+  if (del) {
+    out.fx.delaySteps = clamp(val(del.inst, 'division', 0.75) * 4, 0.5, 8);
+    out.fx.delayFeedback = clamp(val(del.inst, 'feedback', 0.38), 0, 0.85);
+    out.fx.delayDucking = clamp(Math.abs(val(del.inst, 'duckDb', -5)) / 18, 0, 1);
+    out.delayLowCut = clamp(val(del.inst, 'lowCut', 220), 40, 2000);
+    out.delayOutputDb = clamp(val(del.inst, 'output', 0), -24, 12);
+    out.reasons.push(`Retour delay piloté par le plugin de ${del.where} (division ${val(del.inst, 'division', 0.75)} temps, feedback, low-cut ${Math.round(out.delayLowCut)} Hz, ducking, sortie) — retour partagé.`);
+  }
+  return out;
+}
+
 export class FxBuses {
   readonly reverbIn: GainNode;
   readonly delayIn: GainNode;
   private convolver: ConvolverNode;
+  private reverbReturn: GainNode;
+  private reverbOut: GainNode;
+  private delayOut: GainNode;
+  private delHp: BiquadFilterNode;
+  private reverbDucking = 0;
   private delayA: DelayNode;
   private delayB: DelayNode;
   private fbA: GainNode;
@@ -1128,12 +1430,16 @@ export class FxBuses {
     revHp.frequency.value = 220;
     this.predelay = c.createDelay(0.3);
     this.predelay.delayTime.value = 0.032;
-    this.reverbIn.connect(revHp).connect(this.predelay).connect(this.convolver).connect(master);
+    this.reverbReturn = c.createGain();
+    this.reverbOut = c.createGain();
+    this.reverbIn.connect(revHp).connect(this.predelay).connect(this.convolver)
+      .connect(this.reverbReturn).connect(this.reverbOut).connect(master);
 
     this.delayIn = c.createGain();
     const delHp = c.createBiquadFilter();
     delHp.type = 'highpass';
     delHp.frequency.value = 280;
+    this.delHp = delHp;
     this.delayA = c.createDelay(4);
     this.delayB = c.createDelay(4);
     this.fbA = c.createGain();
@@ -1147,7 +1453,8 @@ export class FxBuses {
     this.panA.pan.value = -0.7;
     this.panB.pan.value = 0.7;
     this.delayReturn = c.createGain();
-    this.delayReturn.connect(master);
+    this.delayOut = c.createGain();
+    this.delayReturn.connect(this.delayOut).connect(master);
     this.delayIn.connect(delHp).connect(this.delayA);
     this.delayA.connect(this.panA).connect(this.delayReturn);
     this.delayA.connect(this.fbA).connect(this.toneA).connect(this.delayB);
@@ -1156,7 +1463,8 @@ export class FxBuses {
   }
 
   /** reverbUsed: some heard track sends to the reverb (else it stays off). */
-  apply(fx: FxReturns, bpm: number, immediate: boolean, reverbUsed: boolean): void {
+  apply(fxIn: FxReturns, bpm: number, immediate: boolean, reverbUsed: boolean, overrides?: FxPluginOverrides): void {
+    const fx: FxReturns = overrides ? { ...fxIn, ...overrides.fx } : fxIn;
     const key = `${fx.reverbSize.toFixed(2)}|${fx.reverbTone.toFixed(2)}`;
     if (reverbUsed && key !== this.irKey) {
       const ir = impulse(this.ctx.sampleRate, Math.max(0.3, Math.min(8, fx.reverbSize)), fx.reverbTone);
@@ -1177,6 +1485,18 @@ export class FxBuses {
     const tone = 1200 + fx.delayTone * 9000;
     setSmooth(this.toneA.frequency, tone, this.ctx, immediate);
     setSmooth(this.toneB.frequency, tone, this.ctx, immediate);
+    setSmooth(this.delHp.frequency, overrides?.delayLowCut ?? 280, this.ctx, immediate);
+    setSmooth(this.reverbOut.gain, dbToGain(overrides?.reverbOutputDb ?? 0), this.ctx, immediate);
+    setSmooth(this.delayOut.gain, dbToGain(overrides?.delayOutputDb ?? 0), this.ctx, immediate);
+    this.reverbDucking = overrides?.reverbDucking ?? 0;
+  }
+
+  /** Ducking du retour reverb sur le kick (plugin reverb duckDb). */
+  duckReverb(t: number, releaseSec: number): void {
+    if (this.reverbDucking <= 0.001) return;
+    const g = this.reverbReturn.gain;
+    g.setTargetAtTime(1 - this.reverbDucking * 0.7, t, 0.006);
+    g.setTargetAtTime(1, t + 0.05, Math.max(0.03, releaseSec) / 3);
   }
 
   /**
@@ -1196,6 +1516,8 @@ export class FxBuses {
     const g = this.delayReturn.gain;
     g.cancelScheduledValues(t);
     g.setValueAtTime(1, t);
+    this.reverbReturn.gain.cancelScheduledValues(t);
+    this.reverbReturn.gain.setValueAtTime(1, t);
   }
 }
 
@@ -1208,10 +1530,13 @@ export class MixGraph {
   readonly master: MasterBus;
   readonly fx: FxBuses;
   readonly strips = new Map<string, ChannelStrip>();
+  readonly busStrips = new Map<string, ChannelStrip>();
   /** dernière synchronisation appliquée, pour le diff par référence (P5) */
   private lastSync: SyncSnapshot | null = null;
   /** direct line into the master, for transitions (risers, impacts) */
   readonly fxInput: GainNode;
+  /** journal des retours pilotés par plugins (priorité explicite) */
+  fxPluginReasons: string[] = [];
 
   constructor(readonly ctx: BaseAudioContext, destination: AudioNode = ctx.destination) {
     this.master = new MasterBus(ctx, destination);
@@ -1224,7 +1549,8 @@ export class MixGraph {
   private static needsInserts(project: Project): boolean {
     const needs = (list?: InternalPluginInstance[]) =>
       !!list?.some((inst) => !inst.bypass && isInsertPlugin(inst.pluginId));
-    return needs(project.masterPlugins) || project.tracks.some((t) => needs(t.plugins));
+    return needs(project.masterPlugins) || project.tracks.some((t) => needs(t.plugins))
+      || (project.buses ?? []).some((b) => needs(b.plugins));
   }
 
   /**
@@ -1266,6 +1592,48 @@ export class MixGraph {
     return s;
   }
 
+  busStrip(bus: MixBus): ChannelStrip {
+    let s = this.busStrips.get(bus.id);
+    if (!s) {
+      s = new ChannelStrip(this.ctx, this.master.input, this.fx.reverbIn, this.fx.delayIn);
+      s.apply(bus.mixer, true, true);
+      this.busStrips.set(bus.id, s);
+    }
+    return s;
+  }
+
+  /**
+   * Réconcilie sorties et envois (pistes + bus) : cible absente ou cycle
+   * -> master, envoi vers soi-même/absent ignoré. Jamais de silence
+   * par routage invalide.
+   */
+  private syncRouting(project: Project): void {
+    const buses = new Map((project.buses ?? []).map((b) => [b.id, b]));
+    const destFor = (item: Track | MixBus): AudioNode => {
+      const out = item.routing?.outputId;
+      if (!out || out === 'master') return this.master.input;
+      const bus = buses.get(out);
+      if (!bus || wouldCycle(project, item.id, out)) return this.master.input;
+      return this.busStrip(bus).input;
+    };
+    const sendsFor = (item: Track | MixBus) => (item.routing?.sends ?? [])
+      .filter((send) => buses.has(send.busId) && send.busId !== item.id)
+      .map((send) => ({ ...send, dest: this.busStrip(buses.get(send.busId)!).input }));
+    for (const track of project.tracks) {
+      const strip = this.strips.get(track.id);
+      if (!strip) continue;
+      strip.routing = track.routing;
+      strip.setOutput(destFor(track));
+      strip.setSends(sendsFor(track));
+    }
+    for (const bus of project.buses ?? []) {
+      const strip = this.busStrip(bus);
+      strip.routing = bus.routing;
+      strip.setOutput(destFor(bus));
+      strip.setSends(sendsFor(bus));
+    }
+  }
+
   /**
    * Brings the graph in line with the project. `audible` overrides mute/solo
    * (stems); `onlyAudible` skips strips of silent tracks (offline renders).
@@ -1291,6 +1659,13 @@ export class MixGraph {
       if (!ids.has(id)) {
         strip.dispose();
         this.strips.delete(id);
+      }
+    }
+    const busIds = new Set((project.buses ?? []).map((b) => b.id));
+    for (const [id, strip] of this.busStrips) {
+      if (!busIds.has(id)) {
+        strip.dispose();
+        this.busStrips.delete(id);
       }
     }
     // Diff par référence (voir sync-diff.ts) : pendant un drag de slider,
@@ -1322,12 +1697,41 @@ export class MixGraph {
       this.master.apply(master, opts.immediate);
       if (!opts.neutralMaster) this.master.applyPlugins(project.masterPlugins);
     }
-    if (plan.applyFx) this.fx.apply(project.fx, project.bpm, !!opts.immediate, plan.reverbUsed);
+    // bus groupes/aux : même strip que les pistes (mixer, plugins, envois)
+    const anyBusSolo = (project.buses ?? []).some((b) => b.mixer.solo);
+    for (const bus of project.buses ?? []) {
+      const strip = this.busStrip(bus);
+      const audible = !bus.mixer.mute && (!anyBusSolo || bus.mixer.solo);
+      strip.apply(bus.mixer, audible, opts.immediate);
+      strip.applyPlugins(bus.plugins);
+    }
+    this.syncRouting(project);
+    const fxOverrides = resolveFxPluginOverrides(project);
+    this.fxPluginReasons = fxOverrides.reasons;
+    if (plan.applyFx || fxOverrides.reasons.length) {
+      this.fx.apply(project.fx, project.bpm, !!opts.immediate, plan.reverbUsed, fxOverrides);
+    }
     this.lastSync = plan.snapshot;
   }
 
   duckAll(t: number, releaseSec: number): void {
-    for (const s of this.strips.values()) s.duckAt(t, releaseSec);
+    // historique : le kick duck les pistes sans source explicite
+    for (const s of this.strips.values()) {
+      if (!s.routing?.sidechainSourceId) s.duckAt(t, releaseSec);
+    }
     this.fx.duckDelay(t, releaseSec);
+    this.fx.duckReverb(t, releaseSec);
+  }
+
+  /**
+   * Sidechain routable : les attaques de `sourceId` (piste) duckent les
+   * pistes/bus qui l'ont choisi comme source, à leur profondeur propre.
+   */
+  duckFrom(sourceId: string, t: number, releaseSec: number): void {
+    for (const s of [...this.strips.values(), ...this.busStrips.values()]) {
+      if (s.routing?.sidechainSourceId === sourceId) {
+        s.duckAt(t, releaseSec, s.routing.sidechainAmount ?? 0.5);
+      }
+    }
   }
 }
