@@ -490,7 +490,7 @@ export function StudioOSView() {
     task: 'audio-generation', sensitivity: 'non-sensitive', commercialRelease: true,
     qualityNeed: 88, latencyBudgetMs: 120000,
     batteryLevel: hardware?.batteryLevel ?? null, charging: hardware?.charging ?? null,
-    thermal: 'unknown', clusterNodesOnline: meshNodes.filter((n) => n.online && n.paired).length,
+    thermal: 'unknown', clusterNodesOnline: 0, // nœuds ci-dessous = simulation, aucun cluster réel détecté
     cloudConfigured: false, cloudQuotaRemaining: 0, cloudLicenseConfirmed: false,
     localModelInstalled: false, effectsMode: 'assisted', lockedEffectParams: [],
   }), [hardware, meshNodes]);
@@ -904,11 +904,11 @@ export function StudioOSView() {
             <button className="btn small" onClick={() => setDeviceBenchmark(benchmarkDevice())}>Benchmark cet appareil</button>
             {deviceBenchmark && <span className="small">Tier {deviceBenchmark.tier} · {deviceBenchmark.opsPerSecond.toLocaleString('fr-FR')} ops/s · {deviceBenchmark.recommendation}</span>}
           </div>
-          <h3 className="h3">CrewMesh Cluster — PC + 2 à 3 Android</h3>
-          <p className="small">Code d’appairage exemple : <b>{meshPairingCode(project.id)}</b> · transport LAN/mDNS et arrière-plan Android à valider sur appareils réels.</p>
+          <h3 className="h3">CrewMesh Cluster — simulation PC + 2 à 3 Android</h3>
+          <p className="small"><strong>Simulation :</strong> les nœuds ci-dessous sont fictifs, aucun appareil n'est détecté ni appairé. Code d’appairage exemple : <b>{meshPairingCode(project.id)}</b> · transport LAN/mDNS et arrière-plan Android à valider sur appareils réels.</p>
           <ul className="small">
             {meshNodes.map((node) => (
-              <li key={node.id}><b>{node.label}</b> · {node.paired ? 'appairé' : 'à appairer'} · {node.online ? 'en ligne' : 'hors ligne'} · RAM {node.ramMb} Mo · libre {node.storageFreeGb} Go · batterie {node.batteryLevel === null ? 'secteur' : `${Math.round(node.batteryLevel * 100)} %`} · thermique {node.thermal}</li>
+              <li key={node.id}><b>{node.label}</b> · {node.paired ? 'appairé (simulé)' : 'à appairer'} · {node.online ? 'en ligne (simulé)' : 'hors ligne'} · RAM {node.ramMb} Mo · libre {node.storageFreeGb} Go · batterie {node.batteryLevel === null ? 'secteur' : `${Math.round(node.batteryLevel * 100)} %`} · thermique {node.thermal}</li>
             ))}
           </ul>
           <ul className="small">
@@ -919,7 +919,7 @@ export function StudioOSView() {
           </ul>
           <div className="row wrap">
             <button className="btn small" onClick={runMeshDemo}>Exécuter worker local CrewMesh</button>
-            <button className="btn small ghost" onClick={() => void downloadJson('beatcrew-crewmesh-plan.json', { nodes: meshNodes, assignments: meshAssignments, pipeline: meshPipeline })}>Exporter plan cluster</button>
+            <button className="btn small ghost" onClick={() => void downloadJson('crewos-beatcrew-crewmesh-simulation.json', { simulation: true, note: 'Nœuds fictifs, aucun cluster réel détecté.', nodes: meshNodes, assignments: meshAssignments, pipeline: meshPipeline })}>Exporter plan cluster (simulation)</button>
           </div>
           {meshLog.map((line) => <p key={line} className="tiny muted">{line}</p>)}
           <h3 className="h3">THE Brain v3 — routage</h3>
@@ -931,7 +931,7 @@ export function StudioOSView() {
             ({completenessSummary().percentImplemented} %), {completenessSummary().partiel} partiels à valider sur appareils/services réels.
             Matrice complète dans docs/COMPLETENESS_AUDIT.md.
           </p>
-          <p className="small">{offlineReadiness({ localBrain: true, localDsp: true, projectsLocal: true, samplesLocal: library.length > 0, cloudConfigured: false, clusterOnline: true }).messageFr}</p>
+          <p className="small">{offlineReadiness({ localBrain: true, localDsp: true, projectsLocal: true, samplesLocal: library.length > 0, cloudConfigured: false, clusterOnline: false }).messageFr}</p>
           <p className="small muted">
             Onboarding : {onboarding.done.length}/{ONBOARDING_STEPS.length} étapes ·
             prochaine : {nextOnboardingStep(onboarding)?.label ?? 'terminé'} · autonomie {onboarding.autonomy}.

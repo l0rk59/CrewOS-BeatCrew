@@ -1,48 +1,48 @@
-# Packaging BeatCrew — Android (Xiaomi) et Windows
+# Packaging CrewOS BeatCrew — Android (Xiaomi) et Windows
 
-BeatCrew avait déjà l'essentiel du packaging avant le pont CrewOS ; ce
-document le rassemble, nomme les secrets et les limites, et dit comment
-obtenir concrètement l'APK/AAB et l'installateur Windows depuis la
-branche `zephyr/crewos-bridge`. **Aucun binaire n'est produit par ce
-document** : les fichiers naissent du CI après un push, ou en local.
+Application fusionnée CrewOS + BeatCrew, branche
+`zephyr/crewos-beatcrew-unified-v1`. Ce document nomme l'identité, les
+secrets et les limites, et dit comment obtenir l'APK/AAB et l'installateur
+Windows. **Aucun binaire n'a encore été produit** : les fichiers naîtront du
+premier run CI après un push décidé par Lorenzo, ou d'un build local.
 
 ## Identité et versions (déjà en place, vérifiées)
 
 | Élément | Valeur | Où |
 | --- | --- | --- |
-| appId | `app.beatcrew.studio` | `capacitor.config.json`, `android/app/build.gradle` (`namespace` + `applicationId`), `scripts/package-desktop.mjs` |
-| Nom | BeatCrew | `capacitor.config.json`, `electron/app/package.json` |
+| appId / applicationId | `fr.lorenzo.crewosbeatcrew` | `capacitor.config.json`, `android/app/build.gradle` (`applicationId`), `scripts/package-desktop.mjs` |
+| namespace code Android | `app.beatcrew.studio` (package Java historique, distinct de l'applicationId) | `android/app/build.gradle`, `MainActivity.java` |
+| Nom | CrewOS BeatCrew | `capacitor.config.json`, `electron/app/package.json`, `scripts/package-desktop.mjs`, `strings.xml` |
 | Version | `package.json` = `electron/app/package.json` (le job release refuse si elles divergent) | les deux `package.json` |
 | Android `versionName` | version semver de `package.json` | `android/app/build.gradle` |
 | Android `versionCode` | `((majeur×100+mineur)×100+correctif)×10000+build`, `build` = numéro de run CI (`-PbeatcrewBuildNumber`), surcharge `-PbeatcrewVersionCode` | `android/app/build.gradle` |
 | Android min / compile / target | 26 (Android 8.0) / 37 / 37 | `android/variables.gradle` |
 | Permissions Android | `INTERNET`, `RECORD_AUDIO`, `MODIFY_AUDIO_SETTINGS` | `android/app/src/main/AndroidManifest.xml` |
 | Icône | `build/icon.png`, `public/icon.svg` + `icon-512.png`, mipmaps Android | `build/`, `public/`, `android/app/src/main/res/` |
-| Windows | NSIS (par utilisateur, dossier au choix) + portable x64, noms `BeatCrew-Setup-<version>.exe` / `BeatCrew-<version>-portable.exe` | `scripts/package-desktop.mjs` |
+| Windows | NSIS (par utilisateur, dossier au choix) + portable x64, noms `CrewOS-BeatCrew-Setup-<version>.exe` / `CrewOS-BeatCrew-<version>-portable.exe` | `scripts/package-desktop.mjs` |
 
 Ne pas changer l'appId après diffusion : Android et Windows verraient
 une autre application, sans accès aux données de l'ancienne.
 
 ## Le chemin recommandé : GitHub Actions
 
-Workflow : `.github/workflows/beatcrew.yml` (à la racine du dépôt, pas
-dans `beatcrew/`). Il enchaîne tests/audit/e2e, puis Android et Windows,
-avec permissions en lecture seule sauf le job de release sur tag, des
-actions épinglées par SHA, et aucun secret exposé aux pull requests.
+Workflow : `.github/workflows/unified.yml`. Il enchaîne qualité
+(typecheck/lint/tests/secret scan/build/budget), E2E core + axe, Android
+(APK debug + AAB release non signé sans secrets) et Windows, avec
+permissions `contents: read`. Aucun run réel n'a encore eu lieu.
 
-1. Pousser la branche (ou ouvrir une PR touchant `beatcrew/**`), ou
-   lancer **Actions → BeatCrew → Run workflow**.
+1. Pousser la branche fusionnée sur une branche séparée décidée par Lorenzo, ou
+   lancer **Actions → CrewOS BeatCrew Unified → Run workflow**.
 2. Télécharger les artefacts du run :
-   - `BeatCrew-<version>-test-debug-key.apk` (sans clé release) ou
-     `BeatCrew-<version>.apk` (signé release) ;
-   - `BeatCrew-<version>.aab` (signé) ou
-     `BeatCrew-<version>-unsigned.aab` (sans clé) pour Google Play ;
-   - `BeatCrew-Setup-<version>.exe` et
-     `BeatCrew-<version>-portable.exe`.
-3. Publier une release : bumper la version dans les **deux**
-   `package.json`, tagger `beatcrew-v<version>`, pousser le tag. Le job
-   release attache APK + AAB + installateur + portable à la release
-   GitHub, et refuse si l'APK n'est pas signé avec la clé release.
+   - artefact `crewos-beatcrew-android-unsigned` : APK debug + AAB release
+     non signé (signature release à brancher via secrets avant Play) ;
+   - artefact `crewos-beatcrew-windows` :
+     `CrewOS-BeatCrew-Setup-<version>.exe` et
+     `CrewOS-BeatCrew-<version>-portable.exe`.
+3. Publier une release : pas encore de job release dans `unified.yml`.
+   Avant toute publication : brancher la signature Android/Windows via
+   secrets, vérifier les artefacts du premier run, puis ajouter un job
+   release séparé qui refuse tout binaire non signé.
 
 ### Installer sur le Xiaomi 15T Pro
 
@@ -66,7 +66,6 @@ Node 24 requis (`engines` de `package.json`, CLI Capacitor 9). Pour
 Android : Android Studio + SDK, JDK 21.
 
 ```bash
-cd beatcrew
 npm install
 npm run build
 
@@ -87,8 +86,8 @@ des binaires publiés.
 
 ## Signature Android
 
-Secrets GitHub du dépôt (mêmes noms que PrivateLM, voir
-`../../docs/publier.md` à la racine) :
+Secrets GitHub à créer dans le dépôt de destination (noms proposés,
+pas encore consommés par `unified.yml`) :
 
 | Secret | Contenu |
 | --- | --- |
@@ -97,12 +96,11 @@ Secrets GitHub du dépôt (mêmes noms que PrivateLM, voir
 | `ANDROID_KEY_ALIAS` | alias de la clé |
 | `ANDROID_KEY_PASSWORD` | mot de passe de la clé |
 
-Le workflow décode le keystore dans le dossier temporaire du runner et
-signe via les propriétés Gradle injectées
-(`android.injected.signing.*`) : aucun fichier de signature dans le
-dépôt, rien à committer. Sans ces secrets : APK debug + AAB non signé,
-jamais publiés en release. Perdre le keystore = ne plus pouvoir mettre
-à jour l'app publiée sous le même appId.
+À brancher avant publication : décodage du keystore dans le dossier
+temporaire du runner et signature via propriétés Gradle injectées
+(`android.injected.signing.*`), aucun fichier de signature dans le dépôt.
+État actuel du workflow : APK debug + AAB non signé. Perdre le keystore =
+ne plus pouvoir mettre à jour l'app publiée sous le même appId.
 
 ## Signature Windows
 
@@ -113,41 +111,28 @@ Secrets GitHub optionnels :
 | `WINDOWS_CERT_PFX_BASE64` | certificat `.pfx` encodé en base64 |
 | `WINDOWS_CERT_PASSWORD` | mot de passe du `.pfx` |
 
-Le workflow les passe à `scripts/package-desktop.mjs` via
-`WIN_CSC_LINK` / `WIN_CSC_KEY_PASSWORD` (jamais sur pull request).
-Sans certificat : SmartScreen avertit, l'app fonctionne.
+À brancher avant publication via `WIN_CSC_LINK` /
+`WIN_CSC_KEY_PASSWORD` (jamais sur pull request). État actuel : non
+signé, SmartScreen avertira, l'app fonctionne.
 
 ## CrewLink, associations de fichiers, deep links
 
-État actuel : l'échange CrewOS ↔ BeatCrew se fait par fichiers
-`.crewlink.json` / `.beatcrew` importés et exportés depuis l'écran
-**Projet → CrewOS** (voir [CREWOS_BRIDGE.md](CREWOS_BRIDGE.md)).
-Il n'y a **pas encore** :
-
-- d'association de fichiers Windows (double-clic sur `.beatcrew` ou
-  `.crewlink.json`) : `scripts/package-desktop.mjs` ne déclare pas de
-  `fileAssociations`, et le main Electron ne traite ni `open-file` ni
-  les arguments de lancement ;
-- d'intent-filters Android pour ces fichiers, ni de deep links
-  `beatcrew://` / `crewos://` (le `custom_url_scheme` du template
-  Capacitor existe dans `strings.xml`, mais aucun handler ne le lit).
-
-C'est volontaire pour ce MVP : associer avant le handler donnerait un
-double-clic qui lance l'app sans rien importer. Étape suivante, dans
-cet ordre : handler d'ouverture (argv/second-instance côté Electron,
-intent côté Android) branché sur la **même validation** que l'import
-manuel (plafonds et rejet des secrets de `src/integration/crewos.ts`),
-confirmation utilisateur avant application, puis déclaration des
-associations dans `package-desktop.mjs` et le manifeste Android.
+État actuel : application unique fusionnée ; échange externe par fichiers
+`.crewlink.json` / `.beatcrew` importés/exportés avec validation stricte
+(plafonds, rejet des secrets, quarantaine zip-bomb). Deep links déclarés
+dans le manifeste Android et le main Electron, à valider sur appareils.
+Associations de fichiers Windows/Android : à vérifier au premier build
+réel ; ne pas associer un format avant handler + confirmation utilisateur
+branchés sur la même validation que l'import manuel.
 
 ## Checklist de test réel (Xiaomi + PC Windows)
 
 - [ ] APK du CI installé sur le Xiaomi, projets/samples retrouvés.
 - [ ] Micro sampler + permission Android, lecture, export WAV/MP3.
-- [ ] Écran CrewOS : import d'un `.crewlink.json` venu de CrewOS
-      Android, idée → nouveau projet, sample SampleVault → sampler.
+- [ ] Surfaces fusionnées : import `.crewlink.json`, idée → projet,
+      sample SampleVault → sampler, Voice Sample Lab, plugins internes.
 - [ ] Export `.crewlink.json` + `.beatcrew` depuis Android, réimport
-      dans CrewOS Windows.
+      dans l'app Windows, microtons/cycles/plugins conservés.
 - [ ] AI Gateway : Ollama local du PC depuis le téléphone (même Wi-Fi),
       Groq/OpenRouter avec clé personnelle, politique hybride respectée
       (sensible jamais en cloud).
@@ -160,13 +145,12 @@ associations dans `package-desktop.mjs` et le manifeste Android.
 
 ## Limites connues
 
-- Binaires non produits ni testés sur appareil dans la passe qui a
-  écrit ce document ; le CI et le test réel restent à faire après push.
-- L'e2e accessibilité de la vue CrewOS est dans le harnais mais n'a pas
-  tourné hors CI (Chromium Playwright absent de l'environnement).
-- Le changement Java Android du pont CrewOS n'a pas été compilé hors CI.
-- Signature : les secrets vivent dans le même job que le build
-  (reste documenté dans le workflow, audit S5) ; un job de signature
-  séparé est le correctif complet, à tester sur un tag.
+- Binaires non produits ni testés sur appareil ; premier run CI et test
+  réel restent à faire après push décidé.
+- E2E core/axe verts au round 2 ; non rejoués au round 3 (Chromium
+  Playwright absent de l'environnement local), job CI `e2e` prêt.
+- Code Java Android non compilé hors CI.
+- Signature Android/Windows et job release : non branchés dans
+  `unified.yml` ; à ajouter avec secrets avant publication.
 - Linux AppImage et macOS dmg existent en local, jamais construits ni
   testés par le CI, non notarisés.

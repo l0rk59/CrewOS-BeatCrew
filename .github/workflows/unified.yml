@@ -1,6 +1,9 @@
 name: CrewOS BeatCrew Unified
 permissions:
   contents: read
+concurrency:
+  group: unified-${{ github.ref }}
+  cancel-in-progress: true
 on:
   push:
     branches: ['zephyr/crewos-beatcrew-unified-v1']
@@ -8,6 +11,7 @@ on:
   workflow_dispatch:
 jobs:
   quality:
+    timeout-minutes: 30
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -22,6 +26,7 @@ jobs:
       - run: npm run bundle:budget
   e2e:
     needs: quality
+    timeout-minutes: 30
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -37,6 +42,7 @@ jobs:
         with: { name: crewos-beatcrew-e2e-failure, path: 'test-results/**', retention-days: 14 }
   android:
     needs: quality
+    timeout-minutes: 30
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -52,12 +58,14 @@ jobs:
       - uses: actions/upload-artifact@v4
         with:
           name: crewos-beatcrew-android-unsigned
+          if-no-files-found: error
           path: |
             android/app/build/outputs/apk/debug/*.apk
             android/app/build/outputs/bundle/release/*.aab
           retention-days: 30
   windows:
     needs: quality
+    timeout-minutes: 30
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v4
@@ -66,4 +74,4 @@ jobs:
       - run: npm ci
       - run: npm run dist:win
       - uses: actions/upload-artifact@v4
-        with: { name: crewos-beatcrew-windows, path: 'release/**', retention-days: 30 }
+        with: { name: crewos-beatcrew-windows, path: 'release/**', if-no-files-found: error, retention-days: 30 }

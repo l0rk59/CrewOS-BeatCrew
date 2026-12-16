@@ -24,9 +24,9 @@ const version = require(join(app, 'package.json')).version;
 const editExe = process.platform === 'win32' || process.env.BEATCREW_EDIT_EXE === '1';
 
 const config = {
-  appId: 'app.beatcrew.studio',
-  productName: 'BeatCrew',
-  copyright: 'BeatCrew',
+  appId: 'fr.lorenzo.crewosbeatcrew',
+  productName: 'CrewOS BeatCrew',
+  copyright: 'CrewOS BeatCrew',
   electronVersion,
   directories: { app, output: join(root, 'release'), buildResources: join(root, 'build') },
   files: ['**/*'],
@@ -43,15 +43,15 @@ const config = {
     oneClick: false,
     perMachine: false,
     allowToChangeInstallationDirectory: true,
-    artifactName: 'BeatCrew-Setup-${version}.exe',
-    shortcutName: 'BeatCrew',
+    artifactName: 'CrewOS-BeatCrew-Setup-${version}.exe',
+    shortcutName: 'CrewOS BeatCrew',
   },
-  portable: { artifactName: 'BeatCrew-${version}-portable.exe' },
-  linux: { target: [{ target: 'AppImage', arch: ['x64'] }], category: 'Audio', icon: join(root, 'build', 'icon.png'), artifactName: 'BeatCrew-${version}.AppImage' },
-  mac: { target: [{ target: 'dmg' }], category: 'public.app-category.music', icon: join(root, 'build', 'icon.png'), artifactName: 'BeatCrew-${version}.dmg' },
+  portable: { artifactName: 'CrewOS-BeatCrew-${version}-portable.exe' },
+  linux: { target: [{ target: 'AppImage', arch: ['x64'] }], category: 'Audio', icon: join(root, 'build', 'icon.png'), artifactName: 'CrewOS-BeatCrew-${version}.AppImage' },
+  mac: { target: [{ target: 'dmg' }], category: 'public.app-category.music', icon: join(root, 'build', 'icon.png'), artifactName: 'CrewOS-BeatCrew-${version}.dmg' },
 };
 
 const platform = target === 'linux' ? builder.Platform.LINUX : target === 'mac' ? builder.Platform.MAC : builder.Platform.WINDOWS;
 const out = await builder.build({ targets: platform.createTarget(), config, publish: 'never' });
-console.log(`BeatCrew ${version}:`);
+console.log(`CrewOS BeatCrew ${version}:`);
 for (const f of out) console.log(`  ${f}`);

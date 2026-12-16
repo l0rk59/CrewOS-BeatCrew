@@ -1,7 +1,7 @@
-# BeatCrew
+# CrewOS BeatCrew
 
-**Ton studio de beatmaking, avec une équipe d'agents qui font des beats.**
-Android et Windows, construits et publiés par le CI ; le même code Electron
+**Studio de musique du monde fusionné : BeatCrew + CrewOS, agents, THE Brain, bibliothèque, effets, release, runtime et cluster.**
+Android et Windows ; packaging CI préparé, aucun binaire encore produit ni publié ; le même code Electron
 peut aussi être empaqueté en local pour Linux et macOS, mais ces deux
 plateformes ne sont ni construites ni testées par le CI et aucun artefact
 n'en est publié.
@@ -261,8 +261,9 @@ Xiaomi/Windows, limites) : [docs/PACKAGING.md](docs/PACKAGING.md).
 
 ### Android
 
-L'APK est construit par GitHub Actions : **Actions > BeatCrew > dernière
-exécution > Artifacts**. Installe-le sur le téléphone (autoriser
+L'APK sera construit par GitHub Actions après le premier push décidé :
+**Actions > CrewOS BeatCrew Unified > dernière exécution > Artifacts**
+(`crewos-beatcrew-android-unsigned`). Installe-le sur le téléphone (autoriser
 l'installation d'applications inconnues). Android 8.0 minimum.
 
 ### Windows
@@ -270,23 +271,19 @@ l'installation d'applications inconnues). Android 8.0 minimum.
 Deux fichiers, construits par GitHub Actions (mêmes artefacts) ou en local
 avec `npm run dist:win` :
 
-- `BeatCrew-Setup-1.0.0.exe` : installeur (choix du dossier, raccourcis) ;
-- `BeatCrew-1.0.0-portable.exe` : se lance sans installation.
+- `CrewOS-BeatCrew-Setup-1.0.0.exe` : installeur (choix du dossier, raccourcis) ;
+- `CrewOS-BeatCrew-1.0.0-portable.exe` : se lance sans installation.
 
 Windows SmartScreen peut avertir parce que l'application n'est pas signée :
 **Informations complémentaires > Exécuter quand même**.
 
 ### Publier une version
 
-```
-# mettre la version dans package.json et electron/app/package.json, puis
-git tag beatcrew-v1.0.1
-git push origin beatcrew-v1.0.1
-```
-
-GitHub construit l'APK et l'app Windows, puis publie une release « BeatCrew
-1.0.1 ». L'APK n'est publié que s'il est signé avec la clé de release : ce
-sont les mêmes secrets que PrivateLM (voir [../docs/publier.md](../docs/publier.md)).
+Pas encore de job release ni de signature branchés dans
+`.github/workflows/unified.yml` : premier run CI, secrets de signature
+Android/Windows et vérification des artefacts d'abord (voir
+[docs/PACKAGING.md](docs/PACKAGING.md)). Aucun push sans décision de
+Lorenzo sur la destination.
 
 ## Développer
 
@@ -294,7 +291,6 @@ Node 24 est requis (la CLI Capacitor 9 l'exige ; le CI tourne sous Node 24 ;
 le champ `engines` de `package.json` donne la plage exacte).
 
 ```
-cd beatcrew
 npm install
 npm run dev          # l'app dans le navigateur
 npm test             # tests unitaires (DSP, agents, musique, outils Claude…)
