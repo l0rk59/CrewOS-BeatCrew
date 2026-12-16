@@ -128,7 +128,12 @@ export function CrossActions({ refObj, fromApp }: { refObj: EntityRef; fromApp: 
 }
 
 export function EmptyState({ children }: { children: React.ReactNode }) {
-  return <div className="empty">{children}</div>;
+  return (
+    <div className="empty">
+      <span className="empty-icon" aria-hidden="true">○</span>
+      <span>{children}</span>
+    </div>
+  );
 }
 
 export function downloadFile(filename: string, content: string | Blob, mime = 'application/json') {

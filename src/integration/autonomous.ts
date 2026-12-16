@@ -341,7 +341,9 @@ export function planAutonomousCycle(state: AutonomousState, ctx: AutonomousConte
     missions.push(
       mission('drums', 'Renforcer le groove', `Qualité estimée ${quality}/100, sous le seuil ${goal?.minQuality ?? 78}.`, 'refais la batterie avec plus de pocket, ghost notes et rolls contrôlés', 90),
       mission('bass', 'Verrouiller le bas', 'Le bas doit porter le morceau sans masquer le kick, dans le langage du genre visé.', `refais la basse (${genreLabel}), accordée à la tonalité, espace pour le kick`, 88),
+      mission('harmony', 'Revoir la grille', 'Une harmonie faible plafonne tout le reste : nouvelle grille dans le système du style, voicings qui respirent.', 'nouvelle grille d’accords, harmonie du style respectée', 87),
       mission('melody', 'Rendre le motif mémorable', 'La signature a besoin d’un motif simple et identifiable.', `nouvelle mélodie ${mood} mémorable, peu de notes, beaucoup d’espace`, 86),
+      mission('sound', 'Renouveler la palette sonore', 'Des timbres fatigués donnent un beat daté : nouveau kit et synthés dans la palette de la direction, verrous manuels respectés.', 'renouvelle la palette de sons et les timbres dans la direction du morceau', 84),
       mission('arranger', 'Créer de la respiration', 'Éviter la boucle statique : intro, hook, break et outro doivent raconter quelque chose.', 'fais-en un morceau complet avec une structure, transitions et respiration', 82),
     );
   } else {
@@ -378,6 +380,16 @@ export function planAutonomousCycle(state: AutonomousState, ctx: AutonomousConte
     ));
   }
 
+  // Les votes réels de Lorenzo pèsent sur l'ordre des missions (borné
+  // ±5, seulement avec un échantillon suffisant) : un agent souvent aimé
+  // passe devant, un agent souvent rejeté recule — jamais d'exclusion.
+  const evaluations = new Map(agentEvaluation(state).map((e) => [e.agent, e]));
+  for (const m of missions) {
+    const ev = evaluations.get(m.agent);
+    if (ev && ev.sample >= 2) {
+      m.priority += Math.max(-5, Math.min(5, Math.round((ev.score - 50) / 10)));
+    }
+  }
   const seenAgents = new Set<AgentId>();
   return missions
     .sort((a, b) => b.priority - a.priority)

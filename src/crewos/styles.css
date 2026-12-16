@@ -2,25 +2,29 @@
 .crewos-scope {
 /* CrewOS — design studio sombre, responsive desktop/mobile. */
 & {
-  --bg: #0c0a12;
-  --bg-2: #14101f;
-  --panel: #1a1528;
-  --panel-2: #211a33;
-  --border: #322a4d;
-  --text: #f2eefc;
-  --muted: #b3a8d4;
-  --accent: #ffb454;
-  --accent-2: #8b7bff;
-  --danger: #ff6b81;
-  --ok: #4ade80;
-  --radius: 14px;
+  /* Design system unique : mêmes tokens que BeatCrew/unifié (fini la
+     palette orange bureau divergente). Accent texte violet clair,
+     primaire plein #5b4bdb, teal parcimonieux. */
+  --bg: #0a0c11;
+  --bg-2: #0e1119;
+  --panel: #12151f;
+  --panel-2: #1a1f2d;
+  --border: #2b3247;
+  --text: #eef1f6;
+  --muted: #aeb8cc;
+  --accent: #a48cff;
+  --accent-2: #2dd4bf;
+  --danger: #ff9aab;
+  --ok: #8ee6b0;
+  --radius: 16px;
+  font-family: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
   color-scheme: dark;
 }
 
 * { box-sizing: border-box; }
 
 button, input, select, textarea { font: inherit; color: inherit; }
-:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+:focus-visible { outline: 3px solid #8ee6b0; outline-offset: 2px; }
 .sr-only {
   position: absolute; width: 1px; height: 1px; overflow: hidden;
   clip: rect(0 0 0 0); white-space: nowrap;
@@ -29,11 +33,11 @@ button, input, select, textarea { font: inherit; color: inherit; }
 .small { font-size: 0.85rem; }
 .error { color: var(--danger); }
 .warning {
-  background: rgba(255, 180, 84, 0.12); border: 1px solid var(--accent);
+  background: #2a2110; border: 1px solid #6b4f1f;
   border-radius: 10px; padding: 0.6rem 0.8rem;
 }
 .notice {
-  background: rgba(139, 123, 255, 0.14); border: 1px solid var(--border);
+  background: #1a1730; border: 1px solid var(--border);
   border-radius: 10px; padding: 0.6rem 0.8rem;
 }
 code { background: var(--panel-2); padding: 0.05rem 0.35rem; border-radius: 6px; }
@@ -42,7 +46,7 @@ code { background: var(--panel-2); padding: 0.05rem 0.35rem; border-radius: 6px;
 .shell { display: flex; min-height: 100dvh; }
 .sidebar {
   width: 230px; flex: 0 0 230px; padding: 1.1rem 0.8rem;
-  background: rgba(20, 16, 31, 0.85); border-right: 1px solid var(--border);
+  background: #0d1017; border-right: 1px solid var(--border);
   display: flex; flex-direction: column; gap: 1rem;
   position: sticky; top: 0; height: 100dvh;
 }
@@ -58,46 +62,47 @@ code { background: var(--panel-2); padding: 0.05rem 0.35rem; border-radius: 6px;
 }
 .nav-item:hover { background: var(--panel); }
 .nav-item.active {
-  background: linear-gradient(90deg, rgba(255, 180, 84, 0.18), rgba(139, 123, 255, 0.18));
-  border-color: var(--border); font-weight: 700;
+  background: #241e44;
+  border-color: #3a3170; font-weight: 700; box-shadow: inset 3px 0 0 var(--accent-2);
 }
 .nav-label { flex: 1; }
 .badge {
-  background: var(--accent); color: #231300; font-weight: 800; font-size: 0.75rem;
+  background: var(--accent-2); color: #04261d; font-weight: 800; font-size: 0.75rem;
   border-radius: 999px; padding: 0.05rem 0.5rem;
 }
 .sidebar-foot { margin-top: auto; color: var(--muted); font-size: 0.78rem; padding: 0 0.4rem; }
 .main { flex: 1; min-width: 0; padding: 1.4rem clamp(0.9rem, 3vw, 2.4rem) 3rem; }
-.page { max-width: 1080px; margin: 0 auto; display: flex; flex-direction: column; gap: 1.1rem; }
-.page-head h1 { margin: 0; font-size: clamp(1.6rem, 4vw, 2.3rem); }
+.page { max-width: 1280px; margin: 0 auto; display: flex; flex-direction: column; gap: 1.1rem; }
+.page-head h1 { margin: 0; font-size: clamp(1.35rem, 2.4vw, 1.7rem); letter-spacing: -0.01em; }
 .subtitle { color: var(--muted); margin: 0.35rem 0 0; max-width: 70ch; }
 .section-title { margin: 0.6rem 0 0; }
 
 /* ---------- Contrôles ---------- */
 .btn {
-  background: var(--panel-2); border: 1px solid var(--border); border-radius: 10px;
-  padding: 0.5rem 0.9rem; cursor: pointer; font-weight: 600;
+  background: var(--panel-2); border: 1px solid var(--border); border-radius: 12px;
+  padding: 0.5rem 0.9rem; cursor: pointer; font-weight: 600; min-height: 40px;
 }
-.btn:hover { border-color: var(--accent-2); }
+.btn:hover { border-color: var(--accent); background: #222839; }
 .btn.primary {
-  background: linear-gradient(90deg, var(--accent), #ff8a5c); color: #2a1500; border-color: transparent;
+  background: #5b4bdb; color: #fff; border-color: #5b4bdb;
 }
-.btn.ghost { background: transparent; }
-.btn.danger { background: transparent; border-color: rgba(255, 107, 129, 0.5); color: var(--danger); }
-.btn.small { padding: 0.32rem 0.65rem; font-size: 0.88rem; }
+.btn.primary:hover { background: #4a3bc4; }
+.btn.ghost { background: var(--panel); }
+.btn.danger { background: transparent; border-color: #8a2e42; color: var(--danger); }
+.btn.small { padding: 0.32rem 0.65rem; font-size: 0.88rem; min-height: 36px; }
 .btn.big { padding: 0.8rem 1.6rem; font-size: 1.05rem; }
 .btn:disabled { opacity: 0.55; cursor: wait; }
 .icon-btn {
-  background: transparent; border: none; font-size: 1.35rem; cursor: pointer;
-  color: var(--accent); padding: 0.2rem;
+  background: var(--panel); border: 1px solid var(--border); border-radius: 12px; font-size: 1.2rem; cursor: pointer;
+  color: var(--accent); padding: 0.2rem; min-width: 44px; min-height: 44px;
 }
 .play-btn {
   width: 46px; height: 46px; flex: 0 0 46px; border-radius: 50%;
   border: 1px solid var(--border); cursor: pointer; font-size: 1.05rem;
-  background: linear-gradient(135deg, var(--accent-2), #5c4bd6); color: #fff;
+  background: #5b4bdb; color: #fff;
 }
 input, select, textarea {
-  background: var(--bg-2); border: 1px solid var(--border); border-radius: 10px;
+  background: var(--bg); border: 1px solid var(--border); border-radius: 10px;
   padding: 0.5rem 0.7rem; width: 100%;
 }
 label { display: flex; flex-direction: column; gap: 0.3rem; font-weight: 600; font-size: 0.92rem; }
@@ -147,7 +152,7 @@ legend { font-weight: 700; padding: 0 0.4rem; }
 }
 .tags { display: inline-flex; flex-wrap: wrap; gap: 0.35rem; }
 .tag {
-  background: rgba(139, 123, 255, 0.18); border-radius: 999px;
+  background: #241e44; border-radius: 999px;
   padding: 0.05rem 0.55rem; font-size: 0.8rem;
 }
 .waveform { width: 100%; height: 44px; }
@@ -175,7 +180,7 @@ legend { font-weight: 700; padding: 0 0.4rem; }
 .suggestions { display: flex; flex-direction: column; gap: 0.4rem; }
 .suggestion-row { display: flex; flex-wrap: wrap; gap: 0.45rem; }
 .suggestion-chip {
-  background: rgba(255, 180, 84, 0.12); border: 1px solid rgba(255, 180, 84, 0.55);
+  background: #2a2110; border: 1px solid #6b4f1f; min-height: 36px;
   border-radius: 999px; padding: 0.3rem 0.75rem; cursor: pointer;
 }
 .suggestion-chip small { color: var(--muted); }
@@ -240,7 +245,7 @@ legend { font-weight: 700; padding: 0 0.4rem; }
 .progress { height: 10px; background: var(--bg-2); border-radius: 999px; overflow: hidden; }
 .progress-bar {
   height: 100%; border-radius: 999px;
-  background: linear-gradient(90deg, var(--accent-2), var(--accent));
+  background: var(--accent-2);
   transition: width 0.3s ease;
 }
 .checklist { list-style: none; margin: 0; padding: 0; display: grid; grid-template-columns: 1fr 1fr; gap: 0.35rem 1.2rem; }
@@ -258,8 +263,8 @@ legend { font-weight: 700; padding: 0 0.4rem; }
   display: flex; flex-direction: column; gap: 0.2rem; align-items: center;
 }
 .choice small { color: var(--muted); font-weight: 500; }
-.choice.correct { border-color: var(--ok); background: rgba(74, 222, 128, 0.14); }
-.choice.wrong { border-color: var(--danger); background: rgba(255, 107, 129, 0.14); }
+.choice.correct { border-color: #245c38; background: #0f2a1a; }
+.choice.wrong { border-color: #8a2e42; background: #2c151c; }
 .flow-list { margin: 0; padding-left: 1.2rem; display: flex; flex-direction: column; gap: 0.35rem; }
 .slot-box {
   border: 1px solid var(--border); border-radius: var(--radius);
@@ -273,7 +278,7 @@ legend { font-weight: 700; padding: 0 0.4rem; }
 @media (max-width: 820px) {
   /* palette rapprochée de la coquille unifiée (violet, lot C) :
      muted #aeb8cc sur panel #12151f = 9,13:1, accent #a48cff = 6,74:1 */
-  --bg: #0b0e16;
+  --bg: #0a0c11;
   --bg-2: #0e1119;
   --panel: #12151f;
   --panel-2: #1a1f2d;
@@ -282,7 +287,7 @@ legend { font-weight: 700; padding: 0 0.4rem; }
   --muted: #aeb8cc;
   --accent: #a48cff;
   --accent-2: #8b7bff;
-  .btn.primary { background: linear-gradient(90deg, #765cd9, #5a41d9); color: #fff; }
+  .btn.primary { background: #5b4bdb; color: #fff; }
   .badge { color: #0b0d12; }
   /* SCROLL mobile : un seul scroller vertical, celui de la coquille
      unified. Aucun conteneur CrewOS ne piège le geste vertical. */
@@ -332,12 +337,12 @@ legend { font-weight: 700; padding: 0 0.4rem; }
 .nav-groups h2{font-size:.72rem;text-transform:uppercase;letter-spacing:.08em;color:var(--muted);margin:.2rem .4rem}
 .pad-grid{display:grid;grid-template-columns:repeat(4,1fr);gap:.6rem}
 .pad{min-height:74px;border-radius:14px;border:1px solid var(--border);background:var(--panel-2);cursor:pointer;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:.2rem}
-.pad.on{border-color:var(--accent);background:rgba(255,180,84,.18)}
+.pad.on{border-color:var(--accent);background:#241e44}
 .pad small{color:var(--muted)}
 .data-pre{white-space:pre-wrap;word-break:break-word;background:var(--bg-2);padding:.7rem;border-radius:10px;max-height:240px;overflow:auto}
 .promo-canvas{width:min(270px,100%);aspect-ratio:9/16;background:#14101f;border:1px solid var(--border);border-radius:14px}
 .energy-row{display:flex;align-items:end;gap:.5rem;min-height:130px}
-.energy-row span{flex:1;background:linear-gradient(180deg,var(--accent),var(--accent-2));border-radius:8px 8px 0 0}
+.energy-row span{flex:1;background:var(--accent-2);border-radius:8px 8px 0 0}
 @media(max-width:760px){.sidebar{width:190px;flex-basis:190px}.pad-grid{grid-template-columns:repeat(4,1fr)}}
 
 .intentions{display:flex;flex-wrap:wrap;gap:.35rem;margin:.6rem 0}
@@ -347,7 +352,7 @@ legend { font-weight: 700; padding: 0 0.4rem; }
 .a11y-reduce-motion *{animation:none!important;transition:none!important;scroll-behavior:auto!important}
 .a11y-contrast{--text:#fff;--muted:#e8e8e8}
 .a11y-contrast .card,.a11y-contrast .panel{border-color:#fff}
-:focus-visible{outline:3px solid #ffb454;outline-offset:2px}
+:focus-visible{outline:3px solid #8ee6b0;outline-offset:2px}
 
 }
 
@@ -372,4 +377,40 @@ legend { font-weight: 700; padding: 0 0.4rem; }
   .shell-embedded { min-height: 0; height: auto; }
   .shell-embedded .main { overflow: visible; }
   .crewos-scope :focus-visible { outline-color: #a48cff; }
+}
+
+/* Vague UX premium : bureau vrai grand écran, cibles, mouvement réduit.
+   Cartes en 2 colonnes dès 1180px de contenu, barre d'outils collante
+   dans le scroller unique, aucun débordement (minmax(0,1fr)). */
+.crewos-scope .card,.crewos-scope .panel,.crewos-scope .app-card{min-width:0}
+.crewos-scope .toolbar{position:sticky;top:0;z-index:15;background:var(--bg);
+  padding:.55rem 0;border-bottom:1px solid var(--border)}
+.crewos-scope .relation-chip{min-height:34px}
+.crewos-scope .feed-item{min-height:44px}
+.crewos-scope .search-results button{min-height:44px}
+.crewos-scope summary{min-height:40px;display:flex;align-items:center;cursor:pointer}
+.crewos-scope label.check{min-height:36px}
+.crewos-scope .card-title.as-button{min-height:36px}
+.crewos-scope .cross-actions select{min-height:40px}
+.crewos-scope .empty{line-height:1.5}
+@media (min-width:1180px){
+  .crewos-scope .cards{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));align-items:start}
+  .crewos-scope .app-grid{grid-template-columns:repeat(auto-fill,minmax(230px,1fr))}
+}
+@media (prefers-reduced-motion:reduce){
+  .crewos-scope *{animation:none!important;transition:none!important;scroll-behavior:auto!important}
+  .crewos-scope .app-card:hover{transform:none}
+}
+.crewos-scope .hub-family{margin-top:1rem}
+.crewos-scope .hub-family h3{margin:0 0 .55rem;font-size:.92rem;color:var(--muted);
+  text-transform:uppercase;letter-spacing:.06em}
+.crewos-scope .hub-filter input{min-height:44px;min-width:min(280px,70vw)}
+.crewos-scope .empty{display:flex;flex-direction:column;align-items:center;gap:.35rem;line-height:1.5}
+.crewos-scope .empty-icon{font-size:1.4rem;color:var(--muted)}
+.crewos-scope .status-select{flex-direction:row;align-items:center;gap:.45rem;font-size:.85rem;color:var(--muted)}
+.crewos-scope .status-select select{width:auto;min-height:40px}
+.crewos-scope .ux-eyebrow{margin:0;color:#a48cff;font-size:.74rem;font-weight:750;letter-spacing:.08em;text-transform:uppercase}
+@media (max-width:820px){
+  .crewos-scope .hub-filter{flex:1}
+  .crewos-scope .hub-filter input{width:100%}
 }

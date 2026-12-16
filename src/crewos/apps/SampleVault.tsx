@@ -26,6 +26,13 @@ export default function SampleVault() {
   const [importMsg, setImportMsg] = useState('');
   const [editingId, setEditingId] = useState<string | null>(null);
   const [suggestions, setSuggestions] = useState<Record<string, Suggestion[]>>({});
+  // Liste longue : on ne rend que 60 cartes à la fois (waveforms SVG),
+  // le reste via « Afficher plus » — un téléphone ne doit pas peindre
+  // des milliers de cartes pour une bibliothèque importée en masse.
+  const filterKey = `${query}|${typeFilter}|${favOnly}|${sort}`;
+  const [page, setPage] = useState({ filterKey, count: 60 });
+  const visibleCount = page.filterKey === filterKey ? page.count : 60;
+  const showMore = () => setPage({ filterKey, count: visibleCount + 60 });
   const playbackRef = useRef<Playback | null>(null);
   const fileRef = useRef<HTMLInputElement>(null);
 
@@ -88,6 +95,13 @@ export default function SampleVault() {
       setImportMsg(`Trop de fichiers à la fois : ${files.length} (maximum 128). Importe-les en plusieurs fois, rien n’a été importé.`);
       return;
     }
+    // Total du lot borné aussi (aligné BeatCrew 256 Mo) : 128 × 100 Mo
+    // saturerait le quota IndexedDB fichier après fichier, à moitié importé.
+    const batchBytes = Array.from(files).reduce((a, f) => a + f.size, 0);
+    if (batchBytes > 256 * 1024 * 1024) {
+      setImportMsg(`Ces fichiers pèsent ${(batchBytes / 1024 / 1024).toFixed(0)} Mo au total (maximum 256 Mo par import). Importe-les en plusieurs fois, rien n’a été importé.`);
+      return;
+    }
     let ok = 0;
     let failed = 0;
     let firstFailure = '';
@@ -98,7 +112,7 @@ export default function SampleVault() {
         await putBlob(blobKey, file);
         const sample: Sample = {
           id: newId('sample'),
-          name: file.name.replace(/\.[^.]+$/, ''),
+          name: file.name.replace(/\.[^.]+$/, '').slice(0, 200) || 'Sample',
           kind: 'file', blobKey, mime: file.type, sizeBytes: file.size,
           durationSec: analysis.durationSec, peaks: analysis.peaks,
           levelDb: analysis.levelDb,
@@ -205,7 +219,7 @@ export default function SampleVault() {
       )}
 
       <ul className="cards">
-        {samples.map((s) => (
+        {samples.slice(0, visibleCount).map((s) => (
           <li key={s.id} className={`card${route.focusId === s.id ? ' focused' : ''}`}>
             <div className="card-head">
               <button
@@ -308,6 +322,14 @@ export default function SampleVault() {
           </li>
         ))}
       </ul>
+      {samples.length > visibleCount && (
+        <p className="notice" role="status">
+          {visibleCount} samples affichés sur {samples.length}.{' '}
+          <button type="button" className="btn small" onClick={showMore}>
+            Afficher 60 de plus
+          </button>
+        </p>
+      )}
     </div>
   );
 }
