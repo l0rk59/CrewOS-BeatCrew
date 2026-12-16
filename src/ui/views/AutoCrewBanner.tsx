@@ -21,6 +21,8 @@ export function AutoCrewBanner() {
               ? '🤖 La crew a créé un morceau pour toi'
               : status === 'off'
                 ? '🤖 Crew autonome en pause'
+                : status === 'error'
+                ? '🤖 La crew n’a pas pu créer cette fois'
                 : '🤖 Crew autonome active'}
         </strong>
         <span>{message}</span>
