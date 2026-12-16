@@ -40,6 +40,14 @@ export interface Settings {
   aiClearKeyConsent?: boolean;
   /** Autonomous Studio Mode : 0 manuel … 4 studio autonome borné */
   autonomyLevel: 0 | 1 | 2 | 3 | 4;
+  /**
+   * Crew autonome à l'ouverture (défaut : activée). À l'ouverture de
+   * l'app, les agents créent d'eux-mêmes un morceau complet (proposition
+   * séparée si un projet est en cours, jamais d'écrasement), au plus une
+   * fois par jour, app ouverte uniquement. Pause possible à tout moment
+   * depuis la bannière d'accueil ou les réglages.
+   */
+  autoCrew: boolean;
   /** Local Intelligence Max : RAG/outils/benchmarks locaux prioritaires */
   localIntelligenceEnabled: boolean;
   /** Spotify TasteBridge : Client ID public de l'app Spotify de Lorenzo */
@@ -74,6 +82,7 @@ export const DEFAULT_SETTINGS: Settings = {
   aiModel: DEFAULT_AI_GATEWAY.model,
   aiApiKey: '',
   autonomyLevel: 2,
+  autoCrew: true,
   localIntelligenceEnabled: true,
   spotifyClientId: '',
   spotifyRedirectUri: '',
@@ -137,6 +146,8 @@ export function normalizeSettings(raw: unknown): Settings {
     aiApiKey: typeof p.aiApiKey === 'string' ? p.aiApiKey.slice(0, 1024) : '',
     autonomyLevel: ([0, 1, 2, 3, 4] as const).includes(p.autonomyLevel as 0 | 1 | 2 | 3 | 4)
       ? (p.autonomyLevel as 0 | 1 | 2 | 3 | 4) : DEFAULT_SETTINGS.autonomyLevel,
+    // Absent (anciens réglages) = activée : l'automatique est le défaut.
+    autoCrew: p.autoCrew !== false,
     localIntelligenceEnabled: bool(p.localIntelligenceEnabled, DEFAULT_SETTINGS.localIntelligenceEnabled),
     spotifyClientId: typeof p.spotifyClientId === 'string' ? p.spotifyClientId.trim().slice(0, 128) : '',
     spotifyRedirectUri: typeof p.spotifyRedirectUri === 'string' ? p.spotifyRedirectUri.trim().slice(0, 512) : '',
