@@ -7,7 +7,8 @@ import { useStore } from '../core/store';
 import { newId, refOf } from '../core/workspace';
 import type { Idea, IdeaStatus } from '../core/types';
 import { keyOptions } from '../core/types';
-import { CrossActions, EmptyState, RelationsList, SendToBeatCrew } from './shared';
+import { CrewProposalCard, CrossActions, EmptyState, RelationsList, SendToBeatCrew } from './shared';
+import { crewIdeaProposal } from '../core/crewDefaults';
 import { parseQuickIdea } from '../../unified/shortcuts';
 import { confirmAction } from '../../platform';
 
@@ -20,6 +21,9 @@ export default function IdeaCatcher() {
   const [filter, setFilter] = useState<string>('toutes');
   const [quick, setQuick] = useState('');
   const [quickMsg, setQuickMsg] = useState('');
+  const [ideaSeed, setIdeaSeed] = useState(0);
+  const [ideaHidden, setIdeaHidden] = useState(false);
+  const crewIdea = crewIdeaProposal(state, ideaSeed);
 
   // Capture express : une ligne, Entrée, c'est enregistré. L'éditeur
   // complet reste pour structurer ensuite (accords, samples, micro).
@@ -54,6 +58,27 @@ export default function IdeaCatcher() {
         <p className="subtitle">Capture l’idée en 10 secondes, structure-la ensuite. Samples, accords et enregistrements vivent ici.</p>
       </header>
 
+      {!ideaHidden && (
+        <CrewProposalCard
+          title={crewIdea.title} notes={crewIdea.description}
+          rationale="Idée déjà paramétrée (style, BPM, tonalité, ambiance) : garde-la, envoie-la ensuite aux agents, ou jette-la."
+          agentLabel="Visio (direction artistique)"
+          keepLabel="Garder l’idée de la crew"
+          onKeep={() => {
+            const now = Date.now();
+            dispatch({ type: 'idea/add', idea: {
+              id: newId('idea'), title: crewIdea.title, description: crewIdea.description, chords: '',
+              bpm: crewIdea.bpm, musicalKey: crewIdea.musicalKey, mood: crewIdea.mood, status: 'brute',
+              sampleIds: [], sourceApp: 'ideacatcher', createdAt: now, updatedAt: now,
+            }});
+            setIdeaSeed((s) => s + 1);
+            setQuickMsg(`Idée de la crew gardée : « ${crewIdea.title} ».`);
+          }}
+          onOther={() => setIdeaSeed((s) => s + 1)}
+          onDiscard={() => setIdeaHidden(true)}
+        />
+      )}
+
       <form className="toolbar" aria-label="Capture express d’idée"
         onSubmit={(e) => { e.preventDefault(); saveQuick(); }}>
         <label className="sr-only" htmlFor="idea-quick">Capture express : titre, 92bpm, #mood</label>
@@ -85,7 +110,7 @@ export default function IdeaCatcher() {
       )}
 
       {ideas.length === 0 && (state.ideas.length === 0
-        ? <EmptyState>Aucune idée ici. Capture la première avec le champ express ci-dessus !</EmptyState>
+        ? <EmptyState>Aucune idée ici — garde celle de la crew ci-dessus en 1 tap, ou capture la tienne si tu veux.</EmptyState>
         : (
           <EmptyState>
             Aucune idée au statut « {filter} » ({state.ideas.length} idée{state.ideas.length > 1 ? 's' : ''} au total).{' '}
