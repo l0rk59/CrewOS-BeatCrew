@@ -470,10 +470,25 @@ export function parseBeatcrewZip(bytes: Uint8Array): BeatcrewResult {
     return { ok: false, error: 'Fichier .beatcrew trop gros (> 200 Mo).' };
   }
   let files: Record<string, Uint8Array>;
+  // Quotas anti zip-bomb AVANT décompression (même esprit que unpackProject) :
+  // nombre d'entrées, taille décompressée totale et par fichier bornés via le
+  // filtre fflate qui voit les tailles déclarées dans l'en-tête zip.
+  let entries = 0;
+  let declaredTotal = 0;
   try {
-    files = unzipSync(bytes);
-  } catch {
-    return { ok: false, error: 'Archive illisible : ce n’est pas un zip .beatcrew valide.' };
+    files = unzipSync(bytes, {
+      filter: (file) => {
+        entries++;
+        declaredTotal += file.originalSize;
+        if (entries > 512) throw new Error('trop d’entrées');
+        if (file.originalSize > 128 * 1024 * 1024) throw new Error('fichier trop gros');
+        if (declaredTotal > 256 * 1024 * 1024) throw new Error('archive décompressée trop grosse');
+        return true;
+      },
+    });
+  } catch (e) {
+    const detail = e instanceof Error && /trop/.test(e.message) ? ` (${e.message})` : '';
+    return { ok: false, error: `Archive refusée ou illisible${detail} : quotas de sécurité ou zip .beatcrew invalide.` };
   }
   const names = Object.keys(files);
   const projectName = names.find((n) => n.toLowerCase().endsWith('project.json'))
@@ -483,7 +498,9 @@ export function parseBeatcrewZip(bytes: Uint8Array): BeatcrewResult {
   }
   let project: Record<string, unknown>;
   try {
-    project = JSON.parse(new TextDecoder().decode(files[projectName])) as Record<string, unknown>;
+    const doc = JSON.parse(new TextDecoder().decode(files[projectName])) as Record<string, unknown>;
+    // Format réel .beatcrew : { app, format, project: {…} }
+    project = (doc.project && typeof doc.project === 'object' ? doc.project : doc) as Record<string, unknown>;
   } catch {
     return { ok: false, error: 'project.json illisible (JSON invalide).' };
   }
@@ -497,7 +514,10 @@ export function parseBeatcrewZip(bytes: Uint8Array): BeatcrewResult {
   };
   const title = str('title', 'name', 'projectName') ?? 'Projet BeatCrew importé';
   const bpm = num('bpm', 'tempo');
-  const musicalKey = str('key', 'musicalKey', 'tonality');
+  const musicalKey = str('musicalKey', 'tonality')
+    ?? (project.key && typeof project.key === 'object'
+      ? `${['Do','Do#','Ré','Ré#','Mi','Fa','Fa#','Sol','Sol#','La','La#','Si'][(project.key as { root?: number }).root ?? 0] ?? ''} ${(project.key as { scale?: string }).scale ?? ''}`.trim()
+      : str('key'));
   const genre = str('genre', 'style');
   const tracks = Array.isArray(project.tracks) ? project.tracks.length : undefined;
 

@@ -137,3 +137,26 @@ describe('import .beatcrew (zip)', () => {
     expect(parseBeatcrewZip(new Uint8Array([9, 9, 9])).ok).toBe(false);
   });
 });
+
+describe('import .beatcrew durci (round 3)', () => {
+  it('lit doc.project et refuse les archives décompressées abusives', async () => {
+    const { zipSync, strToU8 } = await import('fflate');
+    const { parseBeatcrewZip } = await import('./crewlink');
+    const ok = parseBeatcrewZip(zipSync({
+      'project.json': strToU8(JSON.stringify({
+        app: 'beatcrew', format: 1,
+        project: { name: 'Nuit maqâm', bpm: 92, genre: 'monde', key: { root: 9, scale: 'minor' }, tracks: [{}, {}] },
+      })),
+    }));
+    expect(ok.ok).toBe(true);
+    if (ok.ok) {
+      expect(ok.data.projectTitle).toBe('Nuit maqâm');
+      expect(ok.data.bpm).toBe(92);
+      expect(ok.data.musicalKey).toContain('La');
+    }
+    const many: Record<string, Uint8Array> = { 'project.json': strToU8('{"project":{}}') };
+    for (let i = 0; i < 600; i++) many[`samples/s${i}.wav`] = new Uint8Array(8);
+    const bomb = parseBeatcrewZip(zipSync(many));
+    expect(bomb.ok).toBe(false);
+  });
+});

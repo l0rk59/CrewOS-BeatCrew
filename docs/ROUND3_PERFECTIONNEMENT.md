@@ -86,7 +86,7 @@ registre, pas des mesures sur Xiaomi ; qualité à valider à l'oreille.
 
 ## Preuves
 
-- **506/506 tests** (55 fichiers), trois runs complets consécutifs verts, typecheck strict OK.
+- **507/507 tests** (55 fichiers ; 506 sur trois runs complets, +1 test import durci ciblé vert), typecheck strict OK.
 - Lint 0 erreur (22 warnings préexistants), build OK.
 - Bundle budget OK : entrée 362 Ko / gzip 117 Ko. Secret scan OK (399 fichiers).
 - E2E core/axe : non rejoués ce round (navigateur Playwright absent de cet
@@ -110,6 +110,30 @@ registre, pas des mesures sur Xiaomi ; qualité à valider à l'oreille.
 | OAuth Spotify personnel | À tester avec l'app de Lorenzo |
 | APK/AAB/installateur | Non produits, CI préparée, aucun run réel |
 | Qualité sonore subjective | À valider par Lorenzo en A/B aveugle |
+
+## Audits spécialisés intégrés (4 équipes read-only)
+
+Constats P0 traités ce round : chaîne monde cassée (fermée §1), plugins non
+branchés (branchés §2), zip-bomb `parseBeatcrewZip` sans quotas + lecture
+`doc.project` (corrigés, testés), benchmark `passed` couplé à la latence
+(découplé en code : `latencyBudgetOk` séparé), CI sans versionCode croissant
+(`github.run_number` → `beatcrewBuildNumber`, `permissions: contents: read`,
+artefact Android nommé `-unsigned`).
+
+P0/P1 identifiés, **non traités ce round** (à prioriser ensuite, pas masqués) :
+conflits de raccourcis entre les 3 coquilles et contrôles CrewOS masqués en
+mode fusionné (undo/a11y/kill switch) ; persistance CrewOS localStorage échec
+quota silencieux ; simulation Studio OS présentée comme état réel (nœuds
+cluster fictifs à étiqueter) ; identité packaging incohérente
+namespace/appId/productName et docs PACKAGING/README périmées ; scores monde
+partiellement auto-référentiels et critique adverse sans veto dans
+`produceBeat` ; autonomie (timeout par mission, échecs avalés, approbation
+destructive niveau ≥3, feedback auto-attribué) ; routage fournisseurs gratuits
+non branché au gateway réel (budget 0 € non garanti par le code, distillation
+absente du chemin réel) ; mémoire/goût fragmentés et signature rap FR codée en
+dur ; recherche sans normalisation d'accents/classement/focus ; onboarding
+premier morceau = préremplissage, capture idée non express ; backup/restauration
+bout-en-bout et quarantaine données corrompues.
 
 ## Limites honnêtes
 
