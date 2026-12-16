@@ -44,3 +44,17 @@
 .unified-nav button,.unified-subnav button{transition:transform .16s ease,background .16s ease}
 .unified-nav button:active,.unified-subnav button:active{transform:scale(.97)}
 @media (max-width:820px){.unified-hero{grid-template-columns:1fr;margin-inline:.6rem}}
+
+.unified-skip:focus{min-height:24px;display:inline-flex;align-items:center}
+.unified-shell button{min-height:24px}
+.unified-shell .icon-btn{min-width:24px}
+.unified-shell summary{min-height:24px}
+.unified-shell input[type="checkbox"],.unified-shell input[type="radio"]{width:24px;height:24px;flex:none}
+
+.unified-shell input[type="checkbox"],.unified-shell input[type="radio"]{width:24px!important;height:24px!important}
+.unified-shell input[type="range"]{min-height:24px}
+.unified-shell .fader-wrap input[type="range"]{min-width:24px;width:26px}
+.unified-shell .strip input[type="range"]{min-width:24px}
+.unified-shell .bubble summary{color:#d7e8dc}
+.unified-shell .fader-wrap input[type="range"]{min-height:0;height:150px;min-width:26px}
+.unified-shell input[type="range"]{min-width:24px}

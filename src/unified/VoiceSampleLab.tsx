@@ -129,7 +129,7 @@ export function VoiceSampleLab() {
   };
 
   return (
-    <section className="voice-lab" aria-label="Voice Sample Lab">
+    <main className="voice-lab" aria-label="Voice Sample Lab">
       <header>
         <h1>Voice Sample Lab</h1>
         <p>Phrases courtes, tags, intros et dialogues fictifs. Archétypes originaux cinéma/anime/radio, jamais l’imitation d’un acteur ou personnage identifiable. Pas d’atelier d’écriture de paroles.</p>
@@ -206,6 +206,6 @@ export function VoiceSampleLab() {
         </fieldset>
       </div>
       {msg && <p role="status" className="voice-msg">{msg}</p>}
-    </section>
+    </main>
   );
 }

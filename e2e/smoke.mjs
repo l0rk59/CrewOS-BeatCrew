@@ -12,7 +12,7 @@ const require = createRequire(import.meta.url);
 const { chromium, devices } = require('playwright');
 const here = dirname(fileURLToPath(import.meta.url));
 const root = join(here, '..', 'dist');
-const shots = join(here, '..', 'docs', 'screenshots');
+const shots = join(here, '..', 'test-results', 'screenshots');
 const quick = process.argv.includes('--quick');
 
 const TYPES = { '.html': 'text/html', '.js': 'text/javascript', '.css': 'text/css', '.svg': 'image/svg+xml', '.png': 'image/png', '.json': 'application/json' };
@@ -32,7 +32,7 @@ await new Promise((r) => server.listen(0, '127.0.0.1', r));
 const url = `http://127.0.0.1:${server.address().port}/`;
 await mkdir(shots, { recursive: true });
 
-const browser = await chromium.launch({ args: ['--autoplay-policy=no-user-gesture-required'] });
+const browser = await chromium.launch({ args: ['--autoplay-policy=no-user-gesture-required'], ...(process.env.PLAYWRIGHT_CHROMIUM_PATH ? { executablePath: process.env.PLAYWRIGHT_CHROMIUM_PATH } : {}) });
 const failures = [];
 const report = {};
 const check = (ok, msg) => {
@@ -48,17 +48,19 @@ async function open(ctxOpts) {
   page.on('console', (m) => {
     if (m.type() === 'error') errors.push(`console: ${m.text()}`);
   });
+  await context.addInitScript(() => { try { localStorage.setItem('crewos-beatcrew-onboarding-v1', 'done'); } catch { /* ignore */ } });
   await page.goto(url);
-  await page.waitForSelector('.app');
+  await page.waitForSelector('.unified-shell');
   return { context, page, errors };
 }
 
 // five destinations; Studio and Projet have sub-menus
-const WHERE = { 'Séquenceur': ['Studio', 'Séquenceur'], 'Piano roll': ['Studio', 'Piano roll'], Pads: ['Studio', 'Pads'], Sampler: ['Studio', 'Sampler'], Mixeur: ['Mix'], Morceau: ['Morceau'], Projet: ['Projet', 'Projet'], 'Réglages': ['Projet', 'Réglages'], Agents: ['Créer'] };
+const WHERE = { 'Séquenceur': ['Studio BeatCrew', 'Séquenceur'], 'Piano roll': ['Studio BeatCrew', 'Piano roll'], Pads: ['Studio BeatCrew', 'Pads'], Sampler: ['Studio BeatCrew', 'Sampler'], Mixeur: ['Mix / Effets', 'Mixeur BeatCrew'], Morceau: ['Studio BeatCrew', 'Morceau'], Projet: ['Accueil', 'Projet BeatCrew'], 'Réglages': ['Réglages', 'Réglages BeatCrew'], Agents: ['Agents / THE Brain', 'Agents BeatCrew'] };
 async function go(page, screen) {
   const [group, sub] = WHERE[screen];
-  await page.click(`.nav button:has-text("${group}")`);
-  if (sub) await page.click(`.subnav button:has-text("${sub}")`);
+  await page.locator('.unified-nav button', { hasText: group }).first().click();
+  if (sub) await page.locator('.unified-subnav button', { hasText: sub }).first().click();
+  await page.waitForTimeout(350);
 }
 
 const waitIdle = (page, timeout = 120000) =>
@@ -87,6 +89,8 @@ const audioStats = (page, mode = 'pattern') =>
   await page.screenshot({ path: join(shots, 'desktop-0-accueil.png') });
 
   // a trap beat through the UI, local agents
+  await go(page, 'Agents');
+  await page.waitForSelector('button.genre');
   await page.click('button.genre:has-text("Trap")');
   await page.click('button.chip:has-text("Sombre")');
   await page.click('button:has-text("Lancer l’équipe")');
@@ -351,6 +355,8 @@ const audioStats = (page, mode = 'pattern') =>
 // ---------------------------------------------------------------- mobile
 {
   const { context, page, errors } = await open({ ...devices['Pixel 7'] });
+  await go(page, 'Agents');
+  await page.waitForSelector('button.genre');
   await page.click('button.genre:has-text("Drill")');
   await page.click('button:has-text("Lancer l’équipe")');
   await page.waitForFunction(() => window.__beatcrew.useStore.getState().busy, null, { timeout: 5000 }).catch(() => {});

@@ -232,7 +232,7 @@ export function PadsView() {
             className={`pad ${lit.has(i) ? 'hit' : ''}`}
             style={{ ['--c' as string]: p?.track.color ?? 'var(--panel3)', opacity: p ? 1 : 0.35 }}
             disabled={!p}
-            aria-label={p ? `Pad ${i + 1} : ${p.label}, touche ${KEY_LABELS[i]}` : `Pad ${i + 1} vide`}
+            aria-label={p ? `${p.label}${KEY_LABELS[i]}, pad ${i + 1}` : `—${KEY_LABELS[i]}, pad vide ${i + 1}`}
             onPointerDown={(e) => {
               e.preventDefault();
               (e.currentTarget as HTMLElement).setPointerCapture(e.pointerId);

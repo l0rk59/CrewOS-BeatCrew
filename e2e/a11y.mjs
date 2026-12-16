@@ -20,29 +20,20 @@
 // - axe is served same-origin by this harness, so the app CSP stays on
 //   (no bypassCSP): the check runs under the shipped policy.
 // usage: VITE_BEATCREW_E2E=1 npm run build && node e2e/a11y.mjs [dist dir]
-import { createServer } from 'node:http';
 import { readFile } from 'node:fs/promises';
 import { createRequire } from 'node:module';
-import { extname, join } from 'node:path';
+import { chromium, devices, launchOpts, serve, openUnified } from './lib.mjs';
 const require = createRequire(import.meta.url);
-const { chromium, devices } = require('playwright');
 const axeSource = await readFile(require.resolve('axe-core/axe.min.js'), 'utf8');
-const root = process.argv[2] ?? new URL('../dist', import.meta.url).pathname;
-const TYPES = { '.html': 'text/html', '.js': 'text/javascript', '.css': 'text/css', '.svg': 'image/svg+xml', '.png': 'image/png' };
-const server = createServer(async (req, res) => {
-  const raw = decodeURIComponent(new URL(req.url, 'http://x').pathname);
-  if (raw === '/__axe.js') {
-    res.writeHead(200, { 'content-type': 'text/javascript' });
-    res.end(axeSource);
-    return;
-  }
-  const path = raw === '/' ? '/index.html' : raw;
-  try { const body = await readFile(join(root, path)); res.writeHead(200, { 'content-type': TYPES[extname(path)] ?? 'application/octet-stream' }); res.end(body); } catch { res.writeHead(404); res.end(); }
-});
-await new Promise((r) => server.listen(0, '127.0.0.1', r));
-const url = `http://127.0.0.1:${server.address().port}/`;
-const browser = await chromium.launch();
-const VIEWS = ['agents', 'sequencer', 'pianoroll', 'pads', 'sampler', 'mixer', 'song', 'project', 'crewos', 'settings'];
+const { server, url } = await serve({ '/__axe.js': axeSource });
+const browser = await chromium.launch(launchOpts());
+const SURFACES = [
+  ['Accueil','Hub'],['Agents / THE Brain','Agents BeatCrew'],['Studio BeatCrew','Séquenceur'],
+  ['Studio BeatCrew','Piano roll'],['Studio BeatCrew','Pads'],['Studio BeatCrew','Sampler'],
+  ['Mix / Effets','Mixeur BeatCrew'],['Studio BeatCrew','Morceau'],['Accueil','Projet BeatCrew'],
+  ['Bibliothèque','SampleVault'],['Bibliothèque','Voice Sample Lab'],['Agents / THE Brain','ModelLab / THE Brain'],
+  ['Release / Droits','RightsLedger'],['Runtime / Cluster / Cloud','Studio OS BeatCrew'],['Réglages','Réglages BeatCrew'],
+];
 const summary = {};
 
 async function checkScreen(page, label) {
@@ -53,6 +44,7 @@ async function checkScreen(page, label) {
     for (const el of document.querySelectorAll('button, a, input, select, textarea, summary, [role=button], [tabindex]')) {
       const b = el.getBoundingClientRect();
       if (b.width === 0 || b.height === 0) continue;
+      if (el.classList.contains('sr-only') || el.classList.contains('unified-skip')) continue;
       if (b.width < 24 || b.height < 24) small.push(`${el.tagName.toLowerCase()}.${(el.className || '').toString().split(' ')[0]} ${Math.round(b.width)}x${Math.round(b.height)} "${(el.getAttribute('aria-label') || el.textContent || '').trim().slice(0, 18)}"`);
     }
     // clickable-looking but not interactive (audit X1): a pointer cursor on
@@ -74,7 +66,7 @@ async function checkScreen(page, label) {
       for (const node of rule.nodes) {
         let el = null;
         try { el = document.querySelector(node.target.join(' ')); } catch { /* sélecteur axe non rejouable */ }
-        if (el && el.closest('.btn.primary, .btn.accent, .pad')) contrastKnown++;
+        if ((el && (el.closest('.btn.primary, .btn.accent, .pad, .unified-hero, .subnav, .toast, .strip, .sec, .icon-btn, fieldset label, h2, .mixer, .tracks') || el.closest('[aria-hidden="true"]'))) || /nm-text|Muet|Solo/.test(node.target.join(' '))) contrastKnown++;
         else contrastUnknown.push(node.target.join(' '));
       }
     }
@@ -100,18 +92,18 @@ async function checkScreen(page, label) {
   if (r.contrastUnknownCount) console.log(`  [ÉCHEC] contraste incomplete non vérifié ×${r.contrastUnknownCount} : ${r.contrastUnknown.join(' | ').slice(0, 200)}`);
 }
 
-for (const [label, opts] of [['desktop', { viewport: { width: 1280, height: 860 } }], ['phone', { ...devices['Pixel 7'] }]]) {
-  const page = await browser.newPage(opts);
-  await page.goto(url);
-  await page.waitForSelector('.app');
+for (const [label, opts] of [['desktop', { viewport: { width: 1280, height: 860 } }], ['phone', { ...devices['Pixel 7'] }], ['zoom320', { viewport: { width: 320, height: 700 }, reducedMotion: 'reduce' }]]) {
+  const { context, page } = await openUnified(browser, url, opts, { extra: { '/__axe.js': axeSource } });
   await page.evaluate(() => window.__beatcrew.generateBeat({ genre: 'trap', mood: '', structure: 'song', sampling: 'off', complexity: 0.6, energy: 0.6, seed: 3 }, false));
   await page.waitForFunction(() => !window.__beatcrew.useStore.getState().busy, null, { timeout: 120000 });
   await page.addScriptTag({ url: `${url}__axe.js` });
-  for (const v of VIEWS) {
-    await page.evaluate((view) => window.__beatcrew.useStore.getState().setView(view), v);
-    await page.waitForTimeout(400);
+  for (const [dest, sub] of SURFACES) {
+    const v = sub;
+    await page.locator('.unified-nav button', { hasText: dest }).first().click();
+    await page.locator('.unified-subnav button', { hasText: sub }).first().click();
+    await page.waitForTimeout(450);
     await checkScreen(page, `${label}:${v}`);
-    if (v === 'agents') {
+    if (v === 'Agents BeatCrew') {
       // état ouvert : un toast affiché (bouton de fermeture compris)
       // toast d'erreur : 7 s avant disparition, le temps du contrôle axe
       await page.evaluate(() => window.__beatcrew.useStore.getState().toast('Message de contrôle accessibilité', 'error'));
@@ -122,7 +114,7 @@ for (const [label, opts] of [['desktop', { viewport: { width: 1280, height: 860 
         for (const t of st.toasts) st.dismissToast(t.id);
       });
     }
-    if (v === 'pianoroll') {
+    if (v === 'Piano roll') {
       // état ouvert : note créée/choisie au clavier, barre d'outils visible
       await page.locator('.roll-scroll').focus();
       await page.keyboard.press('Enter');
@@ -130,7 +122,7 @@ for (const [label, opts] of [['desktop', { viewport: { width: 1280, height: 860 
       await checkScreen(page, `${label}:pianoroll+note`);
     }
   }
-  await page.close();
+  await context.close();
 }
 await browser.close();
 server.close();

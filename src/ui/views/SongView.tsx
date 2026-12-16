@@ -90,7 +90,7 @@ export function SongView() {
           const pattern = project.patterns.find((p) => p.id === s.patternId);
           const here = playMode === 'song' && pos >= starts[i] && pos < starts[i] + sectionSteps(s);
           return (
-            <button type="button" key={s.id} className={`sec ${s.id === sel?.id ? 'sel' : ''}`} style={{ width: Math.max(80, s.bars * 9) }} aria-pressed={s.id === sel?.id} aria-label={`Section ${s.name}, ${s.bars} mesure${s.bars > 1 ? 's' : ''}`} onClick={() => setSelId(s.id)}>
+            <button type="button" key={s.id} className={`sec ${s.id === sel?.id ? 'sel' : ''}`} style={{ width: Math.max(80, s.bars * 9) }} aria-pressed={s.id === sel?.id} aria-label={`${s.name}${s.bars} mes. · ${pattern?.name ?? "?"}, section`} onClick={() => setSelId(s.id)}>
               <b>{s.name}</b>
               <span>{s.bars} mes. · {pattern?.name ?? '?'}</span>
               {s.muted.length > 0 && <span>{s.muted.length} piste{s.muted.length > 1 ? 's' : ''} coupée{s.muted.length > 1 ? 's' : ''}</span>}

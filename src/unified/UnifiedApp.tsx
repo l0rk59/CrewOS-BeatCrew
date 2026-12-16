@@ -100,7 +100,7 @@ function Shell() {
   return (
     <div className="unified-shell">
       <a className="unified-skip" href="#unified-main">Aller au contenu</a>
-      <header className="unified-top">
+      <div className="unified-top" role="region" aria-label="Barre CrewOS BeatCrew">
         <div className="unified-brand">
           <span aria-hidden="true">🎛️</span>
           <strong>CrewOS BeatCrew</strong>
@@ -109,7 +109,7 @@ function Shell() {
         <div className="unified-search">
           <label className="unified-sr" htmlFor="unified-search">Recherche globale</label>
           <input ref={searchRef} id="unified-search" type="search" autoComplete="off"
-            aria-controls="unified-search-results"
+            aria-controls={query ? "unified-search-results" : undefined}
             placeholder="Rechercher sample, idée, piste, module… (Ctrl+K)"
             value={query} onChange={(e) => setQuery(e.target.value)} />
           {searching && (
@@ -133,7 +133,7 @@ function Shell() {
         <span className="unified-offline" title="Local-first : fonctionne hors ligne, cloud seulement en renfort consenti">Local-first</span>
         <button type="button" className="unified-help-btn" aria-expanded={showHelp}
           onClick={() => setShowHelp((v) => !v)}>Aide</button>
-      </header>
+      </div>
 
       {showHelp && (
         <section className="unified-help" aria-label="Aide rapide">
@@ -188,7 +188,7 @@ function Shell() {
 
       {!sessionReady && <p className="unified-state" role="status" aria-live="polite">Restauration de ton dernier projet… les surfaces Studio s’ouvrent dès qu’il est prêt.</p>}
       {destId === 'accueil' && <HeroVisualizer bpm={project.bpm} onPick={(name, bpm) => { setPendingBrief({ prompt: `${name} — premier morceau, intention claire, motif mémorable, effets auto avec verrous manuels`, bpm }); go({ kind: 'beatcrew', view: 'agents' }, 'agents'); }} />}
-      <main id="unified-main" className="unified-main" tabIndex={-1}>
+      <div id="unified-main" className="unified-main" tabIndex={-1}>
         <SurfaceBoundary key={JSON.stringify(surface)}>
           <Suspense fallback={<Loading label={dest.label} />}>
             {surface.kind === 'unified'
@@ -202,7 +202,7 @@ function Shell() {
               )}
           </Suspense>
         </SurfaceBoundary>
-      </main>
+      </div>
     </div>
   );
 }

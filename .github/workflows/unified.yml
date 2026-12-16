@@ -18,6 +18,21 @@ jobs:
       - run: npm run secret:scan
       - run: npm run build
       - run: npm run bundle:budget
+  e2e:
+    needs: quality
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: { node-version: 24, cache: npm }
+      - run: npm ci
+      - run: npx playwright install --with-deps chromium
+      - run: VITE_BEATCREW_E2E=1 npm run build
+      - run: npm run e2e:core
+      - run: npm run e2e:a11y
+      - uses: actions/upload-artifact@v4
+        if: failure()
+        with: { name: crewos-beatcrew-e2e-failure, path: 'test-results/**', retention-days: 14 }
   android:
     needs: quality
     runs-on: ubuntu-latest
