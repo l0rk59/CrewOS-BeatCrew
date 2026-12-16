@@ -84,6 +84,23 @@ const MOBILE_PRIMARY = {
 };
 
 /**
+ * Sous-écrans demandés par leur nom technique (rail PC : libellé +
+ * sous-titre, ex. « Créer avec la crew / Agents BeatCrew · les 12
+ * agents ») -> libellé visible des chips mobile, qui n'affichent que
+ * le libellé d'usage. Run #11 : le clic mobile « Agents BeatCrew »
+ * cherchait un texte absent des chips et expirait à 30 s — harnais,
+ * pas produit. L'alias vise le même écran, et l'arrivée est vérifiée
+ * (aria-current) : aucun affaiblissement.
+ */
+const SUB_ALIASES = {
+  'Agents BeatCrew': 'Créer avec la crew',
+  'Mixeur BeatCrew': 'Mixeur',
+  'Projet BeatCrew': 'Projet et exports',
+  'Réglages BeatCrew': "Réglages de l’app",
+  RightsLedger: 'Droits et licences',
+};
+
+/**
  * Navigation unifiée par libellés visibles (destination puis sous-écran),
  * desktop ET mobile : nav desktop si visible, sinon bottom nav pour les
  * destinations primaires, sinon « Plus » puis le panneau des secondaires.
@@ -101,7 +118,20 @@ export async function goUnified(page, destination, sub) {
     }
     await panelBtn.click();
   }
-  if (sub) await page.locator('.unified-subnav button:visible', { hasText: sub }).first().click();
+  if (sub) {
+    const label = SUB_ALIASES[sub] ?? sub;
+    const btn = page.locator('.unified-subnav button:visible', { hasText: label }).first();
+    await btn.click();
+    // Arrivée réelle sur le sous-écran demandé (pas un clic dans le vide) :
+    // le bouton visible portant ce libellé devient la page courante.
+    await page.waitForFunction(
+      (text) => [...document.querySelectorAll('.unified-subnav button')]
+        .some((b) => b.offsetParent !== null && b.textContent.includes(text)
+          && (b.getAttribute('aria-current') === 'page' || b.classList.contains('on'))),
+      label,
+      { timeout: 10000 },
+    );
+  }
   await page.waitForTimeout(350);
 }
 

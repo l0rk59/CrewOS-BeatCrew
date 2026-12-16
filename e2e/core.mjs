@@ -4,7 +4,7 @@
 // Usage : VITE_BEATCREW_E2E=1 npm run build && node e2e/core.mjs
 import { join } from 'node:path';
 import { readFile } from 'node:fs/promises';
-import { chromium, devices, launchOpts, serve, openUnified, goUnified, waitIdle, waitSessionReady, waitAutoCrew, annotate, shots } from './lib.mjs';
+import { chromium, devices, launchOpts, serve, openUnified, goUnified, waitIdle, waitSessionReady, waitAutoCrew, annotate, shots, stateSnapshot } from './lib.mjs';
 
 const { server, url } = await serve();
 const browser = await chromium.launch(launchOpts({ args: ['--autoplay-policy=no-user-gesture-required'] }));
@@ -56,17 +56,46 @@ for (const [label, opts] of [['desktop', { viewport: { width: 1440, height: 900 
     });
     check(info.tracks >= 6, `${label}: premier morceau généré (${info.name}, ${info.tracks} pistes, ${info.bpm} BPM)`);
 
-    // Lecteur post-génération : écouter → pause réelle → scrub → stop
-    // (sélecteurs stables : aria-labels FR du lecteur B, vague 4 finale).
+    // Lecteur post-génération : la génération lance l'écoute toute seule
+    // (automatique partout, generateBeat autoplay). Run #11 desktop : le
+    // harnais supposait l'arrêt, son 1er clic mettait en PAUSE (playing
+    // reste vrai en pause), le 2e reprenait, et l'attente « paused »
+    // expirait à 10 s — harnais, pas produit. On normalise sur l'état
+    // réel : lecture auto attendue (repli : clic Écouter si le contexte
+    // audio a refusé l'autoplay), puis pause → reprise → pause → scrub
+    // → stop, chaque transition vérifiée état + libellé.
     await page.waitForSelector('.pb-player .pb-play', { timeout: 30000 });
-    await page.click('.pb-player .pb-play');
-    await page.waitForFunction(() => window.__beatcrew.useStore.getState().playing, null, { timeout: 30000 });
+    // État terminal du démarrage auto : en lecture, ou warm-up fini sans
+    // lecture (autoplay refusé). `starting` distingue les deux sans délai
+    // aveugle ni clic pendant le warm-up (qui annulerait le démarrage).
+    await page.waitForFunction(
+      () => { const st = window.__beatcrew.useStore.getState(); return (st.playing && !st.paused) || (!st.playing && !st.starting); },
+      null, { timeout: 60000 },
+    );
+    const autoPlaying = await page.evaluate(() => window.__beatcrew.useStore.getState().playing);
+    if (!autoPlaying) {
+      await page.click('.pb-player .pb-play');
+      await page.waitForFunction(
+        () => { const st = window.__beatcrew.useStore.getState(); return st.playing && !st.paused; },
+        null, { timeout: 30000 },
+      );
+    }
+    check(true, `${label}: lecteur en lecture ${autoPlaying ? '(autoplay génération)' : '(clic Écouter, autoplay refusé)'}`);
     const pauseLabel = await page.getAttribute('.pb-player .pb-play', 'aria-label');
     check(pauseLabel === 'Mettre en pause', `${label}: lecteur en lecture, bouton Pause (${pauseLabel})`);
     await page.click('.pb-player .pb-play');
     await page.waitForFunction(() => window.__beatcrew.useStore.getState().paused, null, { timeout: 10000 });
     const resumeLabel = await page.getAttribute('.pb-player .pb-play', 'aria-label');
     check(resumeLabel === 'Reprendre la lecture', `${label}: pause réelle, bouton Reprendre (${resumeLabel})`);
+    await page.click('.pb-player .pb-play');
+    await page.waitForFunction(
+      () => { const st = window.__beatcrew.useStore.getState(); return st.playing && !st.paused; },
+      null, { timeout: 10000 },
+    );
+    check((await page.getAttribute('.pb-player .pb-play', 'aria-label')) === 'Mettre en pause',
+      `${label}: reprise réelle, bouton Pause à nouveau`);
+    await page.click('.pb-player .pb-play');
+    await page.waitForFunction(() => window.__beatcrew.useStore.getState().paused, null, { timeout: 10000 });
     const scrub = page.locator('.pb-player .pb-scrub');
     const beforeScrub = await scrub.getAttribute('aria-valuetext');
     await scrub.focus();
@@ -142,7 +171,8 @@ for (const [label, opts] of [['desktop', { viewport: { width: 1440, height: 900 
     check(errors.length === 0, `${label}: zéro erreur console (${errors.slice(0, 2).join(' | ')})`);
     await context.close();
   } catch (e) {
-    const msg = `${label}: parcours interrompu — ${e instanceof Error ? e.message : String(e)}`;
+    const snap = page ? await stateSnapshot(page) : null;
+    const msg = `${label}: parcours interrompu — ${e instanceof Error ? e.message : String(e)}${snap ? ` — état : ${JSON.stringify(snap)}` : ''}`;
     failures.push(msg);
     console.log(`FAIL ${msg}`);
     annotate('e2e:core', msg);

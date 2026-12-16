@@ -3,8 +3,9 @@
 Application fusionnée CrewOS + BeatCrew, branche
 `zephyr/crewos-beatcrew-unified-v1`. Ce document nomme l'identité, les
 secrets et les limites, et dit comment obtenir l'APK/AAB et l'installateur
-Windows. **Aucun binaire n'a encore été produit** : les fichiers naîtront du
-premier run CI après un push décidé par Lorenzo, ou d'un build local.
+Windows. **Des artefacts non signés ont déjà été produits par la CI**
+(runs réels sur `l0rk59/CrewOS-BeatCrew`, APK debug installé et testé sur
+le Xiaomi 15T Pro) ; aucune publication signée ni store pour l'instant.
 
 ## Identité et versions (déjà en place, vérifiées)
 
@@ -29,7 +30,9 @@ une autre application, sans accès aux données de l'ancienne.
 Workflow : `.github/workflows/unified.yml`. Il enchaîne qualité
 (typecheck/lint/tests/secret scan/build/budget), E2E core + axe, Android
 (APK debug + AAB release non signé sans secrets) et Windows, avec
-permissions `contents: read`. Aucun run réel n'a encore eu lieu.
+permissions `contents: read`. Des runs réels ont eu lieu (qualité, E2E
+core + axe, Android, Windows verts au run #5 du 2026-12-16 ; artefacts
+APK/AAB non signés et Windows produits).
 
 1. Pousser la branche fusionnée sur une branche séparée décidée par Lorenzo, ou
    lancer **Actions → CrewOS BeatCrew Unified → Run workflow**.
@@ -41,7 +44,7 @@ permissions `contents: read`. Aucun run réel n'a encore eu lieu.
      `CrewOS-BeatCrew-<version>-portable.exe`.
 3. Publier une release : pas encore de job release dans `unified.yml`.
    Avant toute publication : brancher la signature Android/Windows via
-   secrets, vérifier les artefacts du premier run, puis ajouter un job
+   secrets, vérifier les artefacts d'un run vert, puis ajouter un job
    release séparé qui refuse tout binaire non signé.
 
 ### Installer sur le Xiaomi 15T Pro
@@ -145,10 +148,11 @@ branchés sur la même validation que l'import manuel.
 
 ## Limites connues
 
-- Binaires non produits ni testés sur appareil ; premier run CI et test
-  réel restent à faire après push décidé.
-- E2E core/axe verts au round 2 ; non rejoués au round 3 (Chromium
-  Playwright absent de l'environnement local), job CI `e2e` prêt.
+- Artefacts non signés produits par la CI et APK debug testé sur le
+  Xiaomi ; validation complète Xiaomi/PC/cluster/DAW/MIDI/micro/voix
+  et A/B sonore restent à faire avec Lorenzo.
+- E2E core/axe verts en CI réelle (run #5) ; correctifs a11y suivants
+  à revalider au prochain run.
 - Code Java Android non compilé hors CI.
 - Signature Android/Windows et job release : non branchés dans
   `unified.yml` ; à ajouter avec secrets avant publication.
