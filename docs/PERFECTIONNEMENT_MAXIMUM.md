@@ -17,9 +17,21 @@ jusqu'aux limites appareils/comptes/oreille/CI réelle/décision produit.
   instruments jouables + automation rampée + verrous gelés ; identité
   packaging unifiée `fr.lorenzo.crewosbeatcrew`, simulation cluster
   étiquetée, CI durcie.
-- Vague 2 lancée : wiring UI (feedback/fournisseurs/instruments/a11y/quota),
-  unification gateway + défauts neutres + scores monde, perf/sécurité/CI/E2E,
-  monde/runtime/ressources/docs test réel.
+- Vague 2 intégrée (4 commits `db62e5b`→`4c91009`, **624/624 tests**,
+  typecheck strict, lint 0 erreur/4 warnings, build + budget OK entrée
+  378 Ko/gzip 122 Ko, secret scan OK, E2E core desktop/mobile + axe
+  51 écrans verts en sandbox) : feedback attribué UI, fournisseurs gratuits
+  dans les réglages avec quotas persistés, instruments attachables + statut
+  worklet, alertes stockage/quarantaine, a11y unifiée ; gateway CrewOS
+  unifié, défauts monde neutres, scores calibrés/évidence, veto critique
+  dans `produceBeat` (+ bug transposition monde +9 demi-tons corrigé) ;
+  16 blueprints profonds, 18 templates, provenance datasets NC/ND avec gate
+  commerciale, backup chiffré complet audio, garde-fous Spotify/cloud/
+  runtime/cluster ; persistance lazy, budget ratchet 420 Ko, imports bornés,
+  secret-scan élargi, warnings 23→4.
+- Vague 3 lancée : 2 revues indépendantes read-only (cœur, sécurité/données),
+  fermeture évidence/purpose/veto/gate datasets, transport cluster client +
+  contrats runtime honnêtes.
 
 ## Matrice implémenté / partiel / simulation
 
