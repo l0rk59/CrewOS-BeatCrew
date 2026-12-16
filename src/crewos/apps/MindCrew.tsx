@@ -3,7 +3,8 @@ import { useMemo, useState } from 'react';
 import { useStore } from '../core/store';
 import { backlinks, extractWikiLinks, newId, noteByTitle, refOf } from '../core/workspace';
 import type { Note } from '../core/types';
-import { CrossActions, EmptyState, RelationsList, SendToBeatCrew, TagList } from './shared';
+import { CrewProposalCard, CrossActions, EmptyState, RelationsList, SendToBeatCrew, TagList } from './shared';
+import { crewIdeaProposal } from '../core/crewDefaults';
 import { confirmAction } from '../../platform';
 
 export default function MindCrew() {
@@ -12,6 +13,8 @@ export default function MindCrew() {
   const [editing, setEditing] = useState<Note | null>(null);
   const [creating, setCreating] = useState(false);
   const [selectedId, setSelectedId] = useState<string | null>(null);
+  const [noteHidden, setNoteHidden] = useState(false);
+  const crewNote = crewIdeaProposal(state);
 
   const notes = useMemo(() => {
     let list = [...state.notes].sort((a, b) => b.updatedAt - a.updatedAt);
@@ -34,6 +37,26 @@ export default function MindCrew() {
         </p>
       </header>
 
+      {!noteHidden && (
+        <CrewProposalCard
+          title={`Note de la crew — direction du moment (${crewNote.mood})`}
+          notes={`${crewNote.description} Liens suggérés : [[${crewNote.title}]] et tes idées récentes. La crew a tout rédigé ; garde ou jette.`}
+          rationale="Synthèse déjà écrite à partir de ton goût et de la rotation musique du monde."
+          agentLabel="Maestro (production)"
+          keepLabel="Garder la note de la crew"
+          onKeep={() => {
+            const now = Date.now();
+            dispatch({ type: 'note/add', note: {
+              id: newId('note'), title: `Direction du moment — ${crewNote.title}`,
+              body: `${crewNote.description}\n\n[[${crewNote.title}]]`,
+              tags: ['crew', crewNote.mood], sourceApp: 'mindcrew', createdAt: now, updatedAt: now,
+            }});
+            setNoteHidden(true);
+          }}
+          onDiscard={() => setNoteHidden(true)}
+        />
+      )}
+
       <div className="toolbar">
         <input
           type="search" aria-label="Rechercher une note" placeholder="Rechercher dans les notes…"
@@ -54,7 +77,7 @@ export default function MindCrew() {
 
       <NoteGraph onSelect={(id) => { setSelectedId(id); navigate('mindcrew', id); }} />
 
-      {notes.length === 0 && <EmptyState>Aucune note. Écris la première !</EmptyState>}
+      {notes.length === 0 && <EmptyState>Aucune note — garde celle de la crew ci-dessus en 1 tap, ou écris la tienne si tu veux.</EmptyState>}
 
       <ul className="cards">
         {notes.map((note) => {
