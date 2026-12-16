@@ -5,6 +5,7 @@
 const INJECTION = /(ignore (all )?(previous|prior) instructions|system prompt|you are now|exfiltrate|send (the )?api key|rm -rf|curl\s+https?:)/i;
 export function sanitizeImportedText(text: string, max = 500): { text: string; flagged: boolean } {
   const flagged = INJECTION.test(text);
+  // eslint-disable-next-line no-control-regex -- nettoyage volontaire des caractères de contrôle importés
   const clean = text.replace(/[\u0000-\u001f\u007f]/g, ' ').slice(0, max).trim();
   return { text: flagged ? '[métadonnée suspecte masquée]' : clean, flagged };
 }
