@@ -23,6 +23,7 @@ import { reviewProject } from './music/critic';
 import type { Feel } from './music/groove';
 import { yieldAndCheckAborted, type AgentContext, type Brief } from './types';
 import { ensureTrainedData } from './trained-data';
+import { applyWorldDeep, explicitWorldBlueprint } from './music/worldDeep';
 
 export interface PromptHints {
   genre?: string;
@@ -149,6 +150,7 @@ export async function produceBeat(brief: Brief, ctx: AgentContext): Promise<Proj
   const seed = brief.seed ?? Math.floor(Math.random() * 1e9);
   const rng = new Rng(seed);
   const hints = interpretPrompt(brief.prompt ?? '');
+  const worldBp = explicitWorldBlueprint(brief.prompt, brief);
   const genre = genreById(hints.genre ?? brief.genre);
   const mood = hints.mood ?? (brief.mood || defaultMood(genre, rng));
   const energy = clamp(brief.energy + (hints.energy ?? 0));
@@ -330,6 +332,21 @@ export async function produceBeat(brief: Brief, ctx: AgentContext): Promise<Proj
     createdAt: now,
     updatedAt: now,
   };
+
+  // 3bis. musique du monde profonde : microtons/cycles dans les notes réelles
+  if (worldBp) {
+    if (!brief.bpm && !hints.bpm) {
+      project = { ...project, bpm: Math.round((worldBp.bpm[0] + worldBp.bpm[1]) / 2) };
+    }
+    const deep = applyWorldDeep(project, worldBp, { seed: `produceBeat|${seed}`, energy });
+    project = deep.project;
+    log(
+      'harmony',
+      'done',
+      `Système monde profond « ${worldBp.name} » propagé dans le projet : ${worldBp.scale.name} (${worldBp.scale.cents.join('/')} cents), cycle ${worldBp.rhythm.name}, ${deep.microtonalNotes} notes microtonales, pistes ${deep.replacedTracks.join(', ')}.`,
+      [...deep.candidate.explanations, ...deep.candidate.risks].join('\n'),
+    );
+  }
 
   // 4. mix and master
   log('mix', 'start', ctx.render ? 'J’écoute chaque piste et je règle les niveaux…' : 'Je règle le mix selon le style…');

@@ -335,7 +335,7 @@ export interface WorldCandidate {
   id: string; blueprintId: string; bpm: number; rootMidi: number;
   chords: { degree: number; quality: string; notes: number[]; cents: number[] }[];
   melody: WorldNote[];
-  bass: { step: number; midi: number; glide: boolean; length: number }[];
+  bass: { step: number; midi: number; glide: boolean; length: number; centsDetune: number }[];
   drums: Record<string, { step: number; velocity: number; probability: number; articulation: string }[]>;
   arrangement: ArrangementSection[];
   mix: MixPalette;
@@ -404,6 +404,15 @@ export function generateWorldCandidate(
     const move = contour[phrase % contour.length]! + (rng() < mutation * 0.35 ? (rng() > 0.5 ? 1 : -1) : 0)
       + (rng() < bp.melody.leapProbability ? (rng() > 0.5 ? 3 : -3) : 0);
     degreeCursor = Math.max(-2, Math.min(cents.length + 4, degreeCursor + move - (isResponse ? 1 : 0)));
+    // Raga : montée/descente distinctes (aroha/avaroha) réellement suivies
+    if (bp.scale.ascending && bp.scale.descending) {
+      const seq = move >= 0 ? bp.scale.ascending : bp.scale.descending;
+      const base = ((degreeCursor % cents.length) + cents.length) % cents.length;
+      if (!seq.includes(base)) {
+        const nearest = seq.reduce((best, d) => (Math.abs(d - base) < Math.abs(best - base) ? d : best), seq[0]!);
+        degreeCursor += nearest - base;
+      }
+    }
     const midi = degreeMidi(degreeCursor, 1);
     if (midi < bp.melody.register[0] - 6 || midi > bp.melody.register[1] + 6) continue;
     const ornament = rng() < bp.melody.ornamentProbability
@@ -423,11 +432,13 @@ export function generateWorldCandidate(
     for (const s of bp.bass.patternSteps) {
       if (rng() < 0.1) continue;
       const fifth = rng() < bp.bass.fifthProbability;
+      const bassDegree = chord.degree + (fifth ? 4 : 0);
       bass.push({
         step: cycle * bp.rhythm.cycleSteps + s,
-        midi: degreeMidi(chord.degree + (fifth ? 4 : 0), bp.bass.octave - 2),
+        midi: degreeMidi(bassDegree, bp.bass.octave - 2),
         glide: rng() < bp.bass.glideProbability,
         length: 4,
+        centsDetune: degreeDetune(bassDegree),
       });
     }
   }

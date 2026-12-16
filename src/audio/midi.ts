@@ -111,11 +111,13 @@ export function projectToMidi(project: Project, mode: PlayMode, patternId?: stri
   });
   const tracks: number[][] = [];
   const tempo = Math.round(60000000 / project.bpm);
+  const cycle = project.patterns.find((p) => p.cycle)?.cycle;
+  const beats = cycle ? Math.max(1, Math.round(cycle.stepsPerBar / 4)) : 4;
   tracks.push(
     chunk('MTrk', [
       0, ...textMeta(0x03, project.name),
       0, 0xff, 0x51, 0x03, (tempo >> 16) & 0xff, (tempo >> 8) & 0xff, tempo & 0xff,
-      0, 0xff, 0x58, 0x04, 4, 2, 24, 8,
+      0, 0xff, 0x58, 0x04, beats, 2, 24, 8,
       0, 0xff, 0x2f, 0x00,
     ]),
   );
@@ -130,13 +132,43 @@ export function projectToMidi(project: Project, mode: PlayMode, patternId?: stri
       if (melodicChannel === 9) melodicChannel = 10;
     }
     const raw: Array<{ tick: number; bytes: number[]; order: number }> = [];
+    // Polyphonie microtonale : un canal par bucket de cents (bend = canal),
+    // borné aux canaux mélodiques libres ; repli documenté sur le canal principal.
+    const centsBuckets = [...new Set(evs.map((e) => Math.round(e.cents ?? 0)).filter((c) => c !== 0))];
+    const bucketChannel = new Map<number, number>();
+    if (!isDrum && centsBuckets.length > 1) {
+      for (const bucket of centsBuckets) {
+        let assigned = ch;
+        for (let tries = 0; tries < 15; tries++) {
+          const cand = melodicChannel;
+          melodicChannel = (melodicChannel + 1) % 16;
+          if (melodicChannel === 9) melodicChannel = 10;
+          if (cand !== 9 && ![...bucketChannel.values()].includes(cand)) { assigned = cand; break; }
+        }
+        bucketChannel.set(bucket, assigned);
+      }
+    }
+    const bendByChannel = new Map<number, number>();
     for (const e of evs) {
       const pitch = isDrum && track.drum ? GM_DRUMS[track.drum.type] : Math.max(0, Math.min(127, Math.round(e.pitch)));
       const vel = Math.max(1, Math.min(127, Math.round(e.vel * 127)));
       const on = Math.round(e.step * TICKS_PER_STEP);
       const off = Math.max(on + 1, Math.round(e.end * TICKS_PER_STEP));
-      raw.push({ tick: on, bytes: [0x90 | ch, pitch, vel], order: 1 });
-      raw.push({ tick: off, bytes: [0x80 | ch, pitch, 0], order: 0 });
+      // Microtons : pitch-bend canal (plage GM par défaut ±2 demi-tons,
+      // donc ±100 cents = ±4096). Réinitialisé après la note pour ne pas
+      // désaccorder les notes suivantes du même canal.
+      const noteCh = bucketChannel.get(Math.round(e.cents ?? 0)) ?? ch;
+      const bend = isDrum ? 8192 : Math.max(0, Math.min(16383, Math.round(8192 + ((e.cents ?? 0) / 200) * 8192)));
+      if (bend !== (bendByChannel.get(noteCh) ?? 8192)) {
+        raw.push({ tick: on, bytes: [0xe0 | noteCh, bend & 0x7f, (bend >> 7) & 0x7f], order: 1 });
+        bendByChannel.set(noteCh, bend);
+      }
+      raw.push({ tick: on, bytes: [0x90 | noteCh, pitch, vel], order: 2 });
+      raw.push({ tick: off, bytes: [0x80 | noteCh, pitch, 0], order: 0 });
+      if (bend !== 8192) {
+        raw.push({ tick: off, bytes: [0xe0 | noteCh, 0, 64], order: 1 });
+        bendByChannel.set(noteCh, 8192);
+      }
     }
     // drawn automation as controllers: volume (7), pan (10), brightness (74), a value per sixteenth along each curve
     for (const c of automationControllers(project, track.id, mode, patternId, total)) raw.push({ tick: Math.round(c.step * TICKS_PER_STEP), bytes: [0xb0 | ch, c.cc, c.value], order: 0 });

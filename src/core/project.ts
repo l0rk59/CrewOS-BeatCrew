@@ -36,6 +36,7 @@ import type {
   Note,
   PartKind,
   Pattern,
+  PatternCycle,
   Project,
   ReferenceTrack,
   SamplerMode,
@@ -156,12 +157,13 @@ export function stepSeconds(bpm: number): number {
   return 60 / bpm / 4;
 }
 
-export function sectionSteps(section: Section): number {
+export function sectionSteps(section: Section, pattern?: Pattern): number {
+  if (section.cycles && pattern?.cycle) return section.cycles * pattern.cycle.cycleSteps;
   return section.bars * 16;
 }
 
 export function songSteps(project: Project): number {
-  return project.sections.reduce((a, s) => a + sectionSteps(s), 0);
+  return project.sections.reduce((a, s) => a + sectionSteps(s, project.patterns.find((p) => p.id === s.patternId)), 0);
 }
 
 export function findTrack(project: Project, id: string): Track | undefined {
@@ -544,6 +546,10 @@ function cleanNotes(x: unknown, length: number, budget: { left: number }): Note[
       pitch: int(item.pitch, 60, 0, 127),
       vel: num(item.vel, 0.85, 0, 1),
       ...(item.slide === true ? { slide: true } : {}),
+      ...(typeof item.cents === 'number' && Number.isFinite(item.cents) && Math.abs(item.cents) >= 1
+        ? { cents: Math.round(num(item.cents, 0, -100, 100)) }
+        : {}),
+      ...(optStr(item.ornament, 80) ? { ornament: optStr(item.ornament, 80) } : {}),
     });
     budget.left--;
   }
@@ -706,6 +712,56 @@ function cleanReference(x: unknown): ReferenceTrack | undefined {
   };
 }
 
+function cleanCycle(x: unknown): PatternCycle | undefined {
+  if (!isRecord(x)) return undefined;
+  const cycleSteps = int(x.cycleSteps, 0, 1, 256);
+  if (!cycleSteps) return undefined;
+  const layers: PatternCycle['layers'] = [];
+  if (Array.isArray(x.layers)) {
+    for (const item of x.layers.slice(0, 32)) {
+      if (!isRecord(item)) continue;
+      layers.push({
+        role: str(item.role, 'perc', 40),
+        steps: numList(item.steps, 256, 0, cycleSteps - 1).map((v) => Math.round(v)),
+        articulation: str(item.articulation, '', 160),
+      });
+    }
+  }
+  return {
+    blueprintId: str(x.blueprintId, '', 80),
+    name: str(x.name, '', 200),
+    cycleSteps,
+    stepsPerBar: int(x.stepsPerBar, 16, 1, 64),
+    accents: numList(x.accents, 256, 0, cycleSteps - 1).map((v) => Math.round(v)),
+    layers,
+  };
+}
+
+function cleanWorldDeep(x: unknown): CrewMeta['worldDeep'] {
+  if (!isRecord(x) || !optStr(x.blueprintId, 80)) return undefined;
+  const scores: Record<string, number> = {};
+  if (isRecord(x.scores)) {
+    for (const [k, v] of Object.entries(x.scores).slice(0, 16)) {
+      if (typeof v === 'number' && Number.isFinite(v)) scores[k.slice(0, 40)] = num(v, 0, 0, 1);
+    }
+  }
+  return {
+    blueprintId: optStr(x.blueprintId, 80) as string,
+    name: str(x.name, '', 200),
+    culture: str(x.culture, '', 300),
+    scaleName: str(x.scaleName, '', 200),
+    scaleCents: numList(x.scaleCents, 64, -2400, 4800).map((v) => Math.round(v)),
+    rhythmName: str(x.rhythmName, '', 200),
+    cycleSteps: int(x.cycleSteps, 16, 1, 256),
+    stepsPerBar: int(x.stepsPerBar, 16, 1, 64),
+    accents: numList(x.accents, 256, 0, 255).map((v) => Math.round(v)),
+    microtonalNotes: int(x.microtonalNotes, 0, 0, 100000),
+    scores,
+    explanations: strList(x.explanations, 16, 500),
+    risks: strList(x.risks, 16, 500),
+  };
+}
+
 function cleanCrew(x: unknown): CrewMeta | undefined {
   if (!isRecord(x)) return undefined;
   const dig = isRecord(x.dig) && optStr(x.dig.sampleId, 200)
@@ -751,6 +807,7 @@ function cleanCrew(x: unknown): CrewMeta | undefined {
     ...(reference ? { reference } : {}),
     ...(progression ? { progression } : {}),
     ...(ear ? { ear } : {}),
+    ...(cleanWorldDeep(x.worldDeep) ? { worldDeep: cleanWorldDeep(x.worldDeep) } : {}),
   };
 }
 
@@ -813,6 +870,7 @@ export function normalizeProject(raw: unknown): Project {
         ...(part ? { part } : {}),
         ...(energy !== undefined ? { energy } : {}),
         ...(automation && (Object.keys(automation).length || (isRecord(item.automation) && Object.keys(item.automation).length === 0)) ? { automation } : {}),
+        ...(cleanCycle(item.cycle) ? { cycle: cleanCycle(item.cycle) } : {}),
       });
     }
   }
@@ -836,6 +894,7 @@ export function normalizeProject(raw: unknown): Project {
         name: str(item.name, 'Section', 200),
         patternId,
         bars,
+        ...(typeof item.cycles === 'number' && Number.isFinite(item.cycles) && item.cycles >= 1 ? { cycles: int(item.cycles, 1, 1, 512) } : {}),
         muted,
         fx: cleanSectionFx(item.fx),
       });

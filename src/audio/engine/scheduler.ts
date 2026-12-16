@@ -92,7 +92,7 @@ export class Scheduler {
       const buf = buffer ?? (track.drum ? this.cache.drum(drumVariant(track.drum, rr, e.vel)) : null);
       if (!buf) return null;
       const detune = buffer ? [0, 6, -6, 3][rr] : 0;
-      const rate = Math.pow(2, (e.pitch - 60) / 12 + detune / 1200);
+      const rate = Math.pow(2, (e.pitch - 60) / 12 + (detune + (e.cents ?? 0)) / 1200);
       if (track.chokeGroup) this.choke.get(track.chokeGroup)?.choke(when);
       voice = playBuffer(this.ctx, dest, buf, { when, rate, gain: velGain * (buffer ? [1, 0.97, 0.985, 0.96][rr] : 1) });
       if (track.chokeGroup) this.choke.set(track.chokeGroup, voice);
@@ -123,7 +123,7 @@ export class Scheduler {
       } else {
         const regionStart = (s.reverse ? 1 - s.end : s.start) * dur;
         const regionEnd = (s.reverse ? 1 - s.start : s.end) * dur;
-        const semis = s.mode === 'chromatic' ? e.pitch - s.rootNote + s.pitch : e.pitch - 60 + s.pitch;
+        const semis = (s.mode === 'chromatic' ? e.pitch - s.rootNote + s.pitch : e.pitch - 60 + s.pitch) + (e.cents ?? 0) / 100;
         const rate = Math.pow(2, semis / 12) * tempoRate;
         const regionTime = (regionEnd - regionStart) / rate;
         let endAt: number;
@@ -141,37 +141,38 @@ export class Scheduler {
       return voice;
     }
 
-    const chain = e.chain?.map((c) => ({ when: Math.max(when, toTime(c.step)), end: toTime(c.end), pitch: c.pitch, vel: c.vel }));
+    const chain = e.chain?.map((c) => ({ when: Math.max(when, toTime(c.step)), end: toTime(c.end), pitch: c.pitch + (c.cents ?? 0) / 100, vel: c.vel }));
+    const tunedPitch = e.pitch + (e.cents ?? 0) / 100;
     // a preset of an imported bank: every zone of the note (layers, stereo pairs);
     // if the bank is not on this device, the track's own sound plays instead
     if (track.kind === 'synth' && track.synth?.bank) {
       const preset = banks.preset(track.synth.bank);
       if (preset) {
-        const zones = zonesFor(preset, e.pitch, Math.round(e.vel * 127));
+        const zones = zonesFor(preset, tunedPitch, Math.round(e.vel * 127));
         const voices: Voice[] = [];
         for (const z of zones) {
           const buf = this.cache.bank(track.synth.bank.id, z.sample);
-          if (buf) voices.push(playZone(this.ctx, dest, track.synth, { when, end, pitch: e.pitch, vel: e.vel }, buf, z));
+          if (buf) voices.push(playZone(this.ctx, dest, track.synth, { when, end, pitch: tunedPitch, vel: e.vel }, buf, z));
           else banks.ensure(project);
         }
         if (voices.length) return combine(voices);
       } else banks.ensure(project);
     }
     if (track.kind === 'synth' && track.synth?.model) {
-      const root = modelRoot(e.pitch);
+      const root = modelRoot(tunedPitch);
       const buf = this.cache.model(track.synth.model, root, modelLayer(e.vel));
-      return playModel(this.ctx, dest, track.synth, { when, end, pitch: e.pitch, vel: e.vel }, buf, root);
+      return playModel(this.ctx, dest, track.synth, { when, end, pitch: tunedPitch, vel: e.vel }, buf, root);
     }
     if (track.kind === 'synth' && track.synth) {
       if (track.synth.mono) this.mono.get(track.id)?.choke(when);
-      voice = playSynth(this.ctx, dest, track.synth, { when, end, pitch: e.pitch, vel: e.vel, chain }, this.cache.noise());
+      voice = playSynth(this.ctx, dest, track.synth, { when, end, pitch: tunedPitch, vel: e.vel, chain }, this.cache.noise());
       if (track.synth.mono) this.mono.set(track.id, voice);
       return voice;
     }
 
     if (track.kind === 'bass' && track.bass) {
       this.mono.get(track.id)?.choke(when);
-      voice = playBass(this.ctx, dest, track.bass, { when, end, pitch: e.pitch, vel: e.vel, chain }, this.cache.noise());
+      voice = playBass(this.ctx, dest, track.bass, { when, end, pitch: tunedPitch, vel: e.vel, chain }, this.cache.noise());
       this.mono.set(track.id, voice);
       return voice;
     }

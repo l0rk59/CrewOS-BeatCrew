@@ -313,6 +313,20 @@ export interface Note {
   vel: number;
   /** glide from the previous note (bass, mono synths) */
   slide?: boolean;
+  /** microtonal detune from the equal-tempered pitch, in cents (-100..100) */
+  cents?: number;
+  /** performance ornament decided by the agents (meend, mordent, rasgueado…) */
+  ornament?: string;
+}
+
+/** A rhythmic cycle carried by a pattern (tala, clave, compás, colotomie…). */
+export interface PatternCycle {
+  blueprintId: string;
+  name: string;
+  cycleSteps: number;
+  stepsPerBar: number;
+  accents: number[];
+  layers: Array<{ role: string; steps: number[]; articulation: string }>;
 }
 
 /** What a pattern is for in the song: agents write each part differently. */
@@ -330,6 +344,8 @@ export interface Pattern {
   energy?: number;
   /** drawn automation of this pattern, by track id: volume, pan and filter curves */
   automation?: Record<string, AutomationLane[]>;
+  /** world-music rhythmic cycle this pattern follows, when generated deep */
+  cycle?: PatternCycle;
 }
 
 /** What a curve moves on a track. */
@@ -367,6 +383,8 @@ export interface Section {
   name: string;
   patternId: string;
   bars: number;
+  /** world cycle repetitions; when set, length = cycles * pattern.cycle.cycleSteps */
+  cycles?: number;
   muted: string[];
   fx: SectionFx;
 }
@@ -491,6 +509,22 @@ export interface CrewMeta {
   progression?: string;
   /** what the musical ear heard in the hook: -1 dark .. +1 bright, tension, colour */
   ear?: { valence: number; target: number; tension: number; color: number };
+  /** deep world-music system actually propagated into notes/patterns */
+  worldDeep?: {
+    blueprintId: string;
+    name: string;
+    culture: string;
+    scaleName: string;
+    scaleCents: number[];
+    rhythmName: string;
+    cycleSteps: number;
+    stepsPerBar: number;
+    accents: number[];
+    microtonalNotes: number;
+    scores: Record<string, number>;
+    explanations: string[];
+    risks: string[];
+  };
 }
 
 /** What the crew's ear measures on a production (see audio/dsp/listen.ts, which fills this in). */

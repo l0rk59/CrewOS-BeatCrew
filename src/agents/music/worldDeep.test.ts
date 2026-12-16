@@ -1,0 +1,98 @@
+import { describe, expect, it } from 'vitest';
+import { produceBeat } from '../producer';
+import { SampleStore } from '../../audio/samples';
+import { normalizeProject } from '../../core/project';
+import { collectEvents, playLength } from '../../core/timeline';
+import { projectToMidi } from '../../audio/midi';
+import { explicitWorldBlueprint } from './worldDeep';
+import type { Brief } from '../types';
+
+const ctx = () => ({ log: () => undefined, samples: new SampleStore() });
+const brief = (prompt: string, extra: Partial<Brief> = {}): Brief => ({
+  genre: 'trap', mood: 'sombre', structure: 'loop', sampling: 'off',
+  complexity: 0.5, energy: 0.6, seed: 4242, prompt, ...extra,
+});
+const allNotes = (p: Awaited<ReturnType<typeof produceBeat>>) =>
+  p.patterns.flatMap((pt) => Object.values(pt.notes).flat());
+
+describe('musique du monde profonde propagée dans produceBeat', () => {
+  it('détection explicite seulement (zéro régression trap)', () => {
+    expect(explicitWorldBlueprint('trap sombre 140 bpm')).toBeNull();
+    expect(explicitWorldBlueprint('maqâm bayati oud')?.id).toBe('maghreb-levant');
+    expect(explicitWorldBlueprint(undefined, { worldBlueprintId: 'inde' })?.id).toBe('inde');
+  });
+
+  it('maqâm : microtons -50 cents survivent projet → normalize → timeline → MIDI bend', async () => {
+    const project = await produceBeat(brief('maqâm bayati oud darbuka contemplatif'), ctx());
+    expect(project.crew?.worldDeep?.blueprintId).toBe('maghreb-levant');
+    expect(project.crew?.worldDeep?.scaleCents).toContain(150);
+    expect(project.patterns.every((p) => p.cycle?.cycleSteps === 16)).toBe(true);
+    const micro = allNotes(project).filter((n) => Math.abs(n.cents ?? 0) >= 40);
+    expect(micro.length).toBeGreaterThan(0);
+    expect(micro.some((n) => n.cents === -50)).toBe(true);
+
+    const roundTrip = normalizeProject(JSON.parse(JSON.stringify(project)));
+    expect(allNotes(roundTrip).some((n) => n.cents === -50)).toBe(true);
+    expect(roundTrip.patterns[0].cycle?.name).toContain('maqsum');
+    expect(roundTrip.crew?.worldDeep?.microtonalNotes).toBeGreaterThan(0);
+
+    const events = collectEvents(roundTrip, { mode: 'pattern', from: 0, to: roundTrip.patterns[0].length });
+    expect(events.some((e) => e.cents === -50)).toBe(true);
+
+    const midi = projectToMidi(roundTrip, 'pattern');
+    // pitch-bend -50 cents (plage ±2 demi-tons) = 8192 - 2048 = 6144 = 0x00,0x30
+    let bendFound = false;
+    for (let i = 0; i + 2 < midi.length; i++) {
+      if ((midi[i] & 0xf0) === 0xe0 && midi[i + 1] === 0x00 && midi[i + 2] === 0x30) bendFound = true;
+    }
+    expect(bendFound).toBe(true);
+  });
+
+  it('raga/tala : cycle teental 16, sam accentué, bourdon présent', async () => {
+    const project = await produceBeat(brief('raga du soir tala tabla sitar'), ctx());
+    expect(project.crew?.worldDeep?.blueprintId).toBe('inde');
+    expect(project.patterns[0].cycle?.accents).toEqual([0, 4, 8, 12]);
+    const perc = project.tracks.find((t) => t.role === 'perc');
+    const hits = perc ? project.patterns[0].notes[perc.id] ?? [] : [];
+    expect(hits.some((n) => Math.round(n.step) % 16 === 0)).toBe(true);
+    const bass = project.tracks.find((t) => t.role === 'bass');
+    expect((bass ? project.patterns[0].notes[bass.id] ?? [] : []).length).toBeGreaterThan(0);
+  });
+
+  it('clave 3-2 : accents 0/6/12/20/24 sur 32 pas, basse jamais sur le temps 1', async () => {
+    const project = await produceBeat(brief('salsa clave 3-2 montuno cuivres'), ctx());
+    expect(project.crew?.worldDeep?.blueprintId).toBe('latin-caraibes');
+    expect(project.patterns[0].cycle?.accents).toEqual([0, 6, 12, 20, 24]);
+    const bass = project.tracks.find((t) => t.role === 'bass');
+    const bassNotes = bass ? project.patterns.flatMap((p) => p.notes[bass.id] ?? []) : [];
+    expect(bassNotes.length).toBeGreaterThan(0);
+    expect(bassNotes.every((n) => Math.round(n.step) % 16 !== 0)).toBe(true);
+  });
+
+  it('compás flamenco : pattern aligné 24 pas, sections en cycles, playLength cohérent', async () => {
+    const project = await produceBeat(brief('flamenco compas palmas guitare', { structure: 'song' }), ctx());
+    expect(project.crew?.worldDeep?.blueprintId).toBe('flamenco-celtique-balkan');
+    expect(project.patterns.every((p) => p.length % 24 === 0)).toBe(true);
+    expect(project.patterns[0].cycle?.accents).toEqual([4, 10, 14, 18, 22]);
+    expect(project.sections.every((s) => (s.cycles ?? 0) >= 1)).toBe(true);
+    const expected = project.sections.reduce((a, s) => a + (s.cycles ?? 0) * 24, 0);
+    expect(playLength(project, 'song')).toBe(expected);
+  });
+
+  it('gamelan pelog : cents dans le système, gong de fin de cycle', async () => {
+    const project = await produceBeat(brief('gamelan pelog cycle metallophones'), ctx());
+    expect(project.crew?.worldDeep?.blueprintId).toBe('asie-est');
+    const cents = new Set(allNotes(project).map((n) => n.cents ?? 0));
+    expect([...cents].some((c) => Math.abs(c) >= 15)).toBe(true);
+    const perc = project.tracks.find((t) => t.role === 'perc');
+    const hits = perc ? project.patterns[0].notes[perc.id] ?? [] : [];
+    expect(hits.some((n) => Math.round(n.step) % 16 === 15)).toBe(true);
+  });
+
+  it('brief trap sans mot-clé monde : aucun overlay, aucun cents', async () => {
+    const project = await produceBeat(brief('trap sombre piano 140 bpm'), ctx());
+    expect(project.crew?.worldDeep).toBeUndefined();
+    expect(allNotes(project).every((n) => !n.cents)).toBe(true);
+    expect(project.patterns.every((p) => !p.cycle)).toBe(true);
+  });
+});

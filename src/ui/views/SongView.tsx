@@ -24,11 +24,11 @@ export function SongView() {
   const [selId, setSelId] = useState<string | null>(project.sections[0]?.id ?? null);
   const pos = usePlayhead();
   const sel = project.sections.find((s) => s.id === selId) ?? project.sections[0];
-  const total = project.sections.reduce((a, s) => a + sectionSteps(s), 0);
+  const total = project.sections.reduce((a, s) => a + sectionSteps(s, project.patterns.find((p) => p.id === s.patternId)), 0);
   let acc = 0;
   const starts = project.sections.map((s) => {
     const st = acc;
-    acc += sectionSteps(s);
+    acc += sectionSteps(s, project.patterns.find((p) => p.id === s.patternId));
     return st;
   });
 
@@ -88,13 +88,13 @@ export function SongView() {
       <div className="timeline" tabIndex={0} role="region" aria-label="Frise du morceau (défile avec les flèches)">
         {project.sections.map((s, i) => {
           const pattern = project.patterns.find((p) => p.id === s.patternId);
-          const here = playMode === 'song' && pos >= starts[i] && pos < starts[i] + sectionSteps(s);
+          const here = playMode === 'song' && pos >= starts[i] && pos < starts[i] + sectionSteps(s, pattern);
           return (
             <button type="button" key={s.id} className={`sec ${s.id === sel?.id ? 'sel' : ''}`} style={{ width: Math.max(80, s.bars * 9) }} aria-pressed={s.id === sel?.id} aria-label={`${s.name}${s.bars} mes. · ${pattern?.name ?? "?"}, section`} onClick={() => setSelId(s.id)}>
               <b>{s.name}</b>
               <span>{s.bars} mes. · {pattern?.name ?? '?'}</span>
               {s.muted.length > 0 && <span>{s.muted.length} piste{s.muted.length > 1 ? 's' : ''} coupée{s.muted.length > 1 ? 's' : ''}</span>}
-              {here && <span className="fill" style={{ width: `${((pos - starts[i]) / sectionSteps(s)) * 100}%` }} />}
+              {here && <span className="fill" style={{ width: `${((pos - starts[i]) / sectionSteps(s, pattern)) * 100}%` }} />}
             </button>
           );
         })}

@@ -105,6 +105,10 @@ export interface Brief {
   reference?: ReferenceTrack;
   /** progressions of the last beats of this style: the next one takes another */
   recentProgressions?: string[];
+  /** explicit deep world-music blueprint id (maqâm, raga, clave…) */
+  worldBlueprintId?: string;
+  /** force the deep world-music overlay even without a keyword in the prompt */
+  worldDeep?: boolean;
 }
 
 export type { ReferenceTrack };

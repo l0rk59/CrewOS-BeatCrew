@@ -11,6 +11,7 @@ export interface ChainNote {
   end: number;
   pitch: number;
   vel: number;
+  cents?: number;
 }
 
 export interface TimelineEvent {
@@ -21,6 +22,9 @@ export interface TimelineEvent {
   end: number;
   pitch: number;
   vel: number;
+  /** microtonal detune in cents, carried to playback/render/MIDI bend */
+  cents?: number;
+  ornament?: string;
   /** following notes reached by sliding (bass, mono synths) */
   chain?: ChainNote[];
 }
@@ -52,7 +56,7 @@ export function sectionSpans(project: Project): SectionSpan[] {
   const out: SectionSpan[] = [];
   let pos = 0;
   project.sections.forEach((section, index) => {
-    const len = sectionSteps(section);
+    const len = sectionSteps(section, project.patterns.find((p) => p.id === section.patternId));
     out.push({ section, index, start: pos, end: pos + len });
     pos += len;
   });
@@ -153,6 +157,8 @@ function emitPattern(
           end: offset + endLocal + (swingStep(n.step, project.swing, project.swingUnit) - n.step),
           pitch: n.pitch,
           vel: fade && Number.isFinite(limit) ? n.vel * Math.max(0, 1 - local / limit) ** 0.8 : n.vel,
+          ...(n.cents ? { cents: n.cents } : {}),
+          ...(n.ornament ? { ornament: n.ornament } : {}),
         };
         const follow = chains?.heads.get(i);
         if (follow) {
@@ -163,6 +169,7 @@ function emitPattern(
               end: offset + Math.min(k * L + f.step + f.len, limit),
               pitch: f.pitch,
               vel: f.vel,
+              ...(f.cents ? { cents: f.cents } : {}),
             }));
           if (ev.chain.length) ev.end = ev.chain[ev.chain.length - 1].end;
         }

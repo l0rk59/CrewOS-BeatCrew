@@ -9,7 +9,7 @@
  * pas un LLM généraliste et pas un modèle audio génératif.
  */
 import { SEED_TASTE_PROFILE } from './spotify';
-import { auditGoodMusic, blueprintForBrief, generateWorldCandidate } from './worldMusic';
+import { auditGoodMusic, blueprintForBrief, generateWorldCandidate, type WorldCandidate } from './worldMusic';
 import type { ModuleCollection, WorkspaceState } from './types';
 
 export const PERFORMANCE_BUDGETS = {
@@ -523,6 +523,8 @@ export interface GeneratedCandidate {
   melody: { step: number; midi: number; length: number; velocity: number; centsDetune?: number; ornament?: string }[];
   blueprintId?: string;
   goodMusicScore?: number;
+  /** objet deep complet : échelle cents, cycle, couches, mix, scores */
+  deep?: WorldCandidate;
   bass: { step: number; midi: number; glide: boolean; length: number }[];
   drums: Record<'kick' | 'snare' | 'hat' | 'perc', { step: number; velocity: number; probability: number }[]>;
   groove: { swing: number; humanizeMs: number; density: number };
@@ -622,7 +624,7 @@ export function generateMusicCandidates(
         effects, features: [...brief.genres, ...brief.moods, ...w.features],
         scores: { coherence: w.scores.coherence, novelty: w.scores.novelty, taste: w.scores.taste, signature: audit.score, originality: w.scores.originality, total: round2(w.scores.total * 0.75 + audit.score * 0.25) },
         explanations: [...w.explanations, `bonne musique ${audit.score} — faibles : ${audit.weak.slice(0, 3).map((d) => d.label).join(', ') || 'aucun'}`],
-        risks: w.risks, blueprintId: bp.id, goodMusicScore: audit.score,
+        risks: w.risks, blueprintId: bp.id, goodMusicScore: audit.score, deep: w,
       };
     }).sort((a, b) => b.scores.total - a.scores.total);
     return { brief, candidates, preference };
