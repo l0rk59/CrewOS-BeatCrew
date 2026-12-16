@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { useStore as useBeatCrewStore } from '../state/store';
 import { keyLabel } from '../core/theory';
 import { CREW } from '../agents/types';
@@ -16,7 +16,7 @@ const PLUS_SUBTITLES: Record<string, string> = {
   idees: 'Capturer et faire mûrir tes idées',
   release: 'Sorties, boutique et droits',
   spotify: 'Goûts, ressources gratuites et genres',
-  runtime: 'Modèles locaux, cluster et cloud consenti',
+  runtime: 'Modèles locaux, appareils et cloud consenti',
   reglages: 'Audio, sauvegarde et diagnostics',
 };
 
@@ -29,6 +29,7 @@ export interface A11yPrefs { large?: boolean; motion?: boolean; contrast?: boole
  */
 export function MiniTransport({ onAgents }: { onAgents?: () => void }) {
   const playing = useBeatCrewStore((s) => s.playing);
+  const paused = useBeatCrewStore((s) => s.paused);
   const playMode = useBeatCrewStore((s) => s.playMode);
   const name = useBeatCrewStore((s) => s.project.name);
   const bpm = useBeatCrewStore((s) => s.project.bpm);
@@ -38,30 +39,69 @@ export function MiniTransport({ onAgents }: { onAgents?: () => void }) {
   const busyLabel = useBeatCrewStore((s) => s.busyLabel);
   const canUndo = useBeatCrewStore((s) => s.past.length > 0);
   const canRedo = useBeatCrewStore((s) => s.future.length > 0);
+  const patternId = useBeatCrewStore((s) => s.patternId);
+  const patterns = useBeatCrewStore((s) => s.project.patterns);
+  const metronome = useBeatCrewStore((s) => s.settings.metronome);
   const [bpmText, setBpmText] = useState(String(bpm));
   const [prevBpm, setPrevBpm] = useState(bpm);
   if (bpm !== prevBpm) { setPrevBpm(bpm); setBpmText(String(bpm)); }
-  const commitBpm = () => {
-    const v = parseFloat(bpmText.replace(',', '.'));
+  const setBpm = (v: number) => {
     if (!Number.isFinite(v)) { setBpmText(String(bpm)); return; }
     const b = Math.max(40, Math.min(240, Math.round(v * 10) / 10));
     useBeatCrewStore.getState().update((p) => { p.bpm = b; }, { coalesce: 'bpm' });
     setBpmText(String(b));
   };
+  const commitBpm = () => setBpm(parseFloat(bpmText.replace(',', '.')));
+  // Tap tempo (repris de l'ancien transport interne, supprimé en
+  // embarqué : un seul transport, en bas de la coquille).
+  const taps = useRef<number[]>([]);
+  const tap = () => {
+    const now = performance.now();
+    const list = taps.current.filter((t) => now - t < 8000);
+    if (list.length && now - list[list.length - 1]! > 2000) list.length = 0;
+    list.push(now);
+    taps.current = list.slice(-6);
+    if (taps.current.length >= 3) {
+      const gaps = taps.current.slice(1).map((t, i) => t - taps.current[i]!);
+      setBpm(Math.round(60000 / (gaps.reduce((a, b) => a + b, 0) / gaps.length)));
+    }
+  };
+  // Position de lecture : moteur en import dynamique seulement pendant
+  // la lecture (aucun poids ajouté au premier écran Xiaomi/PC faible).
+  const [pos, setPos] = useState(-1);
+  useEffect(() => {
+    if (!playing) return;
+    let alive = true;
+    let timer = 0;
+    void import('../audio/engine/engine').then(({ engine }) => {
+      if (!alive) return;
+      const tick = () => { if (alive) setPos(engine.position()); };
+      tick();
+      timer = window.setInterval(tick, 120);
+    }).catch(() => { /* position inconnue, le transport reste utilisable */ });
+    return () => { alive = false; window.clearInterval(timer); };
+  }, [playing]);
+  const posLabel = playing && pos >= 0
+    ? `${Math.floor(pos / 16) + 1}.${Math.floor((pos % 16) / 4) + 1}`
+    : '—';
   return (
     <div className="unified-transport-mini" role="region" aria-label="Transport">
-      <button type="button" className={`unified-play${playing ? ' on' : ''}`}
-        aria-label={playing ? 'Stop' : 'Lecture'}
+      <button type="button" className={`unified-play${playing && !paused ? ' on' : ''}`}
+        aria-label={paused ? 'Reprendre' : playing ? 'Pause' : 'Lecture'}
         onPointerDown={() => { void import('../ui/Transport'); }}
         onClick={() => { void import('../ui/Transport').then((m) => m.togglePlay()); }}>
-        <span aria-hidden="true">{playing ? '■' : '▶'}</span>
+        <span aria-hidden="true">{playing && !paused ? '❚❚' : '▶'}</span>
       </button>
       <span className="unified-transport-title" title={name}>{name}</span>
       <span className="unified-transport-bpm">
+        <button type="button" className="unified-transport-step" aria-label="Moins vite"
+          onClick={() => setBpm(bpm - 1)}><span aria-hidden="true">−</span></button>
         <input value={bpmText} inputMode="decimal" aria-label="BPM"
           onChange={(e) => setBpmText(e.target.value)} onBlur={commitBpm}
           onKeyDown={(e) => { if (e.key === 'Enter') (e.target as HTMLInputElement).blur(); }} />
         <span aria-hidden="true">BPM</span>
+        <button type="button" className="unified-transport-step" aria-label="Plus vite"
+          onClick={() => setBpm(bpm + 1)}><span aria-hidden="true">+</span></button>
       </span>
       <span className="unified-transport-seg" role="group" aria-label="Mode de lecture">
         <button type="button" className={playMode === 'pattern' ? 'on' : ''} aria-pressed={playMode === 'pattern'}
@@ -69,14 +109,27 @@ export function MiniTransport({ onAgents }: { onAgents?: () => void }) {
         <button type="button" className={playMode === 'song' ? 'on' : ''} aria-pressed={playMode === 'song'}
           onClick={() => { void import('../ui/Transport').then((m) => m.switchPlayMode('song')); }}>Morceau</button>
       </span>
-      {/* Desktop : transport riche omniprésent (masqué en mobile compact) */}
+      {/* Desktop : transport complet omniprésent (masqué en mobile compact) */}
       <span className="unified-transport-extra">
+        {playMode === 'pattern' && (
+          <select className="unified-transport-pattern" value={patternId} aria-label="Pattern"
+            onChange={(e) => { void import('../ui/Transport').then((m) => m.pickPattern(e.target.value)); }}>
+            {patterns.map((pt) => <option key={pt.id} value={pt.id}>{pt.name}</option>)}
+          </select>
+        )}
+        <button type="button" onClick={tap} title="Tape le tempo (trois fois ou plus)">Tap</button>
+        <span className="unified-transport-pos" title="Position (mesure.temps)">{posLabel}</span>
         <span className="unified-transport-key">{keyLabel(musicalKey)} · swing {swing}%</span>
+        <button type="button" aria-pressed={metronome}
+          className={metronome ? 'on' : ''}
+          onClick={() => useBeatCrewStore.getState().setSettings({ metronome: !metronome })}>
+          Métronome
+        </button>
         <button type="button" disabled={!canUndo} onClick={() => useBeatCrewStore.getState().undo()}>
-          <span aria-hidden="true">↩</span> Annuler
+          <span aria-hidden="true">↩</span><span className="unified-transport-btn-label"> Annuler</span>
         </button>
         <button type="button" disabled={!canRedo} onClick={() => useBeatCrewStore.getState().redo()}>
-          <span aria-hidden="true">↪</span> Rétablir
+          <span aria-hidden="true">↪</span><span className="unified-transport-btn-label"> Rétablir</span>
         </button>
         <button type="button" className={`unified-transport-crew${busy ? ' working' : ''}`} onClick={onAgents}>
           <span className="daw-status-dot" aria-hidden="true" />
@@ -389,6 +442,7 @@ export function PlusPanel({ destId, sessionReady, onGo }: {
 }) {
   return (
     <div className="unified-plus-panel" role="region" aria-label="Plus de sections">
+      <p className="unified-plus-head"><strong>Tout le studio</strong><span>Bibliothèque, idées, sorties, Spotify, appareils, réglages</span></p>
       <div className="unified-plus-grid">
         {DESTINATIONS.filter((d) => !PRIMARY_MOBILE.some((p) => p.id === d.id)).map((d) => (
           <button key={d.id} type="button" className={d.id === destId ? 'on' : ''}
@@ -397,7 +451,7 @@ export function PlusPanel({ destId, sessionReady, onGo }: {
             onClick={() => onGo(d.surfaces[0]!.surface, d.id)}>
             <span aria-hidden="true">{d.icon}</span>
             <span className="unified-plus-label">{d.label}</span>
-            <small>{PLUS_SUBTITLES[d.id] ?? ''}</small>
+            <small>{PLUS_SUBTITLES[d.id] ?? ''} · {d.surfaces.length} écrans</small>
           </button>
         ))}
         <button type="button" disabled={!sessionReady}
