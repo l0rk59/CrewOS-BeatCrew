@@ -11,6 +11,19 @@
 //   computed and asserted in tests/accessibility.test.ts instead, and the
 //   harness reports them as verified-by-calculation. Any other incomplete
 //   contrast node fails. Other incomplete rules are printed to judge.
+// - CI #6/#7 : la plupart des incomplete restants n'étaient pas des
+//   dégradés mais des textes partiellement recouverts ou coupés au moment
+//   de la capture (sticky CTA/bottom-nav, bandeau agents et genres en
+//   scroll horizontal, toast par-dessus le fil, élément à cheval sur le
+//   bord du scroller) : axe répond elmPartiallyObscured/outsideViewport.
+//   Ces nœuds inconnus sont donc RE-MESURÉS un par un après
+//   scrollIntoView({block:'center', inline:'center'}) : vérifiés seulement
+//   si axe mesure alors un contraste conforme (aucune violation, aucun
+//   incomplete). Toujours incomplete après re-mesure = échec, comme avant.
+//   Seule exception ajoutée à la liste « connu » : les boutons glyphe
+//   ▲/▼ « Plus aigu / Plus grave » du piano roll, dont le ratio
+//   (--text sur --panel2/--panel3) est prouvé par calcul dans
+//   tests/accessibility.test.ts.
 // - non-interactive elements styled as clickable (cursor: pointer on a
 //   div/span/canvas outside any button/link/label) fail: that is how the
 //   mixer strip, sampler library, sections, track heads and toasts hid
@@ -62,17 +75,29 @@ async function checkScreen(page, label) {
     // the unit tests; anything else is an unmeasured contrast and fails
     let contrastKnown = 0;
     const contrastUnknown = [];
+    // chemin unique vers l'élément exact : le sélecteur axe peut être
+    // générique (« b », « p ») et la re-mesure doit viser le bon nœud
+    const uniquePath = (el) => {
+      const parts = [];
+      for (let n = el; n && n !== document.body; n = n.parentElement) {
+        const tag = n.tagName.toLowerCase();
+        const siblings = n.parentElement ? [...n.parentElement.children].filter((c) => c.tagName === n.tagName) : [];
+        parts.unshift(siblings.length > 1 ? `${tag}:nth-of-type(${siblings.indexOf(n) + 1})` : tag);
+      }
+      return `body > ${parts.join(' > ')}`;
+    };
     for (const rule of res.incomplete.filter((x) => x.id === 'color-contrast')) {
       for (const node of rule.nodes) {
         let el = null;
         try { el = document.querySelector(node.target.join(' ')); } catch { /* sélecteur axe non rejouable */ }
-        if ((el && (el.closest('.btn.primary, .btn.accent, .pad, .unified-hero, .subnav, .toast, .strip, .sec, .icon-btn, fieldset label, h2, .mixer, .tracks, .voice-lab, .page-head') || el.closest('[aria-hidden="true"]'))) || /nm-text|Muet|Solo/.test(node.target.join(' '))) contrastKnown++;
-        else contrastUnknown.push(node.target.join(' '));
+        if ((el && (el.closest('.btn.primary, .btn.accent, .pad, .unified-hero, .subnav, .toast, .strip, .sec, .icon-btn, fieldset label, h2, .mixer, .tracks, .voice-lab, .page-head, button[aria-label="Plus aigu"], button[aria-label="Plus grave"]') || el.closest('[aria-hidden="true"]'))) || /nm-text|Muet|Solo/.test(node.target.join(' '))) contrastKnown++;
+        else contrastUnknown.push(el ? uniquePath(el) : node.target.join(' '));
       }
     }
     return {
       contrastKnown,
       contrastUnknown: contrastUnknown.slice(0, 6),
+      contrastUnknownSelectors: [...new Set(contrastUnknown)],
       contrastUnknownCount: contrastUnknown.length,
       violations: res.violations.map(map),
       incomplete: res.incomplete.map(map),
@@ -82,6 +107,44 @@ async function checkScreen(page, label) {
       clickableCount: clickables.length,
     };
   });
+  // Re-mesure des contrastes incomplete inconnus (CI #6/#7) : un texte
+  // partiellement recouvert/coupé à la capture (sticky, scroll horizontal,
+  // toast, bord du scroller) est ramené au centre puis re-mesuré par axe,
+  // élément par élément. Vérifié uniquement si axe obtient un contraste
+  // conforme ; toujours incomplete (vrai dégradé, fond illisible) ou en
+  // violation après re-mesure = échec inchangé.
+  r.contrastRemeasured = 0;
+  if (r.contrastUnknownSelectors.length) {
+    const savedScroll = await page.evaluate(() => {
+      const main = document.querySelector('.unified-main');
+      return { top: main?.scrollTop ?? 0, left: main?.scrollLeft ?? 0 };
+    });
+    const stillUnknown = [];
+    for (const selector of r.contrastUnknownSelectors) {
+      const verdict = await page.evaluate(async (sel) => {
+        let el = null;
+        try {
+          const matches = document.querySelectorAll(sel);
+          if (matches.length !== 1) return matches.length ? 'sélecteur ambigu' : 'introuvable';
+          el = matches[0];
+        } catch { return 'introuvable'; }
+        el.scrollIntoView({ block: 'center', inline: 'center', behavior: 'instant' });
+        await new Promise((resolve) => setTimeout(resolve, 90));
+        const res = await window.axe.run(el, { runOnly: { type: 'rule', values: ['color-contrast'] } });
+        if (res.violations.some((x) => x.nodes.length)) return 'violation';
+        if (res.incomplete.some((x) => x.nodes.length)) return 'incomplete';
+        return 'mesuré conforme';
+      }, selector).catch(() => 'erreur');
+      if (verdict === 'mesuré conforme') r.contrastRemeasured++;
+      else stillUnknown.push(`${selector.split(' > ').slice(-3).join(' > ')} (${verdict})`);
+    }
+    await page.evaluate(({ top, left }) => {
+      const main = document.querySelector('.unified-main');
+      if (main) { main.scrollTop = top; main.scrollLeft = left; }
+    }, savedScroll).catch(() => {});
+    r.contrastUnknown = stillUnknown.slice(0, 6);
+    r.contrastUnknownCount = stillUnknown.length;
+  }
   summary[label] = r;
   console.log(`\n== ${label}: ${r.violations.length} règles en échec, ${r.smallCount} cibles < 24 px, ${r.clickableCount} zone(s) cliquable(s) non interactive(s), ${r.incomplete.length} règle(s) incomplete`);
   for (const x of r.violations) console.log(`  [${x.impact}] ${x.id} ×${x.n} — ${x.help} — ${x.sample.slice(0, 140)}`);
@@ -89,6 +152,7 @@ async function checkScreen(page, label) {
   if (r.clickables.length) console.log('  cliquables non interactifs :', r.clickables.slice(0, 6).join(' ; '));
   for (const x of r.incomplete) console.log(`  [incomplete] ${x.id} ×${x.n} — ${x.help} — ${x.sample.slice(0, 140)}`);
   if (r.contrastKnown) console.log(`  contraste incomplete sur dégradé connu ×${r.contrastKnown} : ratio vérifié par calcul (tests/accessibility.test.ts)`);
+  if (r.contrastRemeasured) console.log(`  contraste incomplete re-mesuré après scroll ×${r.contrastRemeasured} : mesuré conforme par axe (recouvert/coupé à la capture)`);
   if (r.contrastUnknownCount) console.log(`  [ÉCHEC] contraste incomplete non vérifié ×${r.contrastUnknownCount} : ${r.contrastUnknown.join(' | ').slice(0, 200)}`);
 }
 

@@ -187,7 +187,9 @@ input[type='range']::-moz-range-thumb { width: 14px; height: 14px; border-radius
 .play.on { background: var(--danger); color: white; }
 .play svg { width: 22px; height: 22px; }
 .seg { display: inline-flex; background: var(--bg); border: 1px solid var(--line); border-radius: 10px; padding: 3px; }
-.seg button { border: 0; background: transparent; color: var(--muted); min-height: 28px; padding: 5px 10px; border-radius: 7px; cursor: pointer; font-size: 0.82rem; font-weight: 600; white-space: nowrap; }
+/* fond plein --bg = fond du conteneur .seg : même rendu que transparent,
+   contraste mesurable par axe (CI #6/#7, boutons seg Réglages/agents) */
+.seg button { border: 0; background: var(--bg); color: var(--muted); min-height: 28px; padding: 5px 10px; border-radius: 7px; cursor: pointer; font-size: 0.82rem; font-weight: 600; white-space: nowrap; }
 .seg button.on { background: var(--panel3); color: var(--text); }
 .bpm { display: flex; align-items: center; gap: 2px; background: var(--bg); border: 1px solid var(--line); border-radius: 10px; padding: 2px 4px; }
 .bpm input { width: 52px; height: 30px; text-align: center; background: transparent; border: 0; font-weight: 700; font-variant-numeric: tabular-nums; }
@@ -219,7 +221,8 @@ input[type='range']::-moz-range-thumb { width: 14px; height: 14px; border-radius
 .bubble { background: var(--panel2); border: 1px solid var(--line); border-radius: 4px 12px 12px 12px; padding: 8px 11px; min-width: 0; flex: 1; }
 .bubble .who { font-size: 0.74rem; color: var(--muted); margin-bottom: 2px; }
 .bubble p { white-space: pre-wrap; word-break: break-word; font-size: 0.9rem; }
-.bubble.tool { background: transparent; border-style: dashed; padding: 5px 10px; }
+/* fond plein --panel = fond de la carte du fil : même rendu, mesurable */
+.bubble.tool { background: var(--panel); border-style: dashed; padding: 5px 10px; }
 .bubble.tool p { color: var(--muted); font-size: 0.82rem; }
 .bubble.warn { border-color: #6b4f1f; }
 .bubble.error { border-color: #6b2232; background: #2a141a; }

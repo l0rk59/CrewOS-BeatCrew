@@ -47,7 +47,10 @@
 /* ---------- en-tête guidé + présence agents (direction C discrète) ---------- */
 .sb-hero {
   display: flex; flex-wrap: wrap; align-items: flex-start; gap: 10px 18px;
-  background: linear-gradient(150deg, var(--panel2), var(--panel) 65%);
+  /* fond plein (pas de dégradé panel2→panel) : axe ne mesure aucun
+     dégradé et classait tout le texte du héros « incomplete » (CI #7) ;
+     --panel2 seul est visuellement quasi identique et mesurable */
+  background: var(--panel2);
   border: 1px solid var(--line); border-radius: 18px; padding: 16px 18px;
 }
 .sb-hero-main { flex: 1 1 260px; min-width: 0; display: flex; flex-direction: column; gap: 4px; }
