@@ -65,8 +65,26 @@ const ENTRY_MAX = 420_000, ENTRY_GZIP_MAX = 140_000, ANY_MAX = 550_000, ENTRY_CS
 // Plafonds vague 4, mesurés sur le build du 2026-12-16 : graphe initial
 // 441 Ko / gzip 138 Ko, total 2 662 Ko / gzip 819 Ko (voir README).
 // ~10 % de marge, ratchet ensuite.
-const INITIAL_MAX = 490_000, INITIAL_GZIP_MAX = 155_000;
-const TOTAL_MAX = 2_950_000, TOTAL_GZIP_MAX = 910_000;
+// Vague 6 (2026-12-16) : graphe initial 490 -> 500 Ko, mesuré 494 Ko /
+// gzip 144 Ko. Justifié par le modèle initial incompressible (piste
+// audio/voix, routage, cartes tempo/signature, automation master dans
+// la normalisation/migration du projet restauré au boot) ; toutes les
+// surfaces lourdes restent paresseuses (Vague6Panel ~42 Ko, voix/FLAC/
+// import MIDI en chunks lazy). Gzip initial inchangé sous le plafond.
+const INITIAL_MAX = 500_000, INITIAL_GZIP_MAX = 155_000;
+// Vague 5 (2026-12-16) : total gzip 910 → 945 Ko, justifié par du code
+// fonctionnel réel en chunks paresseux (exécuteurs modules ~49 Ko,
+// ResourceHunter, crew/autonomie sources uniques, cloud auto,
+// microtons) ; graphe initial inchangé (472 Ko / gzip 141 Ko mesurés),
+// entrée inchangée. Ratchet ensuite : tout nouveau dépassement doit
+// d'abord chercher un split ou une suppression.
+// Vague 6 : total 2 950 -> 3 010 Ko, gzip 945 -> 965 Ko, mesurés
+// 2 989 Ko / gzip 954 Ko. Justifié par du code fonctionnel réel en
+// chunks paresseux : piste audio/voix + DSP voix locale, import MIDI,
+// routage/gel, encodeur FLAC/Ogg FLAC, presets loudness,
+// audio-to-MIDI et leurs surfaces UI. Aucune dépendance ajoutée.
+// Ratchet ensuite.
+const TOTAL_MAX = 3_010_000, TOTAL_GZIP_MAX = 965_000;
 let fail = false;
 const check = (label, value, max, hint) => {
   if (value > max) { console.error(`${label} trop lourd : ${value} > ${max}. ${hint}`); fail = true; }
