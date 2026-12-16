@@ -3,6 +3,7 @@
 import type { AudioData } from '../../core/types';
 import { KK_MAJOR, KK_MINOR, NOTE_NAMES, mod } from '../../core/theory';
 import { Biquad } from './filters';
+import { approximateTruePeakDb } from './excellence';
 
 /** In-place iterative radix-2 FFT. n must be a power of two. */
 export function fft(re: Float64Array, im: Float64Array): void {
@@ -361,7 +362,7 @@ export function measureLoudness(audio: AudioData): LoudnessReport {
   const weighted = audio.channels.map((ch) => {
     const [a, b] = kWeighting(sr);
     const out = new Float32Array(ch.length);
-    for (let i = 0; i < ch.length; i++) out[i] = b.process(a.process(ch[i]));
+    for (let i = 0; i < ch.length; i++) out[i] = b.process(a.process(Number.isFinite(ch[i]) ? ch[i] : 0));
     return out;
   });
   // cumulative sums of squares make every block O(1)
@@ -410,23 +411,15 @@ export function measureLoudness(audio: AudioData): LoudnessReport {
     if (levels.length > 1) lra = levels[Math.round((levels.length - 1) * 0.95)] - levels[Math.round((levels.length - 1) * 0.1)];
   }
   let peak = 0;
-  let tp = 0;
   for (const ch of audio.channels) {
     for (let i = 0; i < ch.length; i++) {
-      const a = Math.abs(ch[i]);
+      const a = Math.abs(Number.isFinite(ch[i]) ? ch[i] : 0);
       if (a > peak) peak = a;
-      if (i > 0 && i < ch.length - 2) {
-        // cubic interpolation at 1/4, 1/2, 3/4
-        const y0 = ch[i - 1], y1 = ch[i], y2 = ch[i + 1], y3 = ch[i + 2];
-        for (const t of [0.25, 0.5, 0.75]) {
-          const v = y1 + 0.5 * t * (y2 - y0 + t * (2 * y0 - 5 * y1 + 4 * y2 - y3 + t * (3 * (y1 - y2) + y3 - y0)));
-          const av = Math.abs(v);
-          if (av > tp) tp = av;
-        }
-      }
     }
   }
-  tp = Math.max(tp, peak);
+  // même true-peak polyphase FIR 4x que l'export (approximatif, étiqueté)
+  const tpDb = approximateTruePeakDb(audio);
+  const tp = Number.isFinite(tpDb) ? Math.pow(10, tpDb / 20) : peak;
   const toDb = (g: number) => 20 * Math.log10(Math.max(g, 1e-9));
   return { lufs, shortTermMax, lra, peakDb: toDb(peak), truePeakDb: toDb(tp) };
 }
