@@ -1,4 +1,4 @@
-import { Component, Suspense, lazy, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
+import { Component, Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { useStore as useBeatCrewStore } from '../state/store';
 import { StoreProvider, useStore as useCrewStore } from '../crewos/core/store';
 // AiProvider (réglages/clés AI Gateway, ~22 Ko) en chunk paresseux : ses
@@ -21,6 +21,8 @@ import {
 import '../crewos/styles.css';
 import './unified.css';
 import { AutoCrewBanner } from '../ui/views/AutoCrewBanner';
+import { UNIFIED_NAVIGATE_EVENT, destForBeatView, type UnifiedNavigateDetail } from './navigate-event';
+import type { View } from '../state/store';
 
 // Surfaces lourdes chargées à la demande : l'accueil reste léger sur
 // Xiaomi et PC faible. Le studio, CrewOS et le Voice Lab arrivent en
@@ -112,6 +114,7 @@ function Shell() {
   const crew = useCrewStore();
   const project = useBeatCrewStore((s) => s.project);
   const sessionReady = useBeatCrewStore((s) => s.sessionReady);
+  const toasts = useBeatCrewStore((s) => s.toasts);
   const setBeatView = useBeatCrewStore((s) => s.setView);
   const setPendingBrief = useBeatCrewStore((s) => s.setPendingBrief);
   const selectTrack = useBeatCrewStore((s) => s.selectTrack);
@@ -213,6 +216,39 @@ function Shell() {
 
   useEffect(() => { goRef.current = go; });
 
+  // Demandes de navigation des panneaux CrewOS (« Écouter dans le
+  // Studio »…) : la coquille change réellement de surface, sinon le
+  // clic est mort tant qu'on est sur une surface CrewOS.
+  useEffect(() => {
+    const onNavigate = (e: Event) => {
+      const detail = (e as CustomEvent<UnifiedNavigateDetail>).detail ?? {};
+      if (detail.beatView) {
+        goRef.current(
+          { kind: 'beatcrew', view: detail.beatView as View },
+          detail.destId ?? destForBeatView(detail.beatView),
+        );
+      } else if (detail.destId) {
+        const d = DESTINATIONS.find((x) => x.id === detail.destId);
+        if (d) goRef.current(d.surfaces[0]!.surface, d.id);
+      }
+    };
+    window.addEventListener(UNIFIED_NAVIGATE_EVENT, onNavigate);
+    return () => window.removeEventListener(UNIFIED_NAVIGATE_EVENT, onNavigate);
+  }, []);
+
+  // Navigation interne CrewOS (cartes Modules de la vue d'ensemble, stats,
+  // inbox…) : la coquille suit la route réelle au lieu de la ramener de
+  // force à la surface demandée — sinon aucun module ne s'ouvre depuis
+  // le Hub (verdict terrain Lorenzo, 2026-12-16 23h11). La sous-nav
+  // reflète alors le module ouvert, et retaper « Vue d'ensemble » revient.
+  const onCrewRouteChange = useCallback((app: string) => {
+    setSurface((prev) => {
+      if (prev.kind !== 'crewos' || prev.app === app) return prev;
+      mainRef.current?.scrollTo(0, 0);
+      return { kind: 'crewos', app: app as typeof prev.app };
+    });
+  }, []);
+
   // Échecs de sauvegarde jamais muets : réglages (quota) et stockage
   // local des vues -> toast BeatCrew + notice de la coquille (visible
   // même hors surface Studio).
@@ -280,12 +316,12 @@ function Shell() {
   };
 
   return (
-    <div className={`unified-shell${a11y.large ? ' a11y-large' : ''}${a11y.motion ? ' a11y-reduce-motion' : ''}${a11y.contrast ? ' a11y-contrast' : ''}`}>
+    <div className={`unified-shell${plusOpen ? ' plus-open' : ''}${a11y.large ? ' a11y-large' : ''}${a11y.motion ? ' a11y-reduce-motion' : ''}${a11y.contrast ? ' a11y-contrast' : ''}`}>
       <a className="unified-skip" href="#unified-main">Aller au contenu</a>
       <div className="unified-top" role="region" aria-label="Barre CrewOS BeatCrew">
         <div className="unified-mobile-brand">
           <span aria-hidden="true">🎛️</span>
-          <strong>{MOBILE_TITLE[dest.id] ?? dest.label}</strong>
+          <strong>{plusOpen ? 'Plus' : MOBILE_TITLE[dest.id] ?? dest.label}</strong>
         </div>
         <div className="unified-search">
           <label className="unified-sr" htmlFor="unified-search">Recherche globale</label>
@@ -511,7 +547,7 @@ function Shell() {
         </Suspense>
       )}
 
-        <SurfaceBoundary key={JSON.stringify(surface)} onRetry={() => setSurfaces(makeSurfaces())}>
+        <SurfaceBoundary key={surface.kind === 'crewos' ? 'crewos' : JSON.stringify(surface)} onRetry={() => setSurfaces(makeSurfaces())}>
           <Suspense fallback={<Loading label={dest.label} />}>
             {surface.kind === 'unified'
               ? (surface.id === 'plugin-suite' ? <surfaces.InternalPlugins /> : <surfaces.VoiceSampleLab />)
@@ -519,7 +555,7 @@ function Shell() {
               ? <surfaces.BeatCrewApp embedded />
               : (
                 <div className="crewos-scope">
-                  <surfaces.CrewOSApp embeddedRoute={surface.app} hideSidebar />
+                  <surfaces.CrewOSApp embeddedRoute={surface.app} hideSidebar onRouteChange={onCrewRouteChange} />
                 </div>
               )}
           </Suspense>
@@ -531,6 +567,18 @@ function Shell() {
           <PlusPanel destId={destId} sessionReady={sessionReady} onGo={(surface, id) => go(surface, id)} />
         </Suspense>
       )}
+
+      {/* Toasts dans la coquille : visibles sur TOUTES les surfaces,
+          accueil compris — avant, ils ne vivaient que dans la surface
+          BeatCrew et chaque échec sur l'accueil était muet. */}
+      <div className="toasts" role="region" aria-label="Messages" aria-live="polite">
+        {toasts.map((t) => (
+          <div key={t.id} className={`toast ${t.kind}`} role={t.kind === 'error' ? 'alert' : undefined}>
+            <span className="toast-text">{t.text}</span>
+            <button type="button" className="toast-close" aria-label="Fermer ce message" onClick={() => useBeatCrewStore.getState().dismissToast(t.id)}>×</button>
+          </div>
+        ))}
+      </div>
 
       <Suspense fallback={null}><MiniTransport onAgents={() => go({ kind: 'beatcrew', view: 'agents' }, 'agents')} /></Suspense>
 

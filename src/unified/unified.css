@@ -167,9 +167,12 @@
   .unified-help,.unified-capture{margin:.6rem .6rem 0}
   .unified-notice{margin:.5rem .6rem 0}
   .unified-capture input{min-width:0}
-  /* Panneau Plus : grille au-dessus du transport */
-  .unified-plus-panel{flex:none;display:block;background:#0e1119;border-top:1px solid #232838;
-    padding:.7rem;max-height:56dvh;overflow-y:auto;overscroll-behavior:contain}
+  /* Panneau Plus : écran plein propre qui REMPLACE le contenu (verdict
+     terrain 2026-12-16 : il se superposait à l'écran Mix ouvert).
+     L'écran précédent reste monté mais masqué, état et scroll intacts. */
+  .unified-shell.plus-open .unified-main,.unified-shell.plus-open .unified-subnav{display:none}
+  .unified-plus-panel{flex:1;min-height:0;display:block;background:#0e1119;
+    padding:.7rem;overflow-y:auto;overscroll-behavior:contain}
   .unified-plus-grid{display:grid;grid-template-columns:1fr 1fr;gap:.5rem}
   .unified-plus-grid button{display:flex;flex-direction:column;align-items:flex-start;gap:.15rem;
     min-height:64px;padding:.6rem .8rem;border-radius:14px;border:1px solid #2b3247;
@@ -516,7 +519,7 @@ button.crew-mini:hover{border-color:#5b4bdb}
 @media (min-width:821px) and (max-width:1399px){.unified-transport-crew{display:none}}
 
 /* Crew autonome : bannière visible dès l'ouverture (fonds pleins, a11y) */
-.auto-crew-banner{display:flex;flex-wrap:wrap;gap:10px;align-items:center;justify-content:space-between;background:#171b2e;color:#eef1f6;border:1px solid #39406b;border-radius:14px;padding:12px 14px;margin:10px 0}
+.auto-crew-banner{display:flex;flex-wrap:wrap;gap:10px;align-items:center;justify-content:space-between;background:#171b2e;color:#eef1f6;border:1px solid #39406b;border-radius:14px;padding:12px 14px;margin:10px 0;position:sticky;top:8px;z-index:6;box-shadow:0 8px 24px rgba(0,0,0,.45)}
 .auto-crew-text{display:flex;flex-direction:column;gap:2px;min-width:min(320px,100%);flex:1}
 .auto-crew-text strong{font-size:15px}
 .auto-crew-text span{font-size:13px;color:#c6cbe0}

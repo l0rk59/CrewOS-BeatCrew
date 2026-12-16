@@ -8,6 +8,9 @@ import {
 } from './voiceLab';
 import './voiceLab.css';
 import { CrewMini } from './CrewMini';
+import { encodeWav } from '../audio/dsp/wav';
+import { putBlob } from '../crewos/core/idb';
+import { samples as beatSamples } from '../audio/samples';
 
 /**
  * Voice Sample Lab : import manuel, micro, TTS français, archétypes
@@ -35,6 +38,7 @@ export function VoiceSampleLab() {
     consentementVoix: false, usageCommercialDeclare: false, extraitProtege: false,
   });
   const [audio, setAudio] = useState<Float32Array | null>(null);
+  const [sampleRate, setSampleRate] = useState(44100);
   const [audioName, setAudioName] = useState('');
   const [msg, setMsg] = useState('');
   const [recording, setRecording] = useState(false);
@@ -61,7 +65,15 @@ export function VoiceSampleLab() {
         setMsg(`« ${name} » dure ${Math.round(buf.duration / 60)} min : maximum ${MAX_VOICE_SECONDS / 60} min pour le labo voix, découpe-le d'abord. Rien n'a été chargé.`);
         return;
       }
-      setAudio(buf.getChannelData(0).slice());
+      // Mixage mono de tous les canaux (avant : canal gauche seul,
+      // une voix à droite disparaissait) + vraie fréquence.
+      const mono = new Float32Array(buf.length);
+      for (let c = 0; c < buf.numberOfChannels; c++) {
+        const ch = buf.getChannelData(c);
+        for (let i = 0; i < buf.length; i++) mono[i] += ch[i] / buf.numberOfChannels;
+      }
+      setAudio(mono);
+      setSampleRate(buf.sampleRate);
       setAudioName(name);
       setMsg(`Audio chargé : ${name} (${buf.duration.toFixed(2)} s). Analyse silence/chops prête.`);
     } catch {
@@ -113,7 +125,7 @@ export function VoiceSampleLab() {
     const fr = speechSynthesis.getVoices().find((v) => v.lang.toLowerCase().startsWith('fr'));
     if (fr) utter.voice = fr;
     speechSynthesis.speak(utter);
-    setMsg(`TTS français local : archétype ${archetype.label}, émotion ${emotion}. Pour exporter en sample, enregistre ta voix ou importe un fichier licencié.`);
+    setMsg(`TTS français local : archétype ${archetype.label} (l’étiquette émotion « ${emotion} » est un repère, le TTS du système ne la joue pas). Pour exporter en sample, enregistre ta voix ou importe un fichier licencié.`);
   };
 
   const process = () => {
@@ -127,18 +139,44 @@ export function VoiceSampleLab() {
     setMsg(`Traitement appliqué : pitch ${pitch + archetype.pitch} demi-tons, formant ${formant}, vitesse ${speed}, effet ${effect}, normalisé.`);
   };
 
-  const exportToVault = () => {
+  const exportToVault = async () => {
+    if (!audio || audio.length === 0) {
+      setMsg('Rien à exporter : enregistre ta voix au micro ou importe un fichier audio d’abord. Le TTS système s’écoute mais ne s’exporte pas en sample.');
+      return;
+    }
     const payload = buildVoiceExport({
       name: audioName || `Voice ${kind}`, phrase: plan.text, phraseKind: kind,
       archetypeId, targets: ['pads', 'sequenceur', 'samplevault'], rights,
     });
     const now = Date.now();
+    const id = `voice-${now}`;
+    const wav = encodeWav({ sampleRate, channels: [audio] }, 16, { title: payload.name });
+    const blob = new Blob([wav.buffer as ArrayBuffer], { type: 'audio/wav' });
+    try {
+      await putBlob(id, blob);
+    } catch (e) {
+      setMsg(`Export impossible : stockage local indisponible (${e instanceof Error ? e.message : 'erreur inconnue'}). Rien n’a été exporté.`);
+      return;
+    }
+    // Le vrai audio entre aussi dans la bibliothèque BeatCrew :
+    // pads et séquenceur le jouent immédiatement.
+    beatSamples.add(
+      { sampleRate, channels: [audio.slice()] },
+      { id, name: payload.name, source: 'import' },
+    );
+    const peaks: number[] = [];
+    const bucket = Math.max(1, Math.floor(audio.length / 96));
+    for (let i = 0; i < audio.length; i += bucket) {
+      let peak = 0;
+      for (let j = i; j < Math.min(audio.length, i + bucket); j++) peak = Math.max(peak, Math.abs(audio[j]));
+      peaks.push(Math.min(1, peak));
+    }
     crew.dispatch({
       type: 'sample/add',
       sample: {
-        id: `voice-${now}`, sourceApp: 'samplevault', createdAt: now, updatedAt: now,
-        name: payload.name, kind: 'demo', demoRecipe: 'pluck', sizeBytes: audio?.byteLength ?? 0,
-        durationSec: audio ? audio.length / 44100 : 0, peaks: [], type: 'voix',
+        id, sourceApp: 'samplevault', createdAt: now, updatedAt: now,
+        name: payload.name, kind: 'file', blobKey: id, mime: 'audio/wav',
+        sizeBytes: blob.size, durationSec: audio.length / sampleRate, peaks, type: 'voix',
         tags: ['voice-lab', kind, archetypeId, payload.rights.commercialAllowed ? 'commercial-ok' : 'commercial-bloque'],
         favorite: false,
       },
@@ -148,15 +186,14 @@ export function VoiceSampleLab() {
       record: {
         id: `rights-voice-${now}`, collection: 'rights', title: `Voice Lab — ${payload.name}`,
         status: payload.rights.commercialAllowed ? 'commercial autorisé' : 'monétisation bloquée',
-        notes: JSON.stringify(payload.rights.ledger), tags: ['voice-lab', 'rightsledger'], linkedIds: [],
+        notes: JSON.stringify(payload.rights.ledger), tags: ['voice-lab', 'rightsledger'], linkedIds: [id],
         data: { ...payload.rights.ledger }, sourceApp: 'rightsledger', createdAt: now, updatedAt: now,
       } as never,
     });
     setMsg(payload.rights.commercialAllowed
-      ? 'Exporté vers les Samples + registre des droits, prêt pour pads/séquenceur.'
-      : `Exporté en local avec blocage monétisation : ${payload.rights.blockers.join(' ')}`);
+      ? `« ${payload.name} » exportée avec son audio (${(audio.length / sampleRate).toFixed(2)} s) : Samples, pads et séquenceur la jouent, droits au registre.`
+      : `« ${payload.name} » exportée en local avec son audio, monétisation bloquée : ${payload.rights.blockers.join(' ')}`);
   };
-
   return (
     <main className="voice-lab" aria-label="Voice Sample Lab">
       <header className="voice-head">
@@ -203,7 +240,7 @@ export function VoiceSampleLab() {
             <input type="file" accept="audio/*" onChange={(e) => { const f = e.target.files?.[0]; if (f) void decode(f, f.name); }} />
           </label>
           <button type="button" onClick={() => void record()}>{recording ? 'Arrêter l’enregistrement' : 'Enregistrer au micro'}</button>
-          {audio && <p>{audioName} · {(audio.length / 44100).toFixed(2)} s · silences détectés {silences} · chops {chops}</p>}
+          {audio && <p>{audioName} · {(audio.length / sampleRate).toFixed(2)} s · silences détectés {silences} · chops {chops}</p>}
           <label>Pitch (demi-tons) <input type="range" min={-12} max={12} step={1} value={pitch} onChange={(e) => setPitch(Number(e.target.value))} /> {pitch}</label>
           <label>Formant <input type="range" min={-6} max={6} step={1} value={formant} onChange={(e) => setFormant(Number(e.target.value))} /> {formant}</label>
           <label>Vitesse <input type="range" min={0.5} max={2} step={0.05} value={speed} onChange={(e) => setSpeed(Number(e.target.value))} /> {speed.toFixed(2)}</label>
@@ -235,7 +272,7 @@ export function VoiceSampleLab() {
           {decision.blockers.map((b) => <p key={b} role="alert" className="voice-error">{b}</p>)}
           {decision.warnings.map((w) => <p key={w} className="voice-warn">{w}</p>)}
           <p>{decision.commercialAllowed ? 'Release monétisée autorisée selon les droits déclarés.' : 'Release monétisée bloquée tant que les droits ne sont pas complets.'}</p>
-          <button type="button" className="voice-primary" onClick={exportToVault}>Exporter vers pads / séquenceur / Samples + droits</button>
+          <button type="button" className="voice-primary" onClick={() => void exportToVault()}>Exporter vers pads / séquenceur / Samples + droits</button>
         </fieldset>
       </div>
       {msg && <p role="status" className="voice-msg">{msg}</p>}
