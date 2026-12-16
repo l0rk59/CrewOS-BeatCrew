@@ -4,6 +4,7 @@ import { useStore } from '../../state/store';
 import { DEMO, confirmAction, openExternal, platform, secretStoreKind } from '../../platform';
 import { keyStorageWarning } from '../../state/secret-storage';
 import { Icon } from '../Icon';
+import { UxHead } from './UxHead';
 import { grooveSummary } from '../../agents/music/groove';
 import { tasteCount } from '../../agents/taste';
 import { loadTaste, resetTaste } from '../../state/session';
@@ -99,7 +100,7 @@ function Banks() {
   };
   const total = list.reduce((a, b) => a + b.size, 0);
   return (
-    <div className="card col" style={{ gap: 12 }}>
+    <div className="card col" style={{ gap: 12 }} id="set-banks">
       <h2 className="h3">Banques de sons enregistrés</h2>
       <p className="small muted">
         BeatCrew calcule lui-même tous ses sons (batteries, instruments, basses) : c’est pour ça que l’app pèse quelques Mo, là où les autres logiciels embarquent des gigaoctets d’instruments enregistrés. Tu peux ajouter les tiens : une banque SoundFont (.sf2 ou .sf3) apporte des pianos, des cordes, des cuivres, des guitares et des kits de batterie enregistrés par de vrais musiciens. Elle reste sur cet appareil.
@@ -181,8 +182,8 @@ function AiGatewaySettings() {
   };
 
   return (
-    <div className="card col" style={{ gap: 12 }}>
-      <h2 className="h3">AI Gateway CrewOS — IA gratuite hybride</h2>
+    <div className="card col" style={{ gap: 12 }} id="set-gateway">
+      <h2 className="h3">IA gratuites — mode hybride</h2>
       <p className="small muted">
         Par défaut, l’intelligence est intégrée et légère dans BeatCrew : moteurs symboliques, règles expertes des 12 agents, goût/statistiques, RAG léger, cache et distillation.
         Aucune application Hugging Face, Ollama ou LM Studio en parallèle n’est requise sur ton PC. L’AI Gateway ajoute seulement un renfort cloud gratuit ponctuel
@@ -453,7 +454,7 @@ function FreeProvidersSettings() {
   };
 
   return (
-    <div className="card col" style={{ gap: 12 }}>
+    <div className="card col" style={{ gap: 12 }} id="set-free">
       <h2 className="h3">Fournisseurs IA gratuits — budget 0 €</h2>
       <p className="small muted">
         <strong>Budget : 0 €, strictement.</strong> Aucun repli payant, aucun multi-compte, aucun contournement de quota.
@@ -638,8 +639,17 @@ export function SettingsView() {
 
   return (
     <div className="view">
+      <UxHead eyebrow="Réglages" title="Réglages de l’app"
+        guide="Moteur des agents, IA gratuites, banques de sons et préférences. Sans clé, tout fonctionne en local sur l’appareil."
+        sections={[
+          { id: 'set-claude', label: 'Agents Claude' },
+          { id: 'set-gateway', label: 'IA hybride' },
+          { id: 'set-free', label: 'Fournisseurs gratuits' },
+          { id: 'set-banks', label: 'Banques de sons' },
+          { id: 'set-prefs', label: 'Préférences' },
+        ]} />
       <div className="grid2">
-        <div className="card col" style={{ gap: 12 }}>
+        <div className="card col" style={{ gap: 12 }} id="set-claude">
           <h2 className="h3">Agents Claude</h2>
           <p className="small muted">
             Sans clé, l’équipe locale fait tout sur l’appareil. Avec ta clé d’API Anthropic, Maestro et ses spécialistes Claude comprennent n’importe quelle demande, écrivent eux-mêmes les notes et délèguent entre eux. L’utilisation est facturée sur ton compte Anthropic.
@@ -765,7 +775,7 @@ export function SettingsView() {
 
         <Banks />
 
-        <div className="card col" style={{ gap: 12 }}>
+        <div className="card col" style={{ gap: 12 }} id="set-prefs">
           <h2 className="h3">Préférences</h2>
           <div className="row wrap">
             <button className={`chip ${s.metronome ? 'on' : ''}`} aria-pressed={s.metronome} onClick={() => set({ metronome: !s.metronome })}>Métronome</button>
