@@ -10,6 +10,7 @@ import type { ChordRhythm, GenreId, GenreProfile, MelodyStyle } from '../genres'
 import { grooveFamily, type Feel, type GrooveFamily } from './groove';
 import type { TasteBias } from '../taste';
 import { referenceFor, type StyleReference } from './references';
+import { scorePresetChoices } from './sounds';
 
 export interface Lane {
   name: string;
@@ -32,63 +33,63 @@ export interface Lane {
 
 const LANES: Record<GenreId, Lane[]> = {
   trap: [
-    { name: 'Trap sombre', moods: ['sombre', 'agressif'], palette: { chords: ['strings', 'choir', 'darkpad', 'harpsichord', 'pad'], melody: ['bells', 'piano', 'musicbox', 'koto', 'pizzicato', 'celesta'], counter: ['choir', 'strings', 'cello', 'choiroo'] }, color: ['sombre', 'cinématique', 'pesant'], signature: '808 longue qui glisse en fin de phrase, rolls de hi-hats en triolets', harmonicRhythm: 1, counter: 0.6 },
-    { name: 'Trap mélodique', moods: ['mélancolique', 'chill', 'romantique'], palette: { chords: ['piano', 'pad', 'strings', 'nylon', 'glasspad'], melody: ['piano', 'guitar', 'flute', 'pluck', 'nylon', 'eguitar'], counter: ['strings', 'pad', 'cello'] }, color: ['mélancolique', 'aérien', 'émotionnel'], signature: 'une mélodie qui chante, et un contre-chant qui lui répond au refrain', harmonicRhythm: 1, counter: 0.75 },
+    { name: 'Trap sombre', moods: ['sombre', 'agressif'], palette: { chords: ['strings', 'choir', 'darkpad', 'harpsichord', 'pad'], melody: ['bells', 'piano', 'musicbox', 'koto', 'pizzicato', 'celesta'], counter: ['choir', 'strings', 'cello', 'choiroo', 'tubular'] }, color: ['sombre', 'cinématique', 'pesant'], signature: '808 longue qui glisse en fin de phrase, rolls de hi-hats en triolets', harmonicRhythm: 1, counter: 0.6 },
+    { name: 'Trap mélodique', moods: ['mélancolique', 'chill', 'romantique'], palette: { chords: ['piano', 'pad', 'strings', 'nylon', 'glasspad'], melody: ['piano', 'guitar', 'flute', 'pluck', 'nylon', 'eguitar', 'harp', 'oud'], counter: ['strings', 'pad', 'cello', 'harp', 'choirmorph'] }, color: ['mélancolique', 'aérien', 'émotionnel'], signature: 'une mélodie qui chante, et un contre-chant qui lui répond au refrain', harmonicRhythm: 1, counter: 0.75 },
     { name: 'Plugg', moods: ['joyeux', 'planant', 'chill'], palette: { chords: ['pad', 'synthkeys', 'glasspad'], melody: ['musicbox', 'bells', 'pluck', 'celesta', 'squarelead'], counter: ['pad', 'choiroo'] }, color: ['rêveur', 'brillant', 'insouciant'], signature: 'boîte à musique très aiguë sur une 808 ronde', tempo: 0.3, harmonicRhythm: 1, counter: 0.3 },
-    { name: 'Trap épique', moods: ['épique', 'énergique'], palette: { chords: ['strings', 'choir', 'horns'], melody: ['brass', 'strings', 'bells', 'horns', 'pizzicato'], counter: ['choir', 'strings', 'cello'] }, color: ['épique', 'orchestral', 'puissant'], signature: 'cuivres sur les temps forts du refrain, chœurs en nappe', harmonicRhythm: 1, counter: 0.7 },
+    { name: 'Trap épique', moods: ['épique', 'énergique'], palette: { chords: ['strings', 'choir', 'horns', 'organfull', 'tubular'], melody: ['brass', 'strings', 'bells', 'horns', 'pizzicato'], counter: ['choir', 'strings', 'cello'] }, color: ['épique', 'orchestral', 'puissant'], signature: 'cuivres sur les temps forts du refrain, chœurs en nappe', harmonicRhythm: 1, counter: 0.7 },
   ],
   drill: [
     { name: 'Drill UK', moods: ['sombre', 'agressif'], palette: { chords: ['strings', 'choir', 'darkpad'], melody: ['piano', 'strings', 'bells', 'pizzicato', 'whistle', 'koto'], counter: ['choir', 'strings', 'cello', 'choiroo'] }, color: ['froid', 'tendu', 'menaçant'], signature: 'snares décalées, 808 qui glisse sans arrêt, cordes tendues', melodyStyle: 'sparse', harmonicRhythm: 1, counter: 0.6 },
-    { name: 'Drill mélodique', moods: ['mélancolique', 'épique'], palette: { chords: ['piano', 'strings', 'nylon'], melody: ['piano', 'flute', 'guitar', 'nylon', 'whistle'], counter: ['strings', 'choir', 'cello'] }, color: ['mélancolique', 'tendu', 'nocturne'], signature: 'un piano triste qui répond aux glissés de la 808', melodyStyle: 'hook', harmonicRhythm: 1, counter: 0.6 },
+    { name: 'Drill mélodique', moods: ['mélancolique', 'épique'], palette: { chords: ['piano', 'strings', 'nylon'], melody: ['piano', 'flute', 'guitar', 'nylon', 'whistle', 'glockenspiel'], counter: ['strings', 'choir', 'cello'] }, color: ['mélancolique', 'tendu', 'nocturne'], signature: 'un piano triste qui répond aux glissés de la 808', melodyStyle: 'hook', harmonicRhythm: 1, counter: 0.6 },
   ],
   boombap: [
-    { name: 'Boom bap soul', moods: ['mélancolique', 'joyeux'], palette: { chords: ['epiano', 'organ', 'wurli', 'jazzorgan', 'clav'], melody: ['epiano', 'brass', 'flute', 'sax', 'vibraphone'], counter: ['strings', 'horns'] }, color: ['chaleureux', 'granuleux', 'soulful'], signature: 'kick et snare qui claquent, swing MPC sur les croches', harmonicRhythm: 1, counter: 0.35 },
-    { name: 'Boom bap jazzy', moods: ['chill', 'planant', 'romantique'], palette: { chords: ['epiano', 'piano', 'wurli', 'vibraphone', 'jazzorgan'], melody: ['flute', 'epiano', 'piano', 'sax', 'vibraphone', 'clarinet'], counter: ['pad', 'strings'] }, color: ['feutré', 'jazzy', 'nocturne'], signature: 'accords de neuvième au piano électrique, contrebasse qui marche', harmonicRhythm: 1, counter: 0.3 },
+    { name: 'Boom bap soul', moods: ['mélancolique', 'joyeux'], palette: { chords: ['epiano', 'organ', 'wurli', 'jazzorgan', 'clav'], melody: ['epiano', 'brass', 'flute', 'sax', 'vibraphone', 'harmonica'], counter: ['strings', 'horns', 'harmonica'] }, color: ['chaleureux', 'granuleux', 'soulful'], signature: 'kick et snare qui claquent, swing MPC sur les croches', harmonicRhythm: 1, counter: 0.35 },
+    { name: 'Boom bap jazzy', moods: ['chill', 'planant', 'romantique'], palette: { chords: ['epiano', 'piano', 'wurli', 'vibraphone', 'jazzorgan', 'organfull'], melody: ['flute', 'epiano', 'piano', 'sax', 'vibraphone', 'clarinet'], counter: ['pad', 'strings'] }, color: ['feutré', 'jazzy', 'nocturne'], signature: 'accords de neuvième au piano électrique, contrebasse qui marche', harmonicRhythm: 1, counter: 0.3 },
     { name: 'Boom bap sombre', moods: ['sombre', 'agressif', 'épique'], palette: { chords: ['piano', 'strings', 'harpsichord'], melody: ['piano', 'strings', 'cello', 'horns'], counter: ['strings', 'cello'] }, color: ['sombre', 'brut', 'new-yorkais'], signature: 'boucle de piano mineur, batterie sèche et lourde', harmonicRhythm: 1, counter: 0.3 },
   ],
   lofi: [
-    { name: 'Lo-fi jazzy', moods: ['chill', 'planant'], palette: { chords: ['epiano', 'wurli', 'vibraphone', 'nylon'], melody: ['flute', 'kalimba', 'musicbox', 'vibraphone', 'sax', 'celesta'], counter: ['pad', 'choiroo'] }, color: ['feutré', 'vinyle', 'nostalgique'], signature: 'craquements de vinyle, accords de septième, batterie paresseuse derrière le temps', harmonicRhythm: 1, counter: 0.35 },
-    { name: 'Lo-fi mélancolique', moods: ['mélancolique', 'romantique'], palette: { chords: ['piano', 'epiano', 'nylon', 'wurli'], melody: ['kalimba', 'guitar', 'flute', 'nylon', 'celesta', 'clarinet'], counter: ['pad', 'strings'] }, color: ['pluvieux', 'intime', 'nostalgique'], signature: 'piano feutré, mélodie simple qui revient comme un souvenir', harmonicRhythm: 1, counter: 0.35 },
+    { name: 'Lo-fi jazzy', moods: ['chill', 'planant'], palette: { chords: ['epiano', 'wurli', 'vibraphone', 'nylon'], melody: ['flute', 'kalimba', 'musicbox', 'vibraphone', 'sax', 'celesta', 'harmonica', 'mbira'], counter: ['pad', 'choiroo'] }, color: ['feutré', 'vinyle', 'nostalgique'], signature: 'craquements de vinyle, accords de septième, batterie paresseuse derrière le temps', harmonicRhythm: 1, counter: 0.35 },
+    { name: 'Lo-fi mélancolique', moods: ['mélancolique', 'romantique'], palette: { chords: ['piano', 'epiano', 'nylon', 'wurli', 'handpan', 'harp'], melody: ['kalimba', 'guitar', 'flute', 'nylon', 'celesta', 'clarinet'], counter: ['pad', 'strings'] }, color: ['pluvieux', 'intime', 'nostalgique'], signature: 'piano feutré, mélodie simple qui revient comme un souvenir', harmonicRhythm: 1, counter: 0.35 },
   ],
   rnb: [
-    { name: 'R&B nocturne', moods: ['romantique', 'planant'], palette: { chords: ['epiano', 'pad', 'wurli', 'glasspad'], melody: ['epiano', 'bells', 'flute', 'eguitar', 'celesta'], counter: ['pad', 'strings', 'choiroo'] }, color: ['sensuel', 'nocturne', 'soyeux'], signature: 'accords de neuvième, snaps, 808 douce qui glisse', harmonicRhythm: 1, counter: 0.5 },
+    { name: 'R&B nocturne', moods: ['romantique', 'planant'], palette: { chords: ['epiano', 'pad', 'wurli', 'glasspad', 'stringmachine', 'fmkeys'], melody: ['epiano', 'bells', 'flute', 'eguitar', 'celesta', 'fmkeys'], counter: ['pad', 'strings', 'choiroo'] }, color: ['sensuel', 'nocturne', 'soyeux'], signature: 'accords de neuvième, snaps, 808 douce qui glisse', harmonicRhythm: 1, counter: 0.5 },
     { name: 'Trap soul', moods: ['mélancolique', 'chill'], palette: { chords: ['pad', 'epiano', 'guitar', 'nylon', 'glasspad'], melody: ['guitar', 'pluck', 'flute', 'nylon', 'eguitar'], counter: ['pad', 'choiroo'] }, color: ['mélancolique', 'enveloppant', 'moderne'], signature: 'guitare réverbérée, hi-hats en triolets, basse qui respire', harmonicRhythm: 1, counter: 0.4 },
   ],
   afrobeats: [
-    { name: 'Afrobeats solaire', moods: ['joyeux', 'énergique'], palette: { chords: ['guitar', 'pluck', 'eguitar', 'organ'], melody: ['marimba', 'kalimba', 'flute', 'steelpan', 'sax', 'brass'], counter: ['pad', 'horns'] }, color: ['solaire', 'chaloupé', 'dansant'], signature: 'guitare highlife, shakers et congas en 3-3-2', harmonicRhythm: 1, counter: 0.35 },
+    { name: 'Afrobeats solaire', moods: ['joyeux', 'énergique'], palette: { chords: ['guitar', 'pluck', 'eguitar', 'organ', 'kora'], melody: ['marimba', 'kalimba', 'flute', 'steelpan', 'sax', 'brass', 'balafon', 'kora', 'ngoni'], counter: ['pad', 'horns', 'balafon'] }, color: ['solaire', 'chaloupé', 'dansant'], signature: 'guitare highlife, shakers et congas en 3-3-2', harmonicRhythm: 1, counter: 0.35 },
     { name: 'Afro-love', moods: ['romantique', 'chill'], palette: { chords: ['epiano', 'guitar', 'pad', 'eguitar', 'wurli'], melody: ['flute', 'kalimba', 'guitar', 'sax', 'steelpan'], counter: ['pad', 'strings'] }, color: ['doux', 'chaloupé', 'romantique'], signature: 'piano électrique doux, flûte qui répond à la voix', harmonicRhythm: 1, counter: 0.5 },
   ],
   amapiano: [
-    { name: 'Amapiano', moods: ['énergique', 'joyeux'], palette: { chords: ['piano', 'epiano', 'jazzorgan'], melody: ['piano', 'flute', 'whistle', 'sax'], counter: ['pad', 'choiroo'] }, color: ['rebondissant', 'jazzy', 'solaire'], signature: 'log drum qui rebondit et glisse, piano jazzy, shakers serrés', harmonicRhythm: 1, counter: 0.4 },
+    { name: 'Amapiano', moods: ['énergique', 'joyeux'], palette: { chords: ['piano', 'epiano', 'jazzorgan', 'handpan'], melody: ['piano', 'flute', 'whistle', 'sax', 'handpan', 'mbira'], counter: ['pad', 'choiroo'] }, color: ['rebondissant', 'jazzy', 'solaire'], signature: 'log drum qui rebondit et glisse, piano jazzy, shakers serrés', harmonicRhythm: 1, counter: 0.4 },
     { name: 'Private school', moods: ['planant', 'chill'], palette: { chords: ['epiano', 'pad', 'wurli'], melody: ['piano', 'flute', 'sax', 'vibraphone'], counter: ['pad', 'strings'] }, color: ['raffiné', 'aérien', 'jazzy'], signature: 'accords riches au piano électrique, log drum discret', harmonicRhythm: 1, counter: 0.5 },
   ],
   afrotrap: [
-    { name: 'Afro-trap', moods: [], palette: { chords: ['pluck', 'guitar', 'synthkeys', 'eguitar'], melody: ['marimba', 'pluck', 'flute', 'kalimba', 'steelpan', 'whistle'], counter: ['pad'] }, color: ['entraînant', 'solaire', 'urbain'], signature: 'percussions africaines sur hi-hats trap, mélodie de marimba en boucle', harmonicRhythm: 1, counter: 0.3 },
+    { name: 'Afro-trap', moods: [], palette: { chords: ['pluck', 'guitar', 'synthkeys', 'eguitar'], melody: ['marimba', 'pluck', 'flute', 'kalimba', 'steelpan', 'whistle', 'balafon', 'ngoni'], counter: ['pad'] }, color: ['entraînant', 'solaire', 'urbain'], signature: 'percussions africaines sur hi-hats trap, mélodie de marimba en boucle', harmonicRhythm: 1, counter: 0.3 },
   ],
   reggaeton: [
-    { name: 'Reggaeton romántico', moods: ['romantique', 'chill'], palette: { chords: ['piano', 'pluck', 'nylon'], melody: ['pluck', 'flute', 'guitar', 'nylon', 'accordion'], counter: ['pad', 'strings'] }, color: ['sensuel', 'chaud', 'mélodieux'], signature: 'dembow souple, piano et guitare qui dialoguent', harmonicRhythm: 1, counter: 0.4 },
+    { name: 'Reggaeton romántico', moods: ['romantique', 'chill'], palette: { chords: ['piano', 'pluck', 'nylon'], melody: ['pluck', 'flute', 'guitar', 'nylon', 'accordion', 'harmonica'], counter: ['pad', 'strings'] }, color: ['sensuel', 'chaud', 'mélodieux'], signature: 'dembow souple, piano et guitare qui dialoguent', harmonicRhythm: 1, counter: 0.4 },
     { name: 'Perreo', moods: ['énergique', 'agressif', 'joyeux', 'sombre'], palette: { chords: ['synthkeys', 'pluck'], melody: ['lead', 'pluck', 'marimba', 'brass', 'squarelead'], counter: ['pad'] }, color: ['dansant', 'percutant', 'nocturne'], signature: 'dembow serré, basse sur chaque kick, plucks qui claquent', harmonicRhythm: 1, counter: 0.3 },
   ],
   house: [
-    { name: 'House classique', moods: ['énergique', 'joyeux'], palette: { chords: ['organ', 'piano', 'houseorgan'], melody: ['pluck', 'synthkeys', 'piano', 'brass'], counter: ['pad', 'strings'] }, color: ['euphorique', 'dansant', 'chaleureux'], signature: 'accords en stabs sur le contretemps, open hats qui tirent le groove', chordRhythm: 'stabs', harmonicRhythm: 1, counter: 0.4 },
+    { name: 'House classique', moods: ['énergique', 'joyeux'], palette: { chords: ['organ', 'piano', 'houseorgan', 'organfull', 'stringmachine'], melody: ['pluck', 'synthkeys', 'piano', 'brass', 'xylophone'], counter: ['pad', 'strings'] }, color: ['euphorique', 'dansant', 'chaleureux'], signature: 'accords en stabs sur le contretemps, open hats qui tirent le groove', chordRhythm: 'stabs', harmonicRhythm: 1, counter: 0.4 },
     { name: 'Deep house', moods: ['planant', 'chill', 'romantique'], palette: { chords: ['epiano', 'pad', 'wurli', 'glasspad'], melody: ['pluck', 'bells', 'vibraphone', 'sax'], counter: ['pad', 'choiroo'] }, color: ['profond', 'feutré', 'nocturne'], signature: 'accords de septième au piano électrique, basse ronde et chaude', chordRhythm: 'stabs', harmonicRhythm: 1, counter: 0.5 },
   ],
   ukg: [
-    { name: 'UK garage 2-step', moods: [], palette: { chords: ['organ', 'epiano', 'synthkeys', 'houseorgan'], melody: ['pluck', 'bells', 'choir', 'choiroo', 'steelpan'], counter: ['pad'] }, color: ['sautillant', 'swingué', 'urbain'], signature: '2-step qui saute, accords de neuvième en stabs, basse d’orgue', harmonicRhythm: 1, counter: 0.4 },
+    { name: 'UK garage 2-step', moods: [], palette: { chords: ['organ', 'epiano', 'synthkeys', 'houseorgan', 'organfull'], melody: ['pluck', 'bells', 'choir', 'choiroo', 'steelpan'], counter: ['pad'] }, color: ['sautillant', 'swingué', 'urbain'], signature: '2-step qui saute, accords de neuvième en stabs, basse d’orgue', harmonicRhythm: 1, counter: 0.4 },
   ],
   dnb: [
-    { name: 'Liquid', moods: ['planant', 'mélancolique', 'chill'], palette: { chords: ['pad', 'strings', 'glasspad', 'epiano'], melody: ['bells', 'pluck', 'celesta', 'flute', 'vibraphone'], counter: ['choir', 'choiroo'] }, color: ['aérien', 'fluide', 'lumineux'], signature: 'breakbeat léger à 174, nappes qui flottent, basse ronde', harmonicRhythm: 0.5, counter: 0.5 },
+    { name: 'Liquid', moods: ['planant', 'mélancolique', 'chill'], palette: { chords: ['pad', 'strings', 'glasspad', 'epiano', 'harp'], melody: ['bells', 'pluck', 'celesta', 'flute', 'vibraphone', 'glockenspiel', 'gender', 'harp'], counter: ['choir', 'choiroo'] }, color: ['aérien', 'fluide', 'lumineux'], signature: 'breakbeat léger à 174, nappes qui flottent, basse ronde', harmonicRhythm: 0.5, counter: 0.5 },
     { name: 'Dark drum & bass', moods: ['sombre', 'agressif', 'énergique', 'épique'], palette: { chords: ['pad', 'strings', 'darkpad'], melody: ['lead', 'bells', 'sawlead', 'cello'], counter: ['choir', 'cello'] }, color: ['sombre', 'rapide', 'massif'], signature: 'reese profonde qui gronde sous un breakbeat tranchant', harmonicRhythm: 0.5, counter: 0.3 },
   ],
   jerseyclub: [
-    { name: 'Jersey club', moods: [], palette: { chords: ['synthkeys', 'pluck', 'pad'], melody: ['pluck', 'bells', 'lead', 'squarelead', 'sawlead'], counter: ['choir', 'choiroo'] }, color: ['frénétique', 'rebondissant', 'festif'], signature: 'kicks en rafale « 1, 2, 3-et, 4 », claps qui claquent', harmonicRhythm: 1, counter: 0.3 },
+    { name: 'Jersey club', moods: [], palette: { chords: ['synthkeys', 'pluck', 'pad'], melody: ['pluck', 'bells', 'lead', 'squarelead', 'sawlead', 'xylophone'], counter: ['choir', 'choiroo'] }, color: ['frénétique', 'rebondissant', 'festif'], signature: 'kicks en rafale « 1, 2, 3-et, 4 », claps qui claquent', harmonicRhythm: 1, counter: 0.3 },
   ],
   phonk: [
     { name: 'Drift phonk', moods: ['agressif', 'énergique'], palette: { chords: ['strings', 'choir', 'darkpad'], melody: ['drum:cowbell'], counter: ['choir', 'choiroo'] }, color: ['saturé', 'agressif', 'nocturne'], signature: 'cowbell en mélodie, 808 saturée, ambiance de course de nuit', tempo: 0.4, harmonicRhythm: 1, counter: 0.3 },
-    { name: 'Memphis phonk', moods: ['sombre'], palette: { chords: ['choir', 'strings', 'harpsichord'], melody: ['drum:cowbell', 'bells', 'celesta'], counter: ['choir'] }, color: ['sombre', 'brumeux', 'cassette'], signature: 'cowbell lugubre, chœurs, grain de cassette', tempo: -0.4, harmonicRhythm: 1, counter: 0.4 },
+    { name: 'Memphis phonk', moods: ['sombre'], palette: { chords: ['choir', 'choirmorph', 'strings', 'harpsichord', 'tubular'], melody: ['drum:cowbell', 'bells', 'celesta'], counter: ['choir'] }, color: ['sombre', 'brumeux', 'cassette'], signature: 'cowbell lugubre, chœurs, grain de cassette', tempo: -0.4, harmonicRhythm: 1, counter: 0.4 },
   ],
   rage: [
-    { name: 'Rage', moods: [], palette: { chords: ['supersaw', 'pad', 'darkpad'], melody: ['supersaw', 'lead', 'bells', 'sawlead', 'squarelead'], counter: ['pad'] }, color: ['saturé', 'frénétique', 'futuriste'], signature: 'leads supersaw saturés en arpèges, 808 énorme', harmonicRhythm: 1, counter: 0.3 },
+    { name: 'Rage', moods: [], palette: { chords: ['supersaw', 'supersawcurve', 'pad', 'darkpad'], melody: ['supersaw', 'supersawcurve', 'lead', 'bells', 'sawlead', 'squarelead'], counter: ['pad'] }, color: ['saturé', 'frénétique', 'futuriste'], signature: 'leads supersaw saturés en arpèges, 808 énorme', harmonicRhythm: 1, counter: 0.3 },
   ],
 };
 
@@ -336,11 +337,20 @@ function pickLane(genre: GenreProfile, mood: string, rng: Rng, taste?: TasteBias
 const BRIGHT_TIMBRES = new Set(['musicbox', 'kalimba', 'steelpan', 'marimba', 'whistle']);
 const DARK = new Set(['sombre', 'agressif', 'mélancolique', 'épique']);
 
-function pickFrom(list: string[] | undefined, fallback: string[] | undefined, rng: Rng, taste?: TasteBias, mood = ''): string | undefined {
+function pickFrom(
+  list: string[] | undefined, fallback: string[] | undefined, rng: Rng,
+  taste?: TasteBias, mood = '', role: TrackRole = 'melody', chosen: string[] = [],
+): string | undefined {
   const pool = list && list.length ? list : fallback;
   if (!pool || pool.length === 0) return undefined;
+  // choix scoré vague 4 : registre/masquage/diversité/goût/ambiance,
+  // tirage pondéré par le score (variété gardée, raisons journalisées)
+  const scored = scorePresetChoices(pool, { role, mood, chosen, tasteWeights: taste?.presets });
   const moodWeight = (x: string) => (BRIGHT_TIMBRES.has(x) ? (DARK.has(mood) ? 0.2 : mood === 'joyeux' ? 1.6 : 1) : 1);
-  return rng.weighted(pool.map((x) => [x, (taste?.presets[x] ?? 1) * moodWeight(x)] as const));
+  return rng.weighted(scored.map((sc) => [
+    sc.preset,
+    Math.exp(Math.max(-1.6, Math.min(1.6, sc.total)) * 0.55) * moodWeight(sc.preset),
+  ] as const));
 }
 
 /** Describes the song plan in one line: "Intro filtrée → Refrain (plein) → ..." */
@@ -403,9 +413,10 @@ function shapeContrast(form: Form, ref: StyleReference | null): string | null {
 /** Visio writes the art direction of a new beat. */
 export function planDirection(genre: GenreProfile, mood: string, rng: Rng, o: DirectionOptions): Direction {
   const lane = pickLane(genre, mood, rng, o.taste);
-  const melody = o.melodyPreset ?? pickFrom(lane.palette.melody, genre.melody?.presets, rng, o.taste, mood);
-  const chords = pickFrom(lane.palette.chords, genre.chords?.presets, rng, o.taste, mood);
-  const counterPreset = pickFrom(lane.palette.counter, genre.counter?.presets, rng, o.taste, mood);
+  const melody = o.melodyPreset ?? pickFrom(lane.palette.melody, genre.melody?.presets, rng, o.taste, mood, 'melody');
+  const chords = pickFrom(lane.palette.chords, genre.chords?.presets, rng, o.taste, mood, 'chords', melody ? [melody] : []);
+  const counterPreset = pickFrom(lane.palette.counter, genre.counter?.presets, rng, o.taste, mood, 'counter',
+    [melody, chords].filter((x): x is string => !!x));
   const feel = { ...feelOf(genre.id) };
   // a busier, more adventurous brief loosens the drummer a little
   feel.loose = Math.min(1, feel.loose * (0.8 + o.complexity * 0.4));
@@ -428,9 +439,21 @@ export function planDirection(genre: GenreProfile, mood: string, rng: Rng, o: Di
   if (melody) palette.melody = melody;
   if (counter && counterPreset) palette.counter = counterPreset;
 
+  const scoredNotes = ([
+    ['mélodie', melody, lane.palette.melody ?? genre.melody?.presets, 'melody', []],
+    ['accords', chords, lane.palette.chords ?? genre.chords?.presets, 'chords', melody ? [melody] : []],
+    ['contre-chant', counterPreset, lane.palette.counter ?? genre.counter?.presets, 'counter',
+      [melody, chords].filter((x): x is string => !!x)],
+  ] as const).flatMap(([label, preset, pool, role, chosen]) => {
+    if (!preset || !pool?.length) return [];
+    const sc = scorePresetChoices(pool, { role, mood, chosen: [...chosen], tasteWeights: o.taste?.presets })
+      .find((x) => x.preset === preset);
+    return sc ? [`Choix ${label} scoré : ${sc.reason} (total ${sc.total.toFixed(2)}).`] : [];
+  });
   const notes = [
     `Direction : ${lane.name}. Couleur ${lane.color.join(', ')}.`,
     `Signature : ${lane.signature}.`,
+    ...scoredNotes,
     `Groove appris sur ${fam.bars} mesures de vrais batteurs (${FAMILY_FR[feel.family]}) : ${Math.round(feel.pocket * 100)} % de leur placement, ${Math.round(feel.dynamics * 100)} % de leurs nuances${feel.swingUnit === 2 ? ', swing sur les croches' : ''}.`,
     ...(contrastNote ? [contrastNote] : []),
     'Règles pour l’équipe : tout le monde suit la même grille ; notes d’accord sur les temps forts ; la mélodie reste au-dessus des accords ; la basse tombe avec le kick ; une variation toutes les 4 mesures, un fill toutes les 8 ; le refrain est la partie la plus dense.',

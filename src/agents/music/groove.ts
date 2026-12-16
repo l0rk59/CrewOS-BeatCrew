@@ -175,3 +175,147 @@ export function grooveSummary(): Array<{ family: GrooveFamily; bars: number; min
     minutes: data.families[family].minutes,
   }));
 }
+
+// ------------------------------------------------------------------ pocket mesuré
+//
+// Vague 3 : on ne récompense plus le simple « % de coups hors grille »
+// (un jitter aléatoire marquait autant qu'un vrai batteur). Ce qui est
+// mesuré, c'est un OFFSET SYSTÉMATIQUE BORNÉ : par rôle et par position
+// dans la mesure/cycle, les frappes tombent-elles de façon cohérente
+// (snare laid-back, hats qui poussent), avec une dispersion faible autour
+// de cet offset, sans dépasser une borne musicale ? Le swing du projet
+// est retiré avant mesure (résidu après swingStep) : le swing n'est ni
+// compté comme du pocket ni puni, et sa cohérence (retard des
+// subdivisions impaires vs courbe MPC) est vérifiée à part.
+
+import { swingStep } from '../../core/timeline';
+
+export interface PocketReport {
+  /** frappes analysées (sur la grille entière ±0,34 pas ; rolls/triolets exclus) */
+  hits: number;
+  /** offset signé moyen après swing, en pas (positif = laid-back) */
+  meanOffset: number;
+  /** |offset| moyen après swing, en pas */
+  meanAbsOffset: number;
+  /** dispersion autour de l'offset systématique du groupe (rôle×position), en pas */
+  spread: number;
+  /** part de variance expliquée par l'offset systématique par groupe, 0..1 */
+  systematic: number;
+  /** part des frappes dont |offset| reste ≤ 0,3 pas, 0..1 */
+  boundedShare: number;
+  /** écart entre retard mesuré des subdivisions impaires et courbe de swing, en pas */
+  swingLagError: number;
+  /** note 0..100 : cohérence + bornes + magnitude vs pocket attendu + swing */
+  score: number;
+}
+
+export interface PocketOptions {
+  swing?: number;
+  swingUnit?: 1 | 2;
+  /**
+   * Pocket attendu du style, 0..1 (0 = programmé droit, trap/rage ;
+   * 1 = joué très laid-back, lo-fi/boom bap). Droit est excellent quand
+   * le style est programmé, insuffisant quand le style est joué.
+   */
+  expectedPocket?: number;
+  /** longueur du cycle pour regrouper les positions (défaut 16) */
+  cycleSteps?: number;
+}
+
+const clamp01 = (v: number) => Math.max(0, Math.min(1, v));
+
+/**
+ * Mesure le pocket d'un ensemble de frappes (par rôle). Déterministe.
+ * Un jitter aléatoire de même amplitude qu'un pocket systématique perd :
+ * sa dispersion intra-groupe est élevée et sa part systématique faible.
+ */
+export function analyzePocket(
+  lanes: Array<{ role: string; notes: Note[] }>,
+  opts: PocketOptions = {},
+): PocketReport {
+  const swing = opts.swing ?? 50;
+  const unit = opts.swingUnit ?? 1;
+  const cycle = Math.max(4, opts.cycleSteps ?? 16);
+  const expected = clamp01(opts.expectedPocket ?? 0.4);
+  interface Hit { role: string; pos: number; resid: number; playedOffset: number; odd: boolean }
+  const hits: Hit[] = [];
+  for (const lane of lanes) {
+    for (const n of lane.notes) {
+      const grid = Math.round(n.step);
+      // Rolls, triolets, subdivisions volontaires : pas du pocket, exclus.
+      if (Math.abs(n.step - grid) > 0.34) continue;
+      const played = swingStep(n.step, swing, unit);
+      const expectedPlayed = swingStep(grid, swing, unit);
+      hits.push({
+        role: lane.role,
+        pos: ((grid % cycle) + cycle) % cycle,
+        resid: played - expectedPlayed,
+        playedOffset: played - grid,
+        odd: unit === 2 ? grid % 4 === 2 : grid % 2 === 1,
+      });
+    }
+  }
+  if (!hits.length) {
+    return { hits: 0, meanOffset: 0, meanAbsOffset: 0, spread: 0, systematic: 0, boundedShare: 1, swingLagError: 0, score: 0 };
+  }
+  const mean = hits.reduce((a, h) => a + h.resid, 0) / hits.length;
+  const meanAbs = hits.reduce((a, h) => a + Math.abs(h.resid), 0) / hits.length;
+  const boundedShare = hits.filter((h) => Math.abs(h.resid) <= 0.3).length / hits.length;
+  // Offset systématique par groupe rôle×position.
+  const groups = new Map<string, number[]>();
+  for (const h of hits) {
+    const key = `${h.role}|${h.pos}`;
+    const g = groups.get(key);
+    if (g) g.push(h.resid); else groups.set(key, [h.resid]);
+  }
+  let withinSq = 0;
+  for (const g of groups.values()) {
+    const gm = g.reduce((a, v) => a + v, 0) / g.length;
+    for (const v of g) withinSq += (v - gm) ** 2;
+  }
+  const spread = Math.sqrt(withinSq / hits.length);
+  const totalVar = hits.reduce((a, h) => a + (h.resid - mean) ** 2, 0) / hits.length;
+  const systematic = totalVar < 1e-6 ? 0 : clamp01(1 - (withinSq / hits.length) / totalVar);
+  // Cohérence swing : le retard joué des subdivisions impaires doit suivre
+  // la courbe MPC (à pocket égal). Mesuré par rôle pour ne pas confondre
+  // un snare laid-back (position paire) avec du swing.
+  const expectedLag = swingStep(unit, swing, unit) - unit;
+  let lagErrSum = 0;
+  let lagRoles = 0;
+  const roles = new Set(hits.map((h) => h.role));
+  for (const role of roles) {
+    const odd = hits.filter((h) => h.role === role && h.odd);
+    const even = hits.filter((h) => h.role === role && !h.odd);
+    if (odd.length >= 2 && even.length >= 2) {
+      const lag = odd.reduce((a, h) => a + h.playedOffset, 0) / odd.length
+        - even.reduce((a, h) => a + h.playedOffset, 0) / even.length;
+      lagErrSum += Math.abs(lag - expectedLag);
+      lagRoles++;
+    }
+  }
+  const swingLagError = lagRoles ? lagErrSum / lagRoles : 0;
+  // Notation : quatre composantes bornées, aucune ne récompense « plus
+  // hors grille » en soi.
+  const consistency = clamp01(1 - spread / 0.16);
+  const bounded = clamp01(1 - Math.max(0, meanAbs - 0.18) / 0.22) * (0.55 + 0.45 * boundedShare);
+  const targetAbs = 0.015 + 0.1 * expected;
+  const magnitude = Math.exp(-(((meanAbs - targetAbs) / 0.075) ** 2));
+  // Quand le pocket attendu est réel, il doit être systématique (pas du
+  // bruit) ; quand le style est programmé, droit et régulier suffit.
+  const systematicScore = expected < 0.18 ? consistency : clamp01(0.35 + 0.65 * systematic) * consistency;
+  const swingScore = Math.exp(-((swingLagError / 0.14) ** 2));
+  const score = Math.round(100 * clamp01(
+    systematicScore * 0.38 + bounded * 0.22 + magnitude * 0.25 + swingScore * 0.15,
+  ));
+  const r3 = (v: number) => Math.round(v * 1000) / 1000;
+  return {
+    hits: hits.length, meanOffset: r3(mean), meanAbsOffset: r3(meanAbs),
+    spread: r3(spread), systematic: r3(systematic), boundedShare: r3(boundedShare),
+    swingLagError: r3(swingLagError), score,
+  };
+}
+
+/** Pocket attendu (0..1) déduit du feel d'un style. */
+export function expectedPocketOf(feel: Feel): number {
+  return clamp01(feel.pocket * 0.75 + feel.loose * 0.35);
+}

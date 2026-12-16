@@ -8,6 +8,7 @@ import type { GenreId, GenreProfile } from '../genres';
 import { referenceFor, referenceFromTrack, type StyleReference } from './references';
 import { checkAborted, yieldAndCheckAborted, type AgentContext, type ReferenceTrack } from '../types';
 import { Rng } from '../../core/random';
+import { blueprintById } from '../../crewos/core/worldMusic';
 
 // width: mono-safe spread above 250 Hz. Kick, bass and snare stay in the centre;
 // what surrounds them opens up, as in the productions the crew listened to
@@ -28,6 +29,8 @@ const ROLE_RULES: Record<TrackRole, Partial<ChannelSettings>> = {
   arp: { lowCut: 250, reverb: 0.25, delay: 0.18, width: 0.55 },
   sample: { lowCut: 110, reverb: 0.08, eqLow: -1.5, width: 0.45 },
   chops: { lowCut: 110, reverb: 0.08, eqLow: -1.5, width: 0.4 },
+  voice: { lowCut: 80, reverb: 0.22, delay: 0.12, comp: 0.35, eqHigh: 1 },
+  audio: { lowCut: 40, reverb: 0.1, comp: 0.15 },
 };
 
 /** Loudness of each role relative to the kick, in LU. */
@@ -48,6 +51,8 @@ const ROLE_TARGET: Record<TrackRole, number> = {
   arp: -9,
   sample: -4,
   chops: -4,
+  voice: -3,
+  audio: -5,
 };
 
 const PANS: Partial<Record<TrackRole, number[]>> = {
@@ -135,10 +140,39 @@ export interface MixReport {
   lines: string[];
 }
 
-/** Rules, then levels from what each track actually sounds like. */
-export async function autoMix(project: Project, genre: GenreProfile, ctx: AgentContext, patternId?: string, reference?: ReferenceTrack): Promise<MixReport> {
-  let p = ruleMix(project, genre);
-  const lines: string[] = ['EQ, panoramique, envois et sidechain réglés pour le style.'];
+/** Paramètres verrouillés d'une piste (verrous de Lorenzo, jamais écrasés). */
+export type LockedParamsOf = (track: Project['tracks'][number]) => ReadonlySet<string>;
+
+/**
+ * Rules, then levels from what each track actually sounds like.
+ * Ordre du pipeline (vague 2) : le rack d'effets auto s'insère entre
+ * ruleMix et measuredMix (voir producer.mixMasterMeasured) pour que le
+ * mix mesuré, le mastering et la review portent exactement sur le
+ * projet livré — aucun paramètre ne change après le master.
+ */
+export async function autoMix(
+  project: Project, genre: GenreProfile, ctx: AgentContext,
+  patternId?: string, reference?: ReferenceTrack, lockedOf?: LockedParamsOf,
+): Promise<MixReport> {
+  const ruled = ruleMix(project, genre);
+  const measured = await measuredMix(ruled, genre, ctx, patternId, reference, lockedOf);
+  return {
+    project: measured.project,
+    lines: ['EQ, panoramique, envois et sidechain réglés pour le style.', ...measured.lines],
+  };
+}
+
+/**
+ * Partie mesurée du mix : niveaux piste par piste, balance tonale vs
+ * références, gain staging. Ne touche jamais un paramètre verrouillé
+ * (volume/lowCut/eqHigh compris) quand lockedOf est fourni.
+ */
+export async function measuredMix(
+  project: Project, genre: GenreProfile, ctx: AgentContext,
+  patternId?: string, reference?: ReferenceTrack, lockedOf?: LockedParamsOf,
+): Promise<MixReport> {
+  let p = project;
+  const lines: string[] = [];
   const pattern = p.patterns.find((x) => x.id === patternId) ?? p.patterns[0];
   if (!ctx.render || !pattern) return { project: p, lines };
   const loud = new Map<string, number>();
@@ -164,7 +198,7 @@ export async function autoMix(project: Project, genre: GenreProfile, ctx: AgentC
   const refFader = -6;
   const tracks = p.tracks.map((t) => {
     const l = loud.get(t.id);
-    if (l === undefined) return t;
+    if (l === undefined || lockedOf?.(t).has('volume')) return t;
     const target = targetFor(t.role, genre);
     const fader = Math.max(-30, Math.min(6, refFader + target - (l - anchor)));
     lines.push(`${t.name} : ${l.toFixed(1)} LUFS seul → fader ${fader >= 0 ? '+' : ''}${fader.toFixed(1)} dB`);
@@ -178,7 +212,7 @@ export async function autoMix(project: Project, genre: GenreProfile, ctx: AgentC
     const audio = await ctx.render!(p, { mode: 'pattern', patternId: pattern.id, loops: 1, toStep: span, neutralMaster: true, sampleRate: 22050, tail: 0.3 });
     const tone = tonalBalance(audio);
     const gap = toneGaps(tone.db, tone.bands, ref);
-    const moved = balanceAgainstReference(p, gap);
+    const moved = balanceAgainstReference(p, gap, lockedOf);
     p = moved.project;
     if (moved.lines.length) lines.push(`Comparé aux références (${ref.tracks > 1 ? `${ref.tracks} productions ${ref.style}` : ref.style}) :`, ...moved.lines);
   }
@@ -190,7 +224,7 @@ export async function autoMix(project: Project, genre: GenreProfile, ctx: AgentC
   if (peak > -60) {
     const trim = Math.round(Math.max(-24, Math.min(12, BUS_PEAK - peak)) * 10) / 10;
     if (Math.abs(trim) >= 0.5) {
-      p = { ...p, tracks: p.tracks.map((t) => (t.mixer.volume <= -59 ? t : { ...t, mixer: { ...t.mixer, volume: Math.round(Math.max(-40, Math.min(6, t.mixer.volume + trim)) * 10) / 10 } })) };
+      p = { ...p, tracks: p.tracks.map((t) => (t.mixer.volume <= -59 || lockedOf?.(t).has('volume') ? t : { ...t, mixer: { ...t.mixer, volume: Math.round(Math.max(-40, Math.min(6, t.mixer.volume + trim)) * 10) / 10 } })) };
       lines.push(`Gain staging : le mix culminait à ${peak >= 0 ? '+' : ''}${peak.toFixed(1)} dBFS à l’entrée du master → tous les faders ${trim > 0 ? '+' : ''}${trim.toFixed(1)} dB (crête à ${BUS_PEAK} dBFS : de la place pour la glue, la saturation et le limiteur).`);
     }
   }
@@ -212,16 +246,21 @@ export function toneGaps(ours: number[], bands: number[], ref: StyleReference): 
 }
 
 /** What a mix engineer does about each gap: the 808 level, the low cut of the keys, the top of the leads and hats. */
-export function balanceAgainstReference(p: Project, gap: { sub: number; lowMid: number; presence: number; high: number }): { project: Project; lines: string[] } {
+export function balanceAgainstReference(
+  p: Project,
+  gap: { sub: number; lowMid: number; presence: number; high: number },
+  lockedOf?: LockedParamsOf,
+): { project: Project; lines: string[] } {
   const lines: string[] = [];
   const r1 = (x: number) => Math.round(x * 10) / 10;
   const tracks = p.tracks.map((t) => {
+    const locked = lockedOf?.(t);
     const m = { ...t.mixer };
-    if (t.role === 'bass' && Math.abs(gap.sub) > 1.5) m.volume = r1(m.volume - (gap.sub > 0 ? Math.min(4.5, gap.sub * 0.7) : -Math.min(2, -gap.sub * 0.5)));
-    if (['chords', 'pad', 'sample', 'chops', 'counter'].includes(t.role) && gap.lowMid > 1.5) m.lowCut = Math.round(Math.min(320, m.lowCut * (1 + 0.15 * Math.min(4, gap.lowMid))));
-    if (['melody', 'counter', 'arp', 'chords'].includes(t.role) && Math.abs(gap.presence) > 1.5) m.eqHigh = r1(Math.max(-3, Math.min(3, m.eqHigh - Math.sign(gap.presence) * Math.min(2, Math.abs(gap.presence) * 0.5))));
+    if (t.role === 'bass' && Math.abs(gap.sub) > 1.5 && !locked?.has('volume')) m.volume = r1(m.volume - (gap.sub > 0 ? Math.min(4.5, gap.sub * 0.7) : -Math.min(2, -gap.sub * 0.5)));
+    if (['chords', 'pad', 'sample', 'chops', 'counter'].includes(t.role) && gap.lowMid > 1.5 && !locked?.has('lowCut')) m.lowCut = Math.round(Math.min(320, m.lowCut * (1 + 0.15 * Math.min(4, gap.lowMid))));
+    if (['melody', 'counter', 'arp', 'chords'].includes(t.role) && Math.abs(gap.presence) > 1.5 && !locked?.has('eqHigh')) m.eqHigh = r1(Math.max(-3, Math.min(3, m.eqHigh - Math.sign(gap.presence) * Math.min(2, Math.abs(gap.presence) * 0.5))));
     // the bright machines (digital, hard) can leave the top 4 dB over the style: the hats take most of it
-    if (['hat', 'openhat', 'cymbal'].includes(t.role) && Math.abs(gap.high) > 1.5) m.eqHigh = r1(Math.max(-5, Math.min(4, m.eqHigh - Math.sign(gap.high) * Math.min(3.5, Math.abs(gap.high) * 0.7))));
+    if (['hat', 'openhat', 'cymbal'].includes(t.role) && Math.abs(gap.high) > 1.5 && !locked?.has('eqHigh')) m.eqHigh = r1(Math.max(-5, Math.min(4, m.eqHigh - Math.sign(gap.high) * Math.min(3.5, Math.abs(gap.high) * 0.7))));
     return { ...t, mixer: m };
   });
   const fmt = (x: number) => `${x > 0 ? '+' : ''}${x.toFixed(1)} dB`;
@@ -256,24 +295,36 @@ export function matchTone(ours: number[], bands: number[], ref: StyleReference, 
 
 /** Sets the master chain and drives the limiter to the style's loudness. */
 export async function autoMaster(project: Project, genre: GenreProfile, ctx: AgentContext, reference?: ReferenceTrack): Promise<MasterReport> {
-  const ref = reference ? referenceFromTrack(reference) : referenceFor(genre.id);
+  // Palette monde complète (vague 3) : quand le projet porte un
+  // blueprint, le master suit SA palette (compression, saturation,
+  // largeur, plafond, présence/air, loudness) au lieu d'être écrasé
+  // par les valeurs du genre de base. La mesure corrige ensuite.
+  const blueprint = project.crew?.worldDeep?.blueprintId
+    ? blueprintById(project.crew.worldDeep.blueprintId) : undefined;
+  const palette = blueprint?.mix;
+  const ref = reference ? referenceFromTrack(reference) : palette ? undefined : referenceFor(genre.id);
   const master: MasterSettings = {
     ...project.master,
-    glue: genre.mix.glue,
-    saturation: genre.id === 'phonk' || genre.id === 'rage' ? 0.3 : 0.15,
-    lofi: genre.mix.lofi,
+    glue: palette
+      ? Math.max(0.05, Math.min(0.85, (palette.compression.ratio - 1) / 3.2 + (palette.compression.thresholdDb + 18) / 60))
+      : genre.mix.glue,
+    saturation: palette ? palette.saturationDrive
+      : genre.id === 'phonk' || genre.id === 'rage' ? 0.3 : 0.15,
+    lofi: palette ? 0 : genre.mix.lofi,
     // the limiter works on samples: 0.4 dB of margin keeps inter-sample peaks under -1 dBTP
-    ceiling: -1.4,
-    width: genre.id === 'lofi' || genre.id === 'boombap' ? 0.95 : ['house', 'dnb', 'ukg', 'amapiano'].includes(genre.id) ? 1.15 : 1.05,
+    ceiling: palette ? Math.min(-1.2, palette.ceilingDbtpApprox - 0.4) : -1.4,
+    width: palette
+      ? Math.max(0.85, Math.min(1.3, palette.width + 0.15))
+      : genre.id === 'lofi' || genre.id === 'boombap' ? 0.95 : ['house', 'dnb', 'ukg', 'amapiano'].includes(genre.id) ? 1.15 : 1.05,
     drive: 0,
     eqLow: 0,
     eqLowMid: 0,
-    eqPresence: 0,
-    eqHigh: 0,
+    eqPresence: palette ? palette.presenceDb : 0,
+    eqHigh: palette ? palette.airDb : 0,
     volume: 0,
   };
   let p: Project = { ...project, master };
-  const lines: string[] = [`Chaîne master : glue ${Math.round(master.glue * 100)} %, saturation ${Math.round(master.saturation * 100)} %${master.lofi ? `, vinyle ${Math.round(master.lofi * 100)} %` : ''}, plafond ${master.ceiling} dBFS.`];
+  const lines: string[] = [`Chaîne master : glue ${Math.round(master.glue * 100)} %, saturation ${Math.round(master.saturation * 100)} %${master.lofi ? `, vinyle ${Math.round(master.lofi * 100)} %` : ''}, plafond ${master.ceiling} dBFS${palette ? `, largeur ×${master.width.toFixed(2)}, présence ${palette.presenceDb >= 0 ? '+' : ''}${palette.presenceDb} dB, air ${palette.airDb >= 0 ? '+' : ''}${palette.airDb} dB — palette du blueprint « ${blueprint!.name} » (compression ${palette.compression.ratio}:1 @ ${palette.compression.thresholdDb} dB, mono sous ${palette.monoBelowHz} Hz, cible ${palette.loudnessTargetLufsApprox} LUFS)` : ''}.`];
   if (!ctx.render) return { project: p, lines };
   // the loudest part (the hook) decides the level; four bars of it are enough to measure
   const hook = p.patterns.find((x) => x.part === 'hook' || x.part === 'drop' || x.part === 'loop') ?? p.patterns[0];
@@ -308,7 +359,11 @@ export async function autoMaster(project: Project, genre: GenreProfile, ctx: Age
   // their peaks and their loudest moments)
   const goal = master.loudness ?? 'balanced';
   const budget = LIMITER_BUDGET[goal];
-  const target = goal === 'streaming' ? Math.min(genre.mix.lufs, -13) : goal === 'balanced' ? Math.min(genre.mix.lufs, -9.5) : genre.mix.lufs;
+  const target = palette
+    ? goal === 'streaming' ? Math.min(palette.loudnessTargetLufsApprox, -13)
+      : goal === 'balanced' ? palette.loudnessTargetLufsApprox
+        : Math.min(-9, palette.loudnessTargetLufsApprox + 2)
+    : goal === 'streaming' ? Math.min(genre.mix.lufs, -13) : goal === 'balanced' ? Math.min(genre.mix.lufs, -9.5) : genre.mix.lufs;
   // where the peaks and the loudness sit before the limiter: measured 12 dB under it
   p = { ...p, master: { ...master, drive: -12 } };
   checkAborted(ctx.signal);
