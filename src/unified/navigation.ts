@@ -16,74 +16,84 @@ export type Surface =
 
 export interface Destination {
   id: string;
+  /** Libellé d'usage en français, toujours en premier. */
   label: string;
+  /** Nom technique / précision, en sous-titre discret. */
+  sub: string;
   icon: string;
-  surfaces: { label: string; surface: Surface }[];
+  surfaces: { label: string; sub: string; surface: Surface }[];
 }
 
-/** Navigation unifiée demandée : 10 destinations, sous-écrans réels des deux codebases. */
+/**
+ * Navigation unifiée : 10 destinations, sous-écrans réels des deux
+ * codebases. Libellés FR d'usage d'abord (retour terrain PC : le jargon
+ * AgentHub/AgentOS/ModelLab/Runtime en premier plan rendait l'app
+ * illisible) ; le nom technique reste en sous-titre et dans la
+ * recherche, aucune surface n'est renommée en profondeur.
+ */
 export const DESTINATIONS: Destination[] = [
-  { id: 'accueil', label: 'Accueil', icon: '⌂', surfaces: [
-    { label: 'Hub', surface: { kind: 'crewos', app: 'hub' } },
-    { label: 'Projet BeatCrew', surface: { kind: 'beatcrew', view: 'project' } },
+  { id: 'accueil', label: 'Accueil', sub: 'Projet et vue d’ensemble', icon: '⌂', surfaces: [
+    { label: 'Vue d’ensemble', sub: 'Hub CrewOS · modules et activité', surface: { kind: 'crewos', app: 'hub' } },
+    { label: 'Projet et exports', sub: 'Projet BeatCrew · WAV, MIDI, sauvegarde', surface: { kind: 'beatcrew', view: 'project' } },
+    { label: 'Pont CrewOS', sub: 'Échanges BeatCrew ↔ CrewOS', surface: { kind: 'beatcrew', view: 'crewos' } },
   ] },
-  { id: 'studio', label: 'Studio BeatCrew', icon: '▦', surfaces: [
-    { label: 'Séquenceur', surface: { kind: 'beatcrew', view: 'sequencer' } },
-    { label: 'Piano roll', surface: { kind: 'beatcrew', view: 'pianoroll' } },
-    { label: 'Pads', surface: { kind: 'beatcrew', view: 'pads' } },
-    { label: 'Sampler', surface: { kind: 'beatcrew', view: 'sampler' } },
-    { label: 'Morceau', surface: { kind: 'beatcrew', view: 'song' } },
-    { label: 'DrumLab', surface: { kind: 'crewos', app: 'drumlab' } },
-    { label: 'ChordForge', surface: { kind: 'crewos', app: 'chordforge' } },
-    { label: 'Arrangement', surface: { kind: 'crewos', app: 'arrangementmap' } },
+  { id: 'studio', label: 'Studio', sub: 'Composer et arranger', icon: '▦', surfaces: [
+    { label: 'Séquenceur', sub: 'Steps et groove', surface: { kind: 'beatcrew', view: 'sequencer' } },
+    { label: 'Piano roll', sub: 'Notes et accords', surface: { kind: 'beatcrew', view: 'pianoroll' } },
+    { label: 'Pads', sub: 'Jouer au doigt', surface: { kind: 'beatcrew', view: 'pads' } },
+    { label: 'Sampler', sub: 'Découper et rejouer un son', surface: { kind: 'beatcrew', view: 'sampler' } },
+    { label: 'Morceau', sub: 'Sections et arrangement', surface: { kind: 'beatcrew', view: 'song' } },
+    { label: 'Batterie', sub: 'DrumLab · kits et layering', surface: { kind: 'crewos', app: 'drumlab' } },
+    { label: 'Accords', sub: 'ChordForge · progressions', surface: { kind: 'crewos', app: 'chordforge' } },
+    { label: 'Arrangement', sub: 'ArrangementMap · sections et énergie', surface: { kind: 'crewos', app: 'arrangementmap' } },
   ] },
-  { id: 'bibliotheque', label: 'Bibliothèque', icon: '▤', surfaces: [
-    { label: 'SampleVault', surface: { kind: 'crewos', app: 'samplevault' } },
-    { label: 'SmartSearch', surface: { kind: 'crewos', app: 'smartsearch' } },
-    { label: 'PatchVault', surface: { kind: 'crewos', app: 'patchvault' } },
-    { label: 'StemVault', surface: { kind: 'crewos', app: 'stemvault' } },
-    { label: 'Voice Sample Lab', surface: { kind: 'unified', id: 'voice-lab' } },
-    { label: 'Plugins internes', surface: { kind: 'unified', id: 'plugin-suite' } },
+  { id: 'bibliotheque', label: 'Bibliothèque', sub: 'Sons, voix et effets', icon: '▤', surfaces: [
+    { label: 'Samples', sub: 'SampleVault · ta banque de sons', surface: { kind: 'crewos', app: 'samplevault' } },
+    { label: 'Recherche de sons', sub: 'SmartSearch · recherche locale', surface: { kind: 'crewos', app: 'smartsearch' } },
+    { label: 'Presets', sub: 'PatchVault · réglages de synthé', surface: { kind: 'crewos', app: 'patchvault' } },
+    { label: 'Pistes séparées', sub: 'StemVault · stems et versions', surface: { kind: 'crewos', app: 'stemvault' } },
+    { label: 'Voix et tags', sub: 'Voice Sample Lab · voix originales', surface: { kind: 'unified', id: 'voice-lab' } },
+    { label: 'Effets internes', sub: 'Plugins internes · suite maison', surface: { kind: 'unified', id: 'plugin-suite' } },
   ] },
-  { id: 'idees', label: 'Idées', icon: '✦', surfaces: [
-    { label: 'IdeaCatcher', surface: { kind: 'crewos', app: 'ideacatcher' } },
-    { label: 'MindCrew', surface: { kind: 'crewos', app: 'mindcrew' } },
-    { label: 'TimeCapsule', surface: { kind: 'crewos', app: 'timecapsule' } },
+  { id: 'idees', label: 'Idées', sub: 'Capturer et faire mûrir', icon: '✦', surfaces: [
+    { label: 'Capturer une idée', sub: 'IdeaCatcher · idées brutes', surface: { kind: 'crewos', app: 'ideacatcher' } },
+    { label: 'Notes liées', sub: 'MindCrew · second cerveau', surface: { kind: 'crewos', app: 'mindcrew' } },
+    { label: 'Versions et snapshots', sub: 'TimeCapsule · revenir en arrière', surface: { kind: 'crewos', app: 'timecapsule' } },
   ] },
-  { id: 'agents', label: 'Agents / THE Brain', icon: '◎', surfaces: [
-    { label: 'Agents BeatCrew', surface: { kind: 'beatcrew', view: 'agents' } },
-    { label: 'AgentHub', surface: { kind: 'crewos', app: 'agenthub' } },
-    { label: 'AgentOS', surface: { kind: 'crewos', app: 'agentos' } },
-    { label: 'ModelLab / THE Brain', surface: { kind: 'crewos', app: 'modellab' } },
-    { label: 'AI Gateway', surface: { kind: 'crewos', app: 'aigateway' } },
+  { id: 'agents', label: 'Agents', sub: 'La crew et son cerveau', icon: '◎', surfaces: [
+    { label: 'Créer avec la crew', sub: 'Agents BeatCrew · les 12 agents', surface: { kind: 'beatcrew', view: 'agents' } },
+    { label: 'Consulter un agent', sub: 'AgentHub · questions ciblées', surface: { kind: 'crewos', app: 'agenthub' } },
+    { label: 'Missions autonomes', sub: 'AgentOS · débat et mémoire', surface: { kind: 'crewos', app: 'agentos' } },
+    { label: 'Cerveau et modèles', sub: 'ModelLab / THE Brain · routage local', surface: { kind: 'crewos', app: 'modellab' } },
+    { label: 'IA gratuites', sub: 'AI Gateway · local et cloud consenti', surface: { kind: 'crewos', app: 'aigateway' } },
   ] },
-  { id: 'mix', label: 'Mix / Effets', icon: '≋', surfaces: [
-    { label: 'Mixeur BeatCrew', surface: { kind: 'beatcrew', view: 'mixer' } },
-    { label: 'MixCheck', surface: { kind: 'crewos', app: 'mixcheck' } },
-    { label: 'EarLab', surface: { kind: 'crewos', app: 'earlab' } },
-    { label: 'Signature', surface: { kind: 'crewos', app: 'signaturelab' } },
+  { id: 'mix', label: 'Mix et effets', sub: 'Sonorité, auto ou manuel', icon: '≋', surfaces: [
+    { label: 'Mixeur', sub: 'Mixeur BeatCrew · niveaux et effets', surface: { kind: 'beatcrew', view: 'mixer' } },
+    { label: 'Contrôle du mix', sub: 'MixCheck · comparer à une référence', surface: { kind: 'crewos', app: 'mixcheck' } },
+    { label: 'Oreille', sub: 'EarLab · entraînement auditif', surface: { kind: 'crewos', app: 'earlab' } },
+    { label: 'Signature sonore', sub: 'SignatureLab · ton identité', surface: { kind: 'crewos', app: 'signaturelab' } },
   ] },
-  { id: 'release', label: 'Release / Droits', icon: '↗', surfaces: [
-    { label: 'ReleaseDeck', surface: { kind: 'crewos', app: 'releasedeck' } },
-    { label: 'BeatStore', surface: { kind: 'crewos', app: 'beatstore' } },
-    { label: 'RightsLedger', surface: { kind: 'crewos', app: 'rightsledger' } },
-    { label: 'Originality Guard', surface: { kind: 'crewos', app: 'originalityguard' } },
+  { id: 'release', label: 'Sorties et droits', sub: 'Publier en règle', icon: '↗', surfaces: [
+    { label: 'Préparer une sortie', sub: 'ReleaseDeck · checklist de sortie', surface: { kind: 'crewos', app: 'releasedeck' } },
+    { label: 'Boutique de beats', sub: 'BeatStore · catalogue et licences', surface: { kind: 'crewos', app: 'beatstore' } },
+    { label: 'Droits et licences', sub: 'RightsLedger · splits et clearance', surface: { kind: 'crewos', app: 'rightsledger' } },
+    { label: 'Originalité', sub: 'Originality Guard · similarité locale', surface: { kind: 'crewos', app: 'originalityguard' } },
   ] },
-  { id: 'spotify', label: 'Spotify / Ressources', icon: '♫', surfaces: [
-    { label: 'TasteBridge', surface: { kind: 'crewos', app: 'tastebridge' } },
-    { label: 'Resource Hunter', surface: { kind: 'crewos', app: 'resourcehunter' } },
-    { label: 'GenreAtlas', surface: { kind: 'crewos', app: 'genreatlas' } },
+  { id: 'spotify', label: 'Spotify et ressources', sub: 'Goûts et sons gratuits', icon: '♫', surfaces: [
+    { label: 'Ton goût Spotify', sub: 'TasteBridge · métadonnées autorisées', surface: { kind: 'crewos', app: 'tastebridge' } },
+    { label: 'Ressources gratuites', sub: 'Resource Hunter · licences claires', surface: { kind: 'crewos', app: 'resourcehunter' } },
+    { label: 'Styles du monde', sub: 'GenreAtlas · atlas des genres', surface: { kind: 'crewos', app: 'genreatlas' } },
   ] },
-  { id: 'runtime', label: 'Runtime / Cluster / Cloud', icon: '⬢', surfaces: [
-    { label: 'Studio OS BeatCrew', surface: { kind: 'beatcrew', view: 'studio' } },
-    { label: 'Modèles audio', surface: { kind: 'crewos', app: 'audiomodels' } },
-    { label: 'Rendu distribué', surface: { kind: 'crewos', app: 'distributedrender' } },
-    { label: 'SyncBridge', surface: { kind: 'crewos', app: 'syncbridge' } },
+  { id: 'runtime', label: 'Modèles et appareils', sub: 'Local, cluster et cloud', icon: '⬢', surfaces: [
+    { label: 'Studio autonome', sub: 'Studio OS BeatCrew · runtime et cluster', surface: { kind: 'beatcrew', view: 'studio' } },
+    { label: 'Modèles audio', sub: 'Modèles locaux sur l’appareil', surface: { kind: 'crewos', app: 'audiomodels' } },
+    { label: 'Rendu partagé', sub: 'Rendu distribué · PC et téléphones', surface: { kind: 'crewos', app: 'distributedrender' } },
+    { label: 'Synchro et pont', sub: 'SyncBridge · fichiers et sauvegarde', surface: { kind: 'crewos', app: 'syncbridge' } },
   ] },
-  { id: 'reglages', label: 'Réglages', icon: '⚙', surfaces: [
-    { label: 'Réglages BeatCrew', surface: { kind: 'beatcrew', view: 'settings' } },
-    { label: 'BackupMesh', surface: { kind: 'crewos', app: 'backupmesh' } },
-    { label: 'Natif / diagnostics', surface: { kind: 'crewos', app: 'nativehub' } },
+  { id: 'reglages', label: 'Réglages', sub: 'Audio, clés et sauvegarde', icon: '⚙', surfaces: [
+    { label: 'Réglages de l’app', sub: 'Réglages BeatCrew · audio et clés', surface: { kind: 'beatcrew', view: 'settings' } },
+    { label: 'Sauvegardes', sub: 'BackupMesh · copies chiffrées', surface: { kind: 'crewos', app: 'backupmesh' } },
+    { label: 'Appareil et diagnostics', sub: 'Natif / diagnostics · Android et Windows', surface: { kind: 'crewos', app: 'nativehub' } },
   ] },
 ];
 
@@ -174,9 +184,9 @@ export function unifiedSearch(query: string, workspace: WorkspaceState, project:
     );
   }
   for (const d of DESTINATIONS) {
-    push({ label: d.label, detail: 'Destination', surface: d.surfaces[0]!.surface }, 'destination section');
+    push({ label: d.label, detail: `Destination · ${d.sub}`, surface: d.surfaces[0]!.surface }, `destination section ${d.sub}`);
     for (const s of d.surfaces) {
-      push({ label: s.label, detail: `Écran · ${d.label}`, surface: s.surface }, `ecran ${d.label}`);
+      push({ label: s.label, detail: `Écran · ${d.label} · ${s.sub}`, surface: s.surface }, `ecran ${d.label} ${d.sub} ${s.sub}`);
     }
   }
   for (const [id, label] of Object.entries(APP_LABELS)) {
