@@ -1,6 +1,17 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
+// Écran Créer / Agents — direction C « Crew vivante », complète.
+// Mobile : bandeau crew en haut du brief, prompt + style + ambiance visibles,
+// personnalisation en accordéons (valeur actuelle dans le résumé, ≤ 1 tap),
+// CTA sticky, grille des 12 agents, fil d'activité, post-génération en avant.
+// PC (≥ 1100 px, voir agents-crew.css) : brief | équipe permanente | fil
+// latéral, personnalisation ouverte d'emblée, densité pro clavier/souris.
+// Aucune fonction de l'ancien écran n'a disparu : moteur local/cloud/Claude,
+// structure, sample, énergie, complexité, tempo, tonalité, blueprint musique
+// du monde, morceau de référence, historique + signalement IA, critique
+// (J'aime / Pas pour moi), retouches rapides, chat, exports WAV/MP3/projet.
+
+import { useEffect, useRef, useState, type ReactNode } from 'react';
 import { GENRES, MOODS } from '../../agents/genres';
-import { CREW, type AgentEvent, type AgentId, type Brief, type SamplingChoice, type Structure } from '../../agents/types';
+import { CREW, type AgentEvent, type Brief, type SamplingChoice, type Structure } from '../../agents/types';
 import { NOTE_NAMES_FR, SCALE_LABELS, keyLabel } from '../../core/theory';
 import type { ReferenceTrack, ScaleName } from '../../core/types';
 import { analyseReference, describeReference } from '../../audio/reference';
@@ -12,6 +23,8 @@ import { modelInfo } from '../../agents/claude/models';
 import { Icon } from '../Icon';
 import { ALL_MUSIC_BLUEPRINTS } from '../../unified/musicBlueprints';
 import { APP_VERSION, DEMO, sendReport } from '../../platform';
+import { AgentAvatar, CrewPresence, CrewStrip } from './CrewPresence';
+import './agents-crew.css';
 
 const QUICK: Array<{ id: Parameters<typeof quickAction>[0]; label: string }> = [
   { id: 'drums', label: 'Nouvelle batterie' },
@@ -26,14 +39,15 @@ const QUICK: Array<{ id: Parameters<typeof quickAction>[0]; label: string }> = [
 
 const SCALES: ScaleName[] = ['minor', 'major', 'harmonicMinor', 'dorian', 'phrygian', 'mixolydian', 'lydian'];
 
-function Avatar({ id, size }: { id: AgentId; size?: number }) {
-  const a = CREW[id];
-  return (
-    <div className="avatar" style={{ background: a.color, width: size, height: size }} aria-hidden="true">
-      {a.name.slice(0, 1)}
-    </div>
-  );
-}
+const KIND_LABEL: Record<AgentEvent['kind'], string> = {
+  start: 'commence',
+  info: 'info',
+  think: 'réfléchit',
+  tool: 'outil',
+  done: 'terminé',
+  warn: 'attention',
+  error: 'erreur',
+};
 
 const REPORT_REASONS = ['Offensant ou haineux', 'Dangereux ou illégal', 'Faux ou trompeur', 'Autre'];
 
@@ -61,18 +75,20 @@ function Report({ e }: { e: AgentEvent }) {
 function Message({ e }: { e: AgentEvent }) {
   const a = CREW[e.agent];
   const cls = e.kind === 'tool' || e.kind === 'think' ? 'tool' : e.kind === 'warn' ? 'warn' : e.kind === 'error' ? 'error' : e.kind === 'done' ? 'done' : '';
+  const time = new Date(e.time).toLocaleTimeString('fr-FR', { hour: '2-digit', minute: '2-digit' });
   return (
     <div className="msg">
-      <Avatar id={e.agent} />
+      <AgentAvatar id={e.agent} size={32} />
       <div className={`bubble ${cls}`}>
-        {e.kind !== 'tool' && e.kind !== 'think' && (
-          <div className="who">
-            <b style={{ color: a.color }}>{a.name}</b> · {a.role}
-            {e.ai && <span className="tiny muted"> · généré par IA</span>}
-          </div>
-        )}
+        <div className="who">
+          <b style={{ color: a.color }}>{a.name}</b>
+          <span>· {a.role}</span>
+          <span className={`cv-kind is-${e.kind}`}>{KIND_LABEL[e.kind]}</span>
+          <span className="tiny muted">{time}</span>
+          {e.ai && <span className="tiny muted">· généré par IA</span>}
+        </div>
         <p>{e.kind === 'tool' ? `${a.name} › ${e.text}` : e.kind === 'think' ? `${a.name} réfléchit…` : e.text}</p>
-        {(e.detail || e.kind === 'think') && e.detail && (
+        {e.detail && (
           <details>
             <summary>{e.kind === 'think' ? 'Voir sa réflexion' : 'Détails'}</summary>
             <pre>{e.detail}</pre>
@@ -101,6 +117,30 @@ function EnergyStrip({ energy, sections }: { energy: number[]; sections: number[
     </svg>
   );
 }
+
+type GroupId = 'moteur' | 'forme' | 'tempo' | 'monde' | 'reference';
+
+/** Accordéon de personnalisation : le résumé porte la valeur actuelle. */
+function Group({ id, title, value, open, onToggle, children }: {
+  id: GroupId;
+  title: string;
+  value: string;
+  open: boolean;
+  onToggle: (id: GroupId, open: boolean) => void;
+  children: ReactNode;
+}) {
+  return (
+    <details className="cv-group" open={open} onToggle={(e) => onToggle(id, e.currentTarget.open)}>
+      <summary>
+        <span>{title}</span>
+        <span className="cv-group-value">{value}</span>
+      </summary>
+      <div className="cv-group-body">{children}</div>
+    </details>
+  );
+}
+
+type FeedFilter = 'tout' | 'messages' | 'outils';
 
 export function AgentsView() {
   const busy = useStore((s) => s.busy);
@@ -136,18 +176,28 @@ export function AgentsView() {
   const [chat, setChat] = useState('');
   const [reference, setReference] = useState<ReferenceTrack | null>(null);
   const [refState, setRefState] = useState<{ busy: boolean; error: string }>({ busy: false, error: '' });
-  // Formulaire facultatif replié sur mobile (prompt + style + CTA suffisent
-  // pour générer), ouvert d'emblée sur desktop. Ouvert aussi si un brief
-  // prérempli porte des réglages avancés, pour ne rien cacher.
-  const [personnaliser, setPersonnaliser] = useState(
-    () => typeof window === 'undefined'
-      || !window.matchMedia('(max-width: 820px)').matches
-      || !!(pending?.worldBlueprintId || pending?.bpm || pending?.key),
-  );
+  const [feedFilter, setFeedFilter] = useState<FeedFilter>('tout');
+  // Personnalisation : accordéons repliés sur mobile (prompt + style +
+  // ambiance + CTA suffisent), ouverts d'emblée sur PC — pas d'accordéon
+  // forcé au grand écran. Ouverts aussi si un brief prérempli porte des
+  // réglages avancés, pour ne rien cacher.
+  const [openGroups, setOpenGroups] = useState<Record<GroupId, boolean>>(() => {
+    const desktop = typeof window === 'undefined' || window.matchMedia('(min-width: 821px)').matches;
+    return {
+      moteur: desktop,
+      forme: desktop,
+      tempo: desktop || !!(pending?.bpm || pending?.key),
+      monde: desktop || !!pending?.worldBlueprintId,
+      reference: desktop,
+    };
+  });
+  const toggleGroup = (id: GroupId, open: boolean) =>
+    setOpenGroups((g) => (g[id] === open ? g : { ...g, [id]: open }));
   const [exportBusy, setExportBusy] = useState('');
   const refInput = useRef<HTMLInputElement>(null);
   const feedRef = useRef<HTMLDivElement>(null);
-  const studioRef = useRef<HTMLDivElement>(null);
+  const crewRef = useRef<HTMLDivElement>(null);
+  const genresRef = useRef<HTMLDivElement>(null);
   const claude = !DEMO && settings.agentMode === 'claude';
   const gateway = !DEMO && settings.agentMode === 'gateway';
   const claudeOk = claude && !!settings.apiKey;
@@ -155,19 +205,26 @@ export function AgentsView() {
   useEffect(() => {
     const el = feedRef.current;
     if (el) el.scrollTop = el.scrollHeight;
-  }, [log.length]);
+  }, [log.length, feedFilter]);
 
-  const active = useMemo(() => {
-    const set = new Set<AgentId>();
-    if (!busy || log.length === 0) return set;
-    // Référence = dernier événement du log, pas Date.now() pendant le
-    // rendu (purity) : agents intervenus dans les 8 s avant lui.
-    const latest = log[log.length - 1]!.time;
-    for (let i = log.length - 1; i >= 0 && i >= log.length - 6; i--) if (latest - log[i].time < 8000) set.add(log[i].agent);
-    return set;
-  }, [busy, log]);
+  // Rail des styles (mobile) : amener le style choisi dans le champ, sans
+  // faire défiler la page.
+  useEffect(() => {
+    const rail = genresRef.current;
+    const on = rail?.querySelector<HTMLElement>('.genre.on');
+    if (rail && on && rail.scrollWidth > rail.clientWidth) {
+      rail.scrollLeft = Math.max(0, on.offsetLeft - 12);
+    }
+    // une seule fois au montage : ensuite l'utilisateur fait défiler lui-même
+  }, []);
 
-  const g = GENRES.find((x) => x.id === genre) ?? GENRES[0];
+  const g = GENRES.find((x) => x.id === genre) ?? GENRES[0]!;
+  const moodLabel = MOODS.find((m) => m.id === mood)?.label ?? mood;
+  const engineLabel = claude ? 'Claude' : gateway ? 'Cloud gratuit' : 'Intégré léger';
+  const blueprint = ALL_MUSIC_BLUEPRINTS.find((b) => b.id === worldBlueprintId);
+  const shownLog = feedFilter === 'tout'
+    ? log
+    : log.filter((e) => (feedFilter === 'outils' ? e.kind === 'tool' || e.kind === 'think' : e.kind !== 'tool' && e.kind !== 'think'));
 
   const pickReference = async (file?: File) => {
     if (!file) return;
@@ -198,8 +255,8 @@ export function AgentsView() {
       worldDeep: !!worldBlueprintId,
     };
     void generateBeat(brief);
-    // on a phone the studio is below the brief: show the crew at work
-    if (window.innerWidth < 1100) setTimeout(() => studioRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' }), 50);
+    // on a phone the crew is below the brief: show the team at work
+    if (window.innerWidth < 1100) setTimeout(() => crewRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' }), 50);
   };
 
   const send = () => {
@@ -209,7 +266,7 @@ export function AgentsView() {
     void askCrew(t);
   };
 
-  // Barre post-génération : écoute et export sans quitter l'écran Agents.
+  // Barre post-génération : écoute et export sans quitter l'écran Créer.
   const generated = !busy && (!!project.genre || log.some((e) => e.agent === 'producer' && e.kind === 'done'));
   const runExport = async (label: string, fn: () => Promise<string | null>) => {
     setExportBusy(label);
@@ -224,45 +281,62 @@ export function AgentsView() {
   };
 
   return (
-    <div className="view">
-      <div className="studio">
-        <div className="col" style={{ gap: 14 }}>
-          <div className="card col" style={{ gap: 12 }}>
-            <div className="row">
-              <h2 className="grow">Nouveau beat</h2>
-            </div>
+    <div className="view cv">
+      <div className="cv-layout">
+        {/* ---------- Brief : primaire visible, secondaire en accordéons ---------- */}
+        <section className="card cv-brief">
+          <div className="cv-brief-head">
+            <h2>Nouveau beat</h2>
+            <p>Décris, choisis un style, lance l’équipe : le morceau naît sous tes yeux.</p>
+          </div>
+
+          {/* Crew vivante dès le premier écran mobile (sur PC : grille latérale) */}
+          <div className="cv-strip-wrap">
+            <CrewStrip log={log} busy={busy} />
+          </div>
+
+          <div className="field">
+            <label htmlFor="cv-prompt">Décris ton beat (facultatif)</label>
             <textarea
-              placeholder="Décris ton beat (facultatif) : « un drill sombre avec un sample de chœur », « afro joyeux avec de la guitare à 104 BPM »…"
+              id="cv-prompt"
+              className="cv-prompt"
+              placeholder="« un drill sombre avec un sample de chœur », « afro joyeux avec de la guitare à 104 BPM »…"
               value={prompt}
               onChange={(e) => setPrompt(e.target.value)}
               rows={2}
             />
-            <div className="field">
-              <label>Style</label>
-              <div className="genres">
-                {GENRES.map((x) => (
-                  <button key={x.id} className={`genre ${genre === x.id ? 'on' : ''}`} aria-pressed={genre === x.id} onClick={() => setGenre(x.id)} title={x.description}>
-                    <b>{x.name}</b>
-                    <span>{x.bpm[0]}–{x.bpm[1]} BPM</span>
-                  </button>
-                ))}
-              </div>
-              <p className="tiny muted">{g.description}</p>
+          </div>
+
+          <div className="field">
+            <label>Style</label>
+            <div className="genres" ref={genresRef}>
+              {GENRES.map((x) => (
+                <button key={x.id} className={`genre ${genre === x.id ? 'on' : ''}`} aria-pressed={genre === x.id} onClick={() => setGenre(x.id)} title={x.description}>
+                  <b>{x.name}</b>
+                  <span>{x.bpm[0]}–{x.bpm[1]} BPM</span>
+                </button>
+              ))}
             </div>
-            <details open={personnaliser} onToggle={(e) => setPersonnaliser(e.currentTarget.open)}>
-              <summary style={{ minHeight: 48, display: 'flex', alignItems: 'center', gap: 8, cursor: 'pointer', fontWeight: 600 }}>
-                Personnaliser
-                <span className="tiny muted" style={{ fontWeight: 400 }}>moteur, ambiance, tempo, référence… (facultatif)</span>
-              </summary>
-              <div className="col" style={{ gap: 12, paddingTop: 12 }}>
-            <div className="field">
-              <label>Moteur des agents</label>
-              <div className="seg" role="group" aria-label="Moteur des agents" style={{ flexWrap: 'wrap' }}>
+            <p className="cv-genre-desc">{g.description}</p>
+          </div>
+
+          <div className="field">
+            <label>Ambiance</label>
+            <div className="row wrap">
+              {MOODS.map((m) => (
+                <button key={m.id} className={`chip ${mood === m.id ? 'on' : ''}`} aria-pressed={mood === m.id} onClick={() => setMood(m.id)}>{m.label}</button>
+              ))}
+            </div>
+          </div>
+
+          <div className="cv-groups">
+            <Group id="moteur" title="Moteur des agents" value={engineLabel} open={openGroups.moteur} onToggle={toggleGroup}>
+              <div className="seg" role="group" aria-label="Moteur des agents">
                 <button className={!claude && !gateway ? 'on' : ''} aria-pressed={!claude && !gateway} onClick={() => useStore.getState().setSettings({ agentMode: 'local' })}>Intégré léger</button>
                 <button className={gateway ? 'on' : ''} aria-pressed={gateway} disabled={DEMO} title={DEMO ? 'Disponible dans l’app Android ou Windows' : 'Renfort cloud gratuit ponctuel, résultats distillés localement'} onClick={() => useStore.getState().setSettings({ agentMode: 'gateway' })}>Cloud gratuit</button>
                 <button className={claude ? 'on' : ''} aria-pressed={claude} disabled={DEMO} title={DEMO ? 'Disponible dans l’app Android ou Windows' : undefined} onClick={() => useStore.getState().setSettings({ agentMode: 'claude' })}>Claude</button>
               </div>
-              <p className="small muted">
+              <p className="cv-hint">
                 {claude
                   ? claudeOk
                     ? `L’équipe locale fait un premier jet, puis Maestro (${modelInfo(settings.model).label}) et ses spécialistes le retravaillent selon ta demande.`
@@ -271,83 +345,108 @@ export function AgentsView() {
                     ? 'Renfort cloud gratuit ponctuel branché aux outils des agents ; le socle intégré léger reste le défaut et distille les résultats utiles localement.'
                     : 'Intelligence intégrée et légère dans BeatCrew, sans application externe ni gros modèle : symbolique, règles expertes, goût et RAG local.'}
               </p>
-            </div>
-            <div className="field">
-              <label>Ambiance</label>
-              <div className="row wrap">
-                {MOODS.map((m) => (
-                  <button key={m.id} className={`chip ${mood === m.id ? 'on' : ''}`} aria-pressed={mood === m.id} onClick={() => setMood(m.id)}>{m.label}</button>
-                ))}
-              </div>
-            </div>
-            <div className="row wrap" style={{ gap: 14 }}>
-              <div className="field">
-                <label>Structure</label>
-                <div className="seg" role="group" aria-label="Structure">
-                  <button className={structure === 'loop' ? 'on' : ''} aria-pressed={structure === 'loop'} onClick={() => setStructure('loop')}>Boucle</button>
-                  <button className={structure === 'song' ? 'on' : ''} aria-pressed={structure === 'song'} onClick={() => setStructure('song')}>Morceau complet</button>
+            </Group>
+
+            <Group
+              id="forme"
+              title="Structure, sample, intensité"
+              value={`${structure === 'song' ? 'Morceau complet' : 'Boucle'} · Sample ${sampling === 'auto' ? 'auto' : sampling === 'on' ? 'oui' : 'non'}`}
+              open={openGroups.forme}
+              onToggle={toggleGroup}
+            >
+              <div className="row wrap" style={{ gap: 14 }}>
+                <div className="field">
+                  <label>Structure</label>
+                  <div className="seg" role="group" aria-label="Structure">
+                    <button className={structure === 'loop' ? 'on' : ''} aria-pressed={structure === 'loop'} onClick={() => setStructure('loop')}>Boucle</button>
+                    <button className={structure === 'song' ? 'on' : ''} aria-pressed={structure === 'song'} onClick={() => setStructure('song')}>Morceau complet</button>
+                  </div>
+                </div>
+                <div className="field">
+                  <label>Sample</label>
+                  <div className="seg" role="group" aria-label="Sample">
+                    <button className={sampling === 'auto' ? 'on' : ''} aria-pressed={sampling === 'auto'} onClick={() => setSampling('auto')}>Auto</button>
+                    <button className={sampling === 'on' ? 'on' : ''} aria-pressed={sampling === 'on'} onClick={() => setSampling('on')}>Oui</button>
+                    <button className={sampling === 'off' ? 'on' : ''} aria-pressed={sampling === 'off'} onClick={() => setSampling('off')}>Non</button>
+                  </div>
                 </div>
               </div>
-              <div className="field">
-                <label>Sample</label>
-                <div className="seg" role="group" aria-label="Sample">
-                  <button className={sampling === 'auto' ? 'on' : ''} aria-pressed={sampling === 'auto'} onClick={() => setSampling('auto')}>Auto</button>
-                  <button className={sampling === 'on' ? 'on' : ''} aria-pressed={sampling === 'on'} onClick={() => setSampling('on')}>Oui</button>
-                  <button className={sampling === 'off' ? 'on' : ''} aria-pressed={sampling === 'off'} onClick={() => setSampling('off')}>Non</button>
+              <div className="slider">
+                <span id="lbl-energy">Énergie</span>
+                <input type="range" min={0} max={1} step={0.01} value={energy} onChange={(e) => setEnergy(+e.target.value)} aria-labelledby="lbl-energy" aria-valuetext={`${Math.round(energy * 100)} %`} />
+                <span className="val">{Math.round(energy * 100)} %</span>
+              </div>
+              <div className="slider">
+                <span id="lbl-complexity">Complexité</span>
+                <input type="range" min={0} max={1} step={0.01} value={complexity} onChange={(e) => setComplexity(+e.target.value)} aria-labelledby="lbl-complexity" aria-valuetext={`${Math.round(complexity * 100)} %`} />
+                <span className="val">{Math.round(complexity * 100)} %</span>
+              </div>
+            </Group>
+
+            <Group
+              id="tempo"
+              title="Tempo et tonalité"
+              value={`${autoBpm ? 'Tempo auto' : `${bpm} BPM`} · ${autoKey ? 'Tonalité auto' : `${NOTE_NAMES_FR[keyRoot]} ${SCALE_LABELS[keyScale]}`}`}
+              open={openGroups.tempo}
+              onToggle={toggleGroup}
+            >
+              <div className="row wrap" style={{ gap: 14 }}>
+                <div className="row">
+                  <button className={`chip ${autoBpm ? 'on' : ''}`} aria-pressed={autoBpm} onClick={() => setAutoBpm(!autoBpm)}>Tempo auto</button>
+                  {!autoBpm && <input className="input" type="number" min={50} max={220} value={bpm} onChange={(e) => setBpm(+e.target.value)} style={{ width: 88 }} aria-label="BPM" />}
+                </div>
+                <div className="row wrap">
+                  <button className={`chip ${autoKey ? 'on' : ''}`} aria-pressed={autoKey} onClick={() => setAutoKey(!autoKey)}>Tonalité auto</button>
+                  {!autoKey && (
+                    <>
+                      <select value={keyRoot} onChange={(e) => setKeyRoot(+e.target.value)} aria-label="Tonique">
+                        {NOTE_NAMES_FR.map((n, i) => <option key={n} value={i}>{n}</option>)}
+                      </select>
+                      <select value={keyScale} onChange={(e) => setKeyScale(e.target.value as ScaleName)} aria-label="Gamme">
+                        {SCALES.map((s) => <option key={s} value={s}>{SCALE_LABELS[s]}</option>)}
+                      </select>
+                    </>
+                  )}
                 </div>
               </div>
-            </div>
-            <div className="slider">
-              <span id="lbl-energy">Énergie</span>
-              <input type="range" min={0} max={1} step={0.01} value={energy} onChange={(e) => setEnergy(+e.target.value)} aria-labelledby="lbl-energy" aria-valuetext={`${Math.round(energy * 100)} %`} />
-              <span className="val">{Math.round(energy * 100)} %</span>
-            </div>
-            <div className="slider">
-              <span id="lbl-complexity">Complexité</span>
-              <input type="range" min={0} max={1} step={0.01} value={complexity} onChange={(e) => setComplexity(+e.target.value)} aria-labelledby="lbl-complexity" aria-valuetext={`${Math.round(complexity * 100)} %`} />
-              <span className="val">{Math.round(complexity * 100)} %</span>
-            </div>
-            <div className="row wrap" style={{ gap: 14 }}>
-              <div className="row">
-                <button className={`chip ${autoBpm ? 'on' : ''}`} aria-pressed={autoBpm} onClick={() => setAutoBpm(!autoBpm)}>Tempo auto</button>
-                {!autoBpm && <input className="input" type="number" min={50} max={220} value={bpm} onChange={(e) => setBpm(+e.target.value)} style={{ width: 80 }} aria-label="BPM" />}
-              </div>
-              <div className="row">
-                <button className={`chip ${autoKey ? 'on' : ''}`} aria-pressed={autoKey} onClick={() => setAutoKey(!autoKey)}>Tonalité auto</button>
-                {!autoKey && (
-                  <>
-                    <select value={keyRoot} onChange={(e) => setKeyRoot(+e.target.value)} aria-label="Tonique">
-                      {NOTE_NAMES_FR.map((n, i) => <option key={n} value={i}>{n}</option>)}
-                    </select>
-                    <select value={keyScale} onChange={(e) => setKeyScale(e.target.value as ScaleName)} aria-label="Gamme">
-                      {SCALES.map((s) => <option key={s} value={s}>{SCALE_LABELS[s]}</option>)}
-                    </select>
-                  </>
+            </Group>
+
+            <Group
+              id="monde"
+              title="Musique du monde (blueprint)"
+              value={blueprint ? blueprint.name : 'Aucun'}
+              open={openGroups.monde}
+              onToggle={toggleGroup}
+            >
+              <div className="field">
+                <label htmlFor="world-blueprint">Blueprint musique du monde (profond)</label>
+                <select id="world-blueprint" value={worldBlueprintId} onChange={(e) => {
+                  const id = e.target.value;
+                  setWorldBlueprintId(id);
+                  const bp = ALL_MUSIC_BLUEPRINTS.find((b) => b.id === id);
+                  if (bp) { setAutoBpm(false); setBpm(Math.round((bp.bpm[0] + bp.bpm[1]) / 2)); }
+                }}>
+                  <option value="">Aucun (détection par mots-clés du brief)</option>
+                  {ALL_MUSIC_BLUEPRINTS.map((b) => (
+                    <option key={b.id} value={b.id}>{b.name} · {b.bpm[0]}–{b.bpm[1]} BPM</option>
+                  ))}
+                </select>
+                {blueprint && (
+                  <p className="cv-hint">
+                    {blueprint.culture} — cycle, échelle (microtons inclus), motif et palette du
+                    blueprint profond seront appliqués au beat.
+                  </p>
                 )}
               </div>
-            </div>
-            <div className="field">
-              <label htmlFor="world-blueprint">Blueprint musique du monde (profond)</label>
-              <select id="world-blueprint" value={worldBlueprintId} onChange={(e) => {
-                const id = e.target.value;
-                setWorldBlueprintId(id);
-                const bp = ALL_MUSIC_BLUEPRINTS.find((b) => b.id === id);
-                if (bp) { setAutoBpm(false); setBpm(Math.round((bp.bpm[0] + bp.bpm[1]) / 2)); }
-              }}>
-                <option value="">Aucun (détection par mots-clés du brief)</option>
-                {ALL_MUSIC_BLUEPRINTS.map((b) => (
-                  <option key={b.id} value={b.id}>{b.name} · {b.bpm[0]}–{b.bpm[1]} BPM</option>
-                ))}
-              </select>
-              {worldBlueprintId && (
-                <p className="tiny muted">
-                  {ALL_MUSIC_BLUEPRINTS.find((b) => b.id === worldBlueprintId)?.culture} — cycle, échelle
-                  (microtons inclus), motif et palette du blueprint profond seront appliqués au beat.
-                </p>
-              )}
-            </div>
-            <div className="field">
-              <label>Morceau de référence</label>
+            </Group>
+
+            <Group
+              id="reference"
+              title="Morceau de référence"
+              value={reference ? reference.name : 'Aucun'}
+              open={openGroups.reference}
+              onToggle={toggleGroup}
+            >
               {reference ? (
                 <div className="refcard">
                   <div className="row">
@@ -365,7 +464,7 @@ export function AgentsView() {
                   <button className="btn" disabled={refState.busy} onClick={() => refInput.current?.click()}>
                     {refState.busy ? <><span className="spinner" /> L’oreille écoute…</> : 'Importer un morceau…'}
                   </button>
-                  <span className="tiny muted grow">Facultatif : un titre dont tu aimes le son. Il est analysé sur l’appareil, jamais envoyé.</span>
+                  <span className="cv-hint grow">Facultatif : un titre dont tu aimes le son. Il est analysé sur l’appareil, jamais envoyé.</span>
                 </div>
               )}
               {refState.error && <p className="tiny" style={{ color: 'var(--danger)' }}>{refState.error}</p>}
@@ -379,138 +478,150 @@ export function AgentsView() {
                   e.target.value = '';
                 }}
               />
-            </div>
-              </div>
-            </details>
-            {/* CTA toujours visible sans scroll : barre sticky en bas du
-                conteneur scrollable, fond opaque, safe-area mobile. */}
-            <div
-              style={{
-                position: 'sticky',
-                bottom: 0,
-                zIndex: 20,
-                background: 'var(--panel)',
-                borderTop: '1px solid var(--line)',
-                paddingTop: 10,
-                paddingBottom: 'calc(10px + env(safe-area-inset-bottom, 0px))',
-              }}
-            >
-              {busy ? (
-                <button className="btn big danger" style={{ width: '100%', minHeight: 52 }} onClick={() => stopCrew()}>
-                  <span className="spinner" /> Arrêter l’équipe
-                </button>
-              ) : (
-                <button className="btn big primary" style={{ width: '100%', minHeight: 52 }} onClick={start}>
-                  <Icon name="agents" /> Lancer l’équipe
-                </button>
-              )}
-            </div>
+            </Group>
           </div>
+
+          <p className="cv-summary">
+            <span><b>{g.name}</b> · {moodLabel}</span>
+            <span>{structure === 'song' ? 'Morceau complet' : 'Boucle'}</span>
+            <span>{autoBpm ? `${g.bpm[0]}–${g.bpm[1]} BPM (auto)` : `${bpm} BPM`}</span>
+            <span>Moteur {engineLabel.toLowerCase()}</span>
+            {blueprint && <span>Blueprint {blueprint.name}</span>}
+            {reference && <span>Référence {reference.name}</span>}
+          </p>
+
+          {/* CTA toujours visible sans scroll : barre sticky en bas du
+              conteneur scrollable, fond opaque, safe-area mobile. */}
+          <div className="cv-cta">
+            {busy ? (
+              <button className="btn big danger" onClick={() => stopCrew()}>
+                <span className="spinner" /> Arrêter l’équipe
+              </button>
+            ) : (
+              <button className="btn big primary" onClick={start}>
+                <Icon name="agents" /> Lancer l’équipe
+              </button>
+            )}
+          </div>
+        </section>
+
+        {/* ---------- L'équipe, en permanence visible ---------- */}
+        <div className="cv-crew" ref={crewRef}>
+          <CrewPresence
+            log={log}
+            busy={busy}
+            badge={project.genre ? (
+              <span className="cv-project-badge">
+                {project.name} · {GENRES.find((x) => x.id === project.genre)?.name} · {Math.round(project.bpm)} BPM · {keyLabel(project.key)}
+              </span>
+            ) : undefined}
+          />
         </div>
 
-        <div className="col" style={{ gap: 14 }}>
-          <div className="card">
-            <div className="row">
-              <h3 className="grow">L’équipe</h3>
-              {project.genre && (
-                <span className="badge">
-                  {project.name} · {GENRES.find((x) => x.id === project.genre)?.name} · {Math.round(project.bpm)} BPM · {keyLabel(project.key)}
-                </span>
-              )}
-            </div>
-            <div className="crew" style={{ marginTop: 10 }}>
-              {(Object.keys(CREW) as AgentId[]).map((id) => (
-                <div key={id} className={`agent ${active.has(id) ? 'active' : ''}`} title={CREW[id].skills}>
-                  <Avatar id={id} />
-                  <div className="who">
-                    <b>{CREW[id].name}</b>
-                    <span>{CREW[id].role}</span>
-                  </div>
-                  {active.has(id) && <span className="pulse" />}
-                </div>
-              ))}
-            </div>
+        {/* ---------- Fil d'activité + post-génération + retouches ---------- */}
+        <section className="card cv-activity">
+          <div className="cv-activity-head">
+            <h3>Studio</h3>
+            {claude && usage.cost > 0 && (
+              <span className="usage">
+                {Math.round((usage.input + usage.cacheRead + usage.cacheWrite) / 1000)}k jetons lus · {Math.round(usage.output / 1000)}k écrits · ~{usage.cost.toFixed(2)} $
+              </span>
+            )}
+            {log.length > 0 && !busy && <button className="btn small ghost" onClick={() => useStore.getState().clearLog()}>Effacer</button>}
           </div>
 
-          <div className="card col" style={{ gap: 10 }} ref={studioRef}>
-            <div className="row">
-              <h3 className="grow">Studio</h3>
-              {claude && usage.cost > 0 && (
-                <span className="usage">
-                  {Math.round((usage.input + usage.cacheRead + usage.cacheWrite) / 1000)}k jetons lus · {Math.round(usage.output / 1000)}k écrits · ~{usage.cost.toFixed(2)} $
+          {generated && (
+            <div className="cv-postgen">
+              <div className="cv-postgen-title">
+                <b>{project.name}</b>
+                <span>
+                  {GENRES.find((x) => x.id === project.genre)?.name ?? g.name} · {Math.round(project.bpm)} BPM · {keyLabel(project.key)}
+                  {project.crew?.vision ? ` · ${project.crew.vision.lane}` : ''}
                 </span>
+              </div>
+              <div className="cv-postgen-actions">
+                <button className="btn primary" aria-pressed={playing} onClick={() => togglePlay()}>
+                  <Icon name={playing ? 'stop' : 'play'} /> {playing ? 'Arrêter' : 'Écouter'}
+                </button>
+                <button
+                  className="btn"
+                  disabled={!!exportBusy}
+                  onClick={() => void runExport('Rendu du morceau…', () => exportWav(project, 'song', undefined, 24, (m) => useStore.getState().toast(m, 'error')))}
+                >
+                  <Icon name="download" /> Exporter WAV
+                </button>
+                <button
+                  className="btn"
+                  disabled={!!exportBusy}
+                  onClick={() => void runExport('Rendu et encodage MP3…', () => exportMp3(project, 'song', undefined, (m) => useStore.getState().toast(m, 'error')))}
+                >
+                  <Icon name="download" /> Exporter MP3
+                </button>
+                <button className="btn" onClick={() => useStore.getState().setView('project')}>
+                  <Icon name="folder" /> Projet / exports
+                </button>
+              </div>
+              {exportBusy && (
+                <div className="row small"><span className="spinner" /> {exportBusy}</div>
               )}
-              {log.length > 0 && !busy && <button className="btn small ghost" onClick={() => useStore.getState().clearLog()}>Effacer</button>}
             </div>
-            {generated && (
-              <div className="col" style={{ gap: 8 }}>
-                <div className="row wrap" style={{ gap: 8 }}>
-                  <button
-                    className="btn primary"
-                    style={{ flex: '1 1 140px', minHeight: 48 }}
-                    aria-pressed={playing}
-                    onClick={() => togglePlay()}
-                  >
-                    <Icon name={playing ? 'stop' : 'play'} /> {playing ? 'Arrêter' : 'Écouter'}
-                  </button>
-                  <button
-                    className="btn"
-                    style={{ flex: '1 1 140px', minHeight: 48 }}
-                    disabled={!!exportBusy}
-                    onClick={() => void runExport('Rendu du morceau…', () => exportWav(project, 'song', undefined, 24, (m) => useStore.getState().toast(m, 'error')))}
-                  >
-                    <Icon name="download" /> Exporter WAV
-                  </button>
-                  <button
-                    className="btn"
-                    style={{ flex: '1 1 140px', minHeight: 48 }}
-                    disabled={!!exportBusy}
-                    onClick={() => void runExport('Rendu et encodage MP3…', () => exportMp3(project, 'song', undefined, (m) => useStore.getState().toast(m, 'error')))}
-                  >
-                    <Icon name="download" /> Exporter MP3
-                  </button>
-                  <button
-                    className="btn"
-                    style={{ flex: '1 1 140px', minHeight: 48 }}
-                    onClick={() => useStore.getState().setView('project')}
-                  >
-                    <Icon name="folder" /> Projet / exports
-                  </button>
-                </div>
-                {exportBusy && (
-                  <div className="row small"><span className="spinner" /> {exportBusy}</div>
-                )}
+          )}
+
+          {log.length > 0 && (
+            <div className="row wrap" role="group" aria-label="Filtrer le fil d’activité">
+              {([['tout', 'Tout'], ['messages', 'Messages'], ['outils', 'Outils']] as Array<[FeedFilter, string]>).map(([id, label]) => (
+                <button key={id} className={`chip ${feedFilter === id ? 'on' : ''}`} aria-pressed={feedFilter === id} onClick={() => setFeedFilter(id)}>
+                  {label}
+                </button>
+              ))}
+              <span className="tiny muted">{shownLog.length} / {log.length} événements</span>
+            </div>
+          )}
+
+          <div className="cv-feed" ref={feedRef} aria-live="polite">
+            {log.length === 0 && (
+              <div className="cv-empty">
+                <b>L’équipe attend ton brief</b>
+                <p>Choisis un style et lance l’équipe : chaque agent te dira ce qu’il fait, en direct.</p>
+                <p className="small">Ensuite, demande des changements comme à un producteur : « plus de rolls », « 808 qui glisse », « mets-le en Sol mineur »…</p>
               </div>
             )}
-            <div className="feed" ref={feedRef} aria-live="polite">
-              {log.length === 0 && (
-                <div className="empty">
-                  <p>Choisis un style et lance l’équipe : chaque agent te dira ce qu’il fait.</p>
-                  <p className="small" style={{ marginTop: 6 }}>Ensuite, demande des changements comme à un producteur : « plus de rolls », « 808 qui glisse », « mets-le en Sol mineur »…</p>
-                </div>
-              )}
-              {log.map((e) => <Message key={e.id} e={e} />)}
-            </div>
-            {project.crew?.vision && !busy && log.some((e) => e.agent === 'producer' && e.kind === 'done') && (
-              <div className="row wrap taste">
-                <span className="small muted">
-                  {rated?.id === project.id
-                    ? `Ton avis : ${rated.liked ? 'j’aime' : 'pas pour moi'} — tu peux changer, l’ancien vote sera défait.`
-                    : `Cette direction (${project.crew.vision.lane}) te plaît ?`}
-                </span>
+            {log.length > 0 && shownLog.length === 0 && (
+              <p className="cv-empty">Rien dans ce filtre pour l’instant.</p>
+            )}
+            {shownLog.map((e) => <Message key={e.id} e={e} />)}
+          </div>
+
+          {project.crew?.vision && !busy && log.some((e) => e.agent === 'producer' && e.kind === 'done') && (
+            <div className="cv-taste">
+              <p>
+                {rated?.id === project.id
+                  ? `Ton avis : ${rated.liked ? 'j’aime' : 'pas pour moi'} — tu peux changer, l’ancien vote sera défait.`
+                  : `Critik et Visio ont validé cette direction (${project.crew.vision.lane}). Elle te plaît ? Ton avis nourrit le goût de l’équipe.`}
+              </p>
+              <div className="row">
                 <button className="chip" aria-pressed={rated?.id === project.id && rated.liked} disabled={rated?.id === project.id && rated.liked}
                   onClick={() => { rateBeat(true); setRated({ id: project.id, liked: true }); }}>J’aime</button>
                 <button className="chip" aria-pressed={rated?.id === project.id && !rated.liked} disabled={rated?.id === project.id && !rated.liked}
                   onClick={() => { rateBeat(false); setRated({ id: project.id, liked: false }); }}>Pas pour moi</button>
               </div>
-            )}
-            <div className="row wrap">
+            </div>
+          )}
+
+          <div className="field">
+            <label>Retouches rapides</label>
+            <div className="cv-quick">
               {QUICK.map((q) => (
                 <button key={q.id} className="chip" disabled={busy} onClick={() => void quickAction(q.id)}>{q.label}</button>
               ))}
             </div>
-            <div className="chatbar">
+          </div>
+
+          <div className="field">
+            <label htmlFor="cv-chat">Parler à l’équipe</label>
+            <div className="cv-chatbar">
               <textarea
+                id="cv-chat"
                 placeholder={claudeOk ? 'Demande ce que tu veux à Maestro et son équipe…' : 'Demande un changement : « plus sombre », « refais la batterie avec plus de rolls », « passe à 150 bpm »…'}
                 value={chat}
                 onChange={(e) => setChat(e.target.value)}
@@ -522,12 +633,12 @@ export function AgentsView() {
                 }}
                 rows={1}
               />
-              <button className="btn primary icon" disabled={busy || !chat.trim()} onClick={send} aria-label="Envoyer">
-                <Icon name="send" />
+              <button className="btn primary" disabled={busy || !chat.trim()} onClick={send}>
+                <Icon name="send" /> Envoyer
               </button>
             </div>
           </div>
-        </div>
+        </section>
       </div>
     </div>
   );

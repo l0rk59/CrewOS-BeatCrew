@@ -16,6 +16,19 @@ for (const [label, opts] of [['desktop', { viewport: { width: 1440, height: 900 
   await waitSessionReady(page).catch(() => {});
   await page.screenshot({ path: join(shots, `core-${label}-accueil.png`) });
 
+  // Accueil Studio natif (mobile + PC) : projet réel, crew 12, outils 1 tap, transport omniprésent
+  await page.waitForSelector('.daw-agent', { timeout: 30000 });
+  const home = await page.evaluate(() => ({
+    daw: Boolean(document.querySelector('.daw-home')),
+    agents: document.querySelectorAll('.daw-agent').length,
+    tools: [...document.querySelectorAll('.daw-tools button')].map((b) => b.textContent),
+    transport: Boolean(document.querySelector('.unified-transport-mini')?.offsetParent),
+  }));
+  check(home.daw && home.agents === 12, `${label}: accueil DAW + crew complète (${home.agents} agents)`);
+  check(['Séquenceur', 'Pads', 'Piano roll', 'Sampler', 'Mixeur', 'Morceau'].every((t) => home.tools.some((x) => x.includes(t))),
+    `${label}: outils studio en 1 tap depuis l’accueil`);
+  check(home.transport, `${label}: transport omniprésent visible`);
+
   // Premier morceau via les agents locaux
   await goUnified(page, 'Agents / THE Brain', 'Agents BeatCrew');
   await page.waitForSelector('button.genre', { timeout: 30000 });

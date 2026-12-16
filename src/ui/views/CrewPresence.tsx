@@ -1,0 +1,308 @@
+// CrewPresence — la « crew vivante » réutilisable (direction C).
+//
+// Rend les 12 agents réels de `CREW` (src/agents/types.ts) comme une équipe
+// au travail : avatar initiales coloré, nom, rôle, état réel dérivé des
+// événements `AgentEvent` du log (start / info / think / tool / done / warn /
+// error), dernier message, et détail au tap/clic (rôle, skills, dernier
+// message). Aucune donnée inventée : sans log, tout le monde est « En
+// attente ».
+//
+// API (props simples, composant pur — il ne lit pas le store) :
+//
+//   <CrewPresence log={log} busy={busy} />            // grille complète + détail
+//   <CrewStrip log={log} busy={busy} />               // bandeau compact (avatars)
+//   <AgentCard id="drums" state="working" last={e} /> // carte unitaire
+//
+// Props communes (CrewPresence / CrewStrip) :
+//   log?: AgentEvent[]        événements réels (défaut : aucun)
+//   busy?: boolean            génération en cours (défaut : false)
+//   selectedId?: AgentId|null agent dont le détail est ouvert (contrôlé) ;
+//                             omis = état interne géré par le composant
+//   onSelectAgent?: (id: AgentId | null) => void
+//                             appelé à l'ouverture/fermeture du détail
+//   className?: string        classe ajoutée à la racine
+// CrewPresence en plus :
+//   title?: string            titre visible (défaut : « L’équipe »)
+//   badge?: ReactNode         contenu libre à droite du titre (ex. projet)
+//   statusText?: string       remplace le statut calculé sous le titre
+//
+// Le parent peut brancher CrewStrip n'importe où (accueil, studio, mix…) en
+// lui passant `log` et `busy` du store ; le détail agent suit gratuitement.
+// Styles : ./agents-crew.css (importé ici, donc embarqué avec le composant).
+
+import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
+import { CREW, type AgentEvent, type AgentId } from '../../agents/types';
+import './agents-crew.css';
+
+export type CrewAgentState = 'idle' | 'working' | 'done' | 'warn' | 'error';
+
+export const CREW_AGENT_IDS = Object.keys(CREW) as AgentId[];
+
+export const CREW_STATE_LABEL: Record<CrewAgentState, string> = {
+  idle: 'En attente',
+  working: 'Au travail',
+  done: 'Terminé',
+  warn: 'À surveiller',
+  error: 'Bloqué',
+};
+
+export interface CrewAgentStatus {
+  state: CrewAgentState;
+  /** dernier événement réel de l'agent, s'il a déjà parlé */
+  last?: AgentEvent;
+  /** nombre d'interventions dans le log */
+  count: number;
+}
+
+/**
+ * État réel de chaque agent, dérivé uniquement du log.
+ * « Au travail » = génération en cours et agent intervenu dans les dernières
+ * secondes du log (référence = dernier événement, jamais Date.now() au rendu)
+ * ou resté sur un événement start/think. Sinon l'état suit son dernier
+ * événement : done → Terminé, warn → À surveiller, error → Bloqué.
+ */
+export function deriveCrewStatus(log: AgentEvent[], busy: boolean): Record<AgentId, CrewAgentStatus> {
+  const out = {} as Record<AgentId, CrewAgentStatus>;
+  for (const id of CREW_AGENT_IDS) out[id] = { state: 'idle', count: 0 };
+  for (const e of log) {
+    out[e.agent].last = e;
+    out[e.agent].count += 1;
+  }
+  const recent = new Set<AgentId>();
+  if (busy && log.length > 0) {
+    const latest = log[log.length - 1]!.time;
+    for (let i = log.length - 1; i >= 0 && i >= log.length - 6; i--) {
+      if (latest - log[i]!.time < 8000) recent.add(log[i]!.agent);
+    }
+  }
+  for (const id of CREW_AGENT_IDS) {
+    const s = out[id];
+    const kind = s.last?.kind;
+    if (kind === 'error') s.state = 'error';
+    else if (kind === 'warn') s.state = 'warn';
+    else if (busy && (recent.has(id) || kind === 'start' || kind === 'think')) s.state = 'working';
+    else if (kind === 'done' || (!busy && kind !== undefined)) s.state = 'done';
+    else s.state = 'idle';
+  }
+  return out;
+}
+
+/** Texte court d'un événement, tel qu'on le montre sur une carte / un détail. */
+export function crewEventText(e: AgentEvent): string {
+  if (e.kind === 'think') return e.text || 'Réfléchit…';
+  return e.text;
+}
+
+export function AgentAvatar({ id, size = 40, state }: { id: AgentId; size?: number; state?: CrewAgentState }) {
+  const a = CREW[id];
+  return (
+    <span
+      className={`cp-avatar${state ? ` is-${state}` : ''}`}
+      style={{ background: a.color, width: size, height: size, fontSize: Math.round(size * 0.36), ['--cp-c' as string]: a.color }}
+      aria-hidden="true"
+    >
+      {a.name.slice(0, 2)}
+      {state && state !== 'idle' && <span className={`cp-dot is-${state}`} />}
+    </span>
+  );
+}
+
+export interface AgentCardProps {
+  id: AgentId;
+  state?: CrewAgentState;
+  /** dernier message réel de l'agent (affiché en aperçu) */
+  last?: AgentEvent;
+  selected?: boolean;
+  onSelect?: (id: AgentId) => void;
+}
+
+/** Carte agent unitaire : avatar, nom, rôle, état, dernier message. Bouton si onSelect. */
+export function AgentCard({ id, state = 'idle', last, selected, onSelect }: AgentCardProps) {
+  const a = CREW[id];
+  const inner = (
+    <>
+      <AgentAvatar id={id} size={42} state={state} />
+      <span className="cp-card-main">
+        <span className="cp-card-top">
+          <b>{a.name}</b>
+          <span className={`cp-pill is-${state}`}>{CREW_STATE_LABEL[state]}</span>
+        </span>
+        <span className="cp-card-role">{a.role}</span>
+        <span className="cp-card-last">{last ? crewEventText(last) : a.skills}</span>
+      </span>
+    </>
+  );
+  const cls = `cp-card is-${state}${selected ? ' is-selected' : ''}`;
+  const style = { ['--cp-c' as string]: a.color };
+  if (!onSelect) return <div className={cls} style={style}>{inner}</div>;
+  return (
+    <button type="button" className={cls} style={style} aria-pressed={!!selected} onClick={() => onSelect(id)}>
+      {inner}
+    </button>
+  );
+}
+
+interface CrewCommonProps {
+  log?: AgentEvent[];
+  busy?: boolean;
+  selectedId?: AgentId | null;
+  onSelectAgent?: (id: AgentId | null) => void;
+  className?: string;
+}
+
+/** Sélection contrôlée ou interne, partagée par CrewPresence et CrewStrip. */
+function useCrewSelection(props: CrewCommonProps) {
+  const [internal, setInternal] = useState<AgentId | null>(null);
+  const selected = props.selectedId !== undefined ? props.selectedId : internal;
+  const select = (id: AgentId | null) => {
+    if (props.selectedId === undefined) setInternal(id);
+    props.onSelectAgent?.(id);
+  };
+  return { selected, select };
+}
+
+/** Détail agent : bottom sheet mobile, dialogue centré desktop. */
+function AgentSheet({ id, status, onClose }: { id: AgentId; status: CrewAgentStatus; onClose: () => void }) {
+  const a = CREW[id];
+  const closeRef = useRef<HTMLButtonElement>(null);
+  useEffect(() => {
+    closeRef.current?.focus();
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') onClose();
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [onClose]);
+  return (
+    <div className="cp-sheet-bg" onClick={onClose}>
+      <div
+        className="cp-sheet"
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby="cp-sheet-name"
+        style={{ ['--cp-c' as string]: a.color }}
+        onClick={(e) => e.stopPropagation()}
+      >
+        <div className="cp-sheet-head">
+          <AgentAvatar id={id} size={56} state={status.state} />
+          <div className="cp-sheet-title">
+            <h3 id="cp-sheet-name">{a.name}</h3>
+            <p>{a.role}</p>
+            <span className={`cp-pill is-${status.state}`}>{CREW_STATE_LABEL[status.state]}</span>
+          </div>
+          <button ref={closeRef} type="button" className="cp-sheet-close" onClick={onClose}>Fermer</button>
+        </div>
+        <p className="cp-sheet-skills">{a.skills}</p>
+        {status.last ? (
+          <div className="cp-sheet-last">
+            <p className="cp-sheet-last-label">
+              Dernier message{status.count > 1 ? ` · ${status.count} interventions` : ''}
+            </p>
+            <p>{crewEventText(status.last)}</p>
+            {status.last.detail && (
+              <details>
+                <summary>Détails</summary>
+                <pre>{status.last.detail}</pre>
+              </details>
+            )}
+          </div>
+        ) : (
+          <p className="cp-sheet-last-label">Pas encore intervenu sur ce morceau.</p>
+        )}
+      </div>
+    </div>
+  );
+}
+
+/**
+ * Bandeau crew compact : les 12 avatars en rangée défilante, état en anneau
+ * + point, nom sous l'avatar. Tap = détail. Pensé pour rester visible
+ * partout (accueil, studio, mix, haut de l'écran Créer mobile).
+ */
+export function CrewStrip(props: CrewCommonProps) {
+  const { log = [], busy = false, className } = props;
+  const status = useMemo(() => deriveCrewStatus(log, busy), [log, busy]);
+  const { selected, select } = useCrewSelection(props);
+  return (
+    <div className={`cp-strip${className ? ` ${className}` : ''}`}>
+      <div className="cp-strip-row" role="group" aria-label="Les 12 agents de l’équipe">
+        {CREW_AGENT_IDS.map((id) => (
+          <button
+            key={id}
+            type="button"
+            className={`cp-strip-item is-${status[id].state}${selected === id ? ' is-selected' : ''}`}
+            style={{ ['--cp-c' as string]: CREW[id].color }}
+            aria-pressed={selected === id}
+            onClick={() => select(id)}
+          >
+            <AgentAvatar id={id} size={44} state={status[id].state} />
+            <span className="cp-strip-name">{CREW[id].name}</span>
+            <span className="cp-strip-state">{CREW_STATE_LABEL[status[id].state]}</span>
+          </button>
+        ))}
+      </div>
+      {selected && <AgentSheet id={selected} status={status[selected]} onClose={() => select(null)} />}
+    </div>
+  );
+}
+
+export interface CrewPresenceProps extends CrewCommonProps {
+  title?: string;
+  badge?: ReactNode;
+  statusText?: string;
+}
+
+/**
+ * Présence complète de la crew : en-tête d'équipe (statut global réel,
+ * dernier événement, progression indéterminée pendant la génération) +
+ * grille des 12 cartes agents. Tap sur une carte = détail.
+ */
+export function CrewPresence(props: CrewPresenceProps) {
+  const { log = [], busy = false, title = 'L’équipe', badge, statusText, className } = props;
+  const status = useMemo(() => deriveCrewStatus(log, busy), [log, busy]);
+  const { selected, select } = useCrewSelection(props);
+  const working = CREW_AGENT_IDS.filter((id) => status[id].state === 'working');
+  const done = CREW_AGENT_IDS.filter((id) => status[id].state === 'done').length;
+  const last = log[log.length - 1];
+  const autoStatus = busy
+    ? working.length > 0
+      ? `${working.map((id) => CREW[id].name).join(', ')} au travail…`
+      : 'L’équipe travaille…'
+    : log.length > 0
+      ? `${done} agent${done > 1 ? 's ont' : ' a'} terminé · touche un agent pour le détail`
+      : '12 agents prêts · touche un agent pour découvrir son rôle';
+  return (
+    <section className={`cp-presence card${className ? ` ${className}` : ''}`}>
+      <div className="cp-head">
+        <div className="cp-head-main">
+          <h3>{title}</h3>
+          <p className="cp-status" aria-live="polite">{statusText ?? autoStatus}</p>
+        </div>
+        {badge}
+      </div>
+      {busy && (
+        <div className="cp-progress" role="progressbar" aria-label="Génération en cours">
+          <i />
+        </div>
+      )}
+      {busy && last && (
+        <p className="cp-now">
+          <b style={{ color: CREW[last.agent].color }}>{CREW[last.agent].name}</b> · {crewEventText(last)}
+        </p>
+      )}
+      <div className="cp-grid">
+        {CREW_AGENT_IDS.map((id) => (
+          <AgentCard
+            key={id}
+            id={id}
+            state={status[id].state}
+            last={status[id].last}
+            selected={selected === id}
+            onSelect={select}
+          />
+        ))}
+      </div>
+      {selected && <AgentSheet id={selected} status={status[selected]} onClose={() => select(null)} />}
+    </section>
+  );
+}

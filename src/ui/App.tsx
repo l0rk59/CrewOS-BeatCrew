@@ -5,6 +5,7 @@ import { Icon, Logo } from './Icon';
 import { DEMO, onNativeDeepLink } from '../platform';
 import { Transport, togglePlay } from './Transport';
 import { AgentsView } from './views/AgentsView';
+import './views/studio-b.css';
 
 // Code-splitting (audit P2) : seule la vue d'accueil (Agents, la vue par
 // défaut) est dans le chunk d'entrée. Les autres écrans sont des chunks
@@ -66,6 +67,18 @@ export const GROUPS: Group[] = [
       { id: 'settings', label: 'Réglages', icon: 'settings', title: 'Réglages' },
     ],
   },
+];
+
+/** Navigation interne Studio (direction B) : les 6 écrans de création,
+ *  Morceau et Mix inclus, actif toujours visible. Les groupes de la
+ *  barre principale (Alt+1..5, mémoire du dernier écran) ne changent pas. */
+const STUDIO_TABS: Screen[] = [
+  { id: 'sequencer', label: 'Séquenceur', icon: 'grid', title: 'Séquenceur' },
+  { id: 'pads', label: 'Pads', icon: 'pads', title: 'Pads' },
+  { id: 'pianoroll', label: 'Piano', icon: 'piano', title: 'Piano roll' },
+  { id: 'sampler', label: 'Sampler', icon: 'wave', title: 'Sampler' },
+  { id: 'song', label: 'Morceau', icon: 'timeline', title: 'Structure du morceau' },
+  { id: 'mixer', label: 'Mix', icon: 'sliders', title: 'Mixage et mastering' },
 ];
 
 const groupOf = (view: View): Group => GROUPS.find((g) => g.screens.some((x) => x.id === view)) ?? GROUPS[0];
@@ -229,7 +242,16 @@ export function App({ embedded = false }: { embedded?: boolean } = {}) {
       </nav>)}
       <main className="main" ref={mainRef} id="main" tabIndex={-1}>
         <h1 className="sr-only">{screen.title}</h1>
-        {group.screens.length > 1 && (
+        {STUDIO_TABS.some((x) => x.id === view) ? (
+          <nav className="sb-tabs" aria-label="Studio">
+            {STUDIO_TABS.map((x) => (
+              <button key={x.id} className="sb-tab" aria-current={x.id === view ? 'page' : undefined} onClick={() => useStore.getState().setView(x.id)}>
+                <Icon name={x.icon} />
+                {x.label}
+              </button>
+            ))}
+          </nav>
+        ) : group.screens.length > 1 && (
           <nav className="subnav" aria-label={group.label}>
             {group.screens.map((x) => (
               <button key={x.id} aria-current={x.id === view ? 'page' : undefined} onClick={() => useStore.getState().setView(x.id)}>
