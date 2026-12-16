@@ -262,7 +262,7 @@ async function callJson(
     throw new AiGatewayError('auth', 'Clé IA refusée par le fournisseur. Vérifie-la dans les réglages.');
   }
   if (response.status === 429) {
-    const retry = Number(response.headers.get('retry-after'));
+    const retry = Number(response.headers?.get?.('retry-after'));
     throw new AiGatewayError(
       'rate-limit',
       'Quota gratuit du fournisseur atteint pour le moment. Réessaie plus tard ou bascule en local.',
@@ -477,5 +477,48 @@ export async function testAiConnection(
     provenance: isLocalAiEndpoint(baseUrl) ? 'local' : 'cloud',
     models,
     modelAvailable: wanted ? models.includes(wanted) : null,
+  };
+}
+
+export interface AiEmbeddingResult {
+  embedding: number[];
+  model: string;
+  provenance: 'local' | 'cloud';
+  baseUrl: string;
+}
+
+/**
+ * Un embedding OpenAI-compatible, même validation d'endpoint/clé/budget 0 €
+ * que aiChat : c'est le transport unique, y compris pour l'ancien gateway
+ * CrewOS (src/crewos/core/ai.ts) qui délègue ici.
+ */
+export async function aiEmbedding(
+  config: AiGatewayConfig,
+  apiKey: string,
+  input: string,
+  opts: { fetchFn?: FetchLike; timeoutMs?: number; signal?: AbortSignal } = {},
+): Promise<AiEmbeddingResult> {
+  const { baseUrl, model } = endpoint(config, apiKey);
+  const text = input.trim().slice(0, MAX_PROMPT_CHARS);
+  if (!text) throw new AiGatewayError('config', 'Rien à vectoriser.');
+  const data = await callJson(
+    `${baseUrl}/embeddings`,
+    { method: 'POST', headers: headers(apiKey), body: JSON.stringify({ model, input: text }) },
+    opts.fetchFn ?? ((inputUrl, init) => fetch(inputUrl, init)),
+    opts.timeoutMs ?? 30000,
+    opts.signal,
+  );
+  const root = (typeof data === 'object' && data !== null ? data : {}) as Record<string, unknown>;
+  const rows = Array.isArray(root.data) ? root.data : [];
+  const first = (typeof rows[0] === 'object' && rows[0] !== null ? rows[0] : {}) as Record<string, unknown>;
+  const embedding = Array.isArray(first.embedding)
+    ? first.embedding.filter((v): v is number => typeof v === 'number' && Number.isFinite(v)).slice(0, 8192)
+    : [];
+  if (!embedding.length) throw new AiGatewayError('shape', 'Embedding absent de la réponse du fournisseur.');
+  return {
+    embedding,
+    model: typeof root.model === 'string' && root.model ? root.model.slice(0, 200) : model,
+    provenance: isLocalAiEndpoint(baseUrl) ? 'local' : 'cloud',
+    baseUrl,
   };
 }

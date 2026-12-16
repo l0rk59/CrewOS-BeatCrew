@@ -5,6 +5,7 @@ import { normalizeProject } from '../../core/project';
 import { collectEvents, playLength } from '../../core/timeline';
 import { projectToMidi } from '../../audio/midi';
 import { explicitWorldBlueprint } from './worldDeep';
+import { critiqueVeto } from './critic';
 import type { Brief } from '../types';
 
 const ctx = () => ({ log: () => undefined, samples: new SampleStore() });
@@ -81,7 +82,7 @@ describe('musique du monde profonde propagée dans produceBeat', () => {
 
   it('gamelan pelog : cents dans le système, gong de fin de cycle', async () => {
     const project = await produceBeat(brief('gamelan pelog cycle metallophones'), ctx());
-    expect(project.crew?.worldDeep?.blueprintId).toBe('asie-est');
+    expect(project.crew?.worldDeep?.blueprintId).toBe('gamelan');
     const cents = new Set(allNotes(project).map((n) => n.cents ?? 0));
     expect([...cents].some((c) => Math.abs(c) >= 15)).toBe(true);
     const perc = project.tracks.find((t) => t.role === 'perc');
@@ -94,5 +95,44 @@ describe('musique du monde profonde propagée dans produceBeat', () => {
     expect(project.crew?.worldDeep).toBeUndefined();
     expect(allNotes(project).every((n) => !n.cents)).toBe(true);
     expect(project.patterns.every((p) => !p.cycle)).toBe(true);
+  });
+});
+
+describe('critique adverse : veto borné branché dans produceBeat', () => {
+  it('critiqueVeto : motifs durs seulement, 1 relance max, levable par Lorenzo', () => {
+    expect(critiqueVeto({ harmonie: 90, arrangement: 80, groove: 90 }).active).toBe(false);
+    const veto = critiqueVeto({ harmonie: 30, arrangement: 80 }, { lockExpected: true });
+    expect(veto.active).toBe(true);
+    expect(veto.maxIterations).toBe(1);
+    expect(veto.overridableBy).toBe('user');
+    // Basse décrochée sans lock exigé (clave/tala) : pas un motif de veto.
+    expect(critiqueVeto({ harmonie: 90, arrangement: 80, basse: 0 }).active).toBe(false);
+    expect(critiqueVeto({ harmonie: 90, arrangement: 80, basse: 0 }, { lockExpected: true }).active).toBe(true);
+  });
+
+  it('maqâm : tonique du système = tonique du projet, harmonie mesurée élevée, pas de lock basse', async () => {
+    const project = await produceBeat(brief('maqâm bayati oud darbuka contemplatif'), ctx());
+    expect(project.crew?.review?.harmonie).toBeGreaterThanOrEqual(90);
+    expect(project.crew?.review?.basse).toBeUndefined();
+    const scale = project.crew!.worldDeep!.scaleCents;
+    const pitched = project.tracks.filter((t) => ['melody', 'counter', 'bass', 'chords', 'pad', 'arp'].includes(t.role));
+    const notes = pitched.flatMap((t) => project.patterns.flatMap((pt) => pt.notes[t.id] ?? []));
+    const inSystem = notes.filter((n) => {
+      const cents = (((n.pitch - project.key.root) * 100 + (n.cents ?? 0)) % 1200 + 1200) % 1200;
+      return Math.min(...scale.map((c) => { const d = Math.abs(c - cents); return Math.min(d, 1200 - d); })) <= 40;
+    });
+    expect(inSystem.length / notes.length).toBeGreaterThan(0.9);
+  });
+
+  it('produceBeat : arrangement figé mesuré → veto journalisé, une seule relance, prise finale livrée', async () => {
+    const logs: string[] = [];
+    const project = await produceBeat(
+      { genre: 'boombap', mood: '', structure: 'loop', sampling: 'off', complexity: 0.5, energy: 0.5, seed: 2024, prompt: '' },
+      { log: (_agent: string, _kind: string, message: string) => { logs.push(message); }, samples: new SampleStore() } as never,
+    );
+    expect(logs.some((l) => /Veto critique borné/.test(l))).toBe(true);
+    expect(logs.filter((l) => /Relance veto/.test(l))).toHaveLength(1);
+    expect(project.crew?.review).toBeDefined();
+    expect(project.patterns.length).toBeGreaterThan(0);
   });
 });

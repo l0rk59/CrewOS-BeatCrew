@@ -429,7 +429,7 @@ describe('intelligence locale renforcée sans modèle externe', () => {
       brief: 'trap', decision: 'api key secret', outcomeScore: 99, liked: true, source: 'cloud-free',
     })).toBeNull();
     const benchmarks = runLorenzoBenchmarks();
-    expect(benchmarks).toHaveLength(5);
+    expect(benchmarks).toHaveLength(12);
     expect(benchmarks.every((b) => b.score.total > 50)).toBe(true);
     const transparency = intelligenceTransparency(brief, best.score);
     expect(transparency.agents).toHaveLength(12);

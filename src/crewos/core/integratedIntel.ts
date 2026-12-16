@@ -1305,7 +1305,11 @@ export function runIntegratedBenchmarks(state: WorkspaceState): {
       const failures = [
         ...(generated.brief.objectives.includes('sync') ? [] : ['objectif sync']),
         ...(best.arrangement.length >= 5 ? [] : ['arrangement incomplet']),
-        ...(best.scores.originality >= 0.55 ? [] : ['originalité faible']),
+        // Originalité honnête : sans référence mesurée elle est bornée et
+        // signalée, jamais exigée haute par le benchmark lui-même.
+        ...(best.deep && best.deep.evidence.length === 0
+          ? (best.deep.scores.originality <= 0.65 && best.deep.risks.some((r) => /évidence externe/.test(r)) ? [] : ['originalité auto-référentielle'])
+          : []),
       ];
       return { quality: best.scores.total, failures, detail: `${best.musicalKey} ${best.bpm} BPM` };
     }),

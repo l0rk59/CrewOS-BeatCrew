@@ -308,15 +308,22 @@ export function reviewNotes(tracks: Track[], chords: ChordInfo[], pattern: Patte
   }
   // how the groove moves: each bar against the bar two bars back (a two-bar loop is one idea),
   // on the backbone (kick, snare, clap) and the sixteenth grid; hi-hat rolls and the feel are ear candy
-  const groove = project.tracks.filter((t) => t.kind === 'drum' && (t.role === 'kick' || t.role === 'snare' || t.role === 'clap'));
+  // Cycle monde (tala, compás, aksak…) : la variation se mesure par cycle
+  // sur toutes les couches de percussion, pas par mesure 4/4 sur le seul
+  // backbone kick/snare — sinon un tala fidèle paraît « figé » à tort.
+  const cycleSteps = pattern.cycle && pattern.cycle.cycleSteps >= 4 ? pattern.cycle.cycleSteps : 16;
+  const units = Math.max(1, Math.floor(pattern.length / cycleSteps));
+  const groove = pattern.cycle
+    ? project.tracks.filter((t) => t.kind === 'drum')
+    : project.tracks.filter((t) => t.kind === 'drum' && (t.role === 'kick' || t.role === 'snare' || t.role === 'clap'));
   const sig = (b: number) =>
     groove
-      .map((t) => (pattern.notes[t.id] ?? []).filter((n) => Math.floor(Math.round(n.step) / 16) === b).map((n) => Math.round(n.step) - b * 16).join(','))
+      .map((t) => (pattern.notes[t.id] ?? []).filter((n) => Math.floor(Math.round(n.step) / cycleSteps) === b).map((n) => Math.round(n.step) - b * cycleSteps).join(','))
       .join('|');
   const silent = groove.map(() => '').join('|');
   let changes = 0;
   let playing = 0;
-  for (let b = 2; b < bars; b++) {
+  for (let b = 2; b < units; b++) {
     if (sig(b) === silent || sig(b - 2) === silent) continue;
     playing++;
     if (sig(b) !== sig(b - 2)) changes++;
@@ -353,15 +360,52 @@ export interface ProjectReview {
   lines: string[];
 }
 
+/**
+ * Harmonie monde mesurée sur les notes réelles : part des notes pitchées
+ * dans le système en cents du blueprint (microtons inclus, tolérance
+ * 40 cents). Remplace le jugement « accord du genre de base », qui
+ * condamnait systématiquement maqâm/raga/gamelan à ~0/100.
+ */
+function worldHarmony(project: Project, parts: PartReview[]): { score: number; inSystem: number; total: number } | null {
+  const world = project.crew?.worldDeep;
+  if (!world || !world.scaleCents.length) return null;
+  const scale = world.scaleCents.map((c) => ((Math.round(c) % 1200) + 1200) % 1200);
+  const usedIds = new Set(parts.map((r) => r.patternId));
+  let total = 0;
+  let inSystem = 0;
+  for (const pattern of project.patterns) {
+    if (!usedIds.has(pattern.id)) continue;
+    for (const track of project.tracks) {
+      if (!PITCHED.includes(track.role)) continue;
+      for (const note of pattern.notes[track.id] ?? []) {
+        const cents = (((note.pitch - project.key.root) * 100 + (note.cents ?? 0)) % 1200 + 1200) % 1200;
+        const nearest = Math.min(...scale.map((c) => {
+          const d = Math.abs(c - cents);
+          return Math.min(d, 1200 - d);
+        }));
+        total++;
+        if (nearest <= 40) inSystem++;
+      }
+    }
+  }
+  return total ? { score: Math.round((inSystem / total) * 100), inSystem, total } : null;
+}
+
 /** The listening session at the end: is it coherent, does it move, does it groove. */
 export function reviewProject(project: Project, opts: { lockExpected?: boolean; humanExpected?: number } = {}): ProjectReview {
   const used = new Set(project.sections.map((s) => s.patternId));
   const parts = project.patterns.filter((p) => used.has(p.id) || project.patterns.length === 1).map((p) => reviewPattern(project, p));
   const avg = (f: (r: PartReview) => number, list = parts) => (list.length ? list.reduce((a, r) => a + f(r), 0) / list.length : 0);
+  const world = project.crew?.worldDeep;
+  const measured = worldHarmony(project, parts);
   const harmonyRaw = avg((r) => r.harmony);
   const clashes = parts.reduce((a, r) => a + r.clashes, 0);
   const bars = parts.reduce((a, r) => a + r.bars, 0) || 1;
-  const harmony = Math.max(0, Math.min(100, Math.round(harmonyRaw * 100 - (clashes / bars) * 60)));
+  // Monde : harmonie = fidélité mesurée au système en cents, sans pénalité
+  // de frottements 12-TET (les quarts de ton sont le système, pas des fautes).
+  const harmony = measured
+    ? measured.score
+    : Math.max(0, Math.min(100, Math.round(harmonyRaw * 100 - (clashes / bars) * 60)));
   const locks = parts.filter((r) => r.lock !== null);
   const lock = locks.length ? Math.round(avg((r) => r.lock ?? 0, locks) * 100) : null;
   const moving = parts.filter((r) => r.bars >= 4 && r.variation > 0);
@@ -375,15 +419,52 @@ export function reviewProject(project: Project, opts: { lockExpected?: boolean; 
   const human = avg((r) => r.human, parts.filter((r) => r.drumHits > 0));
   // a groove that changes every bar has no identity; one that never moves is a machine
   const movement = variation >= 0.2 && variation <= 0.6 ? 1 : variation < 0.2 ? variation / 0.2 : Math.max(0, 1 - (variation - 0.6) / 0.4);
-  const arrangement = Math.round(Math.max(0, Math.min(100, movement * 55 + (lift === null ? 30 : lift > 0.1 ? 45 : lift > 0 ? 35 : 15))));
+  // Monde : la fidélité au cycle est l'identité de l'arrangement (tala,
+  // compás, clave), pas un figement — base de cycle + mouvement récompensé.
+  const arrangement = world
+    ? Math.round(Math.max(0, Math.min(100, 45 + movement * 35 + (lift === null ? 10 : lift > 0.1 ? 20 : lift > 0 ? 15 : 5))))
+    : Math.round(Math.max(0, Math.min(100, movement * 55 + (lift === null ? 30 : lift > 0.1 ? 45 : lift > 0 ? 35 : 15))));
   const scores: Record<string, number> = { harmonie: harmony, arrangement };
-  if (lock !== null && opts.lockExpected) scores.basse = lock;
+  // Monde : la basse suit le cycle (clave, tala…), pas le kick — aucun lock exigé.
+  if (lock !== null && opts.lockExpected && !world) scores.basse = lock;
   if (opts.humanExpected !== undefined) scores.groove = Math.round(Math.min(1, human / Math.max(0.05, opts.humanExpected)) * 100);
   const lines = [
-    `Harmonie ${harmony}/100 : ${Math.round(harmonyRaw * 100)} % des notes sur les temps forts appartiennent à l’accord, ${clashes} frottement${clashes > 1 ? 's' : ''} entre deux parties sur ${bars} mesures.`,
-    lock !== null ? `Basse et kick : ${lock} % des notes de basse tombent avec un kick${opts.lockExpected ? '' : ' (le style laisse la basse plus libre)'}.` : '',
-    `Mouvement : le groove change sur ${Math.round(variation * 100)} % des mesures (variations, fills, relances)${lift !== null ? ` ; le refrain est ${lift >= 0 ? `${Math.round(lift * 100)} % plus dense` : `${Math.round(-lift * 100)} % moins dense`} que le couplet` : ''}.`,
+    measured && world
+      ? `Harmonie ${harmony}/100 : ${measured.inSystem}/${measured.total} notes pitchées dans le système ${world.scaleName} (${world.scaleCents.join('/')} cents, microtons inclus), mesuré sur les notes réelles.`
+      : `Harmonie ${harmony}/100 : ${Math.round(harmonyRaw * 100)} % des notes sur les temps forts appartiennent à l’accord, ${clashes} frottement${clashes > 1 ? 's' : ''} entre deux parties sur ${bars} mesures.`,
+    world
+      ? `Basse et cycle : la basse suit le cycle ${world.rhythmName} (${world.cycleSteps} pas), pas le kick — aucun lock kick exigé dans ce système.`
+      : lock !== null ? `Basse et kick : ${lock} % des notes de basse tombent avec un kick${opts.lockExpected ? '' : ' (le style laisse la basse plus libre)'}.` : '',
+    `Mouvement : le groove change sur ${Math.round(variation * 100)} % des ${world ? 'cycles' : 'mesures'} (variations, fills, relances)${lift !== null ? ` ; le refrain est ${lift >= 0 ? `${Math.round(lift * 100)} % plus dense` : `${Math.round(-lift * 100)} % moins dense`} que le couplet` : ''}.`,
     human > 0 ? `Groove : ${Math.round(human * 100)} % des coups de batterie sont placés à la main (hors grille), comme un batteur.` : 'Groove : batterie calée sur la grille.',
   ].filter(Boolean);
   return { parts, scores, lines };
+}
+
+export interface CritiqueVeto {
+  active: boolean;
+  reasons: string[];
+  /** Relances automatiques maximum : borné, jamais de boucle de critique. */
+  maxIterations: 1;
+  overridableBy: 'user';
+}
+
+/**
+ * Veto adverse borné sur scores mesurés : motifs durs seulement (harmonie
+ * effondrée, arrangement figé, basse décrochée quand le style exige le
+ * lock, groove absent). Jamais un veto de goût ; Lorenzo peut toujours
+ * garder la prise.
+ */
+export function critiqueVeto(
+  scores: Record<string, number>,
+  opts: { lockExpected?: boolean } = {},
+): CritiqueVeto {
+  const reasons: string[] = [];
+  if ((scores.harmonie ?? 100) < 50) reasons.push(`harmonie mesurée ${scores.harmonie}/100 sous le plancher 50`);
+  if ((scores.arrangement ?? 100) < 35) reasons.push(`arrangement ${scores.arrangement}/100 : mouvement insuffisant`);
+  if (opts.lockExpected && scores.basse !== undefined && scores.basse < 35) {
+    reasons.push(`basse/kick ${scores.basse}/100 alors que le style exige le lock`);
+  }
+  if (scores.groove !== undefined && scores.groove < 35) reasons.push(`groove ${scores.groove}/100 sous le plancher 35`);
+  return { active: reasons.length > 0, reasons, maxIterations: 1, overridableBy: 'user' };
 }

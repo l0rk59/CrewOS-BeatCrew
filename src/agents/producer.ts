@@ -19,7 +19,7 @@ import { autoMaster, autoMix } from './music/mixing';
 import { digRecord, flipBreak, flipRecord, type DigResult } from './music/digger';
 import { feelOf, formFor, lanesOf, planDirection, type Direction, type PartPlan } from './music/direction';
 import { composeSong } from './music/compose';
-import { reviewProject } from './music/critic';
+import { critiqueVeto, reviewProject } from './music/critic';
 import type { Feel } from './music/groove';
 import { yieldAndCheckAborted, type AgentContext, type Brief } from './types';
 import { ensureTrainedData } from './trained-data';
@@ -334,6 +334,7 @@ export async function produceBeat(brief: Brief, ctx: AgentContext): Promise<Proj
   };
 
   // 3bis. musique du monde profonde : microtons/cycles dans les notes réelles
+  const preWorldProject = project;
   if (worldBp) {
     if (!brief.bpm && !hints.bpm) {
       project = { ...project, bpm: Math.round((worldBp.bpm[0] + worldBp.bpm[1]) / 2) };
@@ -361,8 +362,48 @@ export async function produceBeat(brief: Brief, ctx: AgentContext): Promise<Proj
 
   await yieldAndCheckAborted(ctx.signal);
 
-  // 5. the listening session
-  const review = reviewProject(project, { lockExpected: ['808', 'dembow'].includes(genre.bass.style), humanExpected: humanExpected(dir.feel) });
+  // 5. the listening session, with a bounded adverse veto: hard measured
+  // motifs only, at most one retake, the better take wins, Lorenzo can
+  // always keep either. Never an infinite critique loop, never taste.
+  const lockExpected = ['808', 'dembow'].includes(genre.bass.style) && !worldBp;
+  let review = reviewProject(project, { lockExpected, humanExpected: humanExpected(dir.feel) });
+  const veto = critiqueVeto(review.scores, { lockExpected });
+  if (veto.active) {
+    log('critic', 'warn', `Veto critique borné (${veto.maxIterations} relance max, levable par Lorenzo) : ${veto.reasons.join(' ; ')}. Je relance une prise et je garde la meilleure.`, review.lines.join('\n'));
+    try {
+      let retry: Project;
+      if (worldBp) {
+        const base = !brief.bpm && !hints.bpm
+          ? { ...preWorldProject, bpm: Math.round((worldBp.bpm[0] + worldBp.bpm[1]) / 2) }
+          : preWorldProject;
+        retry = applyWorldDeep(base, worldBp, { seed: `produceBeat|${seed}|veto1`, energy }).project;
+      } else {
+        const retryRng = new Rng((seed ^ 0x51ab3) >>> 0);
+        retry = redoBass(redoMelody(redoHarmony(redoDrums(project, genre, retryRng, {}), genre, retryRng), genre, retryRng, {}), genre, retryRng, {});
+      }
+      const retryMixed = await autoMix(retry, genre, ctx, retry.patterns[0].id, brief.reference);
+      retry = retryMixed.project;
+      await yieldAndCheckAborted(ctx.signal);
+      const retryMastered = await autoMaster(retry, genre, ctx, brief.reference);
+      retry = retryMastered.project;
+      const retryReview = reviewProject(retry, { lockExpected, humanExpected: humanExpected(dir.feel) });
+      const mean = (scores: Record<string, number>) => {
+        const values = Object.values(scores);
+        return values.length ? values.reduce((a, v) => a + v, 0) / values.length : 0;
+      };
+      const retryVeto = critiqueVeto(retryReview.scores, { lockExpected });
+      if (!retryVeto.active || mean(retryReview.scores) > mean(review.scores)) {
+        project = retry;
+        review = retryReview;
+        log('critic', 'done', `Relance veto retenue : ${Object.entries(review.scores).map(([k, v]) => `${k} ${v}/100`).join(' · ')}${retryVeto.active ? ` (veto résiduel : ${retryVeto.reasons.join(' ; ')} — à toi de trancher)` : ', veto levé'}.`, review.lines.join('\n'));
+      } else {
+        log('critic', 'warn', `Relance veto écartée (pas meilleure : ${Object.entries(retryReview.scores).map(([k, v]) => `${k} ${v}/100`).join(' · ')}) ; je garde la première prise, veto résiduel : ${veto.reasons.join(' ; ')}. À toi de trancher.`, review.lines.join('\n'));
+      }
+    } catch (e) {
+      if ((e as Error).name === 'AbortError') throw e;
+      log('critic', 'warn', `Relance veto impossible (${(e as Error).message}) ; je garde la première prise. Veto : ${veto.reasons.join(' ; ')}.`);
+    }
+  }
   project = { ...project, crew: { ...project.crew!, review: review.scores } };
   const scoreLine = Object.entries(review.scores).map(([k, v]) => `${k} ${v}/100`).join(' · ');
   log('critic', 'done', `Écoute : ${scoreLine}.`, review.lines.join('\n'));

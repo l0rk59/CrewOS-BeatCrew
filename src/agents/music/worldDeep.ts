@@ -11,7 +11,7 @@ import {
   type WorldBlueprint, type WorldCandidate,
 } from '../../crewos/core/worldMusic';
 
-const WORLD_KEYWORDS = /maqam|maghreb|levant|oud|darbuka|bayati|hijaz|raga|tala|tabla|sitar|bansuri|gamelan|pelog|slendro|koto|guzheng|shakuhachi|erhu|clave|salsa|montuno|flamenco|compas|celtique|balkan|aksak|afrobeat|amapiano|log drum/i;
+const WORLD_KEYWORDS = /maqam|maghreb|levant|oud|darbuka|bayati|hijaz|raga|tala|tabla|sitar|bansuri|gamelan|pelog|slendro|kenong|koto|guzheng|shakuhachi|erhu|clave|salsa|montuno|dembow|flamenco|compas|palmas|celtique|reel|jig|bodhran|balkan|aksak|afrobeat|amapiano|log drum|cinematique|orchestral/i;
 
 /** Blueprint monde seulement si demandé explicitement (id, flag ou mot-clé). */
 export function explicitWorldBlueprint(
@@ -89,7 +89,9 @@ export function applyWorldDeep(
   const candidate = generateWorldCandidate(bp, {
     seed: opts.seed ?? `produceBeat|${project.id}`,
     bpm: project.bpm,
-    rootMidi: 57 + project.key.root,
+    // 60 = Do : la tonique du système monde EST la tonique du projet
+    // (57+root transposait tout de +9 demi-tons, basse/accords désaccordés).
+    rootMidi: 60 + project.key.root,
     energy: opts.energy,
   });
   const totalSteps = bp.rhythm.cycleSteps * 4;
@@ -227,6 +229,8 @@ export function applyWorldDeep(
             scores: { ...candidate.scores },
             explanations: candidate.explanations,
             risks: candidate.risks,
+            sources: [...bp.sources],
+            avoid: [...bp.avoid],
           },
         }
       : project.crew,

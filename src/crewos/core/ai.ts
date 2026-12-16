@@ -15,6 +15,10 @@
  *   ce n'est pas du fine-tuning des modèles cloud (voir docs/AI.md).
  */
 import type { Sample, WorkspaceState } from './types';
+import {
+  aiChat, aiEmbedding, AiGatewayError, normalizeAiBaseUrl, testAiConnection,
+  type AiGatewayConfig, type AiProviderId,
+} from '../../integration/ai-gateway';
 
 export type Capability = 'texte' | 'embeddings' | 'transcription' | 'tagging' | 'vision';
 
@@ -189,9 +193,15 @@ function resolveSlot(slot: ProviderSlot, hasKey: (id: string) => boolean): Resol
   const provider = providerById(slot.providerId);
   if (!provider) return null;
   if (provider.needsKey && !hasKey(provider.id)) return null;
+  // Même validation que le gateway unique : https hors réseau local,
+  // aucun identifiant ni query dans l'URL (une clé n'y a rien à faire).
+  // Une URL refusée rend le slot inutilisable plutôt que d'envoyer une
+  // clé en clair vers un hôte http distant.
+  const baseUrl = normalizeAiBaseUrl(slot.baseUrl);
+  if (!baseUrl) return null;
   return {
     provider,
-    baseUrl: slot.baseUrl.replace(/\/+$/, ''),
+    baseUrl,
     model: slot.model.trim(),
     mode: provider.kind,
   };
@@ -305,7 +315,7 @@ export function decideRoute(
 }
 
 /* ------------------------------------------------------------------ */
-/* Client OpenAI-compatible (fetch injectable pour les tests)          */
+/* Transport : délégation au gateway unique (ai-gateway.ts)            */
 /* ------------------------------------------------------------------ */
 
 export type FetchImpl = typeof fetch;
@@ -317,57 +327,54 @@ export class AiError extends Error {
   }
 }
 
-async function requestJson(
-  url: string,
-  init: RequestInit,
-  apiKey: string | undefined,
-  fetchImpl: FetchImpl,
-  timeoutMs = 30000,
-): Promise<unknown> {
-  const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), timeoutMs);
-  let res: Response;
-  try {
-    res = await fetchImpl(url, {
-      ...init,
-      signal: controller.signal,
-      headers: {
-        'Content-Type': 'application/json',
-        ...(apiKey ? { Authorization: `Bearer ${apiKey}` } : {}),
-        ...(init.headers ?? {}),
-      },
-    });
-  } catch (err) {
-    if (err instanceof Error && err.name === 'AbortError') {
-      throw new AiError(`Délai dépassé (${Math.round(timeoutMs / 1000)} s) en contactant le fournisseur.`, 'timeout');
-    }
-    throw new AiError(
-      'Fournisseur injoignable (réseau, CORS ou serveur local éteint ?). Vérifie l’URL et que le service tourne.',
-      'network',
-    );
-  } finally {
-    clearTimeout(timer);
-  }
+export interface ChatMessage { role: 'system' | 'user' | 'assistant'; content: string }
 
-  const text = await res.text();
-  if (!res.ok) {
-    // Ne jamais inclure la clé ni le corps brut complet dans l'erreur affichée.
-    if (res.status === 401 || res.status === 403) {
-      throw new AiError(`Authentification refusée (HTTP ${res.status}) : vérifie ta clé API.`, 'auth');
-    }
-    if (res.status === 429) {
-      throw new AiError('Quota gratuit atteint ou débit limité (HTTP 429). Réessaie plus tard ou change de fournisseur/modèle.', 'rate-limit');
-    }
-    throw new AiError(`Erreur du fournisseur (HTTP ${res.status}).`, 'http');
-  }
-  try {
-    return JSON.parse(text) as unknown;
-  } catch {
-    throw new AiError('Réponse du fournisseur illisible (JSON invalide).', 'parse');
-  }
+/** Fournisseurs CrewOS → fournisseurs du gateway unique (gemini/cloudflare = endpoint custom épinglé par l'URL). */
+const GATEWAY_PROVIDER: Record<string, AiProviderId> = {
+  ollama: 'ollama', lmstudio: 'lmstudio', groq: 'groq',
+  openrouter: 'openrouter', custom: 'custom', gemini: 'custom', cloudflare: 'custom',
+};
+
+function gatewayConfig(route: ResolvedRoute): AiGatewayConfig {
+  return {
+    enabled: true,
+    policy: route.mode === 'local' ? 'local' : 'cloud',
+    provider: GATEWAY_PROVIDER[route.provider.id] ?? 'custom',
+    baseUrl: route.baseUrl,
+    model: route.model,
+  };
 }
 
-export interface ChatMessage { role: 'system' | 'user' | 'assistant'; content: string }
+/** Traduction d'erreur sans jamais inclure la clé ni le corps brut. */
+function toAiError(err: unknown): AiError {
+  if (err instanceof AiError) return err;
+  if (err instanceof AiGatewayError) {
+    switch (err.kind) {
+      case 'auth':
+        return new AiError('Authentification refusée : vérifie ta clé API.', 'auth');
+      case 'rate-limit':
+        return new AiError(
+          `Quota gratuit atteint ou débit limité (HTTP 429). Réessaie plus tard ou change de fournisseur/modèle.${err.retryAfterSeconds ? ` Réessayer dans ${err.retryAfterSeconds} s.` : ''}`,
+          'rate-limit',
+        );
+      case 'timeout':
+        return new AiError(err.message, 'timeout');
+      case 'network':
+      case 'aborted':
+        return new AiError(
+          'Fournisseur injoignable (réseau, CORS ou serveur local éteint ?). Vérifie l’URL et que le service tourne.',
+          'network',
+        );
+      case 'shape':
+        return new AiError(`Réponse vide ou inattendue du modèle. (${err.message})`, 'parse');
+      default:
+        return new AiError(err.message, 'http');
+    }
+  }
+  return new AiError(err instanceof Error ? err.message : 'Erreur IA inconnue.', 'http');
+}
+
+const adaptFetch = (fetchImpl: FetchImpl) => (input: string, init: RequestInit) => fetchImpl(input, init);
 
 export async function chatCompletion(
   route: ResolvedRoute,
@@ -376,16 +383,14 @@ export async function chatCompletion(
   fetchImpl: FetchImpl = fetch,
   timeoutMs = 30000,
 ): Promise<string> {
-  const data = await requestJson(
-    `${route.baseUrl}/chat/completions`,
-    { method: 'POST', body: JSON.stringify({ model: route.model, messages, temperature: 0.7 }) },
-    apiKey, fetchImpl, timeoutMs,
-  ) as { choices?: { message?: { content?: string } }[] };
-  const content = data.choices?.[0]?.message?.content;
-  if (typeof content !== 'string' || !content.trim()) {
-    throw new AiError('Réponse vide ou inattendue du modèle.', 'parse');
+  try {
+    const result = await aiChat(gatewayConfig(route), apiKey ?? '', messages, {
+      fetchFn: adaptFetch(fetchImpl), timeoutMs,
+    });
+    return result.text;
+  } catch (err) {
+    throw toAiError(err);
   }
-  return content.trim();
 }
 
 export async function createEmbedding(
@@ -395,35 +400,33 @@ export async function createEmbedding(
   fetchImpl: FetchImpl = fetch,
   timeoutMs = 30000,
 ): Promise<number[]> {
-  const data = await requestJson(
-    `${route.baseUrl}/embeddings`,
-    { method: 'POST', body: JSON.stringify({ model: route.model, input }) },
-    apiKey, fetchImpl, timeoutMs,
-  ) as { data?: { embedding?: number[] }[] };
-  const embedding = data.data?.[0]?.embedding;
-  if (!Array.isArray(embedding) || embedding.length === 0) {
-    throw new AiError('Embedding absent de la réponse du fournisseur.', 'parse');
+  try {
+    const result = await aiEmbedding(gatewayConfig(route), apiKey ?? '', input, {
+      fetchFn: adaptFetch(fetchImpl), timeoutMs,
+    });
+    return result.embedding;
+  } catch (err) {
+    throw toAiError(err);
   }
-  return embedding;
 }
 
-/** Test de connexion : GET /models (léger, ne consomme pas de génération). */
+/** Test de connexion : GET /models via le gateway unique (léger, aucune génération). */
 export async function testConnection(
   route: ResolvedRoute,
   apiKey: string | undefined,
   fetchImpl: FetchImpl = fetch,
   timeoutMs = 10000,
 ): Promise<string> {
-  const data = await requestJson(
-    `${route.baseUrl}/models`,
-    { method: 'GET' },
-    apiKey, fetchImpl, timeoutMs,
-  ) as { data?: { id?: string }[] };
-  const ids = (data.data ?? []).map((m) => m.id).filter(Boolean) as string[];
-  const hasModel = ids.includes(route.model);
-  return hasModel
-    ? `Connexion OK — modèle « ${route.model} » présent (${ids.length} modèles listés).`
-    : `Connexion OK (${ids.length} modèles listés), mais « ${route.model} » n’apparaît pas dans la liste : vérifie le nom exact du modèle.`;
+  try {
+    const result = await testAiConnection(gatewayConfig(route), apiKey ?? '', {
+      fetchFn: adaptFetch(fetchImpl), timeoutMs,
+    });
+    return result.modelAvailable
+      ? `Connexion OK — modèle « ${route.model} » présent (${result.models.length} modèles listés).`
+      : `Connexion OK (${result.models.length} modèles listés), mais « ${route.model} » n’apparaît pas dans la liste : vérifie le nom exact du modèle.`;
+  } catch (err) {
+    throw toAiError(err);
+  }
 }
 
 /* ------------------------------------------------------------------ */
@@ -471,6 +474,61 @@ export interface ExecuteChatInput {
   /** Réponse du moteur de règles si toute la chaîne échoue. */
   rulesFallback: () => string;
   fetchImpl?: FetchImpl;
+}
+
+/** Fournisseurs CrewOS câblés dans free-provider-gateway (hôte épinglé, budget 0 €). */
+const FREE_WIRED: Record<string, string> = {
+  groq: 'groq', openrouter: 'openrouter-free', gemini: 'gemini', cloudflare: 'cloudflare',
+};
+
+/**
+ * Une tentative de la chaîne. Cloud non sensible vers un fournisseur
+ * gratuit câblé : free-provider-gateway (import dynamique, hors bundle
+ * d'entrée) épinglé sur l'hôte attendu, budget 0 €, aucune clé stockée
+ * (keyref résolue depuis le coffre CrewOS au moment de l'appel).
+ * Tout le reste (local, custom, sensible/audio consenti) : transport
+ * ai-gateway direct via chatCompletion.
+ */
+async function runAttempt(
+  input: ExecuteChatInput,
+  route: ResolvedRoute,
+): Promise<{ text: string; viaFreeGateway: boolean }> {
+  const freeId = route.mode === 'cloud' && input.sensitivity === 'non-sensible'
+    ? FREE_WIRED[route.provider.id]
+    : undefined;
+  if (!freeId) {
+    const text = await chatCompletion(
+      route, input.getKey(route.provider.id), input.messages, input.fetchImpl,
+    );
+    return { text, viaFreeGateway: false };
+  }
+  const { runFreeProviderChat, FreeProviderError } = await import(
+    '../../integration/free-provider-gateway'
+  );
+  try {
+    const result = await runFreeProviderChat({
+      candidates: [{
+        providerId: freeId,
+        model: route.model,
+        keyRef: `keyref://${route.provider.id}`,
+        baseUrl: route.baseUrl,
+      }],
+      messages: input.messages,
+      sensitivity: 'public',
+      // decideRoute + confirmCloud ont déjà autorisé cet envoi précis.
+      consentCloud: true,
+      budgetEur: 0,
+      resolveKeyRef: () => input.getKey(route.provider.id) ?? null,
+      fetchFn: input.fetchImpl ? adaptFetch(input.fetchImpl) : undefined,
+    });
+    return { text: result.text, viaFreeGateway: true };
+  } catch (err) {
+    if (err instanceof FreeProviderError) {
+      const details = err.attempts.map((a) => `${a.providerId} : ${a.detail}`).join(' ; ');
+      throw new AiError(details || err.message, 'http');
+    }
+    throw toAiError(err);
+  }
 }
 
 /**
@@ -525,9 +583,7 @@ export async function executeChat(
       };
     }
     try {
-      const text = await chatCompletion(
-        route, input.getKey(route.provider.id), input.messages, input.fetchImpl,
-      );
+      const { text, viaFreeGateway } = await runAttempt(input, route);
       if (route.mode === 'cloud') input.onCloudCall?.();
       if (responseCache.size >= CACHE_MAX) {
         const oldest = responseCache.keys().next().value;
@@ -538,9 +594,7 @@ export async function executeChat(
         text,
         provenance: {
           mode: route.mode, providerLabel: route.provider.label, model: route.model,
-          reason: lastError
-            ? `${decision.reason} Repli après échec (${lastError}).`
-            : decision.reason,
+          reason: `${decision.reason}${viaFreeGateway ? ' Fournisseur gratuit vérifié (budget 0 €, hôte épinglé).' : ''}${lastError ? ` Repli après échec (${lastError}).` : ''}`,
           fromCache: false,
         },
       };

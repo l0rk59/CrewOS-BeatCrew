@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
 import {
-  buildDataset, chatCompletion, clearAiCache, decideRoute, defaultAiSettings,
+  buildDataset, chatCompletion, clearAiCache, createEmbedding, decideRoute, defaultAiSettings,
   executeChat, localSuggestions, parseTagSuggestions,
   type AiSettings, type ResolvedRoute,
 } from './ai';
@@ -138,7 +138,8 @@ describe('client OpenAI-compatible (mocks)', () => {
     ], fetchImpl);
     expect(text).toBe('Salut Lorenzo');
     const init = (fetchImpl as unknown as ReturnType<typeof vi.fn>).mock.calls[0]![1];
-    expect(init.headers.Authorization).toBe('Bearer cle-secrete-test');
+    // Transport délégué à ai-gateway : en-tête authorization en minuscules.
+    expect(init.headers.authorization).toBe('Bearer cle-secrete-test');
   });
 
   it('429 → erreur quota explicite, sans fuiter la clé', async () => {
@@ -257,5 +258,98 @@ describe('suggestions et dataset', () => {
     const records = buildDataset(s);
     const raw = JSON.stringify(records);
     expect(raw).not.toMatch(/apiKey|authorization|Bearer/i);
+  });
+});
+
+describe('unification gateway : ai.ts délègue à ai-gateway / free-provider', () => {
+  it('cloud non sensible Groq : free-provider (budget 0 €, hôte épinglé) dans la provenance', async () => {
+    clearAiCache();
+    const fetchImpl = mockFetch(200, { choices: [{ message: { content: 'via free gateway' } }] });
+    const s = settingsWith();
+    s.capabilities.texte.local = { providerId: '', baseUrl: '', model: '' };
+    const { text, provenance } = await executeChat({
+      settings: s, capability: 'texte', sensitivity: 'non-sensible',
+      messages: [{ role: 'user', content: 'question publique unification' }],
+      hasKey, getKey: () => 'k', rulesFallback: () => 'règles', fetchImpl,
+    });
+    expect(text).toBe('via free gateway');
+    expect(provenance.mode).toBe('cloud');
+    expect(provenance.reason).toContain('budget 0 €');
+    const url = (fetchImpl as unknown as ReturnType<typeof vi.fn>).mock.calls[0]![0];
+    expect(String(url)).toContain('https://api.groq.com/openai/v1/chat/completions');
+  });
+
+  it('clé Groq jamais envoyée vers un autre hôte : refus, repli règles, aucun fetch', async () => {
+    clearAiCache();
+    const s = settingsWith();
+    s.capabilities.texte.local = { providerId: '', baseUrl: '', model: '' };
+    s.capabilities.texte.cloud = {
+      providerId: 'groq', baseUrl: 'https://hote-inconnu.example/v1', model: 'llama-3.3-70b-versatile',
+    };
+    const fetchImpl = vi.fn(async () => { throw new Error('ne doit pas être appelé'); }) as unknown as typeof fetch;
+    const { text, provenance } = await executeChat({
+      settings: s, capability: 'texte', sensitivity: 'non-sensible',
+      messages: [{ role: 'user', content: 'question publique hote' }],
+      hasKey, getKey: () => 'k', rulesFallback: () => 'règles', fetchImpl,
+    });
+    expect(text).toBe('règles');
+    expect(provenance.mode).toBe('rules');
+    expect(provenance.reason).toContain('api.groq.com');
+    expect(fetchImpl).not.toHaveBeenCalled();
+  });
+
+  it('OpenRouter modèle payant refusé (budget 0 €) sans aucun appel', async () => {
+    clearAiCache();
+    const s = settingsWith();
+    s.capabilities.texte.local = { providerId: '', baseUrl: '', model: '' };
+    s.capabilities.texte.cloud = {
+      providerId: 'openrouter', baseUrl: 'https://openrouter.ai/api/v1', model: 'modele/payant',
+    };
+    const fetchImpl = vi.fn(async () => { throw new Error('ne doit pas être appelé'); }) as unknown as typeof fetch;
+    const { provenance } = await executeChat({
+      settings: s, capability: 'texte', sensitivity: 'non-sensible',
+      messages: [{ role: 'user', content: 'question publique openrouter' }],
+      hasKey: () => true, getKey: () => 'k', rulesFallback: () => 'règles', fetchImpl,
+    });
+    expect(provenance.mode).toBe('rules');
+    expect(fetchImpl).not.toHaveBeenCalled();
+  });
+
+  it('URL http distante refusée dès le routage (clé jamais en clair)', () => {
+    const s = settingsWith();
+    s.capabilities.texte.cloud = {
+      providerId: 'groq', baseUrl: 'http://api.groq.com/openai/v1', model: 'llama-3.3-70b-versatile',
+    };
+    const d = decideRoute(s, 'texte', hasKey, {
+      sensitivity: 'non-sensible', heavyOrLowConfidence: true,
+    });
+    expect(d.target).toBe('local');
+    expect(d.chain).not.toContain('cloud');
+  });
+
+  it('sensible + consentement explicite : chemin ai-gateway direct préservé', async () => {
+    clearAiCache();
+    const s = settingsWith({ consents: { audioCloud: false, sensitiveCloud: true } });
+    s.capabilities.texte.local = { providerId: '', baseUrl: '', model: '' };
+    const fetchImpl = mockFetch(200, { choices: [{ message: { content: 'consenti' } }] });
+    const { text, provenance } = await executeChat({
+      settings: s, capability: 'texte', sensitivity: 'sensible',
+      messages: [{ role: 'user', content: 'note sensible consentie' }],
+      hasKey, getKey: () => 'k', rulesFallback: () => 'règles', fetchImpl,
+    });
+    expect(text).toBe('consenti');
+    expect(provenance.mode).toBe('cloud');
+  });
+
+  it('embeddings délégués au gateway unique', async () => {
+    const fetchImpl = mockFetch(200, { data: [{ embedding: [0.1, 0.2, 0.3] }] });
+    const route: ResolvedRoute = {
+      provider: providerById('ollama')!,
+      baseUrl: 'http://localhost:11434/v1', model: 'nomic-embed-text', mode: 'local',
+    };
+    await expect(createEmbedding(route, undefined, 'bonjour', fetchImpl))
+      .resolves.toEqual([0.1, 0.2, 0.3]);
+    const url = (fetchImpl as unknown as ReturnType<typeof vi.fn>).mock.calls[0]![0];
+    expect(String(url)).toContain('/embeddings');
   });
 });
