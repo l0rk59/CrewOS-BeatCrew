@@ -9,7 +9,7 @@ import { useStore } from '../core/store';
 import { newId, refOf } from '../core/workspace';
 import type { Sample, SampleType } from '../core/types';
 import { keyOptions } from '../core/types';
-import { CrossActions, EmptyState, RelationsList, SendToBeatCrew, TagList, Waveform, formatBytes } from './shared';
+import { CrewProposalCard, CrossActions, EmptyState, RelationsList, SendToBeatCrew, TagList, Waveform, formatBytes } from './shared';
 import { confirmAction } from '../../platform';
 
 const TYPES: SampleType[] = ['kick', 'snare', 'hat', 'percussion', 'basse', 'mélodie', 'accord', 'boucle', 'voix', 'fx', 'autre'];
@@ -177,6 +177,23 @@ export default function SampleVault() {
           tes fichiers importés restent sur l’appareil (IndexedDB).
         </p>
       </header>
+
+      <CrewProposalCard
+        title={state.samples.length
+          ? `Banque organisée par la crew — ${state.samples.length} sample(s) prêts`
+          : 'Banque de départ préparée par la crew'}
+        notes={state.samples.length
+          ? 'La crew a classé tes samples (type, BPM, tonalité, tags suggérés en local). Écoute, mets en favori ou envoie à BeatCrew — aucun tri à faire toi-même.'
+          : 'Aucun import obligatoire : les sons synthétisés de la crew suffisent pour créer. Si tu veux des ressources gratuites, la crew ne retient que des licences claires (CC0/CC BY), avec provenance — voir Spotify et ressources → Ressources gratuites.'}
+        rationale="Organisation et suggestions automatiques en local ; tes fichiers restent sur l’appareil."
+        agentLabel="Crate (sampling)"
+        keepLabel={state.samples.length ? 'Écouter le premier sample' : 'Créer avec les sons de la crew'}
+        onKeep={() => {
+          const first = samples[0];
+          if (first) void play(first);
+          else setImportMsg('Pars dans Agents : la crew crée un morceau complet avec ses sons synthétisés, zéro import requis.');
+        }}
+      />
 
       <div className="toolbar">
         <input
