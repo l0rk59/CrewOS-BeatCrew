@@ -217,7 +217,7 @@ export function AgentsView() {
 
   const g = GENRES.find((x) => x.id === genre) ?? GENRES[0]!;
   const moodLabel = MOODS.find((m) => m.id === mood)?.label ?? mood;
-  const engineLabel = claude ? 'Claude' : gateway ? 'Cloud gratuit' : 'Intégré léger';
+  const engineLabel = claude ? 'Claude' : gateway ? 'Hybride gratuit (local/cloud)' : 'Intégré léger';
   const blueprint = ALL_MUSIC_BLUEPRINTS.find((b) => b.id === worldBlueprintId);
   const shownLog = feedFilter === 'tout'
     ? log
@@ -329,7 +329,7 @@ export function AgentsView() {
                     ? `L’équipe locale fait un premier jet, puis Maestro (${modelInfo(settings.model).label}) et ses spécialistes le retravaillent selon ta demande.`
                     : 'Le mode Claude a besoin de ta clé API Anthropic (Réglages). En attendant, l’équipe locale travaille seule.'
                   : gateway
-                    ? 'Renfort cloud gratuit ponctuel branché aux outils des agents ; le socle intégré léger reste le défaut et distille les résultats utiles localement.'
+                    ? 'Hybride gratuit branché aux outils des agents : modèle local (Ollama/LM Studio) pour le personnel, cloud gratuit configuré pour le lourd non sensible, budget 0 € par défaut. La génération reste locale ; en cas d’échec ou de refus de routage, l’équipe locale reprend la demande.'
                     : 'Intelligence intégrée et légère dans BeatCrew, sans application externe ni gros modèle : symbolique, règles expertes, goût et RAG local.'}
               </p>
             </Group>
@@ -508,17 +508,28 @@ export function AgentsView() {
         {/* ---------- Fil d'activité + post-génération + retouches ---------- */}
         <section className="card cv-activity">
           <div className="cv-activity-head">
-            <h3>Studio</h3>
-            {claude && usage.cost > 0 && (
-              <span className="usage">
-                {Math.round((usage.input + usage.cacheRead + usage.cacheWrite) / 1000)}k jetons lus · {Math.round(usage.output / 1000)}k écrits · ~{usage.cost.toFixed(2)} $
-              </span>
-            )}
+            <h3>Ton morceau</h3>
+            <span className="usage">
+              {claude
+                ? usage.cost > 0
+                  ? `Claude : ${Math.round((usage.input + usage.cacheRead + usage.cacheWrite) / 1000)}k jetons lus · ${Math.round(usage.output / 1000)}k écrits · ~${usage.cost.toFixed(2)} $ (plafond ${settings.maxCostPerRequestUsd} $/demande)`
+                  : `Claude configuré · plafond ${settings.maxCostPerRequestUsd} $/demande · génération locale d’abord`
+                : gateway
+                  ? `Hybride gratuit : ${settings.aiModel.trim() || 'modèle à configurer'} · politique ${settings.aiPolicy} · budget 0 € · génération locale`
+                  : 'Équipe locale : 0 €, aucun envoi réseau'}
+            </span>
             {log.length > 0 && !busy && <button className="btn small ghost" onClick={() => useStore.getState().clearLog()}>Effacer</button>}
           </div>
 
           {generated && (
             <PlayerB compact />
+          )}
+
+          {!busy && log.some((e) => e.kind === 'error') && (
+            <div className="row wrap" role="alert">
+              <span className="small">La dernière demande a échoué (détail dans le fil ci-dessous). Ton morceau actuel est intact.</span>
+              <button className="btn small" onClick={start}>Relancer l’équipe sur ce brief</button>
+            </div>
           )}
 
           {log.length > 0 && (

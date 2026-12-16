@@ -1,4 +1,5 @@
 import { useMemo, useState } from 'react';
+import { UxHead } from './UxHead';
 import { samples, SampleStore } from '../../audio/samples';
 import { encodeWav } from '../../audio/dsp/wav';
 import {
@@ -614,8 +615,15 @@ export function CrewOSView() {
 
   return (
     <div className="view">
+      <UxHead eyebrow="Accueil" title="Pont CrewOS"
+        guide="Échanges entre le studio BeatCrew et les modules CrewOS par fichier validé : projet, samples, idées, droits et goût. Aucune clé ni secret ne transite."
+        sections={[
+          { id: 'pont-main', label: 'Exporter / importer' },
+          { id: 'pont-flux', label: 'Flux connectés' },
+          { id: 'pont-assistant', label: 'Assistant IA' },
+        ]} />
       <div className="grid2">
-        <div className="card col" style={{ gap: 12 }}>
+        <div className="card col" style={{ gap: 12 }} id="pont-main">
           <h2 className="h3">BeatCrew, studio central de CrewOS</h2>
           <p className="small muted">
             Le pont échange un fichier <b>.crewlink.json</b> (format 1, entités optionnelles phases 2 à 7) : projet, samples, idées, notes, tâches agents,
@@ -654,7 +662,7 @@ export function CrewOSView() {
           {report && <p className="small" role="status">{report}</p>}
         </div>
 
-        <div className="card col" style={{ gap: 10 }}>
+        <div className="card col" style={{ gap: 10 }} id="pont-flux">
           <h2 className="h3">Flux connectés</h2>
           {FLOWS.map(([name, text]) => (
             <div key={name} className="row" style={{ alignItems: 'flex-start', gap: 10 }}>
@@ -861,7 +869,7 @@ export function CrewOSView() {
         </div>
       )}
 
-      <div className="card col" style={{ gap: 12 }}>
+      <div className="card col" style={{ gap: 12 }} id="pont-assistant">
         <h2 className="h3">Assistant IA hybride (usage limité et étiqueté)</h2>
         <p className="small muted">
           Cet assistant prépare des briefs via l’AI Gateway. L’écran Studio OS branche en plus la boucle d’outils permissionnée aux 12 agents, avec approbations, audit et undo unique ; si le modèle gratuit ne gère pas les outils, l’équipe locale déterministe prend le relais.

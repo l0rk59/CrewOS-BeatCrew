@@ -25,9 +25,14 @@ export function useFrame(fn: () => void, active = true): void {
   }, [active]);
 }
 
-/** The play position in steps (-1 when stopped), refreshed at ~30 fps. */
+/**
+ * The play position in steps, refreshed at ~30 fps. En pause la position
+ * est gelée (horloge suspendue) mais le rAF continue : un seek en pause
+ * se voit immédiatement. À l'arrêt, le cue du scrub s'affiche.
+ */
 export function usePlayhead(): number {
   const playing = useStore((s) => s.playing);
+  const cueStep = useStore((s) => s.cueStep);
   const [pos, setPos] = useState(-1);
   const last = useRef(0);
   useFrame(() => {
@@ -36,8 +41,7 @@ export function usePlayhead(): number {
     last.current = now;
     setPos(engine.position());
   }, playing);
-  // Dérivé plutôt que synchronisé par effet : arrêté = -1, sans rendu en plus.
-  return playing ? pos : -1;
+  return playing ? pos : cueStep;
 }
 
 export function useSamples(): SampleMeta[] {
