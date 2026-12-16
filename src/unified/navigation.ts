@@ -43,12 +43,15 @@ export const DESTINATIONS: Destination[] = [
     { label: 'Pads', sub: 'Jouer au doigt', surface: { kind: 'beatcrew', view: 'pads' } },
     { label: 'Sampler', sub: 'Découper et rejouer un son', surface: { kind: 'beatcrew', view: 'sampler' } },
     { label: 'Morceau', sub: 'Sections et arrangement', surface: { kind: 'beatcrew', view: 'song' } },
-    { label: 'Batterie', sub: 'DrumLab · kits et layering', surface: { kind: 'crewos', app: 'drumlab' } },
-    { label: 'Accords', sub: 'ChordForge · progressions', surface: { kind: 'crewos', app: 'chordforge' } },
+    { label: 'Batterie', sub: 'DrumLab · Kicko programme le projet', surface: { kind: 'crewos', app: 'drumlab' } },
+    { label: 'Basse', sub: 'BassLab · Subby écrit la basse du projet', surface: { kind: 'crewos', app: 'basslab' } },
+    { label: 'Mélodie', sub: 'MelodyLab · Mélo compose sur tes accords', surface: { kind: 'crewos', app: 'melodylab' } },
+    { label: 'Accords', sub: 'ChordForge · Harmo écrit grille et voicings', surface: { kind: 'crewos', app: 'chordforge' } },
     { label: 'Arrangement', sub: 'ArrangementMap · sections et énergie', surface: { kind: 'crewos', app: 'arrangementmap' } },
   ] },
   { id: 'bibliotheque', label: 'Bibliothèque', sub: 'Sons, voix et effets', icon: '▤', surfaces: [
     { label: 'Samples', sub: 'SampleVault · ta banque de sons', surface: { kind: 'crewos', app: 'samplevault' } },
+    { label: 'Découper un sample', sub: 'SampleChopLab · slices, timestretch, pitch', surface: { kind: 'crewos', app: 'samplechoplab' } },
     { label: 'Recherche de sons', sub: 'SmartSearch · recherche locale', surface: { kind: 'crewos', app: 'smartsearch' } },
     { label: 'Presets', sub: 'PatchVault · réglages de synthé', surface: { kind: 'crewos', app: 'patchvault' } },
     { label: 'Pistes séparées', sub: 'StemVault · stems et versions', surface: { kind: 'crewos', app: 'stemvault' } },
@@ -69,15 +72,16 @@ export const DESTINATIONS: Destination[] = [
   ] },
   { id: 'mix', label: 'Mix et effets', sub: 'Sonorité, auto ou manuel', icon: '≋', surfaces: [
     { label: 'Mixeur', sub: 'Mixeur BeatCrew · niveaux et effets', surface: { kind: 'beatcrew', view: 'mixer' } },
-    { label: 'Contrôle du mix', sub: 'MixCheck · comparer à une référence', surface: { kind: 'crewos', app: 'mixcheck' } },
+    { label: 'Contrôle du mix', sub: 'MixCheck · analyse du projet et du rendu', surface: { kind: 'crewos', app: 'mixcheck' } },
+    { label: 'Audition', sub: 'HearingGuard · sessions réelles, pauses', surface: { kind: 'crewos', app: 'hearingguard' } },
     { label: 'Oreille', sub: 'EarLab · entraînement auditif', surface: { kind: 'crewos', app: 'earlab' } },
-    { label: 'Signature sonore', sub: 'SignatureLab · ton identité', surface: { kind: 'crewos', app: 'signaturelab' } },
+    { label: 'Signature sonore', sub: 'SignatureLab · calculée depuis ton projet (partiel)', surface: { kind: 'crewos', app: 'signaturelab' } },
   ] },
   { id: 'release', label: 'Sorties et droits', sub: 'Publier en règle', icon: '↗', surfaces: [
     { label: 'Préparer une sortie', sub: 'ReleaseDeck · checklist de sortie', surface: { kind: 'crewos', app: 'releasedeck' } },
     { label: 'Boutique de beats', sub: 'BeatStore · catalogue et licences', surface: { kind: 'crewos', app: 'beatstore' } },
     { label: 'Droits et licences', sub: 'RightsLedger · splits et clearance', surface: { kind: 'crewos', app: 'rightsledger' } },
-    { label: 'Originalité', sub: 'Originality Guard · similarité locale', surface: { kind: 'crewos', app: 'originalityguard' } },
+    { label: 'Originalité', sub: 'Originality Guard · similarité locale (partiel)', surface: { kind: 'crewos', app: 'originalityguard' } },
   ] },
   { id: 'spotify', label: 'Spotify et ressources', sub: 'Goûts et sons gratuits', icon: '♫', surfaces: [
     { label: 'Ton goût Spotify', sub: 'TasteBridge · métadonnées autorisées', surface: { kind: 'crewos', app: 'tastebridge' } },
@@ -87,7 +91,7 @@ export const DESTINATIONS: Destination[] = [
   { id: 'runtime', label: 'Modèles et appareils', sub: 'Local, cluster et cloud', icon: '⬢', surfaces: [
     { label: 'Studio autonome', sub: 'Studio OS BeatCrew · runtime et cluster', surface: { kind: 'beatcrew', view: 'studio' } },
     { label: 'Modèles audio', sub: 'Modèles locaux sur l’appareil', surface: { kind: 'crewos', app: 'audiomodels' } },
-    { label: 'Rendu partagé', sub: 'Rendu distribué · PC et téléphones', surface: { kind: 'crewos', app: 'distributedrender' } },
+    { label: 'Rendu partagé', sub: 'Rendu distribué · local, cluster si appairé (partiel)', surface: { kind: 'crewos', app: 'distributedrender' } },
     { label: 'Synchro et pont', sub: 'SyncBridge · fichiers et sauvegarde', surface: { kind: 'crewos', app: 'syncbridge' } },
   ] },
   { id: 'reglages', label: 'Réglages', sub: 'Audio, clés et sauvegarde', icon: '⚙', surfaces: [

@@ -144,7 +144,7 @@ describe('contraste WCAG (X1)', () => {
     pairs('note-tools danger', ['#ff9aab'], [panel2, panel3]);
 
     // Initiales d'avatar agents (#0b0d12 sur les 12 couleurs CREW réelles).
-    const types = readFileSync(new URL('../src/agents/types.ts', import.meta.url), 'utf8');
+    const types = readFileSync(new URL('../src/crew-roster.ts', import.meta.url), 'utf8');
     const crewColors = [...types.matchAll(/color: '(#[0-9a-f]{6})'/gi)].map((m) => m[1]);
     expect(crewColors).toHaveLength(12);
     pairs('initiale avatar agent', ['#0b0d12'], crewColors);
