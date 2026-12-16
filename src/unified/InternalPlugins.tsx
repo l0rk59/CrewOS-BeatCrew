@@ -9,6 +9,7 @@ import { enableMidi, onMidiMessage } from '../audio/midi-input';
 import { engine } from '../audio/engine/engine';
 import { INSTRUMENT_PLUGIN_FAMILIES } from '../audio/plugins/realtime';
 import { applyMidiCcToAttached, pluginStateKey } from './internal-plugins-state';
+import { CrewMini } from './CrewMini';
 
 type WorkletStatus = 'not-needed' | 'pending' | 'ready' | 'unavailable' | 'no-context';
 const WORKLET_LABELS: Record<WorkletStatus, string> = {
@@ -139,13 +140,19 @@ export function InternalPlugins() {
   };
 
   return (
-    <section aria-label="Suite de plugins internes">
-      <h2>Plugins internes CrewOS BeatCrew</h2>
-      <p>
-        {report.plugins} plugins ({report.instruments} instruments, {report.effects} effets, mastering/QC),
-        presets pour {report.blueprintPresets} blueprints musique du monde.
-        Hébergement VST externe : extension future seulement.
-      </p>
+    <section className="plugins-page" aria-label="Effets et instruments internes">
+      <div className="ux-head">
+        <div className="ux-head-main">
+          <p className="ux-eyebrow">Bibliothèque</p>
+          <h1 className="ux-title">Effets et instruments internes</h1>
+          <p className="ux-guide">
+            {report.plugins} plugins maison ({report.instruments} instruments, {report.effects} effets, mastering et contrôle qualité),
+            presets pour {report.blueprintPresets} styles du monde. Auto, assisté ou manuel :
+            tes verrous ne sont jamais écrasés. Hébergement VST externe : extension future seulement.
+          </p>
+        </div>
+        <CrewMini />
+      </div>
       <div className="row wrap" role="list" aria-label="Plugins">
         {INTERNAL_PLUGINS.map((p) => (
           <button key={p.id} type="button" className={p.id === selectedId ? 'chip on' : 'chip'}
@@ -154,8 +161,8 @@ export function InternalPlugins() {
           </button>
         ))}
       </div>
-      <article>
-        <h3>{plugin.name}</h3>
+      <article className="plugins-detail">
+        <h2>{plugin.name}</h2>
         <p>{plugin.description}</p>
         <p>
           CPU estimé {plugin.cpuPercentEstimate} % · latence {plugin.latencySamples} échantillons
