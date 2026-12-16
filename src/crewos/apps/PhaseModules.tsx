@@ -1,5 +1,5 @@
 /** Modules phases 2–4 : outils fonctionnels interconnectés, sans paroles. */
-import { useMemo, useRef, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { analyzeAudioFile, audioCtx, playDemo, playMidi } from '../core/audio';
 import { getBlob, putBlob } from '../core/idb';
 import { moduleById, type ModuleDef } from '../core/modules';
@@ -29,7 +29,8 @@ import { CREWMESH_LIMITS, simulateCluster } from '../core/crewMesh';
 import { BRAIN_V3_LIMITS, modelMemory, routeBrainV3 } from '../core/brainV3';
 import { REALISTIC_AUDIO_LIMITS, chooseRenderEngine } from '../core/realisticAudio';
 import { COMPLETENESS_MATRIX, HELP_FR, ONBOARDING_STEPS, offlinePlan, onboardingProgress, storageQuotas } from '../core/completeness';
-import { CrossActions, EmptyState, RelationsList, SendToBeatCrew, TagList, downloadFile, formatDate } from './shared';
+import { CrewProposalCard, CrossActions, EmptyState, RelationsList, SendToBeatCrew, TagList, downloadFile, formatDate } from './shared';
+import { crewProposalForModule } from '../core/crewDefaults';
 import { validateLanWebSocketUrl } from '../../integration/cluster-transport';
 
 const RECIPES: DemoRecipe[] = ['kick','snare','hat','clap','bass','pad','arp','pluck'];
@@ -79,9 +80,11 @@ export default function PhaseModule({appId}:{appId:AppId}){
   const records=state[def.collection]??[];
   const [title,setTitle]=useState('');const [notes,setNotes]=useState('');const [tags,setTags]=useState('');const [query,setQuery]=useState('');const [linkId,setLinkId]=useState('');
   const [editingId,setEditingId]=useState('');const [editingTitle,setEditingTitle]=useState('');const [notice,setNotice]=useState('');
-  const create=(data:Record<string,unknown>={},t?:string,noteText?:string)=>{
+  const [proposalSeed,setProposalSeed]=useState(0);const [proposalHidden,setProposalHidden]=useState(false);
+  const proposal=crewProposalForModule(def,state,proposalSeed);
+  const create=(data:Record<string,unknown>={},t?:string,noteText?:string,tagList?:string[])=>{
     const r:ModuleRecord={id:newId(def.collection),collection:def.collection,title:t||title.trim()||`${def.id} ${records.length+1}`,
-      status:def.defaultStatus,notes:noteText??notes,tags:tags.split(',').map(x=>x.trim()).filter(Boolean),linkedIds:linkId?[linkId]:[],data,
+      status:def.defaultStatus,notes:noteText??notes,tags:tagList??tags.split(',').map(x=>x.trim()).filter(Boolean),linkedIds:linkId?[linkId]:[],data,
       sourceApp:def.id,createdAt:Date.now(),updatedAt:Date.now()};
     dispatch({type:'module/add',record:r});setTitle('');setNotes('');return r;
   };
@@ -92,8 +95,15 @@ export default function PhaseModule({appId}:{appId:AppId}){
       <h1>{def.emoji} {APP_LABELS[def.id]}</h1>
       <p className="subtitle">{def.tagline}. Connecté à la vue d’ensemble, aux agents, aux notes, à la synchro et à BeatCrew.</p></header>
     {notice&&<p role="status" className="sent-note">{notice}</p>}
+    {!proposalHidden&&<CrewProposalCard
+      title={proposal.title} notes={proposal.notes} rationale={proposal.rationale} agentLabel={proposal.agentLabel}
+      keepLabel="Garder la proposition"
+      onKeep={()=>{create(proposal.data,proposal.title,proposal.notes,proposal.tags);setNotice(`Proposition de la crew gardée : « ${proposal.title} ». Elle est dans la liste ci-dessous, prête à envoyer ou retoucher.`);setProposalSeed(s=>s+1);}}
+      onOther={()=>setProposalSeed(s=>s+1)}
+      onDiscard={()=>setProposalHidden(true)}/>}
     <ToolPanel def={def} records={records} create={create} update={update}/>
-    <section className="panel"><h2>Nouvel élément</h2><div className="form-row">
+    <details className="panel"><summary><strong>Personnaliser (optionnel)</strong> — créer un élément à ta façon</summary>
+    <h2>Nouvel élément</h2><div className="form-row">
       <label>Titre<input value={title} onChange={e=>setTitle(e.target.value)} placeholder={def.tagline}/></label>
       <label>Tags<input value={tags} onChange={e=>setTags(e.target.value)} placeholder="séparés par virgules"/></label></div>
       <label>Notes<textarea value={notes} onChange={e=>setNotes(e.target.value)} rows={2}/></label>
@@ -103,10 +113,10 @@ export default function PhaseModule({appId}:{appId:AppId}){
       </select></label>
       <div className="card-actions"><button className="btn primary" onClick={()=>create()}>Créer</button>
       <button className="btn" onClick={()=>downloadFile(`${def.id}.json`,JSON.stringify(records,null,2))}>Exporter JSON</button></div>
-    </section>
+    </details>
     <div className="toolbar"><label>Rechercher<input type="search" value={query} onChange={e=>setQuery(e.target.value)}/></label>
       <span className="muted">{filtered.length} élément(s)</span></div>
-    {filtered.length===0&&<EmptyState>Aucun élément. Utilise l’outil ci-dessus ou crée le premier.</EmptyState>}
+    {filtered.length===0&&<EmptyState>Rien ici pour l’instant — la proposition de la crew ci-dessus est déjà prête : garde-la en 1 tap, ou personnalise seulement si tu veux.</EmptyState>}
     <ul className="cards">{filtered.map(r=><li key={r.id} className={`card${route.focusId===r.id?' focused':''}`}>
       <div className="card-head"><div className="card-title"><strong>{r.title}</strong>
       <span className="muted">{r.status} · {formatDate(r.updatedAt)}</span></div>
@@ -147,6 +157,21 @@ function ToolPanel({def,records,create,update:_update}:{def:ModuleDef;records:Mo
   const [root,setRoot]=useState(9);const [pass,setPass]=useState('');const [query,setQuery]=useState('');
   const canvasRef=useRef<HTMLCanvasElement|null>(null);const recRef=useRef<MediaRecorder|null>(null);const chunks=useRef<Blob[]>([]);
   const latest=records[0];
+  useEffect(()=>{
+    if(def.id!=='tastebridge')return;
+    try{
+      if(localStorage.getItem('crewos-spotify-seed-auto')==='done')return;
+      localStorage.setItem('crewos-spotify-seed-auto','done');
+    }catch{return;}
+    const next=buildTastePropagationState(state,{artists:SEED_TASTE_PROFILE.artists,genres:SEED_TASTE_PROFILE.genres},'seed Spotify rap FR');
+    const raf=requestAnimationFrame(()=>{
+      dispatch({type:'workspace/replace',state:next,message:'Goût de départ appliqué automatiquement par la crew.'});
+      setMsg('🤖 La crew a appliqué ton goût de départ (rap FR, une référence parmi d’autres, corrigeable) — zéro geste. Connecter Spotify (OAuth, ton Client ID) reste optionnel : sans lui, tout continue en local.');
+    });
+    return ()=>cancelAnimationFrame(raf);
+    // une seule fois à l’ouverture du module
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  },[def.id]);
   const saveData=(data:Record<string,unknown>,title:string,notes='')=>{create(data,title,notes);setMsg('Enregistré et interconnecté ✓');};
 
   const audioImport=async(file:File,role='audio')=>{
@@ -450,7 +475,7 @@ function ToolPanel({def,records,create,update:_update}:{def:ModuleDef;records:Mo
 
 function AutonomousPanel(){
   const {state,dispatch}=useStore();
-  const [level,setLevel]=useState<AutonomyLevel>(()=> (localStorage.getItem('crewos-autonomy') as AutonomyLevel)||'manuel');
+  const [level,setLevel]=useState<AutonomyLevel>(()=> (localStorage.getItem('crewos-autonomy') as AutonomyLevel)||'autonome créatif');
   const [goal,setGoal]=useState('');
   const [kill,setKill]=useState(()=>localStorage.getItem('crewos-autonomy-kill')==='1');
   const [msg,setMsg]=useState('');
