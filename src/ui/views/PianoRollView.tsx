@@ -5,7 +5,41 @@ import { engine } from '../../audio/engine/engine';
 import { useStore, currentPattern } from '../../state/store';
 import { useFrame } from '../hooks';
 import { Icon } from '../Icon';
+import { CREW, type AgentId } from '../../agents/types';
 import { clampRollCursor, cycleNote, moveRollCursor, noteAtCursor, noteFromCursor, type RollBounds, type RollCursor } from '../a11y';
+
+
+/** Mini-présence agents (direction C discrète, locale à cette vue). */
+function CrewMini({ ids }: { ids: AgentId[] }) {
+  return (
+    <ul className="sb-crew" aria-label="Agents présents sur cet écran">
+      {ids.map((id) => (
+        <li key={id}>
+          <span className="sb-avatar" style={{ ['--agent' as string]: CREW[id].color }} aria-hidden="true">{CREW[id].name.charAt(0)}</span>
+          <span className="sb-crew-who"><b>{CREW[id].name}</b><span>{CREW[id].role}</span></span>
+        </li>
+      ))}
+    </ul>
+  );
+}
+
+function PianoHero({ trackName, notesCount }: { trackName?: string; notesCount?: number }) {
+  return (
+    <header className="sb-hero">
+      <div className="sb-hero-main">
+        <span className="sb-eyebrow">Studio · Étape 3 — la mélodie</span>
+        <h2 className="sb-title">Piano roll</h2>
+        <p className="sb-guide">Touche la grille pour poser une note, tire-la pour l’allonger, touche-la pour la régler sans la déplacer par accident.</p>
+        <CrewMini ids={['melody', 'harmony']} />
+      </div>
+      {trackName && (
+        <div className="sb-hero-side">
+          <span className="sb-stats">{trackName} · {notesCount ?? 0} note{(notesCount ?? 0) > 1 ? 's' : ''}</span>
+        </div>
+      )}
+    </header>
+  );
+}
 
 const LOW = 24;
 const HIGH = 96;
@@ -44,6 +78,7 @@ export function PianoRollView() {
   const [cursor, setCursor] = useState<{ trackId: string; step: number; pitch: number } | null>(null);
   const [gridFocused, setGridFocused] = useState(false);
   const [announcement, setAnnouncement] = useState('');
+  const [moreOpen, setMoreOpen] = useState(() => typeof window !== 'undefined' && window.innerWidth > 820);
   const mobile = typeof window !== 'undefined' && window.innerWidth < 820;
   const rowH = mobile ? 20 : 16;
   const cellW = 22 * zoom * (mobile ? 1.1 : 1);
@@ -463,15 +498,18 @@ export function PianoRollView() {
 
   if (!track) {
     return (
-      <div className="view">
+      <div className="view sb-view sb-piano">
+        <PianoHero />
         <div className="empty">Pas de piste mélodique. Ajoute un synthé, une basse ou un sample dans le séquenceur, ou lance les agents.</div>
       </div>
     );
   }
 
   return (
-    <div className="view fill">
-      <div className="row wrap">
+    <div className="view fill sb-view sb-piano">
+      <PianoHero trackName={track.name} notesCount={notes.length} />
+      <section className="sb-panel" aria-label="Outils du piano roll">
+      <div className="row wrap sb-primary-row">
         <select value={track.id} onChange={(e) => useStore.getState().selectTrack(e.target.value)} aria-label="Piste">
           {melodic.map((t) => <option key={t.id} value={t.id}>{t.name}</option>)}
         </select>
@@ -482,6 +520,14 @@ export function PianoRollView() {
         <select value={snap} onChange={(e) => setSnap(+e.target.value)} aria-label="Grille">
           {SNAPS.map((s) => <option key={s.label} value={s.v}>Grille {s.label}</option>)}
         </select>
+        <div className="spacer" />
+        <button className="btn icon small" onClick={() => setZoom((z) => Math.max(0.4, z / 1.25))} aria-label="Dézoomer"><Icon name="minus" /></button>
+        <button className="btn icon small" onClick={() => setZoom((z) => Math.min(4, z * 1.25))} aria-label="Zoomer"><Icon name="plus" /></button>
+        <button className="btn small" onClick={() => setNotes(() => [])}><Icon name="trash" /> Vider</button>
+      </div>
+      <details className="sb-more" open={moreOpen} onToggle={(e) => setMoreOpen(e.currentTarget.open)}>
+        <summary>Vélocité, gamme et pistes fantômes</summary>
+        <div className="sb-more-body">
         <label className="row small" style={{ gap: 6 }}>
           Vélocité
           <input type="range" min={0.1} max={1} step={0.01} value={vel} onChange={(e) => setVel(+e.target.value)} style={{ width: 90 }} aria-label="Vélocité des notes créées" />
@@ -489,11 +535,9 @@ export function PianoRollView() {
         {track.kind === 'bass' && <button className={`chip ${slide ? 'on' : ''}`} aria-pressed={slide} onClick={() => setSlide(!slide)}>Glissé</button>}
         <button className={`chip ${scaleOnly ? 'on' : ''}`} aria-pressed={scaleOnly} onClick={() => setScaleOnly(!scaleOnly)}>Gamme</button>
         <button className={`chip ${ghosts ? 'on' : ''}`} aria-pressed={ghosts} onClick={() => setGhosts(!ghosts)}>Autres pistes</button>
-        <div className="spacer" />
-        <button className="btn icon small" onClick={() => setZoom((z) => Math.max(0.4, z / 1.25))} aria-label="Dézoomer"><Icon name="minus" /></button>
-        <button className="btn icon small" onClick={() => setZoom((z) => Math.min(4, z * 1.25))} aria-label="Zoomer"><Icon name="plus" /></button>
-        <button className="btn small" onClick={() => setNotes(() => [])}><Icon name="trash" /> Vider</button>
-      </div>
+        </div>
+      </details>
+      </section>
       <div style={{ overflow: 'hidden', marginLeft: 53, height: 20, position: 'relative' }}>
         <div ref={headRef} style={{ position: 'absolute', left: 0, top: 0, height: 20, width }}>
           {chords.map((c, i) => (
@@ -535,7 +579,7 @@ export function PianoRollView() {
         </div>
       </div>
       {chosenNote && (
-        <div className="row wrap note-tools" role="toolbar" aria-label="Note choisie">
+        <div className="row wrap note-tools sb-note-tools" role="toolbar" aria-label="Note choisie">
           <span className="small">
             <b>{midiToName(chosenNote.pitch, frenchNotes)}</b> <span className="muted">mesure {Math.floor(chosenNote.step / 16) + 1}, pas {Math.round((chosenNote.step % 16) * 100) / 100 + 1}</span>
           </span>

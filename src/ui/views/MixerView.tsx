@@ -27,6 +27,22 @@ import {
   type EffectsRackState,
 } from '../../integration/effects-rack';
 import { enableMidi, onMidiMessage } from '../../audio/midi-input';
+import { CREW, type AgentId } from '../../agents/types';
+
+
+/** Mini-présence agents (direction C discrète, locale à cette vue). */
+function CrewMini({ ids }: { ids: AgentId[] }) {
+  return (
+    <ul className="sb-crew" aria-label="Agents présents sur cet écran">
+      {ids.map((id) => (
+        <li key={id}>
+          <span className="sb-avatar" style={{ ['--agent' as string]: CREW[id].color }} aria-hidden="true">{CREW[id].name.charAt(0)}</span>
+          <span className="sb-crew-who"><b>{CREW[id].name}</b><span>{CREW[id].role}</span></span>
+        </li>
+      ))}
+    </ul>
+  );
+}
 
 const DELAYS: Array<{ v: number; label: string }> = [
   { v: 1, label: '1/16' },
@@ -48,7 +64,7 @@ function Strip({ track, selected, meterRef }: { track: Track; selected: boolean;
   const m = track.mixer;
   const registerMeter = useCallback((el: HTMLElement | null) => { meterRef(track.id, el); }, [meterRef, track.id]);
   return (
-    <div className={`strip ${selected ? 'sel' : ''}`}>
+    <div className={`strip sb-strip ${selected ? 'sel' : ''}`}>
       {/* le nom est le bouton de sélection de la piste (audit X1) */}
       <button type="button" className="nm" title={track.name} aria-pressed={selected} aria-label={`Sélectionner la piste ${track.name}`} onClick={() => useStore.getState().selectTrack(track.id)}>
         <span className="dot" style={{ background: track.color }} />
@@ -61,9 +77,9 @@ function Strip({ track, selected, meterRef }: { track: Track; selected: boolean;
       <div className="db">{m.volume > 0 ? '+' : ''}{m.volume.toFixed(1)} dB</div>
       <label>Pan</label>
       <input type="range" min={-1} max={1} step={0.01} value={m.pan} onChange={(e) => setMix(track.id, 'pan', (t) => { t.mixer.pan = +e.target.value; })} onDoubleClick={() => setMix(track.id, 'pan', (t) => { t.mixer.pan = 0; })} aria-label={`Panoramique ${track.name}`} />
-      <label>Reverb</label>
+      <label>Reverb {Math.round(m.reverb * 100)} %</label>
       <input type="range" min={0} max={1} step={0.01} value={m.reverb} onChange={(e) => setMix(track.id, 'rev', (t) => { t.mixer.reverb = +e.target.value; })} aria-label={`Reverb ${track.name}`} />
-      <label>Delay</label>
+      <label>Delay {Math.round(m.delay * 100)} %</label>
       <input type="range" min={0} max={1} step={0.01} value={m.delay} onChange={(e) => setMix(track.id, 'del', (t) => { t.mixer.delay = +e.target.value; })} aria-label={`Delay ${track.name}`} />
       <div className="ms" style={{ justifyContent: 'center' }}>
         <button className={`m ${m.mute ? 'on' : ''}`} aria-pressed={m.mute} onClick={() => setMix(track.id, 'mute', (t) => { t.mixer.mute = !t.mixer.mute; })} aria-label={`Muet ${track.name}`} title={`Muet ${track.name}`}>M</button>
@@ -104,8 +120,8 @@ function MasterPanel() {
     }
   };
   return (
-    <div className="grid2">
-      <div className="card col">
+    <div className="grid2 sb-mix-master">
+      <div className="card col sb-card">
         <div className="row">
           <h2 className="h3 grow">Master</h2>
           <div className="meter" style={{ height: 40, width: 10 }}><i ref={meter} style={{ height: 0 }} /></div>
@@ -136,7 +152,7 @@ function MasterPanel() {
         </div>
         {lufs && <p className="small muted">{lufs}</p>}
       </div>
-      <div className="card col">
+      <div className="card col sb-card">
         <h2 className="h3">Retours d’effets</h2>
         <Slider label="Taille reverb" value={fx.reverbSize} min={0.3} max={8} step={0.1} fmt={(v) => `${v.toFixed(1)} s`} onChange={(v) => up('rsize', (p) => { p.fx.reverbSize = v; })} />
         <Slider label="Couleur reverb" value={fx.reverbTone} min={0} max={1} fmt={pct} onChange={(v) => up('rtone', (p) => { p.fx.reverbTone = v; })} />
@@ -270,7 +286,7 @@ function EffectsRackPanel({ track }: { track: Track }) {
     () => new Set(window.innerWidth > 820 ? families.map((f) => f.id) : ['sends']));
 
   return (
-    <section className="card col" style={{ gap: 12 }} aria-label="Rack d’effets auto et manuel">
+    <section className="card col sb-rack" style={{ gap: 12 }} aria-label="Rack d’effets auto et manuel">
       <div className="row wrap">
         <h2 className="h3 grow">Rack d’effets — {track.name}</h2>
         <span className="tiny muted">CPU estimé {cpu.estimatedPercent} % · {cpu.advice}</span>
@@ -320,7 +336,7 @@ function EffectsRackPanel({ track }: { track: Track }) {
           }}>{preset.label}</button>
         ))}
       </div>
-      <div className="grid2">
+      <div className="grid2 sb-rack-grid">
         <div className="col" style={{ gap: 8 }}>
           <h3 className="h3">Manuel — touche tout, verrouille ce que tu veux</h3>
           {families.map((family) => (
@@ -429,13 +445,31 @@ export function MixerView() {
     distributeLevels(meters.current, (id) => engine.level(id));
   }, playing);
   return (
-    <div className="view">
-      <div className="mixer">
-        {tracks.map((t) => <Strip key={t.id} track={t} selected={t.id === selectedId} meterRef={meterRef} />)}
+    <div className="view sb-view sb-mix">
+      <header className="sb-hero">
+        <div className="sb-hero-main">
+          <span className="sb-eyebrow">Mix · Équilibre et finition</span>
+          <h2 className="sb-title">Mix</h2>
+          <p className="sb-guide">Volumes, panoramiques et sends d’abord. Touche le nom d’une piste : son rack d’effets s’ouvre, verrouillable paramètre par paramètre.</p>
+          <CrewMini ids={['mix', 'master']} />
+        </div>
+        <div className="sb-hero-side">
+          <span className="sb-stats">{tracks.length} piste{tracks.length > 1 ? 's' : ''}{selected ? ` · sélectionnée : ${selected.name}` : ''}</span>
+        </div>
+      </header>
+      <div className="sb-stage sb-mix-strips">
+        <div className="mixer">
+          {tracks.map((t) => <Strip key={t.id} track={t} selected={t.id === selectedId} meterRef={meterRef} />)}
+        </div>
+        {tracks.length === 0 && <div className="empty">Aucune piste à mixer. Crée un beat dans le Studio ou lance les agents.</div>}
       </div>
-      <MasterPanel />
       {selected && <EffectsRackPanel track={selected} />}
-      {selected && <TrackEditor track={selected} />}
+      <MasterPanel />
+      {selected && (
+        <section className="sb-inspector sb-mix-editor" aria-label="Réglages de la piste sélectionnée">
+          <TrackEditor track={selected} />
+        </section>
+      )}
     </div>
   );
 }

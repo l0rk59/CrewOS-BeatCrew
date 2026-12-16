@@ -8,6 +8,22 @@ import { assertImportSize, checkWatermark, exportMidi, exportMp3, exportProjectF
 import { deleteStoredProject, importProject, newEmptyProject, openStoredProject, recoverProjectConflict, saveNow } from '../../state/session';
 import { pickFile, platform, confirmAction } from '../../platform';
 import { Icon } from '../Icon';
+import { CREW, type AgentId } from '../../agents/types';
+
+
+/** Mini-présence agents (direction C discrète, locale à cette vue). */
+function CrewMini({ ids }: { ids: AgentId[] }) {
+  return (
+    <ul className="sb-crew" aria-label="Agents présents sur cet écran">
+      {ids.map((id) => (
+        <li key={id}>
+          <span className="sb-avatar" style={{ ['--agent' as string]: CREW[id].color }} aria-hidden="true">{CREW[id].name.charAt(0)}</span>
+          <span className="sb-crew-who"><b>{CREW[id].name}</b><span>{CREW[id].role}</span></span>
+        </li>
+      ))}
+    </ul>
+  );
+}
 
 export function ProjectView() {
   const project = useStore((s) => s.project);
@@ -40,9 +56,20 @@ export function ProjectView() {
   const genre = GENRES.find((g) => g.id === project.genre);
 
   return (
-    <div className="view">
-      <div className="grid2">
-        <div className="card col">
+    <div className="view sb-view sb-project">
+      <header className="sb-hero">
+        <div className="sb-hero-main">
+          <span className="sb-eyebrow">Projet · Exporter et partager</span>
+          <h2 className="sb-title">Projet</h2>
+          <p className="sb-guide">Le WAV du morceau est l’action principale ; MP3, stems, MIDI et fichier projet sont juste en dessous, rendus sur l’appareil.</p>
+          <CrewMini ids={['master', 'producer']} />
+        </div>
+        <div className="sb-hero-side">
+          <span className="sb-stats">{project.name} · {Math.floor(seconds / 60)}:{String(seconds % 60).padStart(2, '0')} · {project.bpm} BPM</span>
+        </div>
+      </header>
+      <div className="grid2 sb-project-grid">
+        <div className="card col sb-card sb-proj-info">
           <h2 className="h3">Ce projet</h2>
           <input className="input" value={project.name} onChange={(e) => useStore.getState().update((p) => { p.name = e.target.value; }, { coalesce: 'pname' })} aria-label="Nom du projet" />
           <dl className="kv">
@@ -60,10 +87,10 @@ export function ProjectView() {
           </div>
         </div>
 
-        <div className="card col">
+        <div className="card col sb-card sb-proj-export">
           <h2 className="h3">Exporter</h2>
           <p className="small muted">Le rendu se fait sur l’appareil{platform.isAndroid ? ', puis Android propose de l’enregistrer ou de l’envoyer' : ''}.</p>
-          <div className="row wrap" style={{ gap: 8 }}>
+          <div className="row wrap sb-export-grid" style={{ gap: 8 }}>
             <button className="btn primary" style={{ flex: '1 1 160px', minHeight: 48 }} disabled={!!busy} onClick={() => void run('Rendu du morceau…', () => exportWav(project, 'song', undefined, 24, (m) => toast(m, 'error')))}><Icon name="download" /> WAV du morceau</button>
             <button className="btn" style={{ flex: '1 1 160px', minHeight: 48 }} disabled={!!busy} onClick={() => void run('Rendu et encodage MP3…', () => exportMp3(project, 'song', undefined, (m) => toast(m, 'error')))}><Icon name="download" /> MP3 du morceau</button>
             <button className="btn" style={{ flex: '1 1 160px', minHeight: 48 }} disabled={!!busy} onClick={() => void run('Rendu du pattern (×2 + queue)…', () => exportWav(project, 'pattern', patternId, 24, (m) => toast(m, 'error')))}><Icon name="download" /> WAV pattern ×2 + queue</button>
@@ -87,7 +114,7 @@ export function ProjectView() {
           </p>
         </div>
 
-        <div className="card col">
+        <div className="card col sb-card sb-proj-import">
           <h2 className="h3">Importer</h2>
           <div className="row wrap">
             <button className="btn small" onClick={() => void pickFile('.beatcrew,application/zip').then((f) => f[0] && run('Ouverture…', async () => {
@@ -108,7 +135,7 @@ export function ProjectView() {
         </div>
       </div>
 
-      <div className="card col">
+      <div className="card col sb-card">
         <div className="row">
           <h2 className="h3 grow">Mes projets</h2>
           <span className="small muted">enregistrés automatiquement sur cet appareil</span>

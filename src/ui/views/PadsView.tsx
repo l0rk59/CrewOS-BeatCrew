@@ -8,6 +8,22 @@ import { startPlayback } from '../../state/session';
 import { Icon } from '../Icon';
 import { enableMidi, midiState, onMidiNote, onMidiState, padOfNote } from '../../audio/midi-input';
 import { HeldKeys } from '../held-keys';
+import { CREW, type AgentId } from '../../agents/types';
+
+
+/** Mini-présence agents (direction C discrète, locale à cette vue). */
+function CrewMini({ ids }: { ids: AgentId[] }) {
+  return (
+    <ul className="sb-crew" aria-label="Agents présents sur cet écran">
+      {ids.map((id) => (
+        <li key={id}>
+          <span className="sb-avatar" style={{ ['--agent' as string]: CREW[id].color }} aria-hidden="true">{CREW[id].name.charAt(0)}</span>
+          <span className="sb-crew-who"><b>{CREW[id].name}</b><span>{CREW[id].role}</span></span>
+        </li>
+      ))}
+    </ul>
+  );
+}
 
 const KEYS = ['Digit1', 'Digit2', 'Digit3', 'Digit4', 'KeyQ', 'KeyW', 'KeyE', 'KeyR', 'KeyA', 'KeyS', 'KeyD', 'KeyF', 'KeyZ', 'KeyX', 'KeyC', 'KeyV'];
 const KEY_LABELS = ['1', '2', '3', '4', 'A', 'Z', 'E', 'R', 'Q', 'S', 'D', 'F', 'W', 'X', 'C', 'V'];
@@ -37,6 +53,7 @@ export function PadsView() {
   const [quant, setQuant] = useState(1);
   const [lit, setLit] = useState<Set<number>>(new Set());
   const [midi, setMidi] = useState(midiState());
+  const [moreOpen, setMoreOpen] = useState(() => window.innerWidth > 820);
   const timers = useRef(new Map<number, ReturnType<typeof setInterval>>());
 
   const choppers = project.tracks.filter((t) => t.kind === 'sampler' && t.sampler?.mode === 'slices');
@@ -176,15 +193,27 @@ export function PadsView() {
   }, []);
 
   return (
-    <div className="view">
-      <div className="row pads-controls">
-        <select value={source} onChange={(e) => setSource(e.target.value)} aria-label="Source des pads">
+    <div className="view sb-view sb-pads">
+      <header className="sb-hero">
+        <div className="sb-hero-main">
+          <span className="sb-eyebrow">Studio · Étape 2 — jouer</span>
+          <h2 className="sb-title">Pads</h2>
+          <p className="sb-guide">Frappe les pads pour entendre le kit, les chops ou la gamme. Arme l’enregistrement et ce que tu joues entre dans le pattern.</p>
+          <CrewMini ids={['drums', 'digger']} />
+        </div>
+        <div className="sb-hero-side">
+          <span className="sb-stats">{recording ? 'Enregistrement armé' : 'Écoute libre'} · {pattern.name}</span>
+        </div>
+      </header>
+      <section className="sb-panel sb-pads-panel" aria-label="Contrôles des pads">
+      <div className="row pads-controls sb-primary-row">
+        <select className="grow" value={source} onChange={(e) => setSource(e.target.value)} aria-label="Source des pads">
           <option value="kit">Kit de batterie</option>
           {choppers.map((t) => <option key={t.id} value={`chops:${t.id}`}>Chops : {t.name}</option>)}
           {melodic.map((t) => <option key={t.id} value={`keys:${t.id}`}>Gamme : {t.name}</option>)}
         </select>
         <button
-          className={`btn small ${recording ? 'on' : ''}`}
+          className={`btn sb-cta ${recording ? 'on' : 'accent'}`}
           aria-pressed={recording}
           onClick={() => {
             const st = useStore.getState();
@@ -200,6 +229,10 @@ export function PadsView() {
         >
           <Icon name="record" /> Enregistrer
         </button>
+      </div>
+      <details className="sb-more" open={moreOpen} onToggle={(e) => setMoreOpen(e.currentTarget.open)}>
+        <summary>Quantification, repeat, MIDI et vélocité</summary>
+        <div className="sb-more-body">
         <select value={quant} onChange={(e) => setQuant(+e.target.value)} aria-label="Quantification">
           <option value={1}>Quantif. 1/16</option>
           <option value={2}>Quantif. 1/8</option>
@@ -218,13 +251,15 @@ export function PadsView() {
         {midi.reason && <span className="tiny muted">{midi.reason}</span>}
         <label className="row small" style={{ gap: 6 }}>
           Vélocité
-          <input type="range" min={0.1} max={1} step={0.01} value={vel} onChange={(e) => setVel(+e.target.value)} style={{ width: 100 }} />
+          <input type="range" min={0.1} max={1} step={0.01} value={vel} onChange={(e) => setVel(+e.target.value)} style={{ width: 100 }} aria-label="Vélocité des pads" />
         </label>
-      </div>
+        </div>
+      </details>
+      </section>
       {recording && (!playing || playMode !== 'pattern') && (
-        <p className="small" style={{ color: 'var(--warn)' }}>Lance la lecture en mode Pattern pour enregistrer ce que tu joues (ou réarme : une mesure de décompte, puis l’enregistrement).</p>
+        <p className="small sb-pads-warn" style={{ color: 'var(--warn)' }}>Lance la lecture en mode Pattern pour enregistrer ce que tu joues (ou réarme : une mesure de décompte, puis l’enregistrement).</p>
       )}
-      <div className="pads">
+      <div className="sb-stage sb-pads-stage"><div className="pads">
         {pads.map((p, i) => (
           <button
             type="button"
@@ -256,7 +291,7 @@ export function PadsView() {
             <span>{KEY_LABELS[i]}</span>
           </button>
         ))}
-      </div>
+      </div></div>
       <p className="keyboard-hint" style={{ textAlign: 'center' }}>Clavier : rangées 1-4, A-R, Q-F, W-V (selon la position des touches), ou Tab jusqu’à un pad puis Entrée/Espace. Espace hors des boutons : lecture.</p>
     </div>
   );
