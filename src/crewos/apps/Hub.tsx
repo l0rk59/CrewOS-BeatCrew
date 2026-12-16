@@ -2,6 +2,7 @@
  * globale vit dans la coquille unifiée (pas de doublon ici, lot C). */
 import { useState } from 'react';
 import { useStore } from '../core/store';
+import { proactiveSuggestions } from '../core/agentos';
 import type { AppId } from '../core/types';
 import { APP_LABELS } from '../core/types';
 import { EmptyState, downloadFile, formatDate } from './shared';
@@ -61,6 +62,22 @@ export default function Hub() {
           partagent le même espace de travail, en local d’abord. Hub CrewOS.
         </p>
       </header>
+
+      <section className="panel crew-proposal" aria-label="Ce que la crew propose">
+        <h2>🤖 La crew s’en occupe — toi, tu valides</h2>
+        <p>Les agents créent, paramètrent et proposent dans chaque module. Ici, l’essentiel en un coup d’œil : ce qui attend ton écoute ou ta validation, rien à remplir.</p>
+        <ul>
+          {proactiveSuggestions(state, 'actif').map((s) => <li key={s}>{s}</li>)}
+          {state.inbox.filter((m) => !m.read).slice(0, 3).map((m) => <li key={m.id}>{m.title} — {m.body}</li>)}
+          {proactiveSuggestions(state, 'actif').length === 0 && state.inbox.every((m) => m.read) && (
+            <li>Rien en attente : la crew continue de créer à l’ouverture de l’app, tu n’as qu’à écouter.</li>
+          )}
+        </ul>
+        <div className="card-actions">
+          <button type="button" className="btn primary" onClick={() => navigate('agentos')}>Voir les missions autonomes</button>
+          <button type="button" className="btn" onClick={() => navigate('ideacatcher')}>Idée proposée par la crew</button>
+        </div>
+      </section>
 
       <section aria-label="Chiffres de l’espace de travail" className="stats-row">
         {stats.map((s) => (
@@ -158,7 +175,7 @@ export default function Hub() {
         <summary>Diagnostics, studio vivant et aide</summary>
       <section className="panel" aria-label="Démarrage et diagnostics">
         <h2>Bien démarrer</h2>
-        <p>1. Importe un sample · 2. Envoie-le vers une idée ou un agent · 3. Crée un snapshot · 4. Exporte vers BeatCrew. Raccourci : filtre les modules dans la barre latérale, Annuler restaure l’état précédent.</p>
+        <p>Zéro geste : ouvre l’app, la crew crée et propose ; écoute, garde, retouche ou jette. Tout le reste (import, personnalisation) est optionnel. Annuler restaure l’état précédent.</p>
         <button type="button" className="btn small" onClick={() => downloadFile('crewos-diagnostics.json', JSON.stringify(redactDiagnostics({ exportedAt: new Date().toISOString(), counts: { samples: state.samples.length, ideas: state.ideas.length, notes: state.notes.length, activity: state.activity.slice(0, 20) } }), null, 2))}>
           Exporter diagnostics expurgés
         </button>
