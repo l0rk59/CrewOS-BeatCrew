@@ -16,8 +16,6 @@ import { NOTE_NAMES_FR, SCALE_LABELS, keyLabel } from '../../core/theory';
 import type { ReferenceTrack, ScaleName } from '../../core/types';
 import { analyseReference, describeReference } from '../../audio/reference';
 import { askCrew, generateBeat, quickAction, rateBeat, stopCrew } from '../../state/session';
-import { exportMp3, exportWav } from '../../state/files';
-import { togglePlay } from '../Transport';
 import { useStore } from '../../state/store';
 import { modelInfo } from '../../agents/claude/models';
 import { Icon } from '../Icon';
@@ -25,6 +23,7 @@ import { ALL_MUSIC_BLUEPRINTS } from '../../unified/musicBlueprints';
 import { APP_VERSION, DEMO, sendReport } from '../../platform';
 import { AgentAvatar, CrewPresence, CrewStrip } from './CrewPresence';
 import './agents-crew.css';
+import { PlayerB } from './PlayerB';
 
 const QUICK: Array<{ id: Parameters<typeof quickAction>[0]; label: string }> = [
   { id: 'drums', label: 'Nouvelle batterie' },
@@ -144,7 +143,6 @@ type FeedFilter = 'tout' | 'messages' | 'outils';
 
 export function AgentsView() {
   const busy = useStore((s) => s.busy);
-  const playing = useStore((s) => s.playing);
   const log = useStore((s) => s.log);
   const settings = useStore((s) => s.settings);
   const usage = useStore((s) => s.usage);
@@ -193,7 +191,6 @@ export function AgentsView() {
   });
   const toggleGroup = (id: GroupId, open: boolean) =>
     setOpenGroups((g) => (g[id] === open ? g : { ...g, [id]: open }));
-  const [exportBusy, setExportBusy] = useState('');
   const refInput = useRef<HTMLInputElement>(null);
   const feedRef = useRef<HTMLDivElement>(null);
   const crewRef = useRef<HTMLDivElement>(null);
@@ -268,17 +265,7 @@ export function AgentsView() {
 
   // Barre post-génération : écoute et export sans quitter l'écran Créer.
   const generated = !busy && (!!project.genre || log.some((e) => e.agent === 'producer' && e.kind === 'done'));
-  const runExport = async (label: string, fn: () => Promise<string | null>) => {
-    setExportBusy(label);
-    try {
-      const where = await fn();
-      if (where) useStore.getState().toast(`Fichier ${where}.`);
-    } catch (e) {
-      useStore.getState().toast((e as Error).message, 'error');
-    } finally {
-      setExportBusy('');
-    }
-  };
+
 
   return (
     <div className="view cv">
@@ -531,40 +518,7 @@ export function AgentsView() {
           </div>
 
           {generated && (
-            <div className="cv-postgen">
-              <div className="cv-postgen-title">
-                <b>{project.name}</b>
-                <span>
-                  {GENRES.find((x) => x.id === project.genre)?.name ?? g.name} · {Math.round(project.bpm)} BPM · {keyLabel(project.key)}
-                  {project.crew?.vision ? ` · ${project.crew.vision.lane}` : ''}
-                </span>
-              </div>
-              <div className="cv-postgen-actions">
-                <button className="btn primary" aria-pressed={playing} onClick={() => togglePlay()}>
-                  <Icon name={playing ? 'stop' : 'play'} /> {playing ? 'Arrêter' : 'Écouter'}
-                </button>
-                <button
-                  className="btn"
-                  disabled={!!exportBusy}
-                  onClick={() => void runExport('Rendu du morceau…', () => exportWav(project, 'song', undefined, 24, (m) => useStore.getState().toast(m, 'error')))}
-                >
-                  <Icon name="download" /> Exporter WAV
-                </button>
-                <button
-                  className="btn"
-                  disabled={!!exportBusy}
-                  onClick={() => void runExport('Rendu et encodage MP3…', () => exportMp3(project, 'song', undefined, (m) => useStore.getState().toast(m, 'error')))}
-                >
-                  <Icon name="download" /> Exporter MP3
-                </button>
-                <button className="btn" onClick={() => useStore.getState().setView('project')}>
-                  <Icon name="folder" /> Projet / exports
-                </button>
-              </div>
-              {exportBusy && (
-                <div className="row small"><span className="spinner" /> {exportBusy}</div>
-              )}
-            </div>
+            <PlayerB compact />
           )}
 
           {log.length > 0 && (

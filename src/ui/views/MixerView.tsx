@@ -28,6 +28,7 @@ import {
 } from '../../integration/effects-rack';
 import { enableMidi, onMidiMessage } from '../../audio/midi-input';
 import { CREW, type AgentId } from '../../agents/types';
+import { PlayerB } from './PlayerB';
 
 
 /** Mini-présence agents (direction C discrète, locale à cette vue). */
@@ -446,6 +447,7 @@ export function MixerView() {
   }, playing);
   return (
     <div className="view sb-view sb-mix">
+      <PlayerB />
       <header className="sb-hero">
         <div className="sb-hero-main">
           <span className="sb-eyebrow">Mix · Équilibre et finition</span>

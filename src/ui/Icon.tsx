@@ -38,6 +38,8 @@ const PATHS: Record<string, string> = {
   key: 'M14 10a4 4 0 1 1 0 .01M10.5 13.5L4 20M6 18l2 2M8 16l2 2',
   info: 'M12 3a9 9 0 1 0 0 18a9 9 0 0 0 0-18zM12 11v6M12 7.5v.5',
   bolt: 'M13 3L5 14h6l-1 7 8-11h-6z',
+  prev: 'M6 5v14M18 6l-8 6 8 6z',
+  next: 'M18 5v14M6 6l8 6-8 6z',
   layers: 'M12 3l9 5-9 5-9-5zM3 13l9 5 9-5',
 };
 
