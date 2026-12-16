@@ -20,6 +20,7 @@ import {
 } from '../state/storage-alerts';
 import '../crewos/styles.css';
 import './unified.css';
+import { AutoCrewBanner } from '../ui/views/AutoCrewBanner';
 
 // Surfaces lourdes chargées à la demande : l'accueil reste léger sur
 // Xiaomi et PC faible. Le studio, CrewOS et le Voice Lab arrivent en
@@ -452,6 +453,7 @@ function Shell() {
             <li className="unified-help-touch"><strong>Au doigt</strong> : barre du bas pour Accueil, Agents, Studio et Mix ; « Plus » pour Bibliothèque, Idées, Sorties et droits, Spotify, Modèles et appareils et Réglages. Recherche en haut, « ⋯ » pour l’idée express et l’accessibilité, lecture/stop et BPM dans le transport au-dessus de la barre du bas.</li>
             <li className="unified-help-keys"><strong>Ctrl+K</strong> : recherche globale (↑/↓ + Entrée pour ouvrir). <strong>Alt+I</strong> : capture express d’idée. <strong>Alt+1…9, Alt+0</strong> : changer de section. <strong>Échap</strong> : fermer recherche/aide/capture.</li>
             <li className="unified-help-keys"><strong>Dans le Studio</strong> : Espace = lecture/pause, Ctrl+Z / Ctrl+Shift+Z = annuler/rétablir le projet. <strong>Dans CrewOS</strong> : Ctrl+Z = annuler la dernière action du workspace.</li>
+            <li><strong>Zéro geste</strong> : ouvre l’app, la crew a déjà créé un morceau complet toute seule (composition, effets, mix, mastering). Écoute-le depuis la bannière 🤖 de l’accueil, garde-le ou jette-le. Pause auto à tout moment, réglage dans Réglages → Autonomie des agents.</li>
             <li><strong>Studio</strong> : composer, séquenceur, piano roll, pads, sampler.</li>
             <li><strong>Agents</strong> : créer avec la crew, missions autonomes, cerveau et modèles (THE Brain).</li>
             <li><strong>Mix et effets</strong> : auto, assisté ou manuel ; tes verrous ne sont jamais écrasés.</li>
@@ -473,11 +475,11 @@ function Shell() {
         <section className="unified-onboarding" aria-label="Bienvenue">
           <div>
             <h2>Bienvenue dans ton studio fusionné</h2>
-            <p>Rien n’est prérempli à ta place. Tu gardes toujours la main sur les effets verrouillés, les droits et les publications.</p>
+            <p>La crew autonome est activée par défaut : les agents créent seuls, tu gardes toujours la main sur les effets verrouillés, les droits et les publications.</p>
             <ol className="unified-onboarding-steps">
-              <li><strong>1 · Décris</strong> ton morceau en une phrase, ou laisse les agents proposer.</li>
-              <li><strong>2 · Écoute</strong> le lecteur, demande des retouches à la crew.</li>
-              <li><strong>3 · Exporte</strong> en WAV/MP3 quand il te plaît.</li>
+              <li><strong>1 · Ouvre</strong> l’app : la crew crée un morceau complet toute seule (composition, effets, mix, mastering).</li>
+              <li><strong>2 · Écoute</strong> depuis la bannière 🤖, puis garde, retouche ou jette.</li>
+              <li><strong>3 · Exporte</strong> en WAV/MP3 quand il te plaît — ou décris ton propre morceau dans Agents.</li>
             </ol>
           </div>
           <div className="unified-onboarding-actions">
@@ -490,6 +492,7 @@ function Shell() {
       )}
 
       {!sessionReady && <p className="unified-state" role="status" aria-live="polite">Restauration de ton dernier projet… les surfaces Studio s’ouvrent dès qu’il est prêt.</p>}
+      {destId === 'accueil' && <AutoCrewBanner />}
       {destId === 'accueil' && surface.kind === 'crewos' && surface.app === 'hub' && (
         <Suspense fallback={<p className="unified-state" role="status">Chargement de l’accueil studio…</p>}>
         <DawHome sessionReady={sessionReady}
