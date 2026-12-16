@@ -2,16 +2,29 @@
 import { useRef, useState } from 'react';
 import { analyzeAudioFile } from '../core/audio';
 import {
+  BEATCREW_MAX_BYTES, CREWLINK_MAX_BYTES,
   exportCrewLink, mergeCrewLink, parseBeatcrewZip, validateCrewLink,
 } from '../core/crewlink';
 import { getBlob, putBlob } from '../core/idb';
 import {
+  BACKUP_MAX_CHARS,
   createFullBackup, parseFullBackup, restoreFullBackup, storageEstimate,
 } from '../core/persistence';
 import { useStore } from '../core/store';
-import { exportBundle, newId, validateBundle } from '../core/workspace';
+import { BUNDLE_MAX_BYTES, exportBundle, newId, validateBundle } from '../core/workspace';
 import type { Sample } from '../core/types';
 import { EmptyState, downloadFile, formatBytes, formatDate } from './shared';
+
+/**
+ * Refuse un import trop gros AVANT de le lire en mémoire (vague 2) : les
+ * validateurs bornent la taille du texte déjà lu, mais file.text() sur un
+ * fichier de plusieurs Go épuiserait la mémoire du téléphone avant eux.
+ * Retourne le message d'erreur, ou null si la taille est acceptable.
+ */
+function importTooLarge(file: File, maxBytes: number, what: string): string | null {
+  if (file.size <= maxBytes) return null;
+  return `Import refusé : « ${file.name} » pèse ${(file.size / 1024 / 1024).toFixed(1)} Mo, maximum ${(maxBytes / 1024 / 1024).toFixed(0)} Mo pour ${what}. Rien n’a été lu ni modifié.`;
+}
 
 function base64ToBlob(base64: string, mime: string): Blob {
   const binary = atob(base64.replace(/\s/g, ''));
@@ -55,6 +68,8 @@ export default function SyncBridge() {
 
   const importFullBackup = async (file: File) => {
     if (!persistence) { setMsg('Persistance pas encore prête, réessaie dans un instant.'); return; }
+    const tooLarge = importTooLarge(file, BACKUP_MAX_CHARS, 'un backup complet');
+    if (tooLarge) { setMsg(tooLarge); return; }
     const text = await file.text();
     // Validation totale avant confirmation et avant la moindre écriture.
     const parsed = parseFullBackup(text);
@@ -115,6 +130,8 @@ export default function SyncBridge() {
   };
 
   const importWorkspace = async (file: File) => {
+    const tooLarge = importTooLarge(file, BUNDLE_MAX_BYTES, 'un bundle workspace');
+    if (tooLarge) { setMsg(tooLarge); return; }
     const text = await file.text();
     const result = validateBundle(text);
     if (!result.ok) { setMsg(`Import refusé : ${result.error}`); return; }
@@ -136,6 +153,8 @@ export default function SyncBridge() {
   };
 
   const importCrewLink = async (file: File) => {
+    const tooLarge = importTooLarge(file, CREWLINK_MAX_BYTES, 'un fichier CrewLink');
+    if (tooLarge) { setMsg(tooLarge); setReport([]); return; }
     const text = await file.text();
     const result = validateCrewLink(text);
     if (!result.ok) { setMsg(`Import CrewLink refusé : ${result.error}`); setReport([]); return; }
@@ -151,6 +170,8 @@ export default function SyncBridge() {
   };
 
   const importBeatcrew = async (file: File) => {
+    const tooLarge = importTooLarge(file, BEATCREW_MAX_BYTES, 'un projet .beatcrew');
+    if (tooLarge) { setMsg(tooLarge); return; }
     const bytes = new Uint8Array(await file.arrayBuffer());
     const result = parseBeatcrewZip(bytes);
     if (!result.ok) { setMsg(`Import .beatcrew refusé : ${result.error}`); return; }

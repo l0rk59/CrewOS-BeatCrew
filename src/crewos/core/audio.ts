@@ -301,8 +301,15 @@ export interface AudioAnalysis {
   bpmEstimate?: number;
 }
 
+/** Même plafond que l'import sample BeatCrew (state/files.ts) : refusé
+ *  avant lecture/décodage, pas après épuisement mémoire (vague 2). */
+export const MAX_ANALYZE_AUDIO_BYTES = 100 * 1024 * 1024;
+
 /** Décode un fichier audio importé et l'analyse. Lève si non décodable. */
 export async function analyzeAudioFile(file: File): Promise<AudioAnalysis> {
+  if (file.size > MAX_ANALYZE_AUDIO_BYTES) {
+    throw new Error(`« ${file.name} » est trop lourd pour l'analyse : ${(file.size / 1024 / 1024).toFixed(0)} Mo (maximum 100 Mo). Découpe-le d'abord.`);
+  }
   const ac = audioCtx();
   const buf = await ac.decodeAudioData(await file.arrayBuffer());
   const channel = buf.getChannelData(0);

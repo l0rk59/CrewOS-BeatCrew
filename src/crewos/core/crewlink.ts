@@ -70,6 +70,13 @@ interface CrewFeedback {
 
 export const CREWLINK_MAX_BYTES = 12 * 1024 * 1024;
 export const CREWLINK_MAX_ENTITIES = 5000;
+/** Plafond toutes collections confondues : 5000 × ~30 collections fusionnées
+ *  puis persistées d'un coup serait un déni de service local (vague 2). */
+export const CREWLINK_MAX_TOTAL_ENTITIES = 30_000;
+/** Timestamps acceptés : 1970 → 2100. Au-delà, tri/affichage de dates cassent. */
+const MAX_TIMESTAMP = 4_102_444_800_000;
+/** Valeurs ressemblant à des secrets, quel que soit le nom du champ porteur. */
+const SECRET_VALUE = /(sk-ant-[A-Za-z0-9_-]{16,}|sk-or-[A-Za-z0-9_-]{16,}|AIza[0-9A-Za-z_-]{20,}|ghp_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|hf_[A-Za-z0-9]{24,}|gsk_[A-Za-z0-9]{24,}|xox[baprs]-[A-Za-z0-9-]{10,})/;
 export const CREWLINK_MAX_AUDIO_BASE64 = 2_800_000; // ~2 Mo d'audio par sample
 
 /* ------------------------------------------------------------------ */
@@ -181,12 +188,24 @@ function checkList(
   if (v.length > CREWLINK_MAX_ENTITIES) return `entities.${name} trop volumineux (${v.length}).`;
   for (const item of v) {
     if (!isObj(item)) return `Entrée invalide dans entities.${name}.`;
+    // Champs optionnels inclus : aucune chaîne géante, aucun tableau
+    // d'objets (tags/sampleIds/… sont des string[] rendus tels quels par
+    // l'UI : un objet dedans planterait React), timestamps bornés.
+    for (const [field, value] of Object.entries(item)) {
+      if (isStr(value) && value.length > 200_000) return `entities.${name}.${field} trop long.`;
+      if (Array.isArray(value)) {
+        if (value.length > 1000) return `entities.${name}.${field} trop volumineux (${value.length}).`;
+        if (value.some((x) => !isStr(x) || x.length > 1000)) return `entities.${name}.${field} doit contenir des chaînes courtes.`;
+      }
+      if ((field === 'updatedAt' || field === 'createdAt') && (!isNum(value) || value < 0 || value > MAX_TIMESTAMP)) {
+        return `entities.${name}.${field} hors limites.`;
+      }
+    }
     for (const [field, kind] of Object.entries(required)) {
       const value = item[field];
       if (kind === 'string' && !isStr(value)) return `entities.${name}.${field} doit être une chaîne.`;
       if (kind === 'number' && !isNum(value)) return `entities.${name}.${field} doit être un nombre.`;
       if (kind === 'array' && !Array.isArray(value)) return `entities.${name}.${field} doit être un tableau.`;
-      if (isStr(value) && value.length > 200_000) return `entities.${name}.${field} trop long.`;
     }
   }
   return null;
@@ -196,8 +215,8 @@ export function validateCrewLink(raw: string): CrewLinkResult {
   if (raw.length > CREWLINK_MAX_BYTES) {
     return { ok: false, error: `Fichier trop gros (${(raw.length / 1024 / 1024).toFixed(1)} Mo, max 12 Mo).` };
   }
-  if (/"(apiKey|api_key|authorization|secret|password|token)"\s*:/i.test(raw)) {
-    return { ok: false, error: 'Fichier rejeté : il contient un champ ressemblant à un secret. CrewLink ne transporte jamais de clés.' };
+  if (/"(api[_-]?key|aiApiKey|access[_-]?token|refresh[_-]?token|client[_-]?secret|private[_-]?key|authorization|secret|password|passwd|token)"\s*:/i.test(raw) || SECRET_VALUE.test(raw)) {
+    return { ok: false, error: 'Fichier rejeté : il contient un champ ou une valeur ressemblant à un secret. CrewLink ne transporte jamais de clés.' };
   }
   let parsed: unknown;
   try {
@@ -237,6 +256,22 @@ export function validateCrewLink(raw: string): CrewLinkResult {
   if (parsed.relations !== undefined) {
     const err = checkList(parsed.relations, 'relations', { id: 'string', label: 'string', createdAt: 'number' });
     if (err) return { ok: false, error: err };
+  }
+  const totalEntities = checks.reduce((n, [v]) => n + (Array.isArray(v) ? v.length : 0), 0)
+    + MODULE_COLLECTIONS.reduce((n, c) => n + (Array.isArray(e[c]) ? (e[c] as unknown[]).length : 0), 0)
+    + (Array.isArray(parsed.relations) ? parsed.relations.length : 0);
+  if (totalEntities > CREWLINK_MAX_TOTAL_ENTITIES) {
+    return { ok: false, error: `Fichier trop volumineux : ${totalEntities} entités (max ${CREWLINK_MAX_TOTAL_ENTITIES}).` };
+  }
+  if (parsed.taste !== undefined) {
+    if (!isObj(parsed.taste)) return { ok: false, error: 'taste doit être un objet.' };
+    const tasteEntries = Object.entries(parsed.taste);
+    if (tasteEntries.length > 1000) return { ok: false, error: 'taste trop volumineux.' };
+    for (const [tag, weight] of tasteEntries) {
+      if (tag.length > 200 || !isNum(weight) || Math.abs(weight) > 100) {
+        return { ok: false, error: 'taste contient un poids hors limites.' };
+      }
+    }
   }
   for (const s of e.samples as Record<string, unknown>[]) {
     if (s.audio !== undefined) {
@@ -463,7 +498,7 @@ export type BeatcrewResult =
   | { ok: true; data: BeatcrewImport }
   | { ok: false; error: string };
 
-const BEATCREW_MAX_BYTES = 200 * 1024 * 1024;
+export const BEATCREW_MAX_BYTES = 200 * 1024 * 1024;
 
 export function parseBeatcrewZip(bytes: Uint8Array): BeatcrewResult {
   if (bytes.length > BEATCREW_MAX_BYTES) {
@@ -475,19 +510,38 @@ export function parseBeatcrewZip(bytes: Uint8Array): BeatcrewResult {
   // filtre fflate qui voit les tailles déclarées dans l'en-tête zip.
   let entries = 0;
   let declaredTotal = 0;
+  let jsonTotal = 0;
+  let audioCount = 0;
+  const seen = new Set<string>();
   try {
     files = unzipSync(bytes, {
       filter: (file) => {
         entries++;
-        declaredTotal += file.originalSize;
         if (entries > 512) throw new Error('trop d’entrées');
-        if (file.originalSize > 128 * 1024 * 1024) throw new Error('fichier trop gros');
+        // Extraction sélective (comme unpackProject) : seuls les *.json
+        // bornés et l'audio sont décompressés. Le reste (exécutables,
+        // remplissage) est compté mais jamais gonflé en mémoire.
+        const isJson = /\.json$/i.test(file.name);
+        const isAudio = /\.(wav|mp3|ogg|flac|m4a)$/i.test(file.name);
+        if (!isJson && !isAudio) return false;
+        if (seen.has(file.name)) throw new Error('élément en double');
+        seen.add(file.name);
+        if (isJson) {
+          jsonTotal += file.originalSize;
+          if (file.originalSize > 16 * 1024 * 1024 || jsonTotal > 16 * 1024 * 1024) throw new Error('description du projet trop grosse');
+        } else {
+          audioCount++;
+          if (audioCount > 200) throw new Error('trop de samples');
+          if (file.originalSize > 128 * 1024 * 1024) throw new Error('fichier trop gros');
+        }
+        declaredTotal += file.originalSize;
         if (declaredTotal > 256 * 1024 * 1024) throw new Error('archive décompressée trop grosse');
+        if (declaredTotal > 32 * 1024 * 1024 && declaredTotal > bytes.length * 100) throw new Error('ratio de compression anormal');
         return true;
       },
     });
   } catch (e) {
-    const detail = e instanceof Error && /trop/.test(e.message) ? ` (${e.message})` : '';
+    const detail = e instanceof Error && /(trop|double|ratio|grosse)/.test(e.message) ? ` (${e.message})` : '';
     return { ok: false, error: `Archive refusée ou illisible${detail} : quotas de sécurité ou zip .beatcrew invalide.` };
   }
   const names = Object.keys(files);
@@ -504,19 +558,26 @@ export function parseBeatcrewZip(bytes: Uint8Array): BeatcrewResult {
   } catch {
     return { ok: false, error: 'project.json illisible (JSON invalide).' };
   }
+  // Métadonnées importées = données : caractères de contrôle/bidi retirés,
+  // longueurs bornées, nombres finis (1e999 se parse en Infinity).
+  // eslint-disable-next-line no-control-regex -- nettoyage volontaire des métadonnées importées
+  const clean = (v: string) => v.replace(/[\u0000-\u001f\u007f\u200b-\u200f\u202a-\u202e\u2066-\u2069\ufeff]/g, ' ').trim().slice(0, 200);
   const str = (...keys: string[]): string | undefined => {
-    for (const k of keys) if (typeof project[k] === 'string' && project[k]) return project[k] as string;
+    for (const k of keys) if (typeof project[k] === 'string' && project[k]) return clean(project[k] as string) || undefined;
     return undefined;
   };
   const num = (...keys: string[]): number | undefined => {
-    for (const k of keys) if (typeof project[k] === 'number') return project[k] as number;
+    for (const k of keys) {
+      const v = project[k];
+      if (typeof v === 'number' && Number.isFinite(v)) return Math.max(20, Math.min(400, v));
+    }
     return undefined;
   };
   const title = str('title', 'name', 'projectName') ?? 'Projet BeatCrew importé';
   const bpm = num('bpm', 'tempo');
   const musicalKey = str('musicalKey', 'tonality')
     ?? (project.key && typeof project.key === 'object'
-      ? `${['Do','Do#','Ré','Ré#','Mi','Fa','Fa#','Sol','Sol#','La','La#','Si'][(project.key as { root?: number }).root ?? 0] ?? ''} ${(project.key as { scale?: string }).scale ?? ''}`.trim()
+      ? clean(`${['Do','Do#','Ré','Ré#','Mi','Fa','Fa#','Sol','Sol#','La','La#','Si'][(project.key as { root?: number }).root ?? 0] ?? ''} ${typeof (project.key as { scale?: unknown }).scale === 'string' ? (project.key as { scale: string }).scale : ''}`)
       : str('key'));
   const genre = str('genre', 'style');
   const tracks = Array.isArray(project.tracks) ? project.tracks.length : undefined;

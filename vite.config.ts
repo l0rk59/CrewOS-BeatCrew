@@ -24,7 +24,7 @@ function thirdPartyNotices(): Plugin {
       const entries: string[] = [];
       let copyleft = false;
       for (const dir of [...dirs.keys()].sort()) {
-        let info: { name?: string; version?: string; license?: string | { type?: string }; author?: string | { name?: string } } = {};
+        let info: { name?: string; version?: string; license?: string | { type?: string }; author?: string | { name?: string } };
         try {
           info = JSON.parse(readFileSync(join(dir, 'package.json'), 'utf8'));
         } catch {

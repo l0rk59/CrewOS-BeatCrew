@@ -81,8 +81,8 @@ export function nameToMidi(input: string | number): number | null {
   if (/^-?\d+$/.test(s)) return parseInt(s, 10);
   let m = /^([A-Ga-g])([#b♯♭]?)(-?\d)$/.exec(s);
   let pc: number | undefined;
-  let acc = '';
-  let oct = 4;
+  let acc: string;
+  let oct: number;
   if (m) {
     pc = LETTERS[m[1].toUpperCase()];
     acc = m[2];
@@ -180,7 +180,7 @@ export function chordName(tones: number[], flats = false): string {
   const ints = new Set(tones.map((t) => mod(t - root, 12)));
   const rootName = (flats ? NOTE_NAMES_FLAT : NOTE_NAMES)[root];
   const has = (i: number) => ints.has(i);
-  let q = '';
+  let q: string;
   const third = has(4) ? 'maj' : has(3) ? 'min' : has(2) ? 'sus2' : has(5) ? 'sus4' : 'none';
   const fifth = has(7) ? 'p' : has(6) ? 'dim' : has(8) ? 'aug' : 'p';
   const seventh = has(11) ? 'maj7' : has(10) ? '7' : has(9) && fifth === 'dim' ? 'dim7' : '';

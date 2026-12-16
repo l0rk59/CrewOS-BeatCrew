@@ -808,9 +808,18 @@ function checkEntityArray(
   for (const item of v) {
     if (!isObj(item)) return `Entrée invalide dans « ${name} ».`;
     if (typeof item.id !== 'string' || !item.id) return `Entrée sans id dans « ${name} ».`;
+    // Tous les champs, pas seulement les requis : chaîne géante, tableau
+    // démesuré ou timestamp absurde refusés avant remplacement du workspace.
+    for (const [f, value] of Object.entries(item)) {
+      if (typeof value === 'string' && value.length > 100000) return `Champ « ${f} » trop long dans « ${name} ».`;
+      if (Array.isArray(value) && value.length > 5000) return `Champ « ${f} » trop volumineux dans « ${name} ».`;
+      if ((f === 'updatedAt' || f === 'createdAt') && value !== undefined
+        && (typeof value !== 'number' || !Number.isFinite(value) || value < 0 || value > 4_102_444_800_000)) {
+        return `Champ « ${f} » hors limites dans « ${name} ».`;
+      }
+    }
     for (const f of requiredStrings) {
       if (typeof item[f] !== 'string') return `Champ « ${f} » manquant dans « ${name} ».`;
-      if ((item[f] as string).length > 100000) return `Champ « ${f} » trop long dans « ${name} ».`;
     }
   }
   return null;
@@ -849,15 +858,21 @@ export function validateBundle(raw: string): BundleResult {
     [s.activity, 'activity', ['message']],
     [s.relations, 'relations', ['label']],
   ];
+  let totalEntities = 0;
   for (const [v, name, fields] of checks) {
     const err = checkEntityArray(v, name, fields);
     if (err) return { ok: false, error: err };
+    totalEntities += (v as unknown[]).length;
   }
   for (const c of MODULE_COLLECTIONS) {
     if (s[c] !== undefined) {
       const err = checkEntityArray(s[c], c, ['title', 'status']);
       if (err) return { ok: false, error: err };
+      totalEntities += (s[c] as unknown[]).length;
     }
+  }
+  if (totalEntities > 30_000) {
+    return { ok: false, error: `Bundle trop volumineux : ${totalEntities} entités (max 30000).` };
   }
   if (!isObj(s.ear)) return { ok: false, error: 'Statistiques EarLab (« ear ») manquantes.' };
 
@@ -867,8 +882,9 @@ export function validateBundle(raw: string): BundleResult {
   for (const c of MODULE_COLLECTIONS) if (!Array.isArray(state[c])) state[c] = [];
   // Défense en profondeur : un bundle ne doit jamais transporter de secrets IA.
   const serialized = JSON.stringify(state);
-  if (/"(apiKey|api_key|authorization|secret|password)"\s*:/i.test(serialized)) {
-    return { ok: false, error: 'Bundle rejeté : il contient un champ ressemblant à un secret (clé API). Les clés ne voyagent jamais dans SyncBridge.' };
+  if (/"(api[_-]?key|aiApiKey|access[_-]?token|refresh[_-]?token|client[_-]?secret|private[_-]?key|authorization|secret|password|passwd)"\s*:/i.test(serialized)
+    || /(sk-ant-[A-Za-z0-9_-]{16,}|sk-or-[A-Za-z0-9_-]{16,}|AIza[0-9A-Za-z_-]{20,}|ghp_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|hf_[A-Za-z0-9]{24,}|gsk_[A-Za-z0-9]{24,})/.test(serialized)) {
+    return { ok: false, error: 'Bundle rejeté : il contient un champ ou une valeur ressemblant à un secret (clé API). Les clés ne voyagent jamais dans SyncBridge.' };
   }
   const summary =
     `${state.samples.length} samples, ${state.ideas.length} idées, ${state.notes.length} notes, ` +

@@ -539,6 +539,10 @@ export interface CrewMeta {
     scores: Record<string, number>;
     explanations: string[];
     risks: string[];
+    /** provenance du système musical (paramètres génériques, pas de sample) */
+    sources?: string[];
+    /** garde-fous culturels du blueprint (sacré, clichés, confusions) */
+    avoid?: string[];
   };
 }
 

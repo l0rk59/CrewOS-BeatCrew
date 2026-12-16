@@ -37,7 +37,7 @@ export async function detectHardware(): Promise<HardwareProfile> {
     const adapter = await nav.gpu?.requestAdapter();
     const info = adapter?.info;
     gpu = info ? [info.vendor, info.architecture, info.device, info.description].filter(Boolean).join(' ') || 'WebGPU disponible' : null;
-  } catch { gpu = null; }
+  } catch { /* WebGPU indisponible : gpu reste null */ }
   let batteryLevel: number | null = null;
   let charging: boolean | null = null;
   try {

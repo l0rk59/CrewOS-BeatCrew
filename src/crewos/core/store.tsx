@@ -14,10 +14,13 @@ import {
   createContext, useCallback, useContext, useEffect, useMemo, useReducer, useRef, useState,
   type ReactNode,
 } from 'react';
-import {
-  createWorkspacePersistence, requestPersistentStorage, storageEstimate,
-  type PersistenceStatus, type WorkspacePersistence,
-} from './persistence';
+// Persistance en chunk paresseux (perf vague 2) : persistence.ts + idb.ts +
+// phase.ts (~60 Ko source) ne sont utilisés que dans l'effet de chargement
+// ci-dessous, jamais au premier rendu. L'import statique les mettait dans le
+// chunk d'entrée parsé avant l'affichage sur Xiaomi/PC faible ; l'import
+// dynamique les charge en parallèle du premier paint, et l'écran de
+// chargement reste affiché jusqu'à la fin de load() comme avant.
+import type { PersistenceStatus, WorkspacePersistence } from './persistence';
 import { createInitialState, reducer, type Action } from './workspace';
 import type { AppId, WorkspaceState } from './types';
 
@@ -61,7 +64,24 @@ export function StoreProvider({ children }: { children: ReactNode }) {
     let cancelled = false;
     let unsubscribe: (() => void) | undefined;
     void (async () => {
-      const instance = await createWorkspacePersistence();
+      let mod: typeof import('./persistence');
+      try {
+        mod = await import('./persistence');
+      } catch {
+        // Chunk de persistance illisible (fichier local manquant/corrompu) :
+        // ouvrir l'app sans persistance plutôt que rester bloqué sur
+        // l'écran de chargement. persistence reste null, donc aucun effet
+        // de sauvegarde ne peut écraser les données non lues ; le bandeau
+        // d'alerte dit explicitement que rien ne sera enregistré.
+        if (cancelled) return;
+        setStatus({
+          phase: 'error', backend: 'memory', lastSavedAt: null, dirty: true, quarantineCount: 0,
+          message: 'Persistance indisponible : le module de stockage n’a pas pu se charger. Tes données existantes ne sont pas effacées, mais les modifications de cette session ne seront pas enregistrées. Recharge l’app ou réinstalle-la.',
+        });
+        setReady(true);
+        return;
+      }
+      const instance = await mod.createWorkspacePersistence();
       if (cancelled) return;
       unsubscribe = instance.subscribe(setStatus);
       setPersistence(instance);
@@ -76,9 +96,9 @@ export function StoreProvider({ children }: { children: ReactNode }) {
         });
       }
       setReady(true);
-      void requestPersistentStorage();
+      void mod.requestPersistentStorage();
       // Alerte quota proactive : prévenir avant le mur, pas après.
-      const estimate = await storageEstimate();
+      const estimate = await mod.storageEstimate();
       if (!cancelled && estimate && estimate.ratio > 0.9) {
         console.warn(
           `Stockage CrewOS à ${Math.round(estimate.ratio * 100)} % du quota ` +

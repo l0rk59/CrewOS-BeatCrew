@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { computePeaks, estimateBpm, rmsDb, tapTempoBpm } from './audio';
+import { analyzeAudioFile, computePeaks, estimateBpm, MAX_ANALYZE_AUDIO_BYTES, rmsDb, tapTempoBpm } from './audio';
 
 describe('analyse audio pure', () => {
   it('computePeaks normalise entre 0 et 1', () => {
@@ -41,5 +41,10 @@ describe('analyse audio pure', () => {
     expect(tapTempoBpm([0])).toBeUndefined();
     expect(tapTempoBpm([0, 500, 1000, 1500])).toBe(120);
     expect(tapTempoBpm([0, 600, 1200])).toBe(100);
+  });
+
+  it('analyzeAudioFile refuse > 100 Mo avant tout décodage', async () => {
+    const huge = { name: 'énorme.wav', size: MAX_ANALYZE_AUDIO_BYTES + 1 } as File;
+    await expect(analyzeAudioFile(huge)).rejects.toThrow(/trop lourd/);
   });
 });

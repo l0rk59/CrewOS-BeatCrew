@@ -80,7 +80,7 @@ export class Scheduler {
   ): Voice | null {
     const dest = this.graph.strip(track).input;
     const velGain = e.vel * e.vel * 0.55 + e.vel * 0.45;
-    let voice: Voice | null = null;
+    let voice: Voice | null;
 
     if (track.kind === 'drum') {
       const drumPlugin = pluginInstrumentFor(track);

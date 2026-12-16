@@ -61,6 +61,25 @@ describe('validation CrewLink', () => {
     });
     expect(validateCrewLink(JSON.stringify(bigAudio)).ok).toBe(false);
   });
+
+  it('vague 2 : secret par valeur, tags non-chaînes, timestamp absurde, taste hors limites', () => {
+    const secretValue = beatcrewDoc({
+      notes: [{ id: 'n1', title: 'x', body: `clé ${'sk-ant-' + 'a'.repeat(24)}`, tags: [], links: [], updatedAt: 1 }],
+    });
+    expect(validateCrewLink(JSON.stringify(secretValue)).ok).toBe(false);
+    const badTags = beatcrewDoc({
+      samples: [{ id: 's1', name: 'x', tags: [{ evil: true } as never], updatedAt: 1 }],
+    });
+    expect(validateCrewLink(JSON.stringify(badTags)).ok).toBe(false);
+    const badTime = beatcrewDoc({
+      ideas: [{ id: 'i1', title: 'x', sampleIds: [], updatedAt: 9e15 }],
+    });
+    expect(validateCrewLink(JSON.stringify(badTime)).ok).toBe(false);
+    const badTaste = { ...beatcrewDoc(), taste: { sombre: 1e9 } };
+    expect(validateCrewLink(JSON.stringify(badTaste)).ok).toBe(false);
+    const okTaste = { ...beatcrewDoc(), taste: { sombre: 2.5 } };
+    expect(validateCrewLink(JSON.stringify(okTaste)).ok).toBe(true);
+  });
 });
 
 describe('fusion CrewLink', () => {
@@ -158,5 +177,25 @@ describe('import .beatcrew durci (round 3)', () => {
     for (let i = 0; i < 600; i++) many[`samples/s${i}.wav`] = new Uint8Array(8);
     const bomb = parseBeatcrewZip(zipSync(many));
     expect(bomb.ok).toBe(false);
+  });
+
+  it('vague 2 : extraction sélective, json géant refusé, métadonnées nettoyées/bornées', () => {
+    // Entrée non-audio/non-json ignorée sans être décompressée dans le résultat.
+    const withJunk = parseBeatcrewZip(zipSync({
+      'project.json': strToU8(JSON.stringify({ project: { name: 'Titre\u202e piégé', bpm: 99999, genre: 'x'.repeat(500) } })),
+      'evil.exe': new Uint8Array(1024),
+      'samples/kick.wav': new Uint8Array([82, 73, 70, 70]),
+    }));
+    expect(withJunk.ok).toBe(true);
+    if (withJunk.ok) {
+      expect(withJunk.data.projectTitle).not.toContain('\u202e');
+      expect(withJunk.data.bpm).toBe(400);
+      expect(withJunk.data.genre!.length).toBeLessThanOrEqual(200);
+      expect(withJunk.data.sampleFiles).toHaveLength(1);
+    }
+    const bigJson = parseBeatcrewZip(zipSync({
+      'project.json': strToU8(`{"project":{"name":"${'x'.repeat(17 * 1024 * 1024)}"}}`),
+    }, { level: 9 }));
+    expect(bigJson.ok).toBe(false);
   });
 });

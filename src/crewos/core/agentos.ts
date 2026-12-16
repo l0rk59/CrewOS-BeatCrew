@@ -26,11 +26,10 @@ export function planMission(brief:string,maxIterations=3):{brief:string;steps:Mi
   ]};
 }
 export function runMission(brief:string,profile:AgentProfile,approved=true){
-  const plan=planMission(brief);const audit:string[]=[];let iterations=0;
+  const plan=planMission(brief);const audit:string[]=[];const iterations=1;
   for(const step of plan.steps){const perm=canUseTool(profile,step.tool,approved);
     if(!perm.ok){step.status='bloquée';step.result=perm.reason;audit.push(`${step.title}: bloqué (${perm.reason})`);continue;}
     step.status='faite';step.result=`Livrable local structuré pour : ${brief}`;audit.push(`${step.agentId} · ${step.tool} · ${step.title}`);}
-  iterations=1;
   const debate=debateAgents(brief);
   return{...plan,iterations,status:plan.steps.some(s=>s.status==='bloquée')?'partielle':'terminée',audit,debate,
     report:`Mission « ${brief} » : ${plan.steps.filter(s=>s.status==='faite').length}/${plan.steps.length} étapes, ${iterations} itération bornée.`};

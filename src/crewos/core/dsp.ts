@@ -2,7 +2,7 @@
 export function polyBlep(t:number,dt:number){if(t<dt){const x=t/dt;return 2*x-x*x-1;}if(t>1-dt){const x=(t-1)/dt;return x*x+2*x+1;}return 0;}
 export function renderOscillator(kind:'saw'|'square'|'sine',freq:number,seconds:number,sampleRate=44100,antiAliased=true){
   const n=Math.floor(seconds*sampleRate),out=new Float32Array(n);let phase=0;const dt=freq/sampleRate;
-  for(let i=0;i<n;i++){let v=0;
+  for(let i=0;i<n;i++){let v:number;
     if(kind==='sine')v=Math.sin(2*Math.PI*phase);
     else if(kind==='saw'){v=2*phase-1;if(antiAliased)v-=polyBlep(phase,dt);}
     else{v=phase<0.5?1:-1;if(antiAliased){v+=polyBlep(phase,dt);v-=polyBlep((phase+0.5)%1,dt);}}
