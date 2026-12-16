@@ -322,7 +322,13 @@ export function composeSong(input: ComposeInput): ComposeResult {
     // the atmosphere: a quiet pad holding the chords high, breathing with a slow filter,
     // in every part but the verses (where it leaves room for a voice) and the break-downs
     const amb = tracks.ambience;
-    if (amb && part.kind !== 'verse' && part.drums !== 'none') {
+    // Soustraction : contre-chant + double octave + ambiance empilés
+    // = bouillie. Quand contre et double jouent déjà, l'ambiance
+    // s'efface et laisse respirer (recette mélancolique : peu de
+    // sons, beaucoup d'espace).
+    const counterPlaying = !!(tracks.counter && notes[tracks.counter.track.id]?.length);
+    const doublePlaying = !!(tracks.double && notes[tracks.double.track.id]?.length);
+    if (amb && part.kind !== 'verse' && part.drums !== 'none' && !(counterPlaying && doublePlaying)) {
       // under the melody (two lines in one register rub), over the bass
       const held = melodyNotes.filter((n) => n.len >= 1.5).map((n) => n.pitch).sort((a, b) => a - b);
       const top = Math.min(amb.range[1], 72, held.length ? held[Math.floor(held.length * 0.05)] - 1 : 72);

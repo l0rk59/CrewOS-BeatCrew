@@ -84,7 +84,11 @@ const INITIAL_MAX = 500_000, INITIAL_GZIP_MAX = 155_000;
 // routage/gel, encodeur FLAC/Ogg FLAC, presets loudness,
 // audio-to-MIDI et leurs surfaces UI. Aucune dépendance ajoutée.
 // Ratchet ensuite.
-const TOTAL_MAX = 3_010_000, TOTAL_GZIP_MAX = 965_000;
+// Vécu réel (2026-12-16 soir) : total 3 010 -> 3 030 Ko, mesuré
+// 3 017 Ko / gzip 941 Ko. Justifié par les panneaux packs de contenu
+// et IA locale (catalogue, téléchargeur, sonde) en chunks paresseux ;
+// graphe initial et entrée inchangés sous leurs plafonds.
+const TOTAL_MAX = 3_030_000, TOTAL_GZIP_MAX = 965_000;
 let fail = false;
 const check = (label, value, max, hint) => {
   if (value > max) { console.error(`${label} trop lourd : ${value} > ${max}. ${hint}`); fail = true; }

@@ -9,7 +9,7 @@
          la même machine. Aucun http global : un endpoint LAN en http
          (192.168.x.x) reste bloqué par la CSP en packagé — étiqueté comme
          non branché dans l'UI, pas contourné en élargissant la CSP. -->
-    <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; media-src 'self' data: blob:; font-src 'self' data:; worker-src 'self' blob:; connect-src 'self' https: wss: http://localhost:* http://127.0.0.1:* ; object-src 'none'; base-uri 'none'; form-action 'none'" />
+    <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; media-src 'self' data: blob:; font-src 'self' data:; worker-src 'self' blob:; connect-src 'self' https: wss: http://localhost:* http://127.0.0.1:*; object-src 'none'; base-uri 'none'; form-action 'none'" />
     <meta name="description" content="CrewOS + BeatCrew : studio, bibliothèque, agents, THE Brain, effets, release, runtime et cluster dans une seule application." />
     <link rel="icon" href="./icon.svg" type="image/svg+xml" />
     <title>CrewOS BeatCrew</title>

@@ -44,6 +44,43 @@ for (const [label, opts] of [['desktop', { viewport: { width: 1440, height: 900 
       `${label}: bannière crew autonome visible (${auto.status})`);
     check(auto.tracks >= 6 && auto.effectsLogged, `${label}: morceau autonome complet + effets auto sans geste (${auto.tracks} pistes)`);
 
+    // Vue d'ensemble → module : taper une carte Modules ouvre le module
+    // (verdict terrain Lorenzo 2026-12-16 : aucune carte ne s'ouvrait,
+    // la coquille ramenait de force au Hub). Retour par la sous-nav.
+    await page.waitForSelector('.app-card', { timeout: 30000 });
+    await page.locator('.app-card', { hasText: 'SampleVault' }).first().click();
+    await page.waitForFunction(
+      () => !document.querySelector('.app-card')
+        && [...document.querySelectorAll('.crewos-scope h1, .crewos-scope h2')].some((h) => h.textContent.includes('SampleVault')),
+      null, { timeout: 15000 },
+    );
+    check(true, `${label}: carte Modules SampleVault ouvre le module depuis la vue d'ensemble`);
+    await page.locator('.unified-subnav button:visible', { hasText: 'Vue d’ensemble' }).first().click();
+    await page.waitForSelector('.app-card', { timeout: 15000 });
+    check(true, `${label}: retour vue d'ensemble par la sous-nav`);
+
+    // Panneau Plus (mobile) : écran plein propre, pas de superposition
+    // sur l'écran ouvert (capture Lorenzo 2026-12-16, Mix visible dessous).
+    const plusBtn = page.locator('#unified-plus-btn');
+    if (await plusBtn.isVisible().catch(() => false)) {
+      await plusBtn.click();
+      await page.waitForSelector('.unified-plus-panel', { timeout: 15000 });
+      const plus = await page.evaluate(() => ({
+        mainHidden: getComputedStyle(document.querySelector('.unified-main')).display === 'none',
+        title: document.querySelector('.unified-mobile-brand strong')?.textContent ?? '',
+      }));
+      check(plus.mainHidden && plus.title === 'Plus',
+        `${label}: panneau Plus plein écran sans superposition (titre ${plus.title})`);
+      await page.locator('.unified-plus-panel button', { hasText: 'Bibliothèque' }).first().click();
+      await page.waitForFunction(
+        () => !document.querySelector('.unified-plus-panel')
+          && getComputedStyle(document.querySelector('.unified-main')).display !== 'none',
+        null, { timeout: 15000 },
+      );
+      check(true, `${label}: carte Plus Bibliothèque ouvre son écran`);
+      await goUnified(page, 'Accueil', 'Vue d’ensemble');
+    }
+
     // Premier morceau via les agents locaux
     await goUnified(page, 'Agents', 'Agents BeatCrew');
     await page.waitForSelector('button.genre', { timeout: 30000 });
