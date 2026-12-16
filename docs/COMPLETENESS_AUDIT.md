@@ -32,3 +32,15 @@ Vérifications : 343 + 115 + 3 fusion + 5 Voice Lab = 466 tests attendus, typech
 | Permissions NSD Android même réseau | manifeste : réseau + multicast | Appairage réel routeur/téléphones |
 | Secret scan + budget bundle en CI, APK+AAB artefacts | `scripts/secret-scan.mjs`, `scripts/bundle-budget.mjs`, `unified.yml` | Premier run CI et signature à faire |
 | Recherche sourcée et guide test appareils | `docs/RESEARCH_NOTES.md`, `docs/TESTING_XIAOMI_PC_CLUSTER.md` | Quotas/licences à re-vérifier à l'usage |
+
+
+## Vague 6 — benchmark DAW + correctifs e2e run #11
+
+| Capacité | État livré | Preuve | Limite honnête |
+|---|---|---|---|
+| E2E run #11 desktop/mobile | Harnais corrigé (autoplay attendu en état terminal, alias chips mobile, arrivée vérifiée) ; état `starting` exposé, lecteur « Préparation… » | typecheck, build e2e | Non exécuté localement faute de Chromium Playwright ; à valider en CI |
+| Piste audio/voix | Clips timeline, takes/comping, punch/count-in, monitoring casque, migration, rendu/export/stems | `tests/vague6-audio-track.test.ts` | Micro réel Xiaomi/PC à valider ; recalage de prise manuel possible |
+| Voix réelle locale | F0 autocorrélation, correction gamme douce, harmonies, vocoder maison, denoise/de-esser/niveau auto, presets originaux | `tests/vague6-voice.test.ts` | Denoise stationnaire sans pauses limité ; correction WSOLA, pas de moteur formant pro |
+| MIDI + cartes + automation master | Import multi-pistes assigné auto (batterie éclatée), cartes tempo/signature lues/écrites, automation master live/export, UI points clavier | `tests/vague6-midi.test.ts` | Signature = repères/export, grille de pas inchangée ; cycles monde conservés |
+| Routing mix | Bus groupes/aux, envois pré/post, sidechain routable, inserts pré/post, gel/bounce réversible, repli master anti-cycle | `tests/vague6-routing.test.ts` | Solo/mute bus basique ; pas de sidechain depuis un bus (source piste) |
+| Exports + audio-to-MIDI | FLAC local (prédicteur fixe + Rice), Ogg FLAC RFC 9639, presets loudness rapportés, audio-to-MIDI monophonique éditable | `tests/vague6-exports.test.ts` (décodage FLAC aller-retour, CRC Ogg) | Ogg = FLAC sans perte, pas Vorbis/Opus ; audio-to-MIDI monophonique seulement |

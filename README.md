@@ -1,7 +1,9 @@
 # CrewOS BeatCrew
 
 **Studio de musique du monde fusionné : BeatCrew + CrewOS, agents, THE Brain, bibliothèque, effets, release, runtime et cluster.**
-Android et Windows ; packaging CI préparé, aucun binaire encore produit ni publié ; le même code Electron
+Android et Windows ; la CI GitHub Actions produit des artefacts non signés
+(APK/AAB debug, installateur Windows) à chaque run vert — aucune publication
+signée ni store pour l'instant ; le même code Electron
 peut aussi être empaqueté en local pour Linux et macOS, mais ces deux
 plateformes ne sont ni construites ni testées par le CI et aucun artefact
 n'en est publié.
@@ -57,6 +59,48 @@ sans compte ni clé, tout le parcours fonctionne en local. Rien n'est jamais pub
 dépensé, supprimé ou partagé sans validation ; le manuel et les verrous restent toujours
 possibles et ne sont jamais écrasés.
 
+**Modules exécuteurs réels (vague 5).** Les modules CrewOS agissent sur le
+projet BeatCrew au lieu d'afficher des fiches : DrumLab/BassLab/MelodyLab/
+ChordForge génèrent avec les moteurs des agents (application avec undo),
+ArrangementMap pose les sections du genre, MixCheck analyse le projet et,
+sur demande, rend l'audio pour mesurer LUFS/true-peak/LRA réels (sans rendu,
+aucun chiffre inventé), RightsLedger calcule les splits exacts (100,00 %),
+HearingGuard cumule une vraie dose d'écoute déclarée, SampleChopLab découpe
+avec vrai timestretch WSOLA vers le BPM cible. Les 12 modules phase 7 sont
+branchés sur des moteurs locaux réels ou étiquetés « partiel » honnêtement
+(signature mesurée sur le projet, originalité = similarité locale au
+catalogue de l'app, rendu distribué = plan local tant qu'aucun nœud n'est
+appairé). Chaque module affiche son état réel : réel, partiel ou aperçu.
+
+**ResourceHunter réel.** Recherche sans clé sur Openverse et Wikimedia
+Commons, licences CC0/CC-BY uniquement (NC/ND/SA écartées avant affichage),
+la crew cherche seule à l'ouverture selon le genre/goût, téléchargement en
+quarantaine borné (64 Mo, SHA-256, provenance complète), approbation en
+1 tap vers SampleVault, attribution tracée dans RightsLedger. Échec réseau
+ou 429 : message clair par source, aucun contournement.
+
+**Une seule crew, une seule autonomie, un seul mode d'effets.** Les 12 agents
+portent les mêmes noms/rôles partout (Visio, Maestro, Sona, Harmo, Mélo,
+Subby, Kicko, Crate, Archi, Mixo, Masta, Critik). Niveau d'autonomie,
+pause et coupe-circuit ont une source unique : le coupe-circuit arrête
+réellement la crew automatique. Le mode d'effets auto/assisté/manuel est
+celui du rack, partout.
+
+**Cloud gratuit automatique, sensible local.** Quotas documentés amorcés
+sans saisie (Groq 1000/jour, OpenRouter :free 50/jour…), synchronisation
+par les en-têtes rate-limit réels, fallback entre fournisseurs distincts,
+renfort consenti réglable (hybride par défaut), données sensibles toujours
+locales, budget strictement 0 €. Gemini/Cloudflare, sans quota requêtes
+documenté, restent en synchronisation manuelle honnête.
+
+**Microtons éditables.** Piano roll : cents −100..+100 par note, presets
+quart de ton ±50, ornements rendus (meend, gamaka, kan, mordent, rolls,
+trille, rasgueado…) ; pads mélodiques en quart de ton ; MusicXML en alter
+fractionnaire. Notes françaises (Do Ré Mi) par défaut, budgets adaptés à
+l'appareil (téléphone puissant, PC faible…), défauts de création choisis
+par la crew (goût + rotation musique du monde), accordéons repliés partout,
+tempo auto qui suit le blueprint monde choisi.
+
 L'app a cinq destinations, dans la barre du bas sur téléphone et dans le rail de gauche sur PC (Alt+1 à Alt+5) :
 **Créer** (les agents), **Studio** (sous-menus : séquenceur, piano roll, pads, sampler), **Morceau**, **Mix**,
 **Projet** (sous-menus : projet, CrewOS, réglages).
@@ -78,9 +122,9 @@ zoom 400 %. Tout ce qui se fait en glissant se fait aussi sans glisser.
 | **Piano roll** | Dessiner, déplacer, allonger et effacer des notes, au pointeur ou entièrement au clavier (curseur de grille : flèches, Entrée pour créer/choisir, Alt+flèches pour déplacer, Suppr pour effacer). Grille de 1/4 à 1/32, triolets, vélocité, glissés de 808, lignes de la gamme surlignées, nom des accords au-dessus des mesures, autres pistes en filigrane. |
 | **Pads** | 16 pads (kit, chops d'un sample ou gamme d'un instrument), enregistrement en direct quantifié avec une mesure de décompte, note repeat (1/8 à 1/32 et triolets), touches du clavier, contrôleurs MIDI (app Windows, Chrome, Edge) avec la vélocité. |
 | **Sampler** | Import (WAV, MP3, OGG, FLAC, M4A), enregistrement au micro, digger, forme d'onde avec sélection au pointeur ou en secondes (champs début/fin). Découpe par transitoires, en parts égales ou par temps. Analyse du tempo, de la tonalité et du volume (LUFS). Rogner, normaliser, inverser, fondus, transposer, accélérer façon vinyle, caler au tempo, vieillir au vinyle. Bounce d'un pattern en sample. |
-| **Mixeur** | Volume, panoramique, envois reverb et delay, vumètres, mute, solo. Par piste : EQ 3 bandes, coupe-bas et coupe-haut, saturation, compression, sidechain, chorus, phaser, bitcrusher, largeur stéréo compatible mono. Master : glue, saturation, vinyle, largeur, EQ 4 bandes (graves, bas-médium, présence, aigus), limiteur, volume visé (Streaming, Équilibré, Fort), mesure LUFS. |
-| **Morceau** | Sections (intro, refrain, couplet, pont…), pistes coupées par section, transitions (filtre, riser, impact, blanc avant le drop). |
-| **Projet** | Sauvegarde automatique sur l'appareil, liste des projets. Export WAV (morceau, ou pattern joué ×2 + 2 s de queue d'effets — pas une boucle seamless), MP3 320 kbit/s, stems (ZIP, sans traitement master, avec LISEZ-MOI), MIDI (signatures des cycles monde incluses), fichier projet `.beatcrew`. Import. Vérification du filigrane IA d'un fichier. |
+| **Mixeur** | Volume, panoramique, envois reverb et delay, vumètres, mute, solo. Par piste : EQ 3 bandes, coupe-bas et coupe-haut, saturation, compression, sidechain, chorus, phaser, bitcrusher, largeur stéréo compatible mono. Routage : groupes Batterie/Musique/Voix et aux créés en un toucher, sorties, envois multiples pré/post-fader, sidechain depuis la piste choisie, inserts pré/post-fader, gel/bounce réversible. Master : glue, saturation, vinyle, largeur, EQ 4 bandes (graves, bas-médium, présence, aigus), limiteur, volume visé (Streaming, Équilibré, Fort), mesure LUFS. |
+| **Morceau** | Sections (intro, refrain, couplet, pont…), pistes coupées par section, transitions (filtre, riser, impact, blanc avant le drop). Piste audio/voix native : micro armé avec décompte, punch-in/out et monitoring casque, import de clips, déplacer/couper/crossfade/rogner, prises notées et comping auto, presets voix originaux (denoise, de-esser, niveau auto, correction douce vers la gamme, harmonies tierce/quinte/octave, vocoder maison — aucun atelier de paroles), proposition d’alignement tempo/tonalité par les agents, audio-to-MIDI monophonique vers une piste éditable. Carte tempo par paliers, carte signature et automation master volume/pan/filtre. |
+| **Projet** | Sauvegarde automatique sur l'appareil, liste des projets. Export WAV (morceau, ou pattern joué ×2 + 2 s de queue d'effets — pas une boucle seamless), MP3 320 kbit/s, FLAC et Ogg FLAC sans perte encodés localement avec presets loudness de destination (streaming, social, club, podcast, archive ; gain plafonné true-peak, rapport honnête sans limiteur caché), stems (ZIP, sans traitement master, avec LISEZ-MOI), MIDI (cartes tempo/signature et signatures des cycles monde incluses), fichier projet `.beatcrew` (clips, prises et gels inclus). Import de projet, de sons et de MIDI multi-pistes assigné automatiquement aux rôles avec rapport. Vérification du filigrane IA d'un fichier. |
 | **CrewOS** | Pont vers l'écosystème musical CrewOS : export/import `.crewlink.json` (projet, samples SampleVault, idées IdeaCatcher, notes MindCrew, tâches AgentHub, releases, goût/feedback), assistant de brief via l'AI Gateway hybride. Aucun secret dans les bundles. |
 | **Réglages** | Clé API Anthropic (chiffrée par le Keystore d'Android ou le coffre de Windows), modèles et réflexion de Claude, AI Gateway IA gratuite locale/cloud hybride, banques de sons SoundFont, métronome, notes en Do Ré Mi. |
 
