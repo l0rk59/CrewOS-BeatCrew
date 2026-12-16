@@ -131,6 +131,19 @@ const bad = Object.entries(summary).filter(([, r]) =>
 const incompleteTotal = Object.values(summary).reduce((a, r) => a + r.incomplete.length, 0);
 if (bad.length) {
   console.log(`\nÉchec : ${bad.map(([k]) => k).join(', ')}`);
+  // Annotation GitHub Actions : visible sur la page du run sans connexion,
+  // contrairement aux logs. Sans elle, un échec a11y en CI est illisible
+  // de l'extérieur et oblige à recopier le log à la main.
+  if (process.env.GITHUB_ACTIONS) {
+    const detail = bad.map(([k, r]) => `${k} [${[
+      ...r.violations.map((v) => `${v.id} x${v.n} ${v.sample}`),
+      ...(r.smallCount ? [`cibles<24px x${r.smallCount} ${r.small.join(' ; ')}`] : []),
+      ...(r.clickableCount ? [`cliquables x${r.clickableCount} ${r.clickables.join(' ; ')}`] : []),
+      ...(r.contrastUnknownCount ? [`contraste non vérifié x${r.contrastUnknownCount} ${r.contrastUnknown.join(' | ')}`] : []),
+    ].join(' ; ')}]`).join(' || ');
+    const msg = `Échec a11y : ${detail}`.replace(/%/g, '%25').replace(/\r/g, '%0D').replace(/\n/g, '%0A').slice(0, 4000);
+    console.log(`::error title=e2e:a11y::${msg}`);
+  }
   process.exit(1);
 }
 console.log(`\nAccessibilité : aucun échec axe, aucune petite cible, aucun cliquable non interactif, aucun contraste non vérifié sur les ${Object.keys(summary).length} écrans/états. ${incompleteTotal} résultat(s) incomplete rapporté(s) ci-dessus : à juger à l'œil, axe ne couvre qu'une partie des critères.`);
