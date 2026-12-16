@@ -68,7 +68,7 @@ zoom 400 %. Tout ce qui se fait en glissant se fait aussi sans glisser.
 | **Sampler** | Import (WAV, MP3, OGG, FLAC, M4A), enregistrement au micro, digger, forme d'onde avec sélection au pointeur ou en secondes (champs début/fin). Découpe par transitoires, en parts égales ou par temps. Analyse du tempo, de la tonalité et du volume (LUFS). Rogner, normaliser, inverser, fondus, transposer, accélérer façon vinyle, caler au tempo, vieillir au vinyle. Bounce d'un pattern en sample. |
 | **Mixeur** | Volume, panoramique, envois reverb et delay, vumètres, mute, solo. Par piste : EQ 3 bandes, coupe-bas et coupe-haut, saturation, compression, sidechain, chorus, phaser, bitcrusher, largeur stéréo compatible mono. Master : glue, saturation, vinyle, largeur, EQ 4 bandes (graves, bas-médium, présence, aigus), limiteur, volume visé (Streaming, Équilibré, Fort), mesure LUFS. |
 | **Morceau** | Sections (intro, refrain, couplet, pont…), pistes coupées par section, transitions (filtre, riser, impact, blanc avant le drop). |
-| **Projet** | Sauvegarde automatique sur l'appareil, liste des projets. Export WAV (morceau ou boucle, 24 bits), MP3 320 kbit/s, stems (ZIP), MIDI, fichier projet `.beatcrew`. Import. Vérification du filigrane IA d'un fichier. |
+| **Projet** | Sauvegarde automatique sur l'appareil, liste des projets. Export WAV (morceau, ou pattern joué ×2 + 2 s de queue d'effets — pas une boucle seamless), MP3 320 kbit/s, stems (ZIP, sans traitement master, avec LISEZ-MOI), MIDI (signatures des cycles monde incluses), fichier projet `.beatcrew`. Import. Vérification du filigrane IA d'un fichier. |
 | **CrewOS** | Pont vers l'écosystème musical CrewOS : export/import `.crewlink.json` (projet, samples SampleVault, idées IdeaCatcher, notes MindCrew, tâches AgentHub, releases, goût/feedback), assistant de brief via l'AI Gateway hybride. Aucun secret dans les bundles. |
 | **Réglages** | Clé API Anthropic (chiffrée par le Keystore d'Android ou le coffre de Windows), modèles et réflexion de Claude, AI Gateway IA gratuite locale/cloud hybride, banques de sons SoundFont, métronome, notes en Do Ré Mi. |
 
@@ -102,10 +102,15 @@ dizaines de Mo.
 BeatCrew fait l'inverse : **il calcule ses sons au lieu de les stocker**.
 Une caisse claire, c'est une recette (un bruit filtré, une résonance, une
 enveloppe) de quelques lignes de code. Un piano est modélisé (cordes,
-marteau, table) et rendu à la volée. C'est pour cela que l'APK Android pèse
-5,7 Mo (Android fournit le navigateur qui fait tourner l'app) et que
-l'installeur Windows pèse 123 Mo, dont l'essentiel est le moteur Chromium
-qu'Electron embarque.
+marteau, table) et rendu à la volée. Tailles mesurées sur le build web du
+2026-12-16 (`npm run build` + `npm run bundle:budget`, qui bloque toute
+dérive) : graphe initial du premier écran **441 Ko** (gzip 138 Ko, chunk
+d'entrée 397 Ko + CSS), **total JS+CSS embarqué 2 662 Ko** (gzip 819 Ko,
+49 fichiers, le reste en chunks paresseux : SDK, lamejs, studio, CrewOS…).
+Aucun APK/AAB ni installateur Windows n'a encore été produit pour
+l'application fusionnée : leurs tailles finales (WebView Android fournie
+par le système ; Chromium embarqué côté Electron) restent à mesurer au
+premier packaging réel, pas à annoncer d'avance.
 
 Pour aller plus loin que la synthèse, BeatCrew lit les **banques SoundFont**
 (.sf2, .sf3), le format standard des instruments échantillonnés : Réglages →

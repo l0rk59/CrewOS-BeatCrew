@@ -32,10 +32,42 @@ jusqu'aux limites appareils/comptes/oreille/CI réelle/décision produit.
 - Vague 3 lancée : 2 revues indépendantes read-only (cœur, sécurité/données),
   fermeture évidence/purpose/veto/gate datasets, transport cluster client +
   contrats runtime honnêtes.
+- Vague 4 (fermeture P2/docs/perf, équipe dédiée, non committée) : cycles
+  SongView/Sequencer + signatures MIDI par section ; paramètres plugins
+  branchés ou étiquetés non branchés + PDC ; export pattern/stems étiqueté ;
+  cache IA SHA-256 endpoint/sensibilité/rôles + budget des échecs ;
+  changement d'avis goût/scores ; onboarding sessionReady/retry chunk ;
+  défauts neutres goals/GenreAtlas/seed ; README tailles mesurées ;
+  budget bundle graphe initial + total ; .gitignore env/keystores +
+  secret-scan élargi ; PhaseModules benchmark/simulation mémoïsés hors
+  render + JSON onboarding gardé. Tests ciblés `tests/p2-vague4.test.ts`.
 
 ## Matrice implémenté / partiel / simulation
 
-À mettre à jour à chaque checkpoint intégré.
+État au 2026-12-16 (vague 4, fermeture P2/docs/perf, non committée au
+moment de l'écriture). Source détaillée ligne à ligne :
+`src/integration/completeness.ts` (27 implémentées / 14 partielles).
+
+| Domaine | État | Preuve locale | Reste réel |
+|---|---|---|---|
+| Studio (séquenceur cycles monde, song, piano roll, pads, sampler, mixer) | Implémenté | Vues + tests musique ; SongView/Sequencer comptent en cycles (compás/aksak), accents affichés | Tactile/latence Xiaomi, contrôleur MIDI physique |
+| Exports WAV/MP3/stems/MIDI/projet | Implémenté, étiqueté honnêtement | Pattern ×2 + queue 2 s (non seamless), stems sans master + LISEZ-MOI, signatures MIDI par cycle/section (7/8 aksak…) | DAW réels (FL/Ableton/Reaper) |
+| Plugins internes (29) | Implémenté partiel étiqueté | Registre des paramètres branchés ; non branchés désactivés/étiquetés dans l'UI ; latences d'inserts compensées entre pistes (PDC) | Écoute A/B, paramètres de retour partagé reverb/delay par piste |
+| Agents / THE Brain / autonomie | Implémenté local | 12 agents, veto critique, feedback attribué, changer d'avis défait goût + scores, budgets | Quotas/clés réels, long terme d'usage |
+| IA hybride locale/cloud gratuit | Implémenté, comptes partiels | Gateway unifié, cache SHA-256 endpoint/sensibilité/rôles, échecs comptés au budget, gate purpose | OAuth/quotas réels des fournisseurs |
+| Musique du monde | Implémenté local | 16 blueprints, microtons/cycles dans les notes, provenance datasets NC/ND | Écoute par des praticiens des traditions |
+| Spotify | Partiel | TasteBridge métadonnées, seed appliqué seulement sur action explicite | App Spotify personnelle, redirect URIs |
+| Runtime local / cluster PC+Android | Partiel / simulation étiquetée | Client WS LAN signé + contrats testés en mocks ; simulation cluster étiquetée simulation | Serveur/pair réel, ponts natifs mDNS/llama.cpp/ONNX, Xiaomi/PC |
+| Modèles locaux (catalogue, téléchargement) | Partiel | Catalogue licences/RAM/tailles, plan hash/cache testé, aucun modèle prétendu chargé sans pont | Téléchargeur natif arrière-plan, modèles réels |
+| Données/backup/sécurité | Implémenté local, restauration partielle | IndexedDB, quarantaine, backup chiffré, secret-scan élargi, .gitignore env/keystores | Restauration complète sur copie réelle, audit externe |
+| Packaging Android/Windows/CI | Partiel, aucun artefact produit | Workflows + docs ; tailles web mesurées (initial 441 Ko, total 2 662 Ko), budget graphe initial + total bloquant | Premier run CI, keystore/signature, APK/AAB/installateur réels |
+| Accessibilité | Partiel | ARIA/clavier/axe en sandbox | Lecteur d'écran + tactile réels |
+| Onboarding | Implémenté | Parcours FR, destination en attente pendant restauration, retry chunk recrée le lazy | Test utilisateur Xiaomi/PC |
+
+Simulations assumées et étiquetées comme telles dans l'UI : cluster
+PC + 3 Android (planification), benchmarks proxy plugins/modèles,
+écoutes d'environnement (voiture/téléphone/club), loudness/true-peak
+approximatifs. Rien de tout cela n'est présenté comme mesuré en réel.
 
 ## Limites restantes
 
