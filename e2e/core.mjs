@@ -29,6 +29,21 @@ for (const [label, opts] of [['desktop', { viewport: { width: 1440, height: 900 
     `${label}: outils studio en 1 tap depuis l’accueil`);
   check(home.transport, `${label}: transport omniprésent visible`);
 
+  // Crew autonome par défaut : sans aucun geste, les agents créent un
+  // morceau complet à l'ouverture (bannière visible, effets auto journalisés)
+  await page.waitForFunction(
+    () => ['current', 'ready'].includes(window.__beatcrew?.useStore.getState().autoCrew.status),
+    null, { timeout: 120000, polling: 250 },
+  );
+  const auto = await page.evaluate(() => ({
+    banner: document.querySelector('.auto-crew-banner')?.textContent ?? '',
+    status: window.__beatcrew.useStore.getState().autoCrew.status,
+    tracks: window.__beatcrew.useStore.getState().project.tracks.length,
+    effectsLogged: window.__beatcrew.useStore.getState().log.some((e) => e.text.startsWith('Effets réglés automatiquement')),
+  }));
+  check(auto.banner.includes('crew a créé'), `${label}: bannière crew autonome visible (${auto.status})`);
+  check(auto.tracks >= 6 && auto.effectsLogged, `${label}: morceau autonome complet + effets auto sans geste (${auto.tracks} pistes)`);
+
   // Premier morceau via les agents locaux
   await goUnified(page, 'Agents', 'Agents BeatCrew');
   await page.waitForSelector('button.genre', { timeout: 30000 });
