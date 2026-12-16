@@ -14,7 +14,7 @@ import AiGateway from './apps/AiGateway';
 import { lazy, Suspense } from 'react';
 const PhaseModule = lazy(() => import('./apps/PhaseModules'));
 import { PHASE_MODULES } from './core/modules';
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { INTENTIONS, runAutonomousStudio, type AutonomyLevel } from './core/connectivity';
 import { altDestinationIndex, foldSearchText, isTypingTarget } from '../unified/shortcuts';
 import { loadLocalJson, persistLocalJson } from '../state/storage-alerts';
@@ -34,9 +34,27 @@ const NAV: { id: AppId; emoji: string }[] = [
   { id: 'aigateway', emoji: '✨' },
 ];
 
-export default function App({ embeddedRoute, hideSidebar = false }: { embeddedRoute?: AppId; hideSidebar?: boolean } = {}) {
+export default function App({ embeddedRoute, hideSidebar = false, onRouteChange }: {
+  embeddedRoute?: AppId;
+  hideSidebar?: boolean;
+  /** La coquille unifiée suit la navigation interne (cartes du Hub…) au
+   * lieu de la combattre : sans ça, taper un module depuis la vue
+   * d'ensemble ramenait aussitôt au Hub (verdict terrain 2026-12-16). */
+  onRouteChange?: (app: AppId) => void;
+} = {}) {
   const { route, navigate, state, dispatch, undo, canUndo } = useStore();
-  useEffect(() => { if (embeddedRoute && route.app !== embeddedRoute) navigate(embeddedRoute); }, [embeddedRoute, route.app, navigate]);
+  // embeddedRoute = destination demandée par la coquille (sous-nav, recherche).
+  // On ne l'applique que lorsqu'elle CHANGE : la navigation interne
+  // (cartes Modules, stats, inbox…) doit pouvoir quitter la vue d'ensemble
+  // et y revenir par la sous-nav, sans être ramenée de force.
+  const lastEmbeddedRef = useRef<AppId | undefined>(undefined);
+  useEffect(() => {
+    if (embeddedRoute && embeddedRoute !== lastEmbeddedRef.current) {
+      lastEmbeddedRef.current = embeddedRoute;
+      if (route.app !== embeddedRoute) navigate(embeddedRoute);
+    }
+  }, [embeddedRoute, route.app, navigate]);
+  useEffect(() => { onRouteChange?.(route.app); }, [route.app, onRouteChange]);
   const [a11y, setA11y] = useState<{ large?: boolean; motion?: boolean; contrast?: boolean }>(() => {
     const raw = loadLocalJson<unknown>('crewos-a11y', {}, { label: 'les réglages d’accessibilité CrewOS' });
     return typeof raw === 'object' && raw !== null && !Array.isArray(raw)

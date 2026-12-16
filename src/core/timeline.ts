@@ -7,6 +7,36 @@ import { resolveClipSegments, type ClipSegment } from './audio-track';
 
 export type PlayMode = 'pattern' | 'song';
 
+/**
+ * Variation boucle à boucle (« vécu réel ») : une boucle rejouée à
+ * l'identique sonne comme une machine, pas comme des musiciens.
+ * À partir de la 2e boucle, chaque note reçoit une micro-variation
+ * déterministe (même projet = même lecture, live = render = MIDI) :
+ * vélocité ±6 %, placement ±0,014 pas, et les notes fantômes des
+ * couches légères sautent parfois. Le premier temps kick/basse et
+ * la première boucle restent intacts : c'est l'ancre.
+ */
+function loopHash(seed: string): number {
+  let h = 2166136261;
+  for (let i = 0; i < seed.length; i++) { h ^= seed.charCodeAt(i); h = Math.imul(h, 16777619); }
+  return ((h >>> 0) % 10000) / 10000;
+}
+
+function loopVariation(
+  pattern: Pattern, track: Track, loop: number, index: number, note: Note,
+): { vel: number; offset: number; drop: boolean } {
+  if (loop < 1) return { vel: note.vel, offset: 0, drop: false };
+  const r1 = loopHash(`${pattern.id}|${track.id}|${loop}|${index}|${note.pitch}|${note.step}`);
+  const r2 = loopHash(`${track.id}|${loop}|${index}|${note.step}|vel`);
+  const anchor = Math.round(note.step) % 16 === 0 && (track.role === 'kick' || track.role === 'bass');
+  const ghost = ['hat', 'openhat', 'perc', 'counter', 'arp'].includes(track.role) && note.vel < 0.45;
+  return {
+    vel: Math.max(0.03, Math.min(1, note.vel * (0.94 + r2 * 0.12))),
+    offset: anchor ? 0 : (r1 - 0.5) * 0.028,
+    drop: loop >= 2 && ghost && r1 < 0.08,
+  };
+}
+
 export interface ChainNote {
   step: number;
   end: number;
@@ -150,14 +180,16 @@ function emitPattern(
         if (local < localFrom || local >= localTo || local >= limit) continue;
         if (local >= dropFrom && track.role !== 'fx') continue;
         if (chains?.continuation.has(i)) continue;
-        const start = offset + k * L + swingStep(n.step, project.swing, project.swingUnit);
+        const variation = loopVariation(pattern, track, k, i, n);
+        if (variation.drop) continue;
+        const start = offset + k * L + swingStep(n.step, project.swing, project.swingUnit) + variation.offset;
         const endLocal = Math.min(local + n.len, limit);
         const ev: TimelineEvent = {
           track,
           step: start,
-          end: offset + endLocal + (swingStep(n.step, project.swing, project.swingUnit) - n.step),
+          end: offset + endLocal + (swingStep(n.step, project.swing, project.swingUnit) - n.step) + variation.offset,
           pitch: n.pitch,
-          vel: fade && Number.isFinite(limit) ? n.vel * Math.max(0, 1 - local / limit) ** 0.8 : n.vel,
+          vel: fade && Number.isFinite(limit) ? variation.vel * Math.max(0, 1 - local / limit) ** 0.8 : variation.vel,
           ...(n.cents ? { cents: n.cents } : {}),
           ...(n.ornament ? { ornament: n.ornament } : {}),
         };

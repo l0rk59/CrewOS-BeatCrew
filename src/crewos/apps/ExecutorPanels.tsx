@@ -25,13 +25,14 @@ import {
   downloadToQuarantine, searchFreeResources, type HuntedResource,
 } from '../core/resourceHunter';
 import { DEMO } from '../../platform';
+import { requestUnifiedNavigate } from '../../unified/navigate-event';
 
 export type SaveData = (data: Record<string, unknown>, title: string, notes?: string) => void;
 
 function applyExecutor(result: ExecutorResult, title: string, saveData: SaveData, setMsg: (m: string) => void) {
   useBeatStore.getState().replaceProject(result.project);
   saveData(result.data, title, result.summary);
-  setMsg(`${result.summary} (annulable : Ctrl+Z dans le Studio)`);
+  setMsg(`${result.summary} (annulable dans le Studio : bouton Annuler ou Ctrl+Z une fois le Studio ouvert)`);
 }
 
 const GENERATORS = {
@@ -58,7 +59,7 @@ export function GenerationPanel({ kind, saveData }: { kind: keyof typeof GENERAT
           const result = gen.run(useBeatStore.getState().project, { patternId });
           applyExecutor(result, gen.title, saveData, setMsg);
         }}>{gen.label}</button>
-        <button type="button" className="btn" onClick={() => useBeatStore.getState().setView('sequencer')}>
+        <button type="button" className="btn" onClick={() => requestUnifiedNavigate({ beatView: 'sequencer' })}>
           Écouter dans le Studio
         </button>
       </div>
@@ -84,7 +85,7 @@ export function ArrangementPanel({ saveData }: { saveData: SaveData }) {
           setSections(result.sections);
           applyExecutor(result, 'Arrangement appliqué (ArrangementMap)', saveData, setMsg);
         }}>🗺️ Archi structure le morceau</button>
-        <button type="button" className="btn" onClick={() => useBeatStore.getState().setView('song')}>Voir le Morceau</button>
+        <button type="button" className="btn" onClick={() => requestUnifiedNavigate({ beatView: 'song' })}>Voir le Morceau</button>
       </div>
       {sections.length > 0 && (
         <div className="energy-row" aria-label="Énergie mesurée par section">
@@ -556,7 +557,7 @@ export function Phase7Panel({ appId, records, saveData }: {
             saveData(plan, `Plan de rendu — ${project.name}`, String(plan.note));
             setMsg('Plan consigné. Rendu stems local : Projet → exporter les stems.');
           }}>🖥️ Consigner le plan de rendu</button>
-          <button type="button" className="btn" onClick={() => useBeatStore.getState().setView('studio')}>
+          <button type="button" className="btn" onClick={() => requestUnifiedNavigate({ beatView: 'studio' })}>
             Ouvrir Studio OS (appairage cluster)
           </button>
         </div>
@@ -597,7 +598,7 @@ export function Phase7Panel({ appId, records, saveData }: {
         <div className="card-actions">
           <button type="button" className="btn primary" onClick={() => { playDemo('kick'); setMsg('Pad kick joué sur cet appareil.'); }}>🥁 Pad kick</button>
           <button type="button" className="btn" onClick={() => { playDemo('snare'); setMsg('Pad snare joué sur cet appareil.'); }}>Pad snare</button>
-          <button type="button" className="btn" onClick={() => useBeatStore.getState().setView('pads')}>Ouvrir les Pads du Studio</button>
+          <button type="button" className="btn" onClick={() => requestUnifiedNavigate({ beatView: 'pads' })}>Ouvrir les Pads du Studio</button>
         </div>
         {msg && <p role="status" className="sent-note">{msg}</p>}
       </>;
