@@ -1,0 +1,19 @@
+.unified-shell{min-height:100vh;display:flex;flex-direction:column;background:#0b0d12;color:#eef1f6;font-family:system-ui,-apple-system,"Segoe UI",sans-serif}
+.unified-skip{position:absolute;left:-9999px}.unified-skip:focus{left:1rem;top:1rem;z-index:99;background:#fff;color:#000;padding:.5rem}
+.unified-sr{position:absolute;width:1px;height:1px;overflow:hidden;clip:rect(0 0 0 0)}
+.unified-top{display:flex;gap:1rem;align-items:center;padding:.6rem 1rem;border-bottom:1px solid #232838;flex-wrap:wrap}
+.unified-brand{display:flex;gap:.5rem;align-items:baseline}.unified-brand span:last-child{color:#9aa4b5;font-size:.85rem}
+.unified-search{position:relative;flex:1;min-width:220px;max-width:560px}
+.unified-search input{width:100%;padding:.55rem .8rem;border-radius:10px;border:1px solid #2b3247;background:#12151f;color:inherit}
+.unified-hits{position:absolute;z-index:50;left:0;right:0;top:calc(100% + 4px);margin:0;padding:.4rem;list-style:none;background:#151926;border:1px solid #2b3247;border-radius:12px;max-height:50vh;overflow:auto}
+.unified-hits button{width:100%;text-align:left;background:none;border:0;color:inherit;padding:.5rem;border-radius:8px;cursor:pointer;display:flex;justify-content:space-between;gap:1rem}
+.unified-hits button:hover,.unified-hits button:focus-visible{background:#1e2436}
+.unified-hits small{color:#9aa4b5}
+.unified-offline{color:#8ee6b0;font-size:.85rem;border:1px solid #245c38;padding:.25rem .6rem;border-radius:999px}
+.unified-nav{display:flex;gap:.35rem;padding:.5rem 1rem;overflow-x:auto;border-bottom:1px solid #232838}
+.unified-nav button,.unified-subnav button{white-space:nowrap;background:#12151f;color:#cfd6e4;border:1px solid #2b3247;border-radius:999px;padding:.5rem .85rem;cursor:pointer;min-height:44px}
+.unified-nav button.on,.unified-subnav button.on{background:#5b4bdb;border-color:#5b4bdb;color:#fff}
+.unified-nav button:focus-visible,.unified-subnav button:focus-visible,.unified-search input:focus-visible{outline:2px solid #8ee6b0;outline-offset:2px}
+.unified-subnav{display:flex;gap:.35rem;padding:.45rem 1rem;overflow-x:auto;background:#0e1119}
+.unified-main{flex:1;min-height:0}
+@media (max-width:720px){.unified-brand span:last-child{display:none}.unified-top{padding:.5rem .7rem}}

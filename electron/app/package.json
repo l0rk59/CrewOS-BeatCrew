@@ -1,0 +1,9 @@
+{
+  "name": "crewos-beatcrew-unified",
+  "productName": "CrewOS BeatCrew",
+  "version": "1.0.0",
+  "description": "CrewOS + BeatCrew \u2014 studio musical fusionn\u00e9",
+  "author": "BeatCrew",
+  "license": "MIT",
+  "main": "main.cjs"
+}

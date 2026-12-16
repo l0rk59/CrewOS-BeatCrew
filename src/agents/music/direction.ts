@@ -1,0 +1,449 @@
+// Visio, the art director. Before anyone plays a note, Visio decides what the
+// beat is about: the lane inside the style, the palette, the colour, the
+// detail people will remember, how it grooves, and what each part of the song
+// does. Every agent follows this direction: it is what makes the drums, the
+// bass, the chords and the melody agree with each other.
+
+import type { ArtDirection, PartKind, SectionFx, TrackRole } from '../../core/types';
+import type { Rng } from '../../core/random';
+import type { ChordRhythm, GenreId, GenreProfile, MelodyStyle } from '../genres';
+import { grooveFamily, type Feel, type GrooveFamily } from './groove';
+import type { TasteBias } from '../taste';
+import { referenceFor, type StyleReference } from './references';
+
+export interface Lane {
+  name: string;
+  /** moods it suits best (empty: any) */
+  moods: string[];
+  palette: { chords?: string[]; melody?: string[]; counter?: string[] };
+  color: string[];
+  signature: string;
+  melodyStyle?: MelodyStyle;
+  chordRhythm?: ChordRhythm;
+  /** chords per bar in the hook (0.5 = one chord every two bars) */
+  harmonicRhythm?: number;
+  /** where the tempo sits in the style's range, -1 .. 1 */
+  tempo?: number;
+  /** chance of a counter-melody in the hook */
+  counter?: number;
+}
+
+// ------------------------------------------------------------------ lanes
+
+const LANES: Record<GenreId, Lane[]> = {
+  trap: [
+    { name: 'Trap sombre', moods: ['sombre', 'agressif'], palette: { chords: ['strings', 'choir', 'darkpad', 'harpsichord', 'pad'], melody: ['bells', 'piano', 'musicbox', 'koto', 'pizzicato', 'celesta'], counter: ['choir', 'strings', 'cello', 'choiroo'] }, color: ['sombre', 'cinématique', 'pesant'], signature: '808 longue qui glisse en fin de phrase, rolls de hi-hats en triolets', harmonicRhythm: 1, counter: 0.6 },
+    { name: 'Trap mélodique', moods: ['mélancolique', 'chill', 'romantique'], palette: { chords: ['piano', 'pad', 'strings', 'nylon', 'glasspad'], melody: ['piano', 'guitar', 'flute', 'pluck', 'nylon', 'eguitar'], counter: ['strings', 'pad', 'cello'] }, color: ['mélancolique', 'aérien', 'émotionnel'], signature: 'une mélodie qui chante, et un contre-chant qui lui répond au refrain', harmonicRhythm: 1, counter: 0.75 },
+    { name: 'Plugg', moods: ['joyeux', 'planant', 'chill'], palette: { chords: ['pad', 'synthkeys', 'glasspad'], melody: ['musicbox', 'bells', 'pluck', 'celesta', 'squarelead'], counter: ['pad', 'choiroo'] }, color: ['rêveur', 'brillant', 'insouciant'], signature: 'boîte à musique très aiguë sur une 808 ronde', tempo: 0.3, harmonicRhythm: 1, counter: 0.3 },
+    { name: 'Trap épique', moods: ['épique', 'énergique'], palette: { chords: ['strings', 'choir', 'horns'], melody: ['brass', 'strings', 'bells', 'horns', 'pizzicato'], counter: ['choir', 'strings', 'cello'] }, color: ['épique', 'orchestral', 'puissant'], signature: 'cuivres sur les temps forts du refrain, chœurs en nappe', harmonicRhythm: 1, counter: 0.7 },
+  ],
+  drill: [
+    { name: 'Drill UK', moods: ['sombre', 'agressif'], palette: { chords: ['strings', 'choir', 'darkpad'], melody: ['piano', 'strings', 'bells', 'pizzicato', 'whistle', 'koto'], counter: ['choir', 'strings', 'cello', 'choiroo'] }, color: ['froid', 'tendu', 'menaçant'], signature: 'snares décalées, 808 qui glisse sans arrêt, cordes tendues', melodyStyle: 'sparse', harmonicRhythm: 1, counter: 0.6 },
+    { name: 'Drill mélodique', moods: ['mélancolique', 'épique'], palette: { chords: ['piano', 'strings', 'nylon'], melody: ['piano', 'flute', 'guitar', 'nylon', 'whistle'], counter: ['strings', 'choir', 'cello'] }, color: ['mélancolique', 'tendu', 'nocturne'], signature: 'un piano triste qui répond aux glissés de la 808', melodyStyle: 'hook', harmonicRhythm: 1, counter: 0.6 },
+  ],
+  boombap: [
+    { name: 'Boom bap soul', moods: ['mélancolique', 'joyeux'], palette: { chords: ['epiano', 'organ', 'wurli', 'jazzorgan', 'clav'], melody: ['epiano', 'brass', 'flute', 'sax', 'vibraphone'], counter: ['strings', 'horns'] }, color: ['chaleureux', 'granuleux', 'soulful'], signature: 'kick et snare qui claquent, swing MPC sur les croches', harmonicRhythm: 1, counter: 0.35 },
+    { name: 'Boom bap jazzy', moods: ['chill', 'planant', 'romantique'], palette: { chords: ['epiano', 'piano', 'wurli', 'vibraphone', 'jazzorgan'], melody: ['flute', 'epiano', 'piano', 'sax', 'vibraphone', 'clarinet'], counter: ['pad', 'strings'] }, color: ['feutré', 'jazzy', 'nocturne'], signature: 'accords de neuvième au piano électrique, contrebasse qui marche', harmonicRhythm: 1, counter: 0.3 },
+    { name: 'Boom bap sombre', moods: ['sombre', 'agressif', 'épique'], palette: { chords: ['piano', 'strings', 'harpsichord'], melody: ['piano', 'strings', 'cello', 'horns'], counter: ['strings', 'cello'] }, color: ['sombre', 'brut', 'new-yorkais'], signature: 'boucle de piano mineur, batterie sèche et lourde', harmonicRhythm: 1, counter: 0.3 },
+  ],
+  lofi: [
+    { name: 'Lo-fi jazzy', moods: ['chill', 'planant'], palette: { chords: ['epiano', 'wurli', 'vibraphone', 'nylon'], melody: ['flute', 'kalimba', 'musicbox', 'vibraphone', 'sax', 'celesta'], counter: ['pad', 'choiroo'] }, color: ['feutré', 'vinyle', 'nostalgique'], signature: 'craquements de vinyle, accords de septième, batterie paresseuse derrière le temps', harmonicRhythm: 1, counter: 0.35 },
+    { name: 'Lo-fi mélancolique', moods: ['mélancolique', 'romantique'], palette: { chords: ['piano', 'epiano', 'nylon', 'wurli'], melody: ['kalimba', 'guitar', 'flute', 'nylon', 'celesta', 'clarinet'], counter: ['pad', 'strings'] }, color: ['pluvieux', 'intime', 'nostalgique'], signature: 'piano feutré, mélodie simple qui revient comme un souvenir', harmonicRhythm: 1, counter: 0.35 },
+  ],
+  rnb: [
+    { name: 'R&B nocturne', moods: ['romantique', 'planant'], palette: { chords: ['epiano', 'pad', 'wurli', 'glasspad'], melody: ['epiano', 'bells', 'flute', 'eguitar', 'celesta'], counter: ['pad', 'strings', 'choiroo'] }, color: ['sensuel', 'nocturne', 'soyeux'], signature: 'accords de neuvième, snaps, 808 douce qui glisse', harmonicRhythm: 1, counter: 0.5 },
+    { name: 'Trap soul', moods: ['mélancolique', 'chill'], palette: { chords: ['pad', 'epiano', 'guitar', 'nylon', 'glasspad'], melody: ['guitar', 'pluck', 'flute', 'nylon', 'eguitar'], counter: ['pad', 'choiroo'] }, color: ['mélancolique', 'enveloppant', 'moderne'], signature: 'guitare réverbérée, hi-hats en triolets, basse qui respire', harmonicRhythm: 1, counter: 0.4 },
+  ],
+  afrobeats: [
+    { name: 'Afrobeats solaire', moods: ['joyeux', 'énergique'], palette: { chords: ['guitar', 'pluck', 'eguitar', 'organ'], melody: ['marimba', 'kalimba', 'flute', 'steelpan', 'sax', 'brass'], counter: ['pad', 'horns'] }, color: ['solaire', 'chaloupé', 'dansant'], signature: 'guitare highlife, shakers et congas en 3-3-2', harmonicRhythm: 1, counter: 0.35 },
+    { name: 'Afro-love', moods: ['romantique', 'chill'], palette: { chords: ['epiano', 'guitar', 'pad', 'eguitar', 'wurli'], melody: ['flute', 'kalimba', 'guitar', 'sax', 'steelpan'], counter: ['pad', 'strings'] }, color: ['doux', 'chaloupé', 'romantique'], signature: 'piano électrique doux, flûte qui répond à la voix', harmonicRhythm: 1, counter: 0.5 },
+  ],
+  amapiano: [
+    { name: 'Amapiano', moods: ['énergique', 'joyeux'], palette: { chords: ['piano', 'epiano', 'jazzorgan'], melody: ['piano', 'flute', 'whistle', 'sax'], counter: ['pad', 'choiroo'] }, color: ['rebondissant', 'jazzy', 'solaire'], signature: 'log drum qui rebondit et glisse, piano jazzy, shakers serrés', harmonicRhythm: 1, counter: 0.4 },
+    { name: 'Private school', moods: ['planant', 'chill'], palette: { chords: ['epiano', 'pad', 'wurli'], melody: ['piano', 'flute', 'sax', 'vibraphone'], counter: ['pad', 'strings'] }, color: ['raffiné', 'aérien', 'jazzy'], signature: 'accords riches au piano électrique, log drum discret', harmonicRhythm: 1, counter: 0.5 },
+  ],
+  afrotrap: [
+    { name: 'Afro-trap', moods: [], palette: { chords: ['pluck', 'guitar', 'synthkeys', 'eguitar'], melody: ['marimba', 'pluck', 'flute', 'kalimba', 'steelpan', 'whistle'], counter: ['pad'] }, color: ['entraînant', 'solaire', 'urbain'], signature: 'percussions africaines sur hi-hats trap, mélodie de marimba en boucle', harmonicRhythm: 1, counter: 0.3 },
+  ],
+  reggaeton: [
+    { name: 'Reggaeton romántico', moods: ['romantique', 'chill'], palette: { chords: ['piano', 'pluck', 'nylon'], melody: ['pluck', 'flute', 'guitar', 'nylon', 'accordion'], counter: ['pad', 'strings'] }, color: ['sensuel', 'chaud', 'mélodieux'], signature: 'dembow souple, piano et guitare qui dialoguent', harmonicRhythm: 1, counter: 0.4 },
+    { name: 'Perreo', moods: ['énergique', 'agressif', 'joyeux', 'sombre'], palette: { chords: ['synthkeys', 'pluck'], melody: ['lead', 'pluck', 'marimba', 'brass', 'squarelead'], counter: ['pad'] }, color: ['dansant', 'percutant', 'nocturne'], signature: 'dembow serré, basse sur chaque kick, plucks qui claquent', harmonicRhythm: 1, counter: 0.3 },
+  ],
+  house: [
+    { name: 'House classique', moods: ['énergique', 'joyeux'], palette: { chords: ['organ', 'piano', 'houseorgan'], melody: ['pluck', 'synthkeys', 'piano', 'brass'], counter: ['pad', 'strings'] }, color: ['euphorique', 'dansant', 'chaleureux'], signature: 'accords en stabs sur le contretemps, open hats qui tirent le groove', chordRhythm: 'stabs', harmonicRhythm: 1, counter: 0.4 },
+    { name: 'Deep house', moods: ['planant', 'chill', 'romantique'], palette: { chords: ['epiano', 'pad', 'wurli', 'glasspad'], melody: ['pluck', 'bells', 'vibraphone', 'sax'], counter: ['pad', 'choiroo'] }, color: ['profond', 'feutré', 'nocturne'], signature: 'accords de septième au piano électrique, basse ronde et chaude', chordRhythm: 'stabs', harmonicRhythm: 1, counter: 0.5 },
+  ],
+  ukg: [
+    { name: 'UK garage 2-step', moods: [], palette: { chords: ['organ', 'epiano', 'synthkeys', 'houseorgan'], melody: ['pluck', 'bells', 'choir', 'choiroo', 'steelpan'], counter: ['pad'] }, color: ['sautillant', 'swingué', 'urbain'], signature: '2-step qui saute, accords de neuvième en stabs, basse d’orgue', harmonicRhythm: 1, counter: 0.4 },
+  ],
+  dnb: [
+    { name: 'Liquid', moods: ['planant', 'mélancolique', 'chill'], palette: { chords: ['pad', 'strings', 'glasspad', 'epiano'], melody: ['bells', 'pluck', 'celesta', 'flute', 'vibraphone'], counter: ['choir', 'choiroo'] }, color: ['aérien', 'fluide', 'lumineux'], signature: 'breakbeat léger à 174, nappes qui flottent, basse ronde', harmonicRhythm: 0.5, counter: 0.5 },
+    { name: 'Dark drum & bass', moods: ['sombre', 'agressif', 'énergique', 'épique'], palette: { chords: ['pad', 'strings', 'darkpad'], melody: ['lead', 'bells', 'sawlead', 'cello'], counter: ['choir', 'cello'] }, color: ['sombre', 'rapide', 'massif'], signature: 'reese profonde qui gronde sous un breakbeat tranchant', harmonicRhythm: 0.5, counter: 0.3 },
+  ],
+  jerseyclub: [
+    { name: 'Jersey club', moods: [], palette: { chords: ['synthkeys', 'pluck', 'pad'], melody: ['pluck', 'bells', 'lead', 'squarelead', 'sawlead'], counter: ['choir', 'choiroo'] }, color: ['frénétique', 'rebondissant', 'festif'], signature: 'kicks en rafale « 1, 2, 3-et, 4 », claps qui claquent', harmonicRhythm: 1, counter: 0.3 },
+  ],
+  phonk: [
+    { name: 'Drift phonk', moods: ['agressif', 'énergique'], palette: { chords: ['strings', 'choir', 'darkpad'], melody: ['drum:cowbell'], counter: ['choir', 'choiroo'] }, color: ['saturé', 'agressif', 'nocturne'], signature: 'cowbell en mélodie, 808 saturée, ambiance de course de nuit', tempo: 0.4, harmonicRhythm: 1, counter: 0.3 },
+    { name: 'Memphis phonk', moods: ['sombre'], palette: { chords: ['choir', 'strings', 'harpsichord'], melody: ['drum:cowbell', 'bells', 'celesta'], counter: ['choir'] }, color: ['sombre', 'brumeux', 'cassette'], signature: 'cowbell lugubre, chœurs, grain de cassette', tempo: -0.4, harmonicRhythm: 1, counter: 0.4 },
+  ],
+  rage: [
+    { name: 'Rage', moods: [], palette: { chords: ['supersaw', 'pad', 'darkpad'], melody: ['supersaw', 'lead', 'bells', 'sawlead', 'squarelead'], counter: ['pad'] }, color: ['saturé', 'frénétique', 'futuriste'], signature: 'leads supersaw saturés en arpèges, 808 énorme', harmonicRhythm: 1, counter: 0.3 },
+  ],
+};
+
+// ------------------------------------------------------------------ feel
+
+const FEELS: Record<GenreId, Feel> = {
+  trap: { family: 'hiphop', pocket: 0.12, loose: 0.08, dynamics: 0.55, realGrooves: 0, realFills: 0, swingUnit: 1 },
+  drill: { family: 'hiphop', pocket: 0.15, loose: 0.1, dynamics: 0.5, realGrooves: 0, realFills: 0, swingUnit: 1 },
+  boombap: { family: 'hiphop', pocket: 0.9, loose: 0.55, dynamics: 0.9, realGrooves: 0.5, realFills: 0.7, swingUnit: 2 },
+  lofi: { family: 'soul', pocket: 1, loose: 0.6, dynamics: 0.9, realGrooves: 0.35, realFills: 0.5, swingUnit: 2 },
+  rnb: { family: 'soul', pocket: 0.55, loose: 0.3, dynamics: 0.7, realGrooves: 0.1, realFills: 0.2, swingUnit: 1 },
+  afrobeats: { family: 'afro', pocket: 0.7, loose: 0.35, dynamics: 0.8, realGrooves: 0.25, realFills: 0.5, swingUnit: 1 },
+  amapiano: { family: 'afro', pocket: 0.45, loose: 0.25, dynamics: 0.65, realGrooves: 0, realFills: 0.2, swingUnit: 1 },
+  afrotrap: { family: 'afro', pocket: 0.3, loose: 0.15, dynamics: 0.6, realGrooves: 0, realFills: 0.15, swingUnit: 1 },
+  reggaeton: { family: 'latin', pocket: 0.25, loose: 0.12, dynamics: 0.55, realGrooves: 0, realFills: 0.1, swingUnit: 1 },
+  house: { family: 'dance', pocket: 0.35, loose: 0.15, dynamics: 0.7, realGrooves: 0, realFills: 0.25, swingUnit: 1 },
+  ukg: { family: 'dance', pocket: 0.45, loose: 0.2, dynamics: 0.7, realGrooves: 0, realFills: 0.2, swingUnit: 1 },
+  dnb: { family: 'funk', pocket: 0.5, loose: 0.25, dynamics: 0.8, realGrooves: 0, realFills: 0.4, swingUnit: 1 },
+  jerseyclub: { family: 'dance', pocket: 0.15, loose: 0.1, dynamics: 0.5, realGrooves: 0, realFills: 0, swingUnit: 1 },
+  phonk: { family: 'hiphop', pocket: 0.3, loose: 0.15, dynamics: 0.6, realGrooves: 0, realFills: 0, swingUnit: 1 },
+  rage: { family: 'hiphop', pocket: 0.05, loose: 0.05, dynamics: 0.45, realGrooves: 0, realFills: 0, swingUnit: 1 },
+};
+
+const FAMILY_FR: Record<GrooveFamily, string> = {
+  hiphop: 'hip-hop', funk: 'funk', soul: 'soul / gospel', afro: 'afrobeat / highlife', latin: 'latin / afro-cubain', reggae: 'reggae', dance: 'dance', pop: 'pop',
+};
+
+// ------------------------------------------------------------------ forms
+
+export type DrumMode = 'full' | 'light' | 'sparse' | 'build' | 'intro' | 'none';
+
+/** What one part of the song does. */
+export interface PartPlan {
+  /** key of the part in the form (hook, verse, verse2...) */
+  id: string;
+  kind: PartKind;
+  name: string;
+  /** length of the pattern in bars */
+  bars: number;
+  energy: number;
+  drums: DrumMode;
+  bass: boolean;
+  chords: 'full' | 'sustain' | 'none';
+  melody: 'full' | 'thin' | 'variation' | 'none';
+  counter: boolean;
+  /** open hats, percussion, cymbals */
+  extras: boolean;
+  harmony: 'main' | 'contrast';
+  /** last bar leads to the next part (dominant, fill, cut) */
+  turnaround: boolean;
+  /** drums switch up against the previous part of the same kind */
+  switchUp?: boolean;
+}
+
+export interface SectionPlan {
+  part: string;
+  name: string;
+  bars: number;
+  fx: SectionFx;
+}
+
+export interface Form {
+  id: string;
+  parts: PartPlan[];
+  sections: SectionPlan[];
+}
+
+type PartSeed = Omit<PartPlan, 'id' | 'counter'> & { counter?: boolean };
+
+function part(id: string, p: PartSeed): PartPlan {
+  return { id, counter: false, ...p };
+}
+
+const FULL = { drums: 'full', bass: true, chords: 'full', melody: 'full', extras: true, harmony: 'main', turnaround: false } as const;
+
+function hiphopForm(): Form {
+  return {
+    id: 'hiphop',
+    parts: [
+      part('hook', { ...FULL, kind: 'hook', name: 'Refrain', bars: 8, energy: 0.9, counter: true }),
+      part('verse', { ...FULL, kind: 'verse', name: 'Couplet', bars: 16, energy: 0.62, drums: 'light', melody: 'thin', extras: false, turnaround: true }),
+      part('verse2', { ...FULL, kind: 'verse', name: 'Couplet 2', bars: 16, energy: 0.7, drums: 'light', melody: 'full', extras: false, turnaround: true, switchUp: true }),
+      part('intro', { ...FULL, kind: 'intro', name: 'Intro', bars: 8, energy: 0.3, drums: 'intro', bass: false, chords: 'sustain', extras: false, turnaround: true }),
+      part('bridge', { ...FULL, kind: 'bridge', name: 'Pont', bars: 8, energy: 0.42, drums: 'sparse', bass: false, chords: 'sustain', melody: 'variation', counter: true, extras: false, harmony: 'contrast', turnaround: true }),
+      part('outro', { ...FULL, kind: 'outro', name: 'Outro', bars: 8, energy: 0.25, drums: 'none', bass: false, chords: 'sustain', extras: false }),
+    ],
+    sections: [
+      { part: 'intro', name: 'Intro', bars: 8, fx: { filterSweep: true, dropLastBeat: true } },
+      { part: 'hook', name: 'Refrain', bars: 8, fx: { impact: true, swell: true } },
+      { part: 'verse', name: 'Couplet 1', bars: 16, fx: { dropLastBeat: true } },
+      { part: 'hook', name: 'Refrain', bars: 8, fx: { impact: true, swell: true } },
+      { part: 'verse2', name: 'Couplet 2', bars: 16, fx: { dropLastBeat: true } },
+      { part: 'bridge', name: 'Pont', bars: 8, fx: { riser: true, dropLastBeat: true } },
+      { part: 'hook', name: 'Refrain final', bars: 8, fx: { impact: true, swell: true } },
+      { part: 'outro', name: 'Outro', bars: 8, fx: { fadeOut: true } },
+    ],
+  };
+}
+
+function sampleForm(): Form {
+  return {
+    id: 'sample',
+    parts: [
+      part('hook', { ...FULL, kind: 'hook', name: 'Refrain', bars: 8, energy: 0.88, counter: true }),
+      part('verse', { ...FULL, kind: 'verse', name: 'Couplet', bars: 16, energy: 0.7, melody: 'thin', extras: false, turnaround: true }),
+      part('verse2', { ...FULL, kind: 'verse', name: 'Couplet 2', bars: 16, energy: 0.74, melody: 'thin', extras: true, turnaround: true, switchUp: true }),
+      part('intro', { ...FULL, kind: 'intro', name: 'Intro', bars: 4, energy: 0.3, drums: 'none', bass: false, chords: 'sustain', extras: false, turnaround: true }),
+      part('bridge', { ...FULL, kind: 'bridge', name: 'Pont', bars: 4, energy: 0.45, drums: 'sparse', bass: false, chords: 'sustain', melody: 'variation', extras: false, harmony: 'contrast', turnaround: true }),
+      part('outro', { ...FULL, kind: 'outro', name: 'Outro', bars: 4, energy: 0.25, drums: 'none', bass: false, chords: 'sustain', extras: false }),
+    ],
+    sections: [
+      { part: 'intro', name: 'Intro', bars: 4, fx: { dropLastBeat: true } },
+      { part: 'verse', name: 'Couplet 1', bars: 16, fx: { impact: true } },
+      { part: 'hook', name: 'Refrain', bars: 8, fx: { swell: true } },
+      { part: 'verse2', name: 'Couplet 2', bars: 16, fx: {} },
+      { part: 'hook', name: 'Refrain', bars: 8, fx: { swell: true } },
+      { part: 'bridge', name: 'Pont', bars: 4, fx: { dropLastBeat: true } },
+      { part: 'hook', name: 'Refrain final', bars: 8, fx: { impact: true } },
+      { part: 'outro', name: 'Outro', bars: 4, fx: { fadeOut: true } },
+    ],
+  };
+}
+
+function popForm(): Form {
+  return {
+    id: 'pop',
+    parts: [
+      part('hook', { ...FULL, kind: 'hook', name: 'Refrain', bars: 8, energy: 0.9, counter: true }),
+      part('verse', { ...FULL, kind: 'verse', name: 'Couplet', bars: 16, energy: 0.6, drums: 'light', melody: 'thin', extras: false, turnaround: true }),
+      part('verse2', { ...FULL, kind: 'verse', name: 'Couplet 2', bars: 16, energy: 0.66, drums: 'light', melody: 'thin', extras: true, turnaround: true, switchUp: true }),
+      part('intro', { ...FULL, kind: 'intro', name: 'Intro', bars: 8, energy: 0.35, drums: 'intro', bass: false, chords: 'sustain', extras: false, turnaround: true }),
+      part('bridge', { ...FULL, kind: 'bridge', name: 'Pont', bars: 8, energy: 0.45, drums: 'sparse', bass: true, chords: 'sustain', melody: 'variation', counter: true, extras: false, harmony: 'contrast', turnaround: true }),
+      part('outro', { ...FULL, kind: 'outro', name: 'Outro', bars: 8, energy: 0.3, drums: 'none', bass: false, chords: 'sustain', extras: false }),
+    ],
+    sections: [
+      { part: 'intro', name: 'Intro', bars: 8, fx: { filterSweep: true } },
+      { part: 'verse', name: 'Couplet 1', bars: 16, fx: { dropLastBeat: true } },
+      { part: 'hook', name: 'Refrain', bars: 8, fx: { impact: true, swell: true } },
+      { part: 'verse2', name: 'Couplet 2', bars: 16, fx: { dropLastBeat: true } },
+      { part: 'hook', name: 'Refrain', bars: 8, fx: { impact: true, swell: true } },
+      { part: 'bridge', name: 'Pont', bars: 8, fx: { riser: true, dropLastBeat: true } },
+      { part: 'hook', name: 'Refrain final', bars: 8, fx: { impact: true, swell: true } },
+      { part: 'outro', name: 'Outro', bars: 8, fx: { fadeOut: true } },
+    ],
+  };
+}
+
+function clubForm(short: boolean): Form {
+  const parts = [
+    part('drop', { ...FULL, kind: 'drop', name: 'Drop', bars: 8, energy: 1, counter: true }),
+    part('intro', { ...FULL, kind: 'intro', name: 'Intro', bars: 8, energy: 0.4, drums: 'intro', bass: false, chords: 'none', melody: 'none', extras: false, turnaround: true }),
+    part('build', { ...FULL, kind: 'build', name: 'Montée', bars: 8, energy: 0.6, drums: 'build', bass: false, chords: 'sustain', melody: 'variation', extras: false, turnaround: true }),
+    part('break', { ...FULL, kind: 'break', name: 'Break', bars: 8, energy: 0.35, drums: 'none', bass: false, chords: 'sustain', melody: 'variation', counter: true, extras: false, harmony: 'contrast', turnaround: true }),
+    part('outro', { ...FULL, kind: 'outro', name: 'Outro', bars: 8, energy: 0.4, drums: 'light', bass: true, chords: 'none', melody: 'none', extras: false }),
+  ];
+  const sections: SectionPlan[] = short
+    ? [
+        { part: 'intro', name: 'Intro', bars: 8, fx: { filterSweep: true, dropLastBeat: true } },
+        { part: 'drop', name: 'Drop', bars: 16, fx: { impact: true, swell: true } },
+        { part: 'break', name: 'Break', bars: 8, fx: { riser: true, dropLastBeat: true } },
+        { part: 'drop', name: 'Drop 2', bars: 16, fx: { impact: true, swell: true } },
+        { part: 'outro', name: 'Outro', bars: 8, fx: { fadeOut: true } },
+      ]
+    : [
+        { part: 'intro', name: 'Intro', bars: 16, fx: {} },
+        { part: 'build', name: 'Montée', bars: 8, fx: { riser: true, filterSweep: true, dropLastBeat: true } },
+        { part: 'drop', name: 'Drop', bars: 16, fx: { impact: true, swell: true } },
+        { part: 'break', name: 'Break', bars: 8, fx: {} },
+        { part: 'build', name: 'Montée', bars: 8, fx: { riser: true, dropLastBeat: true } },
+        { part: 'drop', name: 'Drop 2', bars: 16, fx: { impact: true, swell: true } },
+        { part: 'outro', name: 'Outro', bars: 16, fx: { fadeOut: true } },
+      ];
+  return { id: short ? 'clubShort' : 'club', parts: short ? parts.filter((p) => p.id !== 'build') : parts, sections };
+}
+
+function loopForm(): Form {
+  return {
+    id: 'loop',
+    parts: [part('loop', { ...FULL, kind: 'loop', name: 'Boucle', bars: 8, energy: 0.85, counter: true })],
+    sections: [{ part: 'loop', name: 'Boucle', bars: 8, fx: {} }],
+  };
+}
+
+const FORM_OF: Record<GenreId, () => Form> = {
+  trap: hiphopForm, drill: hiphopForm, afrotrap: hiphopForm, phonk: hiphopForm, rage: hiphopForm,
+  boombap: sampleForm, lofi: sampleForm,
+  rnb: popForm, afrobeats: popForm, reggaeton: popForm,
+  house: () => clubForm(false), ukg: () => clubForm(false), amapiano: () => clubForm(false), dnb: () => clubForm(false),
+  jerseyclub: () => clubForm(true),
+};
+
+// ------------------------------------------------------------------ plan
+
+export interface Direction {
+  lane: Lane;
+  palette: { chords?: string; melody?: string; counter?: string };
+  feel: Feel;
+  harmonicRhythm: number;
+  melodyStyle: MelodyStyle;
+  chordRhythm: ChordRhythm;
+  /** the hook gets a counter-melody */
+  counter: boolean;
+  form: Form;
+  art: ArtDirection;
+}
+
+export interface DirectionOptions {
+  energy: number;
+  complexity: number;
+  structure: 'loop' | 'song';
+  /** instrument asked for in the prompt */
+  melodyPreset?: string;
+  /** the beat is built around a melodic sample */
+  melodicSample?: boolean;
+  /** what the user liked before */
+  taste?: TasteBias;
+}
+
+/** The song form of a style (or the 8-bar loop). */
+export function formFor(genreId: GenreId, structure: 'loop' | 'song'): Form {
+  return structure === 'song' ? (FORM_OF[genreId] ?? hiphopForm)() : loopForm();
+}
+
+export function lanesOf(genreId: GenreId): Lane[] {
+  return LANES[genreId] ?? [];
+}
+
+export function feelOf(genreId: GenreId): Feel {
+  return FEELS[genreId] ?? FEELS.trap;
+}
+
+function pickLane(genre: GenreProfile, mood: string, rng: Rng, taste?: TasteBias): Lane {
+  const lanes = LANES[genre.id] ?? [];
+  if (lanes.length === 0) {
+    return { name: genre.name, moods: [], palette: {}, color: [mood], signature: genre.description };
+  }
+  return rng.weighted(lanes.map((l) => [l, (l.moods.length === 0 ? 1 : l.moods.includes(mood) ? 4 : 0.5) * (taste?.lanes[l.name] ?? 1)] as const));
+}
+
+/**
+ * Timbres that smile whatever the notes (music box, kalimba, steel pan,
+ * marimba, whistle): a dark or melancholic beat rarely takes them, a joyful
+ * one more often.
+ */
+const BRIGHT_TIMBRES = new Set(['musicbox', 'kalimba', 'steelpan', 'marimba', 'whistle']);
+const DARK = new Set(['sombre', 'agressif', 'mélancolique', 'épique']);
+
+function pickFrom(list: string[] | undefined, fallback: string[] | undefined, rng: Rng, taste?: TasteBias, mood = ''): string | undefined {
+  const pool = list && list.length ? list : fallback;
+  if (!pool || pool.length === 0) return undefined;
+  const moodWeight = (x: string) => (BRIGHT_TIMBRES.has(x) ? (DARK.has(mood) ? 0.2 : mood === 'joyeux' ? 1.6 : 1) : 1);
+  return rng.weighted(pool.map((x) => [x, (taste?.presets[x] ?? 1) * moodWeight(x)] as const));
+}
+
+/** Describes the song plan in one line: "Intro filtrée → Refrain (plein) → ..." */
+function planLine(form: Form): string[] {
+  const byId = new Map(form.parts.map((p) => [p.id, p]));
+  return form.sections.map((s) => {
+    const p = byId.get(s.part)!;
+    const what: string[] = [];
+    if (p.drums === 'none') what.push('sans batterie');
+    else if (p.drums === 'intro') what.push('batterie en approche');
+    else if (p.drums === 'sparse') what.push('batterie dépouillée');
+    else if (p.drums === 'build') what.push('roulement qui accélère');
+    else if (p.drums === 'light') what.push('batterie allégée');
+    if (p.counter) what.push('contre-chant');
+    if (p.harmony === 'contrast') what.push('nouvelle couleur harmonique');
+    if (s.fx.filterSweep) what.push('filtre qui s’ouvre');
+    if (s.fx.fadeOut) what.push('fondu');
+    if (s.fx.dropLastBeat) what.push('coupure avant la suite');
+    return `${s.name} (${s.bars})${what.length ? ` : ${what.join(', ')}` : ''}`;
+  });
+}
+
+/**
+ * How far the energy moves between the quiet and the loud bars, as heard in the
+ * productions of the style: groove styles (afro, R&B, dancehall) keep the
+ * drums and the bass almost everywhere; hip-hop verses breathe under the hook.
+ */
+function shapeContrast(form: Form, ref: StyleReference | null): string | null {
+  if (!ref) return null;
+  const range = ref.energyRangeDb.median;
+  const parts = new Map(form.parts.map((p) => [p.id, p]));
+  if (form.id === 'pop' && range < 7.5) {
+    const intro = parts.get('intro');
+    const bridge = parts.get('bridge');
+    const outro = parts.get('outro');
+    if (intro) {
+      // a short intro that already grooves: four bars, the bass and a light kit
+      intro.bars = Math.min(intro.bars, 4);
+      intro.bass = true;
+      if (intro.drums === 'none' || intro.drums === 'intro') intro.drums = 'sparse';
+      for (const sec of form.sections) if (sec.part === 'intro') sec.bars = Math.min(sec.bars, intro.bars);
+    }
+    if (bridge) {
+      bridge.bass = true;
+      if (bridge.drums === 'none') bridge.drums = 'sparse';
+    }
+    if (outro) {
+      outro.drums = 'sparse';
+      outro.bass = true;
+    }
+    return `D’après ${ref.tracks} productions ${ref.style} écoutées, l’énergie ne bouge que d’environ ${Math.round(range)} dB d’un bout à l’autre : intro courte qui groove déjà, pont et outro qui gardent la basse et un peu de batterie.`;
+  }
+  if (form.id === 'sample' && range >= 6) {
+    for (const p of form.parts) if (p.kind === 'verse' && p.drums === 'full') p.drums = 'light';
+    return `D’après ${ref.tracks} productions ${ref.style} écoutées, les couplets respirent sous le refrain (environ ${Math.round(range)} dB d’écart) : batterie allégée dans les couplets.`;
+  }
+  return null;
+}
+
+/** Visio writes the art direction of a new beat. */
+export function planDirection(genre: GenreProfile, mood: string, rng: Rng, o: DirectionOptions): Direction {
+  const lane = pickLane(genre, mood, rng, o.taste);
+  const melody = o.melodyPreset ?? pickFrom(lane.palette.melody, genre.melody?.presets, rng, o.taste, mood);
+  const chords = pickFrom(lane.palette.chords, genre.chords?.presets, rng, o.taste, mood);
+  const counterPreset = pickFrom(lane.palette.counter, genre.counter?.presets, rng, o.taste, mood);
+  const feel = { ...feelOf(genre.id) };
+  // a busier, more adventurous brief loosens the drummer a little
+  feel.loose = Math.min(1, feel.loose * (0.8 + o.complexity * 0.4));
+  const counter = !!counterPreset && rng.chance(Math.min(0.95, (lane.counter ?? 0.4) + (o.complexity - 0.5) * 0.3));
+  const form = o.structure === 'song' ? (FORM_OF[genre.id] ?? hiphopForm)() : loopForm();
+  for (const p of form.parts) {
+    p.energy = Math.max(0.1, Math.min(1, p.energy + (o.energy - 0.5) * 0.25));
+    if (!counter) p.counter = false;
+    // a melodic sample carries the music: no extra melody in the verses
+    if (o.melodicSample && p.kind === 'verse') p.melody = 'none';
+  }
+  const contrastNote = o.structure === 'song' ? shapeContrast(form, referenceFor(genre.id)) : null;
+  const melodyStyle = lane.melodyStyle ?? genre.melody?.style ?? 'hook';
+  const chordRhythm = lane.chordRhythm ?? genre.chords?.rhythm ?? 'sustain';
+  const harmonicRhythm = lane.harmonicRhythm ?? 1;
+  const fam = grooveFamily(feel.family);
+
+  const palette: Partial<Record<TrackRole, string>> = {};
+  if (chords) palette.chords = chords;
+  if (melody) palette.melody = melody;
+  if (counter && counterPreset) palette.counter = counterPreset;
+
+  const notes = [
+    `Direction : ${lane.name}. Couleur ${lane.color.join(', ')}.`,
+    `Signature : ${lane.signature}.`,
+    `Groove appris sur ${fam.bars} mesures de vrais batteurs (${FAMILY_FR[feel.family]}) : ${Math.round(feel.pocket * 100)} % de leur placement, ${Math.round(feel.dynamics * 100)} % de leurs nuances${feel.swingUnit === 2 ? ', swing sur les croches' : ''}.`,
+    ...(contrastNote ? [contrastNote] : []),
+    'Règles pour l’équipe : tout le monde suit la même grille ; notes d’accord sur les temps forts ; la mélodie reste au-dessus des accords ; la basse tombe avec le kick ; une variation toutes les 4 mesures, un fill toutes les 8 ; le refrain est la partie la plus dense.',
+  ];
+  const art: ArtDirection = {
+    lane: lane.name,
+    color: lane.color,
+    signature: lane.signature,
+    palette,
+    feel: { family: feel.family, pocket: feel.pocket, loose: Math.round(feel.loose * 100) / 100, dynamics: feel.dynamics, realGrooves: feel.realGrooves, realFills: feel.realFills },
+    harmonicRhythm,
+    plan: planLine(form),
+    notes,
+  };
+  return { lane, palette: { chords, melody, counter: counter ? counterPreset : undefined }, feel, harmonicRhythm, melodyStyle, chordRhythm, counter, form, art };
+}

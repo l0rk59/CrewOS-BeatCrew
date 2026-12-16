@@ -1,0 +1,193 @@
+import { create } from 'zustand';
+import { produce, type Draft } from 'immer';
+import type { KeySignature, Project } from '../core/types';
+import { newProject } from '../core/project';
+import type { PlayMode } from '../core/timeline';
+import type { AgentEvent } from '../agents/types';
+import { emptyUsage, type Usage } from '../agents/claude/models';
+import { loadSettings, normalizeSettings, saveSettings, type Settings } from './settings';
+
+export type View = 'agents' | 'sequencer' | 'pianoroll' | 'pads' | 'sampler' | 'mixer' | 'song' | 'project' | 'crewos' | 'studio' | 'settings';
+
+/** Brief prérempli depuis CrewOS (idée, note MindCrew, tâche AgentHub). */
+export interface PendingBrief {
+  prompt: string;
+  genre?: string;
+  mood?: string;
+  bpm?: number;
+  key?: KeySignature;
+}
+
+export interface Toast {
+  id: number;
+  text: string;
+  kind: 'info' | 'error';
+}
+
+export interface AppState {
+  project: Project;
+  past: Project[];
+  future: Project[];
+  lastCoalesce: { key: string; time: number } | null;
+  view: View;
+  selectedTrackId: string | null;
+  patternId: string;
+  playMode: PlayMode;
+  playing: boolean;
+  page: number;
+  log: AgentEvent[];
+  busy: boolean;
+  busyLabel: string;
+  usage: Usage;
+  settings: Settings;
+  toasts: Toast[];
+  sampleRev: number;
+  recording: boolean;
+  selectedSampleId: string | null;
+  pendingBrief: PendingBrief | null;
+
+  setView(v: View): void;
+  selectTrack(id: string | null): void;
+  selectPattern(id: string): void;
+  setPlayMode(m: PlayMode): void;
+  setPage(p: number): void;
+  setPlaying(p: boolean): void;
+  /** replaces the project; history: push the old one on the undo stack */
+  replaceProject(p: Project, opts?: { history?: boolean }): void;
+  update(recipe: (draft: Draft<Project>) => void, opts?: { coalesce?: string }): void;
+  undo(): void;
+  redo(): void;
+  setSettings(patch: Partial<Settings>): void;
+  pushLog(e: Omit<AgentEvent, 'id' | 'time'>): void;
+  clearLog(): void;
+  setBusy(busy: boolean, label?: string): void;
+  setUsage(u: Usage): void;
+  toast(text: string, kind?: 'info' | 'error'): void;
+  dismissToast(id: number): void;
+  bumpSamples(): void;
+  setRecording(r: boolean): void;
+  selectSample(id: string | null): void;
+  setPendingBrief(b: PendingBrief | null): void;
+}
+
+let logId = 0;
+let toastId = 0;
+
+export const useStore = create<AppState>()((set, get) => {
+  const settings = loadSettings();
+  const project = newProject();
+  return {
+    project,
+    past: [],
+    future: [],
+    lastCoalesce: null,
+    view: 'agents',
+    selectedTrackId: project.tracks[0]?.id ?? null,
+    patternId: project.patterns[0].id,
+    playMode: 'pattern',
+    playing: false,
+    page: 0,
+    log: [],
+    busy: false,
+    busyLabel: '',
+    usage: emptyUsage(),
+    settings,
+    toasts: [],
+    sampleRev: 0,
+    recording: false,
+    selectedSampleId: null,
+    pendingBrief: null,
+
+    setView: (view) => set({ view }),
+    selectTrack: (selectedTrackId) => set({ selectedTrackId }),
+    selectPattern: (patternId) => set({ patternId, page: 0 }),
+    setPlayMode: (playMode) => set({ playMode }),
+    setPage: (page) => set({ page }),
+    setPlaying: (playing) => set({ playing }),
+
+    replaceProject: (p, opts) =>
+      set((s) => {
+        const patternId = p.patterns.some((x) => x.id === s.patternId) ? s.patternId : p.patterns[0]?.id ?? '';
+        const selectedTrackId = p.tracks.some((t) => t.id === s.selectedTrackId) ? s.selectedTrackId : p.tracks[0]?.id ?? null;
+        return {
+          project: p,
+          past: opts?.history === false ? s.past : [...s.past.slice(-79), s.project],
+          future: opts?.history === false ? s.future : [],
+          lastCoalesce: null,
+          patternId,
+          selectedTrackId,
+        };
+      }),
+
+    update: (recipe, opts) =>
+      set((s) => {
+        const next = produce(s.project, recipe);
+        if (next === s.project) return {};
+        const now = Date.now();
+        const coalesce = !!opts?.coalesce && s.lastCoalesce?.key === opts.coalesce && now - s.lastCoalesce.time < 1500;
+        return {
+          project: { ...next, updatedAt: now },
+          past: coalesce ? s.past : [...s.past.slice(-79), s.project],
+          future: [],
+          lastCoalesce: opts?.coalesce ? { key: opts.coalesce, time: now } : null,
+        };
+      }),
+
+    undo: () =>
+      set((s) => {
+        if (!s.past.length) return {};
+        const prev = s.past[s.past.length - 1];
+        return {
+          project: prev,
+          past: s.past.slice(0, -1),
+          future: [s.project, ...s.future].slice(0, 80),
+          lastCoalesce: null,
+          patternId: prev.patterns.some((x) => x.id === s.patternId) ? s.patternId : prev.patterns[0].id,
+        };
+      }),
+
+    redo: () =>
+      set((s) => {
+        if (!s.future.length) return {};
+        const next = s.future[0];
+        return {
+          project: next,
+          past: [...s.past, s.project],
+          future: s.future.slice(1),
+          lastCoalesce: null,
+          patternId: next.patterns.some((x) => x.id === s.patternId) ? s.patternId : next.patterns[0].id,
+        };
+      }),
+
+    setSettings: (patch) => {
+      // validés comme à la relecture (audit R12) : l'état en mémoire ne
+      // peut pas contenir ce que le stockage refuserait
+      const settings = normalizeSettings({ ...get().settings, ...patch });
+      saveSettings(settings);
+      set({ settings });
+    },
+
+    pushLog: (e) => set((s) => ({ log: [...s.log.slice(-400), { ...e, id: ++logId, time: Date.now() }] })),
+    clearLog: () => set({ log: [] }),
+    setBusy: (busy, label = '') => set({ busy, busyLabel: label }),
+    setUsage: (usage) => set({ usage: { ...usage } }),
+    toast: (text, kind = 'info') => {
+      const id = ++toastId;
+      set((s) => ({ toasts: [...s.toasts.slice(-3), { id, text, kind }] }));
+      setTimeout(() => get().dismissToast(id), kind === 'error' ? 7000 : 3500);
+    },
+    dismissToast: (id) => set((s) => ({ toasts: s.toasts.filter((t) => t.id !== id) })),
+    bumpSamples: () => set((s) => ({ sampleRev: s.sampleRev + 1 })),
+    setRecording: (recording) => set({ recording }),
+    selectSample: (selectedSampleId) => set({ selectedSampleId }),
+    setPendingBrief: (pendingBrief) => set({ pendingBrief }),
+  };
+});
+
+export function currentPattern(s: AppState) {
+  return s.project.patterns.find((p) => p.id === s.patternId) ?? s.project.patterns[0];
+}
+
+export function selectedTrack(s: AppState) {
+  return s.project.tracks.find((t) => t.id === s.selectedTrackId) ?? null;
+}

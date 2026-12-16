@@ -1,0 +1,18 @@
+<!doctype html>
+<html lang="fr">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+    <meta name="theme-color" content="#0b0d12" />
+    <!-- only the app's own files run; the network is the Claude API alone -->
+    <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; media-src 'self' data: blob:; font-src 'self' data:; worker-src 'self' blob:; connect-src 'self' https: wss:; object-src 'none'; base-uri 'none'; form-action 'none'" />
+    <meta name="description" content="CrewOS + BeatCrew : studio, bibliothèque, agents, THE Brain, effets, release, runtime et cluster dans une seule application." />
+    <link rel="icon" href="./icon.svg" type="image/svg+xml" />
+    <title>CrewOS BeatCrew</title>
+    <meta name="claude:search" content="BeatCrew est un studio de beatmaking avec une équipe d'agents qui composent des beats dans 15 styles (trap, drill, boom bap, lo-fi, afro, house...). On choisit un style et une ambiance, l'équipe écrit batterie, 808, accords, mélodie et sample, puis on modifie tout dans un séquenceur pas à pas, un piano roll, des pads façon MPC, un sampler et une table de mixage. Interface sombre de logiciel de musique." />
+  </head>
+  <body>
+    <div id="root"></div>
+    <script type="module" src="./src/main.tsx"></script>
+  </body>
+</html>

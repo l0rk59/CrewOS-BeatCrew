@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Seul le dossier d'export (cache/exports/, écrit par saveFile dans
+     src/platform.ts) est partageable via le FileProvider. Le défaut
+     Capacitor exposait tout le cache et tout le stockage externe (S5). -->
+<paths xmlns:android="http://schemas.android.com/apk/res/android">
+    <cache-path name="exports" path="exports/" />
+</paths>

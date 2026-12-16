@@ -1,0 +1,56 @@
+import { useEffect, useRef, useState, useSyncExternalStore } from 'react';
+import { engine } from '../audio/engine/engine';
+import { samples } from '../audio/samples';
+import { banks, type BankInfo } from '../audio/banks';
+import type { SampleMeta } from '../core/types';
+import { useStore } from '../state/store';
+
+/** Calls fn on every animation frame while active. */
+export function useFrame(fn: () => void, active = true): void {
+  const ref = useRef(fn);
+  ref.current = fn;
+  useEffect(() => {
+    if (!active) return;
+    let id = 0;
+    const loop = () => {
+      ref.current();
+      id = requestAnimationFrame(loop);
+    };
+    id = requestAnimationFrame(loop);
+    return () => cancelAnimationFrame(id);
+  }, [active]);
+}
+
+/** The play position in steps (-1 when stopped), refreshed at ~30 fps. */
+export function usePlayhead(): number {
+  const playing = useStore((s) => s.playing);
+  const [pos, setPos] = useState(-1);
+  const last = useRef(0);
+  useFrame(() => {
+    const now = performance.now();
+    if (now - last.current < 33) return;
+    last.current = now;
+    setPos(engine.position());
+  }, playing);
+  useEffect(() => {
+    if (!playing) setPos(-1);
+  }, [playing]);
+  return pos;
+}
+
+export function useSamples(): SampleMeta[] {
+  useStore((s) => s.sampleRev);
+  return samples.list();
+}
+
+/** The SoundFont banks imported on this device (re-renders when one is added or removed). */
+export function useBanks(): BankInfo[] {
+  return useSyncExternalStore((fn) => banks.subscribe(fn), () => banks.list());
+}
+
+export function fmtPos(step: number): string {
+  if (step < 0) return '—';
+  const bar = Math.floor(step / 16) + 1;
+  const beat = Math.floor((step % 16) / 4) + 1;
+  return `${bar}.${beat}`;
+}

@@ -1,0 +1,8 @@
+.voice-lab{padding:1.2rem;max-width:1180px;margin:0 auto}
+.voice-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(290px,1fr));gap:1rem}
+.voice-lab fieldset{border:1px solid #2b3247;border-radius:14px;padding:1rem;display:flex;flex-direction:column;gap:.7rem;background:#10131d}
+.voice-lab label{display:flex;flex-direction:column;gap:.3rem;font-weight:600}
+.voice-lab input,.voice-lab select,.voice-lab textarea{padding:.55rem;border-radius:9px;border:1px solid #2b3247;background:#12151f;color:#eef1f6}
+.voice-lab button{min-height:44px;border-radius:10px;border:1px solid #5b4bdb;background:#5b4bdb;color:#fff;cursor:pointer;padding:.55rem .9rem}
+.voice-check{flex-direction:row!important;align-items:center}
+.voice-warn{color:#ffd166}.voice-error{color:#ff8fa3}.voice-msg{background:#14251b;border:1px solid #245c38;padding:.8rem;border-radius:10px}

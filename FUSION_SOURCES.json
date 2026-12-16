@@ -1,0 +1,6 @@
+{
+  "beatcrew": {"repo": "~/workspace/beatcrew-crewos", "branch": "zephyr/crewos-beatcrew-v3", "commit": "037a0b8", "path": "beatcrew/"},
+  "crewos": {"repo": "~/workspace/crewos", "branch": "zephyr/crewos-v3", "commit": "f4239f5", "path": "src/ -> src/crewos/"},
+  "bundles": "~/workspace/github-push-prep/",
+  "push": "aucun — local uniquement"
+}

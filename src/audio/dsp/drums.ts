@@ -1,0 +1,879 @@
+// Drum synthesis in plain TypeScript. Every drum sound of BeatCrew is made
+// here from a few parameters, so the kits are royalty free and the agents
+// can design new sounds. The result is a mono sample, played by the engine.
+//
+// Each drum can come from one of six machines (DrumSound.model), each with its
+// own way of making it: the classic recipes below, an analog machine, a
+// digital one, an acoustic kit with hand percussion, a dusty 12-bit sampler
+// and hard layered modern drums. Same parameters, different instruments.
+
+import type { DrumModel, DrumSound, DrumType } from '../../core/types';
+import { Rng } from '../../core/random';
+import { Biquad, saturate } from './filters';
+
+const TWO_PI = Math.PI * 2;
+
+const LEVELS: Record<DrumType, number> = {
+  kick: 1,
+  kick808: 1,
+  snare: 0.9,
+  clap: 0.85,
+  snap: 0.75,
+  rim: 0.7,
+  hat: 0.55,
+  openhat: 0.5,
+  ride: 0.45,
+  crash: 0.5,
+  tom: 0.85,
+  conga: 0.8,
+  perc: 0.7,
+  cowbell: 0.6,
+  shaker: 0.45,
+  woodblock: 0.65,
+  bongo: 0.75,
+  tambourine: 0.5,
+  clave: 0.6,
+  triangle: 0.45,
+  riser: 0.55,
+  impact: 0.9,
+};
+
+/** 808-style metallic partials (Hz), scaled for hats and cymbals. */
+const METAL = [205.3, 304.4, 369.6, 522.7, 540, 800];
+
+function semis(t: number): number {
+  return Math.pow(2, t / 12);
+}
+
+function typeHash(type: string): number {
+  let h = 7;
+  for (let i = 0; i < type.length; i++) h = (h * 31 + type.charCodeAt(i)) >>> 0;
+  return h;
+}
+
+function finish(out: Float32Array, sr: number, level: number, drive: number): Float32Array {
+  if (drive > 0) for (let i = 0; i < out.length; i++) out[i] = saturate(out[i], drive);
+  let peak = 0;
+  for (let i = 0; i < out.length; i++) peak = Math.max(peak, Math.abs(out[i]));
+  const g = peak > 0 ? (0.95 * level) / peak : 0;
+  const fade = Math.min(out.length, Math.floor(sr * 0.006));
+  for (let i = 0; i < out.length; i++) out[i] *= g;
+  for (let i = 0; i < fade; i++) out[out.length - 1 - i] *= i / fade;
+  // a very short fade-in avoids a click when the attack starts away from zero
+  const fin = Math.min(out.length, 8);
+  for (let i = 0; i < fin; i++) out[i] *= (i + 1) / (fin + 1);
+  return out;
+}
+
+function noiseGen(rng: Rng): () => number {
+  return () => rng.next() * 2 - 1;
+}
+
+/** Renders a drum sound to a mono sample, with the machine it comes from. */
+export function renderDrum(p: DrumSound, sr: number): Float32Array {
+  const model = p.model ?? 'classic';
+  if (model !== 'classic') {
+    const made = machineDrum(p, model, sr);
+    if (made) return made;
+  }
+  return classicDrum(p, sr);
+}
+
+function classicDrum(p: DrumSound, sr: number): Float32Array {
+  const rng = new Rng((p.seed * 7919 + typeHash(p.type)) >>> 0);
+  const vary = (amount: number) => 1 + (rng.next() * 2 - 1) * amount;
+  const noise = noiseGen(rng);
+  const decay = Math.max(0.2, Math.min(3, p.decay)) * vary(0.06);
+  const tune = semis(p.tune) * vary(0.015);
+  const level = LEVELS[p.type] ?? 0.8;
+
+  switch (p.type) {
+    case 'kick':
+    case 'kick808': {
+      const is808 = p.type === 'kick808';
+      const f0 = (is808 ? 46 : 52) * tune * (0.92 + p.tone * 0.2);
+      // the pitch falls to the fundamental in 10-25 ms: the attack is felt as a punch
+      // and the sub arrives with it (a slower fall sounds soft and laser-like)
+      const fStart = f0 * (is808 ? 1.5 + p.punch * 2 : 2 + p.punch * 3.2);
+      const tauP = is808 ? 0.03 : 0.008 + (1 - p.punch) * 0.02;
+      const len = is808 ? 0.9 * decay + 0.35 : 0.32 * decay + 0.12;
+      const tauA = len * (is808 ? 0.42 : 0.33);
+      const n = Math.floor(len * sr);
+      const out = new Float32Array(n);
+      const clickHp = new Biquad('highpass', 2500 + p.tone * 3000, 0.7, sr);
+      let phase = 0;
+      for (let i = 0; i < n; i++) {
+        const t = i / sr;
+        const f = f0 + (fStart - f0) * Math.exp(-t / tauP);
+        phase += (TWO_PI * f) / sr;
+        const att = Math.min(1, t / 0.0006);
+        let s = Math.sin(phase) * Math.exp(-t / tauA) * att;
+        if (!is808) s += 0.25 * Math.sin(phase * 0.5) * Math.exp(-t / (tauA * 0.7)) * p.tone;
+        const click = clickHp.process(noise()) * Math.exp(-t / 0.0035) * (0.35 + p.noise) * p.punch;
+        out[i] = s + click * 0.6;
+      }
+      return finish(out, sr, level, 0.1 + p.drive * 0.9);
+    }
+
+    case 'snare': {
+      const len = 0.24 * decay + 0.12;
+      const n = Math.floor(len * sr);
+      const out = new Float32Array(n);
+      const f1 = 185 * tune;
+      const f2 = 330 * tune;
+      const hp = new Biquad('highpass', 900 + p.tone * 1400, 0.7, sr);
+      const lpw = new Biquad('lowpass', 6500 + p.tone * 5000, 0.7, sr);
+      const pk = new Biquad('peaking', 3000 + p.tone * 1500, 0.9, sr, 3);
+      const tauBody = 0.055 * decay;
+      const tauNoise = 0.085 * decay + 0.025;
+      let ph1 = 0;
+      let ph2 = 0;
+      for (let i = 0; i < n; i++) {
+        const t = i / sr;
+        const drop = 1 + 0.25 * Math.exp(-t / 0.012);
+        ph1 += (TWO_PI * f1 * drop) / sr;
+        ph2 += (TWO_PI * f2 * drop) / sr;
+        const body = (Math.sin(ph1) * 0.7 + Math.sin(ph2) * 0.45) * Math.exp(-t / tauBody);
+        const wires = pk.process(lpw.process(hp.process(noise()))) * Math.exp(-t / tauNoise);
+        const click = noise() * Math.exp(-t / 0.002) * p.punch * 0.5;
+        out[i] = body * (1.2 - p.noise * 0.5) + wires * (0.3 + p.noise * 0.8) + click;
+      }
+      return finish(out, sr, level, p.drive);
+    }
+
+    case 'clap':
+    case 'snap': {
+      const isSnap = p.type === 'snap';
+      const len = (isSnap ? 0.14 : 0.32) * decay + 0.08;
+      const n = Math.floor(len * sr);
+      const out = new Float32Array(n);
+      const bp = new Biquad('bandpass', (isSnap ? 2300 : 1100) * (0.8 + p.tone * 0.8) * tune, isSnap ? 1.6 : 1.1, sr);
+      const hp = new Biquad('highpass', 500, 0.7, sr);
+      const bursts = isSnap ? [0] : [0, 0.0095, 0.019, 0.029].map((b) => b * vary(0.1));
+      const tauTail = (isSnap ? 0.03 : 0.065) * decay + 0.02;
+      const lastBurst = bursts[bursts.length - 1];
+      for (let i = 0; i < n; i++) {
+        const t = i / sr;
+        let env = 0;
+        for (const b of bursts) if (t >= b) env = Math.max(env, Math.exp(-(t - b) / 0.0045));
+        if (t >= lastBurst) env = Math.max(env, 0.75 * Math.exp(-(t - lastBurst) / tauTail));
+        out[i] = bp.process(hp.process(noise())) * env;
+      }
+      return finish(out, sr, level, p.drive);
+    }
+
+    case 'rim':
+    case 'woodblock': {
+      const isWood = p.type === 'woodblock';
+      const len = 0.09 * decay + 0.05;
+      const n = Math.floor(len * sr);
+      const out = new Float32Array(n);
+      const fa = (isWood ? 1050 : 1700) * tune * (0.85 + p.tone * 0.3);
+      const fb = (isWood ? 2450 : 420) * tune;
+      const hp = new Biquad('highpass', 2000, 0.7, sr);
+      let pa = 0;
+      let pb = 0;
+      for (let i = 0; i < n; i++) {
+        const t = i / sr;
+        pa += (TWO_PI * fa) / sr;
+        pb += (TWO_PI * fb) / sr;
+        out[i] =
+          Math.sin(pa) * Math.exp(-t / ((isWood ? 0.03 : 0.009) * decay)) +
+          Math.sin(pb) * 0.6 * Math.exp(-t / (isWood ? 0.012 : 0.016)) +
+          hp.process(noise()) * Math.exp(-t / 0.003) * (0.3 + p.noise) * p.punch;
+      }
+      return finish(out, sr, level, p.drive);
+    }
+
+    case 'hat':
+    case 'openhat':
+    case 'ride':
+    case 'crash':
+    case 'shaker': {
+      const kind = p.type;
+      const len =
+        kind === 'hat' ? 0.11 * decay + 0.035
+        : kind === 'openhat' ? 0.55 * decay + 0.1
+        : kind === 'shaker' ? 0.12 * decay + 0.05
+        : kind === 'ride' ? 1.6 * decay + 0.2
+        : 1.9 * decay + 0.3;
+      const tau =
+        kind === 'hat' ? 0.02 * decay + 0.007
+        : kind === 'openhat' ? 0.16 * decay + 0.04
+        : kind === 'shaker' ? 0.03 * decay + 0.01
+        : kind === 'ride' ? 0.6 * decay
+        : 0.55 * decay + 0.15;
+      const n = Math.floor(len * sr);
+      const out = new Float32Array(n);
+      const scale = (kind === 'ride' ? 1.15 : 1.55 + p.tone * 0.9) * tune;
+      const freqs = METAL.map((f) => f * scale * vary(0.01));
+      const phases = freqs.map(() => rng.next());
+      const hp1 = new Biquad('highpass', (kind === 'ride' ? 3500 : 6200) + p.tone * 2600, 0.8, sr);
+      const hp2 = new Biquad('highpass', (kind === 'ride' ? 3000 : 5800) + p.tone * 2000, 0.7, sr);
+      const bp = new Biquad('bandpass', 9500 + p.tone * 2500, 0.7, sr);
+      const metalMix = kind === 'shaker' ? 0 : 1 - p.noise * 0.7;
+      const noiseMix = kind === 'shaker' ? 1 : 0.3 + p.noise;
+      for (let i = 0; i < n; i++) {
+        const t = i / sr;
+        let metal = 0;
+        for (let k = 0; k < freqs.length; k++) {
+          const ph = (phases[k] + (freqs[k] * i) / sr) % 1;
+          metal += ph < 0.5 ? 1 : -1;
+        }
+        metal /= freqs.length;
+        let env = Math.exp(-t / tau);
+        if (kind === 'shaker') env *= Math.min(1, t / 0.009);
+        if (kind === 'ride') env = 0.55 * env + 0.45 * Math.exp(-t / 0.05);
+        const s = metal * metalMix + noise() * noiseMix;
+        out[i] = bp.process(hp2.process(hp1.process(s))) * env;
+      }
+      return finish(out, sr, level, p.drive * 0.5);
+    }
+
+    case 'tom':
+    case 'conga':
+    case 'perc': {
+      const base = p.type === 'tom' ? 110 : p.type === 'conga' ? 230 : 620;
+      const f0 = base * tune * (0.88 + p.tone * 0.3);
+      const dropAmt = p.type === 'tom' ? 0.6 : p.type === 'conga' ? 0.3 : 0.5;
+      const tauDrop = p.type === 'tom' ? 0.06 : 0.015;
+      const tauA = (p.type === 'tom' ? 0.17 : p.type === 'conga' ? 0.11 : 0.05) * decay;
+      const len = tauA * 5 + 0.03;
+      const n = Math.floor(len * sr);
+      const out = new Float32Array(n);
+      const slapBp = new Biquad('bandpass', 3200, 1.2, sr);
+      let ph = 0;
+      for (let i = 0; i < n; i++) {
+        const t = i / sr;
+        const f = f0 * (1 + dropAmt * Math.exp(-t / tauDrop));
+        ph += (TWO_PI * f) / sr;
+        const tri = p.type === 'perc' ? (2 / Math.PI) * Math.asin(Math.sin(ph)) : Math.sin(ph);
+        out[i] =
+          tri * Math.exp(-t / tauA) +
+          slapBp.process(noise()) * Math.exp(-t / 0.004) * p.punch * (0.4 + p.noise);
+      }
+      return finish(out, sr, level, p.drive);
+    }
+
+    case 'cowbell': {
+      const len = 0.42 * decay + 0.1;
+      const n = Math.floor(len * sr);
+      const out = new Float32Array(n);
+      const fa = 562 * tune;
+      const fb = 845 * tune;
+      const bp = new Biquad('bandpass', 1300 + p.tone * 1200, 1.4, sr);
+      for (let i = 0; i < n; i++) {
+        const t = i / sr;
+        const a = (fa * t) % 1 < 0.5 ? 1 : -1;
+        const b = (fb * t) % 1 < 0.5 ? 1 : -1;
+        const env = 0.6 * Math.exp(-t / 0.012) + 0.4 * Math.exp(-t / (0.11 * decay));
+        out[i] = bp.process((a + b) * 0.5) * env;
+      }
+      return finish(out, sr, level, 0.15 + p.drive);
+    }
+
+    case 'bongo':
+    case 'clave':
+    case 'triangle':
+    case 'tambourine': {
+      // hand percussion: the acoustic recipes are the only ones
+      return acoustic(p, ctxOf(p, sr)) ?? new Float32Array(1);
+    }
+
+    case 'riser': {
+      const len = 3.2 * decay;
+      const n = Math.floor(len * sr);
+      const out = new Float32Array(n);
+      const bp = new Biquad('bandpass', 300, 2, sr);
+      let ph = 0;
+      for (let i = 0; i < n; i++) {
+        const t = i / sr;
+        const x = t / len;
+        const fc = 250 * Math.pow(9000 / 250, x) * (0.8 + p.tone * 0.4);
+        if (i % 32 === 0) bp.set('bandpass', fc, 2.2, sr);
+        ph += (TWO_PI * (180 * Math.pow(8, x) * tune)) / sr;
+        const env = x * x;
+        out[i] = (bp.process(noise()) * 0.9 + Math.sin(ph) * 0.12 * (1 - p.noise * 0.6)) * env;
+      }
+      return finish(out, sr, level, 0);
+    }
+
+    case 'impact': {
+      const len = 2.4 * decay;
+      const n = Math.floor(len * sr);
+      const out = new Float32Array(n);
+      const lp = new Biquad('lowpass', 1200 + p.tone * 3000, 0.7, sr);
+      let ph = 0;
+      for (let i = 0; i < n; i++) {
+        const t = i / sr;
+        const f = (35 + 45 * Math.exp(-t / 0.12)) * tune;
+        ph += (TWO_PI * f) / sr;
+        const boom = Math.sin(ph) * Math.exp(-t / (0.5 * decay));
+        const air = lp.process(noise()) * Math.exp(-t / (0.35 * decay)) * (0.3 + p.noise * 0.5);
+        out[i] = boom + air;
+      }
+      return finish(out, sr, level, p.drive);
+    }
+  }
+  return new Float32Array(1);
+}
+
+/** Stable key of a drum sound, for caching its rendered sample. */
+const NO_VARIANTS = new Set<DrumSound['type']>(['riser', 'impact']);
+
+/**
+ * The same drum struck by a hand: four round-robin variants (a little
+ * different noise, tone, length and pitch) and three strengths (soft hits are
+ * darker and less punchy). Repeated hits stop sounding like a machine gun.
+ */
+export function drumVariant(p: DrumSound, variant: number, vel: number): DrumSound {
+  if (NO_VARIANTS.has(p.type)) return p;
+  const v = ((Math.round(variant) % 4) + 4) % 4;
+  const layer = vel < 0.45 ? 0 : vel < 0.8 ? 1 : 2;
+  if (v === 0 && layer === 2) return p;
+  const jitter = [0, 1, -1, 0.5][v];
+  const c01 = (x: number) => Math.max(0, Math.min(1, x));
+  const r3 = (x: number) => Math.round(x * 1000) / 1000;
+  return {
+    ...p,
+    seed: p.seed + v * 101,
+    tone: r3(c01(p.tone + jitter * 0.025 - (2 - layer) * 0.07)),
+    decay: r3(Math.max(0.2, p.decay * (1 + jitter * 0.03) * (layer === 0 ? 0.9 : 1))),
+    punch: r3(c01(p.punch - (2 - layer) * 0.12)),
+    tune: r3(p.tune + jitter * 0.06),
+  };
+}
+
+/** Round-robin index of a hit: the same for live playback and offline renders. */
+export function hitVariant(trackId: string, step: number): number {
+  let h = 2166136261;
+  const key = `${trackId}:${Math.round(step * 4)}`;
+  for (let i = 0; i < key.length; i++) {
+    h ^= key.charCodeAt(i);
+    h = Math.imul(h, 16777619);
+  }
+  return (h >>> 0) % 4;
+}
+
+export function drumKey(p: DrumSound): string {
+  return [p.type, p.model ?? 'classic', p.tune, p.decay, p.tone, p.punch, p.drive, p.noise, p.seed].map((v) => (typeof v === 'number' ? v.toFixed(3) : v)).join('|');
+}
+
+// ------------------------------------------------------------------ machines
+
+/** French names of the machines, for the interface. */
+export const DRUM_MODEL_LABELS: Record<DrumModel, string> = {
+  classic: 'Classique',
+  analog: 'Analogique',
+  digital: 'Numérique',
+  acoustic: 'Acoustique',
+  dusty: 'Sampler 12 bits',
+  hard: 'Dure (trap moderne)',
+};
+
+interface Ctx {
+  sr: number;
+  rng: Rng;
+  noise: () => number;
+  vary: (amount: number) => number;
+  /** clamped length multiplier, with a little of this hit's own variation */
+  decay: number;
+  /** pitch multiplier */
+  tune: number;
+  level: number;
+}
+
+function ctxOf(p: DrumSound, sr: number, salt = 0): Ctx {
+  const rng = new Rng((p.seed * 7919 + typeHash(p.type) + salt * 104729) >>> 0);
+  const vary = (amount: number) => 1 + (rng.next() * 2 - 1) * amount;
+  return {
+    sr,
+    rng,
+    noise: () => rng.next() * 2 - 1,
+    vary,
+    decay: Math.max(0.2, Math.min(3, p.decay)) * vary(0.06),
+    tune: semis(p.tune) * vary(0.015),
+    level: LEVELS[p.type] ?? 0.8,
+  };
+}
+
+interface Mode {
+  f: number;
+  a: number;
+  /** seconds to fall by 60 dB */
+  t60: number;
+}
+
+/** Decaying sine modes (recursive oscillators), from sample `from`. */
+function addModes(out: Float32Array, sr: number, modes: Mode[], from = 0): void {
+  for (const m of modes) {
+    if (m.f <= 0 || m.f >= sr * 0.45 || m.a === 0) continue;
+    const w = (TWO_PI * m.f) / sr;
+    const cw = Math.cos(w);
+    const sw = Math.sin(w);
+    let c = 1;
+    let s = 0;
+    let amp = m.a;
+    const k = Math.exp(Math.log(0.001) / Math.max(1, m.t60 * sr));
+    const n = Math.min(out.length - from, Math.ceil(m.t60 * sr * 1.1));
+    for (let i = 0; i < n; i++) {
+      out[from + i] += amp * s;
+      const nc = c * cw - s * sw;
+      s = s * cw + c * sw;
+      c = nc;
+      amp *= k;
+    }
+  }
+}
+
+interface NoiseShape {
+  amp: number;
+  /** decay time constant, s */
+  tau: number;
+  hp?: number;
+  lp?: number;
+  /** band-pass centre and Q */
+  bp?: [number, number];
+  /** seconds before it starts */
+  at?: number;
+  /** attack, s */
+  attack?: number;
+}
+
+function addNoise(out: Float32Array, c: Ctx, n: NoiseShape): void {
+  const hp = n.hp ? new Biquad('highpass', n.hp, 0.7, c.sr) : null;
+  const lp = n.lp ? new Biquad('lowpass', n.lp, 0.7, c.sr) : null;
+  const bp = n.bp ? new Biquad('bandpass', n.bp[0], n.bp[1], c.sr) : null;
+  const from = Math.floor((n.at ?? 0) * c.sr);
+  const len = Math.min(out.length - from, Math.ceil(n.tau * 7 * c.sr));
+  const att = Math.max(1, (n.attack ?? 0.0004) * c.sr);
+  for (let i = 0; i < len; i++) {
+    let x = c.noise();
+    if (hp) x = hp.process(x);
+    if (lp) x = lp.process(x);
+    if (bp) x = bp.process(x);
+    out[from + i] += x * n.amp * Math.min(1, i / att) * Math.exp(-i / (n.tau * c.sr));
+  }
+}
+
+/** A sine whose pitch falls from start to f0 (kicks, toms, 808s). */
+function addSweep(out: Float32Array, sr: number, f0: number, start: number, tauP: number, tauA: number, amp: number, shape = 0): void {
+  let ph = 0;
+  const norm = shape > 0 ? Math.tanh(1 + shape * 3) : 1;
+  for (let i = 0; i < out.length; i++) {
+    const t = i / sr;
+    ph += (TWO_PI * (f0 + (start - f0) * Math.exp(-t / tauP))) / sr;
+    let x = Math.sin(ph);
+    if (shape > 0) x = Math.tanh(x * (1 + shape * 3)) / norm;
+    out[i] += x * amp * Math.min(1, t / 0.0006) * Math.exp(-t / tauA);
+  }
+}
+
+/** The metallic square-wave cluster of analog hats and cymbals. */
+function addMetal(out: Float32Array, c: Ctx, scale: number, amp: number, tau: number): void {
+  const freqs = METAL.map((f) => f * scale * c.vary(0.01));
+  const phases = freqs.map(() => c.rng.next());
+  for (let i = 0; i < out.length; i++) {
+    let m = 0;
+    for (let k = 0; k < freqs.length; k++) m += (phases[k] + (freqs[k] * i) / c.sr) % 1 < 0.5 ? 1 : -1;
+    out[i] += (m / freqs.length) * amp * Math.exp(-i / (tau * c.sr));
+  }
+}
+
+function filterAll(out: Float32Array, filters: Biquad[]): void {
+  for (let i = 0; i < out.length; i++) {
+    let x = out[i];
+    for (const f of filters) x = f.process(x);
+    out[i] = x;
+  }
+}
+
+const buf = (c: Ctx, seconds: number) => new Float32Array(Math.max(32, Math.floor(seconds * c.sr)));
+
+function machineDrum(p: DrumSound, model: DrumModel, sr: number): Float32Array | null {
+  const c = ctxOf(p, sr, 1);
+  switch (model) {
+    case 'analog':
+      return analog(p, c);
+    case 'digital':
+      return digital(p, c);
+    case 'acoustic':
+      return acoustic(p, c);
+    case 'hard':
+      return hard(p, c);
+    case 'dusty':
+      return crunch(acoustic(p, c) ?? classicDrum(p, sr), p, c);
+    default:
+      return null;
+  }
+}
+
+/** 80s analog machines: round sine kicks, hissy snares, square-wave metal. */
+function analog(p: DrumSound, c: Ctx): Float32Array | null {
+  switch (p.type) {
+    case 'kick':
+    case 'kick808': {
+      const long = p.type === 'kick808';
+      const f0 = (long ? 45 : 49) * c.tune * (0.9 + p.tone * 0.2);
+      const out = buf(c, (long ? 1.3 : 0.75) * c.decay + 0.2);
+      const len = out.length / c.sr;
+      addSweep(out, c.sr, f0, f0 * (1.25 + p.punch * 0.7), 0.018 + (1 - p.punch) * 0.016, len * 0.42, 1);
+      return finish(out, c.sr, c.level, 0.05 + p.drive * 0.6);
+    }
+    case 'snare': {
+      const out = buf(c, 0.3 * c.decay + 0.1);
+      const f = 180 * c.tune * (0.9 + p.tone * 0.25);
+      // the analog snare is mostly its two tuned bodies, with a thin, short hiss on top
+      addModes(out, c.sr, [{ f, a: 1, t60: 0.2 * c.decay + 0.06 }, { f: f * 1.85, a: 0.55, t60: 0.12 * c.decay + 0.04 }]);
+      addNoise(out, c, { amp: 0.12 + p.noise * 0.3, tau: 0.045 * c.decay + 0.01, hp: 2800 + p.tone * 1500, lp: 12000 });
+      return finish(out, c.sr, c.level, p.drive * 0.8);
+    }
+    case 'clap': {
+      const out = buf(c, 0.45 * c.decay + 0.1);
+      const centre = 1000 * c.tune * (0.65 + p.tone * 0.9) * c.vary(0.15);
+      for (const at of [0, 0.0085, 0.0175]) addNoise(out, c, { amp: 1, tau: 0.004, bp: [centre, 1.4], hp: 600, at: at * c.vary(0.08) });
+      addNoise(out, c, { amp: 0.8, tau: (0.06 + p.noise * 0.1) * c.decay + 0.02, bp: [centre * 1.1, 1.2], hp: 600, at: 0.026 });
+      return finish(out, c.sr, c.level, p.drive * 0.6);
+    }
+    case 'hat':
+    case 'openhat':
+    case 'ride':
+    case 'crash': {
+      const open = p.type !== 'hat';
+      const tau = p.type === 'hat' ? 0.011 * c.decay + 0.006 : p.type === 'openhat' ? 0.17 * c.decay + 0.05 : 0.55 * c.decay + 0.2;
+      const out = buf(c, tau * 6 + 0.02);
+      addMetal(out, c, (p.type === 'ride' ? 0.9 : 1) * c.tune, 1, tau);
+      if (open) addNoise(out, c, { amp: 0.15 + p.noise * 0.3, tau, hp: 7000 });
+      filterAll(out, [new Biquad('bandpass', 10000 + p.tone * 1500, 1.3, c.sr), new Biquad('highpass', 7000 + p.tone * 1000, 0.7, c.sr)]);
+      return finish(out, c.sr, c.level, p.drive * 0.4);
+    }
+    case 'tom':
+    case 'conga':
+    case 'perc':
+    case 'bongo': {
+      const base = p.type === 'tom' ? 100 : p.type === 'conga' ? 240 : p.type === 'bongo' ? 380 : 600;
+      const f0 = base * c.tune * (0.88 + p.tone * 0.3);
+      const tauA = (p.type === 'tom' ? 0.22 : p.type === 'perc' ? 0.06 : 0.12) * c.decay;
+      const out = buf(c, tauA * 6 + 0.02);
+      addSweep(out, c.sr, f0, f0 * 1.15, 0.04, tauA, 1);
+      addNoise(out, c, { amp: 0.06 * p.punch, tau: 0.003, lp: 2000 });
+      return finish(out, c.sr, c.level, p.drive * 0.5);
+    }
+    case 'snap': {
+      const out = buf(c, 0.12 * c.decay + 0.05);
+      const centre = 2100 * c.tune * (0.7 + p.tone * 0.8) * c.vary(0.15);
+      addNoise(out, c, { amp: 1, tau: 0.005, bp: [centre, 1.6], hp: 700 });
+      addNoise(out, c, { amp: 0.5, tau: 0.025 * c.decay + 0.01, bp: [centre * 1.15, 1.3], hp: 700, at: 0.006 });
+      return finish(out, c.sr, c.level, p.drive * 0.5);
+    }
+    case 'rim':
+    case 'clave': {
+      const out = buf(c, 0.06 * c.decay + 0.03);
+      const f = (p.type === 'clave' ? 2500 : 1700) * c.tune;
+      addModes(out, c.sr, [{ f, a: 1, t60: (p.type === 'clave' ? 0.16 : 0.05) * c.decay }, { f: p.type === 'clave' ? f * 2.4 : 500 * c.tune, a: 0.5, t60: 0.03 }]);
+      return finish(out, c.sr, c.level, p.drive * 0.5);
+    }
+    default:
+      return null;
+  }
+}
+
+/** Late 80s hybrid machines: clicky shaped kicks, tuned noisy snares, sampled-noise hats. */
+function digital(p: DrumSound, c: Ctx): Float32Array | null {
+  switch (p.type) {
+    case 'kick':
+    case 'kick808': {
+      const f0 = (p.type === 'kick808' ? 47 : 55) * c.tune * (0.9 + p.tone * 0.2);
+      const out = buf(c, (p.type === 'kick808' ? 0.9 : 0.38) * c.decay + 0.12);
+      addSweep(out, c.sr, f0, f0 * (3 + p.punch * 2), 0.006 + (1 - p.punch) * 0.006, (out.length / c.sr) * 0.35, 1, 0.4);
+      addNoise(out, c, { amp: 0.3 + p.punch * 0.5, tau: 0.0035, hp: 3000 + p.tone * 2000 });
+      return finish(out, c.sr, c.level, 0.25 + p.drive * 0.7);
+    }
+    case 'snare': {
+      const out = buf(c, 0.32 * c.decay + 0.1);
+      const f = 190 * c.tune * (0.9 + p.tone * 0.25);
+      let ph1 = 0;
+      let ph2 = 0;
+      const tauB = 0.06 * c.decay;
+      for (let i = 0; i < out.length; i++) {
+        const t = i / c.sr;
+        const drop = 1 + 0.6 * Math.exp(-t / 0.012);
+        ph1 += (TWO_PI * f * drop) / c.sr;
+        ph2 += (TWO_PI * f * 1.82 * drop) / c.sr;
+        out[i] = (Math.sin(ph1) * 0.7 + Math.sin(ph2) * 0.4) * Math.exp(-t / tauB);
+      }
+      // the digital snare is mostly noise: wide, full, longer than the body
+      addNoise(out, c, { amp: 0.9 + p.noise * 0.9, tau: 0.15 * c.decay + 0.03, hp: 450, lp: 8500 + p.tone * 3500 });
+      return finish(out, c.sr, c.level, 0.1 + p.drive * 0.7);
+    }
+    case 'clap': {
+      const out = buf(c, 0.36 * c.decay + 0.1);
+      const centre = 1300 * c.tune * (0.65 + p.tone * 0.9) * c.vary(0.15);
+      const gap = 0.009 + c.rng.next() * 0.005;
+      for (let k = 0; k < 4; k++) addNoise(out, c, { amp: 1, tau: 0.0045, bp: [centre, 1], hp: 900, at: k * gap * c.vary(0.1) });
+      addNoise(out, c, { amp: 0.7, tau: (0.05 + p.noise * 0.08) * c.decay + 0.02, bp: [centre * 1.08, 1], hp: 900, at: 4 * gap });
+      return finish(out, c.sr, c.level, p.drive * 0.6);
+    }
+    case 'hat':
+    case 'openhat': {
+      const tau = p.type === 'hat' ? 0.024 * c.decay + 0.008 : 0.24 * c.decay + 0.06;
+      const out = buf(c, tau * 6 + 0.02);
+      const n = new Float32Array(out.length);
+      for (let i = 0; i < n.length; i++) n[i] = c.noise() * Math.exp(-i / (tau * c.sr));
+      const bands = [7100, 9800, 12500].map((f) => new Biquad('bandpass', f * (0.9 + p.tone * 0.2), 4, c.sr));
+      for (let i = 0; i < out.length; i++) {
+        let x = 0;
+        for (const b of bands) x += b.process(n[i]);
+        out[i] = x + n[i] * 0.25;
+      }
+      filterAll(out, [new Biquad('highpass', 6500 + p.tone * 1500, 0.7, c.sr)]);
+      return finish(out, c.sr, c.level, p.drive * 0.4);
+    }
+    case 'ride':
+    case 'crash': {
+      const tau = (p.type === 'ride' ? 0.7 : 0.6) * c.decay + 0.2;
+      const out = buf(c, tau * 6);
+      addNoise(out, c, { amp: p.type === 'crash' ? 0.9 : 0.4, tau, hp: 5000 });
+      addMetal(out, c, 2.3 * c.tune, 0.5, tau);
+      filterAll(out, [new Biquad('highpass', 4000, 0.7, c.sr)]);
+      return finish(out, c.sr, c.level, p.drive * 0.3);
+    }
+    case 'tom':
+    case 'conga': {
+      const f0 = (p.type === 'tom' ? 115 : 250) * c.tune * (0.88 + p.tone * 0.3);
+      const tauA = (p.type === 'tom' ? 0.2 : 0.1) * c.decay;
+      const out = buf(c, tauA * 6 + 0.02);
+      addSweep(out, c.sr, f0, f0 * 1.8, 0.04, tauA, 1, 0.3);
+      addNoise(out, c, { amp: 0.25 * p.punch, tau: 0.01, lp: 4000 });
+      return finish(out, c.sr, c.level, p.drive * 0.5);
+    }
+    case 'snap': {
+      const out = buf(c, 0.14 * c.decay + 0.05);
+      const centre = 2600 * c.tune * (0.7 + p.tone * 0.8) * c.vary(0.15);
+      for (const at of [0, 0.007]) addNoise(out, c, { amp: 1, tau: 0.004, bp: [centre, 1.3], hp: 1200, at });
+      addNoise(out, c, { amp: 0.45, tau: 0.03 * c.decay + 0.01, bp: [centre, 1], hp: 1200, at: 0.012 });
+      return finish(out, c.sr, c.level, p.drive * 0.5);
+    }
+    case 'rim': {
+      const out = buf(c, 0.05 * c.decay + 0.02);
+      addModes(out, c.sr, [{ f: 2200 * c.tune, a: 1, t60: 0.035 }, { f: 3600 * c.tune, a: 0.5, t60: 0.02 }]);
+      addNoise(out, c, { amp: 0.4, tau: 0.002, hp: 3000 });
+      return finish(out, c.sr, c.level, p.drive * 0.5);
+    }
+    default:
+      return null;
+  }
+}
+
+/** Circular membrane mode ratios (drum heads). */
+const MEMBRANE = [1, 1.594, 2.136, 2.296, 2.653, 2.918];
+
+/** A real kit and hand percussion: membranes, shells, snare wires, cymbal modes, a small room. */
+function acoustic(p: DrumSound, c: Ctx): Float32Array | null {
+  const room = (out: Float32Array, amp: number, tau = 0.06) => addNoise(out, c, { amp, tau: tau * c.decay, lp: 2500, attack: 0.004 });
+  switch (p.type) {
+    case 'kick':
+    case 'kick808': {
+      const f0 = (p.type === 'kick808' ? 50 : 58) * c.tune * (0.9 + p.tone * 0.2);
+      const out = buf(c, 0.55 * c.decay + 0.15);
+      const amps = [1, 0.35, 0.18, 0.12, 0.08];
+      const t60s = [0.5, 0.2, 0.13, 0.1, 0.08];
+      addModes(out, c.sr, MEMBRANE.slice(0, 5).map((r, i) => ({ f: f0 * r, a: amps[i], t60: t60s[i] * c.decay })));
+      addSweep(out, c.sr, f0, f0 * 1.7, 0.012, 0.04, 0.6);
+      // the beater, then the shell and the room
+      addNoise(out, c, { amp: 0.25 + p.punch * 0.5, tau: 0.003, lp: 4000 + p.tone * 3000, hp: 700 });
+      addModes(out, c.sr, [{ f: 120 * c.tune, a: 0.08, t60: 0.12 }]);
+      room(out, 0.04);
+      return finish(out, c.sr, c.level, p.drive * 0.4);
+    }
+    case 'snare': {
+      const f0 = 195 * c.tune * (0.9 + p.tone * 0.2);
+      const out = buf(c, 0.45 * c.decay + 0.12);
+      const amps = [1, 0.5, 0.35, 0.25, 0.2, 0.12];
+      const t60s = [0.2, 0.13, 0.1, 0.08, 0.07, 0.05];
+      addModes(out, c.sr, MEMBRANE.map((r, i) => ({ f: f0 * r * c.vary(0.01), a: amps[i] * 0.9, t60: t60s[i] * c.decay * 1.4 })));
+      // the wires buzz as long as the head moves, in the mids; the stick, then the room
+      addNoise(out, c, { amp: 0.45 + p.noise * 0.5, tau: 0.17 * c.decay + 0.04, bp: [3200 + p.tone * 1500, 0.8], attack: 0.0015 });
+      addNoise(out, c, { amp: 0.5 * p.punch, tau: 0.002, hp: 3000 });
+      room(out, 0.08, 0.12);
+      return finish(out, c.sr, c.level, p.drive * 0.4);
+    }
+    case 'tom':
+    case 'conga':
+    case 'bongo':
+    case 'perc': {
+      const base = p.type === 'tom' ? 105 : p.type === 'conga' ? 230 : p.type === 'bongo' ? 420 : 520;
+      const f0 = base * c.tune * (0.9 + p.tone * 0.25);
+      const long = p.type === 'tom' ? 0.6 : p.type === 'conga' ? 0.28 : 0.14;
+      const out = buf(c, long * c.decay * 1.3 + 0.05);
+      const ratios = p.type === 'conga' || p.type === 'bongo' ? [1, 1.5, 1.98, 2.44] : MEMBRANE.slice(0, 4);
+      addModes(out, c.sr, ratios.map((r, i) => ({ f: f0 * r, a: [1, 0.45, 0.25, 0.15][i], t60: long * c.decay / (1 + i * 0.8) })));
+      // the head tightens under the hit: the pitch settles from a little above
+      addSweep(out, c.sr, f0, f0 * 1.08, 0.05, long * c.decay * 0.3, 0.35);
+      // hands slap, sticks click
+      addNoise(out, c, { amp: (0.2 + p.punch * 0.4) * (p.type === 'tom' ? 0.5 : 1), tau: 0.004, bp: [p.type === 'tom' ? 1800 : 3200, 1.2] });
+      if (p.type === 'tom') room(out, 0.04, 0.1);
+      return finish(out, c.sr, c.level, p.drive * 0.4);
+    }
+    case 'hat':
+    case 'openhat': {
+      const tau = p.type === 'hat' ? 0.028 * c.decay + 0.01 : 0.33 * c.decay + 0.08;
+      const out = buf(c, tau * 6 + 0.03);
+      const n = new Float32Array(out.length);
+      for (let i = 0; i < n.length; i++) n[i] = c.noise() * Math.exp(-i / (tau * c.sr));
+      const bands = [3100, 4800, 6900, 9300, 12200].map((f) => new Biquad('bandpass', f * c.vary(0.04) * (0.92 + p.tone * 0.16), 6, c.sr));
+      for (let i = 0; i < out.length; i++) {
+        let x = 0;
+        for (const b of bands) x += b.process(n[i]);
+        out[i] = x * 0.8 + n[i] * 0.2;
+      }
+      filterAll(out, [new Biquad('highpass', 3800 + p.tone * 1500, 0.7, c.sr)]);
+      addNoise(out, c, { amp: 0.35 * p.punch, tau: 0.0015, bp: [5000, 1] });
+      return finish(out, c.sr, c.level, p.drive * 0.3);
+    }
+    case 'ride':
+    case 'crash': {
+      const crash = p.type === 'crash';
+      const out = buf(c, (crash ? 2.6 : 2.2) * c.decay + 0.3);
+      const modes: Mode[] = [];
+      for (let k = 0; k < 28; k++) {
+        const f = 380 * Math.pow(9000 / 380, c.rng.next()) * c.tune;
+        modes.push({ f, a: (0.6 / Math.sqrt(f / 400)) * (0.5 + c.rng.next()), t60: (crash ? 1.6 : 2) * c.decay * (0.6 + c.rng.next() * 0.8) });
+      }
+      if (!crash) modes.push({ f: 2300 * c.tune, a: 0.5, t60: 1.2 * c.decay });
+      addModes(out, c.sr, modes);
+      addNoise(out, c, { amp: crash ? 0.9 : 0.3, tau: (crash ? 0.5 : 0.25) * c.decay, hp: 2500 });
+      addNoise(out, c, { amp: 0.4 * p.punch, tau: 0.002, hp: 2000 });
+      filterAll(out, [new Biquad('highpass', 300, 0.7, c.sr)]);
+      return finish(out, c.sr, c.level, p.drive * 0.3);
+    }
+    case 'clap': {
+      // a few people clapping, never quite together, in a room
+      const out = buf(c, 0.4 * c.decay + 0.12);
+      const hands = 5 + Math.floor(c.rng.next() * 3);
+      let at = 0;
+      for (let h = 0; h < hands; h++) {
+        addNoise(out, c, { amp: 0.6 + c.rng.next() * 0.4, tau: 0.005, bp: [(900 + c.rng.next() * 900) * c.tune * (0.7 + p.tone * 0.7), 1.1], at });
+        at += 0.006 + c.rng.next() * 0.009;
+      }
+      addNoise(out, c, { amp: 0.25 + c.rng.next() * 0.25, tau: (0.08 + c.rng.next() * 0.1) * c.decay, lp: 3000 + p.tone * 3000, hp: 400, at });
+      return finish(out, c.sr, c.level, p.drive * 0.4);
+    }
+    case 'snap': {
+      // a finger snap: the slap of the finger on the palm, a skin pop, a little room
+      const out = buf(c, 0.16 * c.decay + 0.05);
+      const centre = (1800 + c.rng.next() * 1400) * c.tune * (0.75 + p.tone * 0.5);
+      addNoise(out, c, { amp: 1, tau: 0.0035, bp: [centre, 2] });
+      addModes(out, c.sr, [{ f: centre * 0.55, a: 0.35, t60: 0.03 }]);
+      addNoise(out, c, { amp: 0.2 + c.rng.next() * 0.2, tau: (0.04 + c.rng.next() * 0.05) * c.decay, lp: 5000, hp: 600, at: 0.004 });
+      return finish(out, c.sr, c.level, p.drive * 0.3);
+    }
+    case 'shaker': {
+      // beads hitting the shell: many tiny grains under a short swell
+      const out = buf(c, 0.16 * c.decay + 0.06);
+      const len = out.length / c.sr;
+      for (let g = 0; g < 260; g++) {
+        const t = len * Math.pow(c.rng.next(), 1.6);
+        const env = Math.min(1, t / 0.015) * Math.exp(-t / (0.05 * c.decay));
+        const from = Math.floor(t * c.sr);
+        for (let i = 0; i < 24 && from + i < out.length; i++) out[from + i] += c.noise() * env * Math.exp(-i / 5) * 0.5;
+      }
+      filterAll(out, [new Biquad('bandpass', 6000 + p.tone * 3000, 0.9, c.sr), new Biquad('highpass', 3000, 0.7, c.sr)]);
+      return finish(out, c.sr, c.level, 0);
+    }
+    case 'tambourine': {
+      const out = buf(c, 0.4 * c.decay + 0.1);
+      const jingles: Mode[] = [];
+      for (let k = 0; k < 10; k++) jingles.push({ f: (4000 + c.rng.next() * 5000) * c.tune, a: 0.3 + c.rng.next() * 0.3, t60: (0.15 + c.rng.next() * 0.2) * c.decay });
+      addModes(out, c.sr, jingles);
+      addNoise(out, c, { amp: 0.4 + p.noise * 0.4, tau: 0.05 * c.decay, hp: 5000 });
+      addModes(out, c.sr, [{ f: 210 * c.tune, a: 0.25 * p.punch, t60: 0.05 }]);
+      return finish(out, c.sr, c.level, 0);
+    }
+    case 'triangle': {
+      const f = 1250 * c.tune * (0.9 + p.tone * 0.2);
+      const out = buf(c, 2.6 * c.decay + 0.1);
+      addModes(out, c.sr, [1, 2.62, 4.38, 6.86, 9.1].map((r, i) => ({ f: f * r, a: [1, 0.6, 0.4, 0.25, 0.12][i], t60: [2.6, 1.6, 1.1, 0.7, 0.4][i] * c.decay })));
+      addNoise(out, c, { amp: 0.2 * p.punch, tau: 0.001, hp: 4000 });
+      return finish(out, c.sr, c.level, 0);
+    }
+    case 'clave':
+    case 'woodblock':
+    case 'rim': {
+      const f = (p.type === 'clave' ? 2500 : p.type === 'woodblock' ? 1050 : 520) * c.tune * (0.9 + p.tone * 0.2);
+      const ratios = p.type === 'rim' ? [1, 3.2, 6.5] : [1, 2.33, 3.9];
+      const out = buf(c, 0.12 * c.decay + 0.04);
+      addModes(out, c.sr, ratios.map((r, i) => ({ f: f * r, a: [1, 0.45, 0.2][i], t60: [p.type === 'clave' ? 0.18 : 0.08, 0.04, 0.02][i] * c.decay })));
+      addNoise(out, c, { amp: 0.3 * p.punch, tau: 0.0015, hp: 2500 });
+      return finish(out, c.sr, c.level, p.drive * 0.3);
+    }
+    case 'cowbell': {
+      const f = 540 * c.tune;
+      const out = buf(c, 0.5 * c.decay + 0.1);
+      addModes(out, c.sr, [1, 1.48, 2.5, 3.9].map((r, i) => ({ f: f * r, a: [1, 0.8, 0.35, 0.2][i], t60: [0.4, 0.35, 0.18, 0.1][i] * c.decay })));
+      addNoise(out, c, { amp: 0.3 * p.punch, tau: 0.002, hp: 1500 });
+      return finish(out, c.sr, c.level, p.drive * 0.4);
+    }
+    default:
+      return null;
+  }
+}
+
+/** Modern trap and rage: layered, saturated, clipped. */
+function hard(p: DrumSound, c: Ctx): Float32Array | null {
+  switch (p.type) {
+    case 'kick':
+    case 'kick808': {
+      const f0 = (p.type === 'kick808' ? 45 : 50) * c.tune * (0.9 + p.tone * 0.2);
+      const out = buf(c, (p.type === 'kick808' ? 1.1 : 0.55) * c.decay + 0.15);
+      addSweep(out, c.sr, f0, f0 * 1.4, 0.02, (out.length / c.sr) * 0.4, 0.9);
+      // the knock on top: a short high blip and a click
+      addSweep(out, c.sr, 140 * c.tune, 400, 0.005, 0.018, 0.6);
+      addNoise(out, c, { amp: 0.5 + p.punch * 0.4, tau: 0.003, hp: 3500 });
+      return finish(out, c.sr, c.level, 0.55 + p.drive * 0.45);
+    }
+    case 'snare': {
+      const d = digital({ ...p, drive: 0 }, c);
+      const cl = analog({ ...p, type: 'clap', drive: 0 }, ctxOf(p, c.sr, 7));
+      if (!d || !cl) return null;
+      const out = new Float32Array(Math.max(d.length, cl.length));
+      for (let i = 0; i < out.length; i++) out[i] = (d[i] ?? 0) + 0.9 * (cl[i] ?? 0);
+      // bright and loud: a lift above 5 kHz before the clipper
+      filterAll(out, [new Biquad('highpass', 160, 0.7, c.sr), new Biquad('highshelf', 5000, 0.7, c.sr, 5)]);
+      return finish(out, c.sr, c.level, 0.65 + p.drive * 0.35);
+    }
+    case 'clap': {
+      const a = analog({ ...p, drive: 0 }, c);
+      const b = digital({ ...p, drive: 0, seed: p.seed + 17 }, ctxOf(p, c.sr, 9));
+      if (!a || !b) return null;
+      const lag = Math.floor(0.004 * c.sr);
+      const out = new Float32Array(Math.max(a.length, b.length + lag));
+      for (let i = 0; i < out.length; i++) out[i] = (a[i] ?? 0) + 0.8 * (i >= lag ? b[i - lag] ?? 0 : 0);
+      return finish(out, c.sr, c.level, 0.4 + p.drive * 0.5);
+    }
+    case 'hat':
+    case 'openhat': {
+      const h = digital({ ...p, tone: Math.min(1, p.tone + 0.25), decay: p.decay * 0.8, drive: 0 }, c);
+      if (!h) return null;
+      filterAll(h, [new Biquad('highpass', 8000, 0.7, c.sr)]);
+      return finish(h, c.sr, c.level, 0.2 + p.drive * 0.4);
+    }
+    default:
+      return analog(p, c);
+  }
+}
+
+/** Through an old 12-bit sampler: held samples (aliasing), 12-bit steps, a soft top, a little tape. */
+function crunch(x: Float32Array, p: DrumSound, c: Ctx): Float32Array {
+  const out = new Float32Array(x.length);
+  const hold = 2;
+  const lp = new Biquad('lowpass', 5500 + p.tone * 3000, 0.7, c.sr);
+  const lp2 = new Biquad('lowpass', 7000 + p.tone * 3000, 0.7, c.sr);
+  let held = 0;
+  for (let i = 0; i < x.length; i++) {
+    if (i % hold === 0) held = x[i];
+    const q = Math.round(held * 2048) / 2048;
+    out[i] = Math.tanh(lp2.process(lp.process(q)) * 2.2) / Math.tanh(2.2) + c.noise() * 0.0015;
+  }
+  return finish(out, c.sr, c.level, p.drive * 0.3);
+}

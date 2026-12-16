@@ -1,0 +1,235 @@
+import { CLAUDE_MODELS, DEFAULT_MAX_COST_PER_REQUEST_USD, DEFAULT_MODEL, sanitizeMaxCostPerRequestUsd, type Effort } from '../agents/claude/models';
+import { secretGet, secretSet, secretStoreKind } from '../platform';
+import { planKeyStorage } from './secret-storage';
+import { DEFAULT_AI_GATEWAY, type AiPolicy, type AiProviderId } from '../integration/ai-gateway';
+
+export type AgentMode = 'local' | 'claude' | 'gateway';
+
+export interface Settings {
+  apiKey: string;
+  model: string;
+  specialistModel: string;
+  effort: Effort;
+  specialistEffort: Effort;
+  maxTurns: number;
+  /** plafond de coût estimé par demande Claude, en USD ; 0 = aucun plafond (choix explicite) */
+  maxCostPerRequestUsd: number;
+  agentMode: AgentMode;
+  metronome: boolean;
+  /** note names in the piano roll: C D E or Do Ré Mi */
+  frenchNotes: boolean;
+  /** the crew may play the recorded instruments and kits of the imported banks */
+  useBanks: boolean;
+  /**
+   * Consentement explicite à garder la clé API sans vrai coffre système
+   * (en clair dans le localStorage, ou obfusquée basic_text sous Linux),
+   * coché dans les réglages après l'avertissement (audit S4). Sans lui, la
+   * clé reste en mémoire pour la session seulement.
+   */
+  clearKeyConsent?: boolean;
+  lastProjectId?: string;
+  /** AI Gateway CrewOS : IA gratuite locale/cloud, hybride par défaut */
+  aiGatewayEnabled: boolean;
+  aiPolicy: AiPolicy;
+  aiProvider: AiProviderId;
+  aiBaseUrl: string;
+  aiModel: string;
+  /** clé du fournisseur cloud gratuit, même coffre/consentement que la clé Claude */
+  aiApiKey: string;
+  aiClearKeyConsent?: boolean;
+  /** Autonomous Studio Mode : 0 manuel … 4 studio autonome borné */
+  autonomyLevel: 0 | 1 | 2 | 3 | 4;
+  /** Local Intelligence Max : RAG/outils/benchmarks locaux prioritaires */
+  localIntelligenceEnabled: boolean;
+  /** Spotify TasteBridge : Client ID public de l'app Spotify de Lorenzo */
+  spotifyClientId: string;
+  spotifyRedirectUri: string;
+  /** Stockage intelligence Xiaomi 1 To / PC, budgets configurables en Go */
+  intelligenceDeviceCapacityGb: number;
+  intelligenceReserveFreeGb: number;
+  intelligenceHotGb: number;
+  intelligenceWarmGb: number;
+  intelligenceColdGb: number;
+}
+
+const KEY = 'beatcrew.settings';
+
+export const DEFAULT_SETTINGS: Settings = {
+  apiKey: '',
+  model: DEFAULT_MODEL,
+  specialistModel: DEFAULT_MODEL,
+  effort: 'high',
+  specialistEffort: 'medium',
+  maxTurns: 40,
+  maxCostPerRequestUsd: DEFAULT_MAX_COST_PER_REQUEST_USD,
+  agentMode: 'local',
+  metronome: false,
+  frenchNotes: false,
+  useBanks: true,
+  aiGatewayEnabled: DEFAULT_AI_GATEWAY.enabled,
+  aiPolicy: DEFAULT_AI_GATEWAY.policy,
+  aiProvider: DEFAULT_AI_GATEWAY.provider,
+  aiBaseUrl: DEFAULT_AI_GATEWAY.baseUrl,
+  aiModel: DEFAULT_AI_GATEWAY.model,
+  aiApiKey: '',
+  autonomyLevel: 2,
+  localIntelligenceEnabled: true,
+  spotifyClientId: '',
+  spotifyRedirectUri: '',
+  intelligenceDeviceCapacityGb: 1024,
+  intelligenceReserveFreeGb: 128,
+  intelligenceHotGb: 4,
+  intelligenceWarmGb: 64,
+  intelligenceColdGb: 384,
+};
+
+const EFFORTS: readonly Effort[] = ['low', 'medium', 'high', 'xhigh', 'max'];
+
+/**
+ * Validation complète des réglages relus (audit R12), dans le même esprit
+ * que normalizeProject : types vérifiés champ par champ, énumérations en
+ * liste blanche, nombres bornés, champs inconnus abandonnés. L'UI borne à
+ * la saisie, mais le stockage peut contenir n'importe quoi (ancienne
+ * version, corruption, édition manuelle) et rien ne doit passer tel quel —
+ * en particulier le plafond de coût Claude (un 0 explicite survit, le
+ * reste retombe sur le défaut prudent) et le consentement de stockage de
+ * la clé (vrai seulement s'il vaut exactement true ; absent, il reste
+ * absent pour la migration douce de loadSettings ; présent mais illisible,
+ * il vaut refus).
+ */
+export function normalizeSettings(raw: unknown): Settings {
+  const p: Record<string, unknown> =
+    typeof raw === 'object' && raw !== null && !Array.isArray(raw) ? (raw as Record<string, unknown>) : {};
+  const model = (v: unknown): string =>
+    typeof v === 'string' && CLAUDE_MODELS.some((m) => m.id === v) ? v : DEFAULT_MODEL;
+  const effort = (v: unknown, fallback: Effort): Effort =>
+    typeof v === 'string' && (EFFORTS as readonly string[]).includes(v) ? (v as Effort) : fallback;
+  const bool = (v: unknown, fallback: boolean): boolean => (typeof v === 'boolean' ? v : fallback);
+  const num = (v: unknown, lo: number, hi: number, fallback: number): number =>
+    typeof v === 'number' && Number.isFinite(v) ? Math.max(lo, Math.min(hi, v)) : fallback;
+  const settings: Settings = {
+    apiKey: typeof p.apiKey === 'string' ? p.apiKey.slice(0, 1024) : '',
+    model: model(p.model),
+    specialistModel: model(p.specialistModel),
+    effort: effort(p.effort, DEFAULT_SETTINGS.effort),
+    specialistEffort: effort(p.specialistEffort, DEFAULT_SETTINGS.specialistEffort),
+    maxTurns:
+      typeof p.maxTurns === 'number' && Number.isFinite(p.maxTurns)
+        ? Math.max(5, Math.min(120, Math.round(p.maxTurns)))
+        : DEFAULT_SETTINGS.maxTurns,
+    maxCostPerRequestUsd: sanitizeMaxCostPerRequestUsd(p.maxCostPerRequestUsd),
+    agentMode: p.agentMode === 'claude' ? 'claude' : p.agentMode === 'gateway' ? 'gateway' : 'local',
+    metronome: bool(p.metronome, DEFAULT_SETTINGS.metronome),
+    frenchNotes: bool(p.frenchNotes, DEFAULT_SETTINGS.frenchNotes),
+    useBanks: bool(p.useBanks, DEFAULT_SETTINGS.useBanks),
+    aiGatewayEnabled: bool(p.aiGatewayEnabled, DEFAULT_SETTINGS.aiGatewayEnabled),
+    aiPolicy: (['hybrid', 'local', 'cloud', 'ask'] as const).includes(p.aiPolicy as AiPolicy)
+      ? (p.aiPolicy as AiPolicy)
+      : DEFAULT_SETTINGS.aiPolicy,
+    aiProvider: (['ollama', 'lmstudio', 'groq', 'openrouter', 'custom'] as const).includes(p.aiProvider as AiProviderId)
+      ? (p.aiProvider as AiProviderId)
+      : DEFAULT_SETTINGS.aiProvider,
+    // L'adresse est validée avant tout appel (normalizeAiBaseUrl) ; ici on
+    // garde la saisie en cours, sinon taper une URL serait impossible.
+    aiBaseUrl: typeof p.aiBaseUrl === 'string' ? p.aiBaseUrl.trim().slice(0, 512) : DEFAULT_SETTINGS.aiBaseUrl,
+    aiModel: typeof p.aiModel === 'string' ? p.aiModel.trim().slice(0, 200) : '',
+    aiApiKey: typeof p.aiApiKey === 'string' ? p.aiApiKey.slice(0, 1024) : '',
+    autonomyLevel: ([0, 1, 2, 3, 4] as const).includes(p.autonomyLevel as 0 | 1 | 2 | 3 | 4)
+      ? (p.autonomyLevel as 0 | 1 | 2 | 3 | 4) : DEFAULT_SETTINGS.autonomyLevel,
+    localIntelligenceEnabled: bool(p.localIntelligenceEnabled, DEFAULT_SETTINGS.localIntelligenceEnabled),
+    spotifyClientId: typeof p.spotifyClientId === 'string' ? p.spotifyClientId.trim().slice(0, 128) : '',
+    spotifyRedirectUri: typeof p.spotifyRedirectUri === 'string' ? p.spotifyRedirectUri.trim().slice(0, 512) : '',
+    intelligenceDeviceCapacityGb: num(p.intelligenceDeviceCapacityGb, 16, 4096, DEFAULT_SETTINGS.intelligenceDeviceCapacityGb),
+    intelligenceReserveFreeGb: num(p.intelligenceReserveFreeGb, 8, 2048, DEFAULT_SETTINGS.intelligenceReserveFreeGb),
+    intelligenceHotGb: num(p.intelligenceHotGb, 0.1, 1024, DEFAULT_SETTINGS.intelligenceHotGb),
+    intelligenceWarmGb: num(p.intelligenceWarmGb, 0.1, 2048, DEFAULT_SETTINGS.intelligenceWarmGb),
+    intelligenceColdGb: num(p.intelligenceColdGb, 0.1, 4096, DEFAULT_SETTINGS.intelligenceColdGb),
+  };
+  if (p.clearKeyConsent !== undefined) settings.clearKeyConsent = p.clearKeyConsent === true;
+  if (p.aiClearKeyConsent !== undefined) settings.aiClearKeyConsent = p.aiClearKeyConsent === true;
+  if (typeof p.lastProjectId === 'string' && p.lastProjectId) settings.lastProjectId = p.lastProjectId.slice(0, 200);
+  return settings;
+}
+
+export function loadSettings(): Settings {
+  try {
+    const raw = localStorage.getItem(KEY);
+    if (!raw) return { ...DEFAULT_SETTINGS };
+    const settings = normalizeSettings(JSON.parse(raw) as unknown);
+    // Migration douce (audit S4) : une clé déjà gardée en clair par une
+    // version précédente reste gardée — l'utilisateur l'avait saisie, même
+    // si l'avertissement d'alors était discret. L'écran des réglages montre
+    // désormais l'avertissement en permanence, avec effacement en un clic ;
+    // toute NOUVELLE clé sans coffre exige le consentement explicite.
+    if (settings.apiKey && settings.clearKeyConsent === undefined) settings.clearKeyConsent = true;
+    return settings;
+  } catch {
+    return { ...DEFAULT_SETTINGS };
+  }
+}
+
+const SECRET = 'anthropic-api-key';
+const AI_SECRET = 'ai-gateway-api-key';
+
+let onSecretSaveError: (() => void) | null = null;
+
+/** Prévenu quand le coffre système refuse d'enregistrer la clé (jamais de repli en clair). */
+export function setSecretSaveErrorHandler(fn: (() => void) | null): void {
+  onSecretSaveError = fn;
+}
+
+export function saveSettings(s: Settings): void {
+  // Même validation qu'à la relecture : ce qui est écrit est déjà propre,
+  // plafond de coût et consentements compris.
+  const clean = normalizeSettings(s);
+  const kind = secretStoreKind();
+  const plan = planKeyStorage(kind, clean.apiKey, !!clean.clearKeyConsent);
+  const aiPlan = planKeyStorage(kind, clean.aiApiKey, !!clean.aiClearKeyConsent);
+  try {
+    // Une clé ne touche le localStorage que dans le plan 'clear' (pas de
+    // coffre + consentement explicite propre à cette clé). Dans tous les
+    // autres cas, l'écriture ci-dessous efface aussi toute ancienne copie.
+    localStorage.setItem(
+      KEY,
+      JSON.stringify({
+        ...clean,
+        apiKey: plan === 'clear' ? clean.apiKey : '',
+        aiApiKey: aiPlan === 'clear' ? clean.aiApiKey : '',
+      }),
+    );
+  } catch {
+    /* storage full or disabled */
+  }
+  const persist = (name: string, value: string, keyPlan: ReturnType<typeof planKeyStorage>) => {
+    if (keyPlan === 'vault' || keyPlan === 'basic-vault') {
+      // Écriture sérialisée + debounce côté platform.ts. Si le coffre échoue,
+      // on prévient l'utilisateur : jamais de dégradation silencieuse vers le
+      // clair (audit S4). La clé reste utilisable pour la session.
+      void secretSet(name, value).then((ok) => {
+        if (!ok) onSecretSaveError?.();
+      });
+    } else if (keyPlan === 'erase' && kind !== 'none') {
+      void secretSet(name, '');
+    } else if (keyPlan === 'memory-only' && kind === 'basic') {
+      // Une ancienne copie obfusquée ne doit pas ressusciter au prochain
+      // démarrage alors que l'utilisateur n'a pas consenti à la garder.
+      void secretSet(name, '');
+    }
+  };
+  persist(SECRET, clean.apiKey, plan);
+  persist(AI_SECRET, clean.aiApiKey, aiPlan);
+}
+
+/** The API key from the system's encrypted store (desktop app, Android), if any. */
+export async function loadSecretKey(): Promise<string | null> {
+  // 'basic' inclus : une clé obfusquée par une version précédente doit
+  // continuer de marcher (migration douce) ; les réglages avertissent.
+  if (secretStoreKind() === 'none') return null;
+  return secretGet(SECRET);
+}
+
+/** La clé du fournisseur IA gratuit (AI Gateway), depuis le même coffre. */
+export async function loadSecretAiKey(): Promise<string | null> {
+  if (secretStoreKind() === 'none') return null;
+  return secretGet(AI_SECRET);
+}

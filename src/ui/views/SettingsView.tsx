@@ -1,0 +1,518 @@
+import { useEffect, useRef, useState } from 'react';
+import { CLAUDE_MODELS, DEFAULT_MAX_COST_PER_REQUEST_USD, MAX_COST_PER_REQUEST_USD_LIMIT, modelInfo, sanitizeMaxCostPerRequestUsd, type Effort } from '../../agents/claude/models';
+import { useStore } from '../../state/store';
+import { DEMO, confirmAction, openExternal, platform, secretStoreKind } from '../../platform';
+import { keyStorageWarning } from '../../state/secret-storage';
+import { Icon } from '../Icon';
+import { grooveSummary } from '../../agents/music/groove';
+import { tasteCount } from '../../agents/taste';
+import { loadTaste, resetTaste } from '../../state/session';
+import { referencesHeard } from '../../agents/music/references';
+import { ensureTrainedData } from '../../agents/trained-data';
+import { banks } from '../../audio/banks';
+import { useBanks } from '../hooks';
+import {
+  AI_PROVIDER_PRESETS,
+  aiPreset,
+  isLocalAiEndpoint,
+  normalizeAiBaseUrl,
+  testAiConnection,
+  type AiPolicy,
+  type AiProviderId,
+} from '../../integration/ai-gateway';
+
+const EFFORTS: Array<{ id: Effort; label: string }> = [
+  { id: 'low', label: 'Rapide' },
+  { id: 'medium', label: 'Moyen' },
+  { id: 'high', label: 'Élevé' },
+  { id: 'xhigh', label: 'Très élevé' },
+  { id: 'max', label: 'Maximum' },
+];
+
+/** The licences of the libraries in the app, loaded when opened. */
+function Notices() {
+  const [text, setText] = useState('');
+  const load = () => {
+    const w = window as unknown as { __beatcrewNotices?: string };
+    if (w.__beatcrewNotices) {
+      setText(w.__beatcrewNotices);
+      return;
+    }
+    const tag = document.createElement('script');
+    tag.src = './third-party-notices.js';
+    tag.onload = () => setText(w.__beatcrewNotices ?? '');
+    tag.onerror = () => setText('Les notices ne sont présentes que dans une version construite de l’app (npm run build).');
+    document.head.appendChild(tag);
+  };
+  return (
+    <details className="small" onToggle={(e) => { if ((e.target as HTMLDetailsElement).open && !text) load(); }}>
+      <summary>Licences des bibliothèques utilisées (React, Capacitor, SDK Anthropic…)</summary>
+      <pre className="notices">{text || 'Chargement…'}</pre>
+    </details>
+  );
+}
+
+function fmtSize(bytes: number): string {
+  if (bytes >= 1e9) return `${(bytes / 1e9).toFixed(2).replace('.', ',')} Go`;
+  if (bytes >= 1e6) return `${(bytes / 1e6).toFixed(1).replace('.', ',')} Mo`;
+  return `${Math.max(1, Math.round(bytes / 1e3))} ko`;
+}
+
+/** The recorded instruments the user adds: SoundFont banks kept on the device. */
+function Banks() {
+  const list = useBanks();
+  const s = useStore((st) => st.settings);
+  const set = useStore((st) => st.setSettings);
+  const [busy, setBusy] = useState(false);
+  const input = useRef<HTMLInputElement>(null);
+  const toast = (text: string, kind?: 'info' | 'error') => useStore.getState().toast(text, kind);
+  const onFile = async (f: File | undefined) => {
+    if (!f) return;
+    setBusy(true);
+    try {
+      const { info, stored } = await banks.import(f);
+      toast(`${info.name} : ${info.presets.length} instruments ajoutés${stored ? '' : ' pour cette session (l’appareil n’a pas pu garder le fichier)'}.`);
+    } catch (e) {
+      toast(`Import impossible : ${e instanceof Error ? e.message : String(e)}`, 'error');
+    } finally {
+      setBusy(false);
+      if (input.current) input.current.value = '';
+    }
+  };
+  const remove = async (id: string, name: string) => {
+    if (!confirmAction(`Retirer la banque « ${name} » de cet appareil ? Les pistes qui l’utilisent reprendront leur son BeatCrew.`)) return;
+    await banks.remove(id).catch(() => toast('Suppression impossible', 'error'));
+  };
+  const total = list.reduce((a, b) => a + b.size, 0);
+  return (
+    <div className="card col" style={{ gap: 12 }}>
+      <h2 className="h3">Banques de sons enregistrés</h2>
+      <p className="small muted">
+        BeatCrew calcule lui-même tous ses sons (batteries, instruments, basses) : c’est pour ça que l’app pèse quelques Mo, là où les autres logiciels embarquent des gigaoctets d’instruments enregistrés. Tu peux ajouter les tiens : une banque SoundFont (.sf2 ou .sf3) apporte des pianos, des cordes, des cuivres, des guitares et des kits de batterie enregistrés par de vrais musiciens. Elle reste sur cet appareil.
+      </p>
+      <div className="row wrap">
+        <button className="btn small" disabled={busy} onClick={() => input.current?.click()}>{busy ? <span className="spinner" /> : <Icon name="plus" />} Importer une banque (.sf2, .sf3)</button>
+        <input ref={input} type="file" accept=".sf2,.sf3" hidden onChange={(e) => void onFile(e.target.files?.[0])} aria-label="Fichier SoundFont" />
+        <button className={`chip ${s.useBanks ? 'on' : ''}`} aria-pressed={s.useBanks} onClick={() => set({ useBanks: !s.useBanks })} title="Sona choisit alors les instruments acoustiques et les kits acoustiques dans tes banques">Les agents s’en servent</button>
+      </div>
+      {list.length > 0 && (
+        <div className="col" style={{ gap: 8 }}>
+          {list.map((b) => {
+            const kits = b.presets.filter((p) => p.bank === 128).length;
+            return (
+              <div key={b.id} className="row" style={{ justifyContent: 'space-between', gap: 8 }}>
+                <div className="col" style={{ gap: 2, minWidth: 0 }}>
+                  <span>{b.name}</span>
+                  <span className="small muted">
+                    {b.presets.length - kits} instruments{kits ? ` · ${kits} kits de batterie` : ''} · {fmtSize(b.size)}{b.compressed ? ' (SF3)' : ''}{banks.temporary(b.id) ? ' · pour cette session' : ''}{b.copyright ? ` · ${b.copyright}` : ''}
+                  </span>
+                </div>
+                <button className="chip" onClick={() => void remove(b.id, b.name)}>Retirer</button>
+              </div>
+            );
+          })}
+          <span className="small muted">{fmtSize(total)} de sons enregistrés sur cet appareil. Choisis-les dans l’éditeur d’une piste de synthé ou de batterie.</span>
+        </div>
+      )}
+      <p className="small muted">
+        Où en trouver : FluidR3_GM et MuseScore General (licence MIT, environ 140 Mo et 40 Mo), GeneralUser GS (libre pour ta musique, même commerciale), Salamander Grand Piano (CC BY 3.0). Vérifie la licence d’une banque avant de publier un morceau fait avec. Sur téléphone, préfère des banques de moins de 300 Mo.
+      </p>
+    </div>
+  );
+}
+
+
+const AI_POLICIES: Array<{ id: AiPolicy; label: string }> = [
+  { id: 'hybrid', label: 'Hybride' },
+  { id: 'local', label: 'Local uniquement' },
+  { id: 'cloud', label: 'Cloud gratuit' },
+  { id: 'ask', label: 'Demander' },
+];
+
+/**
+ * Intelligence intégrée légère par défaut, sans application externe.
+ * AI Gateway = renfort cloud gratuit ponctuel (ou runtime externe avancé
+ * désactivé par défaut), avec distillation locale des résultats utiles.
+ */
+function AiGatewaySettings() {
+  const s = useStore((st) => st.settings);
+  const set = useStore.getState().setSettings;
+  const [showKey, setShowKey] = useState(false);
+  const [testing, setTesting] = useState(false);
+  const preset = aiPreset(s.aiProvider);
+  const local = isLocalAiEndpoint(s.aiBaseUrl);
+  const config = {
+    enabled: s.aiGatewayEnabled,
+    policy: s.aiPolicy,
+    provider: s.aiProvider,
+    baseUrl: s.aiBaseUrl,
+    model: s.aiModel,
+  };
+
+  const test = async () => {
+    setTesting(true);
+    try {
+      const r = await testAiConnection(config, s.aiApiKey);
+      const modelNote = r.modelAvailable === null
+        ? 'Choisis ensuite un modèle.'
+        : r.modelAvailable
+          ? `Le modèle « ${s.aiModel} » est disponible.`
+          : `Attention : « ${s.aiModel} » n’apparaît pas dans la liste du fournisseur (${r.models.slice(0, 5).join(', ') || 'aucun modèle listé'}).`;
+      useStore.getState().toast(`AI Gateway joignable (${r.provenance === 'local' ? 'local' : 'cloud'}) : ${r.models.length} modèle(s). ${modelNote}`);
+    } catch (e) {
+      useStore.getState().toast(e instanceof Error ? e.message : String(e), 'error');
+    } finally {
+      setTesting(false);
+    }
+  };
+
+  return (
+    <div className="card col" style={{ gap: 12 }}>
+      <h2 className="h3">AI Gateway CrewOS — IA gratuite hybride</h2>
+      <p className="small muted">
+        Par défaut, l’intelligence est intégrée et légère dans BeatCrew : moteurs symboliques, règles expertes des 12 agents, goût/statistiques, RAG léger, cache et distillation.
+        Aucune application Hugging Face, Ollama ou LM Studio en parallèle n’est requise sur ton PC. L’AI Gateway ajoute seulement un renfort cloud gratuit ponctuel
+        pour le raisonnement lourd non sensible ou autorisé ; ses résultats utiles sont distillés localement. Ollama/LM Studio restent des options avancées désactivées par défaut.
+      </p>
+      <div className="row wrap">
+        <button className={`chip ${s.aiGatewayEnabled ? 'on' : ''}`} aria-pressed={s.aiGatewayEnabled} onClick={() => set({ aiGatewayEnabled: !s.aiGatewayEnabled })}>
+          AI Gateway {s.aiGatewayEnabled ? 'activé' : 'désactivé'}
+        </button>
+      </div>
+      <div className="field">
+        <label>Politique de routage</label>
+        <div className="seg" role="group" aria-label="Politique IA" style={{ flexWrap: 'wrap' }}>
+          {AI_POLICIES.map((p) => (
+            <button key={p.id} className={s.aiPolicy === p.id ? 'on' : ''} aria-pressed={s.aiPolicy === p.id} onClick={() => set({ aiPolicy: p.id })}>{p.label}</button>
+          ))}
+        </div>
+        <p className="tiny muted">Hybride recommandé : intelligence intégrée pour le personnel/sensible, cloud gratuit ponctuel pour le lourd non sensible, distillation locale ensuite.</p>
+      </div>
+      <div className="field">
+        <label htmlFor="ai-provider">Fournisseur</label>
+        <select
+          id="ai-provider"
+          value={s.aiProvider}
+          onChange={(e) => {
+            const provider = e.target.value as AiProviderId;
+            const next = aiPreset(provider);
+            set({ aiProvider: provider, ...(next.baseUrl ? { aiBaseUrl: next.baseUrl } : {}) });
+          }}
+        >
+          {AI_PROVIDER_PRESETS.map((p) => <option key={p.id} value={p.id}>{p.label}</option>)}
+        </select>
+        <p className="tiny muted">{preset.hint}</p>
+      </div>
+      <div className="field">
+        <label htmlFor="ai-base-url">Adresse de l’endpoint (compatible OpenAI)</label>
+        <input
+          id="ai-base-url"
+          className="input"
+          value={s.aiBaseUrl}
+          onChange={(e) => set({ aiBaseUrl: e.target.value })}
+          onBlur={(e) => {
+            const clean = normalizeAiBaseUrl(e.target.value);
+            if (clean) set({ aiBaseUrl: clean });
+            else useStore.getState().toast('Adresse IA refusée : https requis hors réseau local, sans clé dans l’URL.', 'error');
+          }}
+          autoComplete="off"
+          spellCheck={false}
+          placeholder="http://localhost:11434/v1"
+        />
+        <p className="tiny muted">{local ? 'Endpoint local : les demandes restent sur ton réseau.' : 'Endpoint cloud : seules les demandes autorisées par la politique y partent.'}</p>
+      </div>
+      <div className="field">
+        <label htmlFor="ai-model">Modèle</label>
+        <input
+          id="ai-model"
+          className="input"
+          value={s.aiModel}
+          onChange={(e) => set({ aiModel: e.target.value })}
+          autoComplete="off"
+          spellCheck={false}
+          placeholder={s.aiProvider === 'openrouter' ? '…:free' : 'nom du modèle chez le fournisseur'}
+        />
+      </div>
+      {!local && (
+        <div className="field">
+          <label htmlFor="ai-key">Clé API du fournisseur gratuit</label>
+          <div className="row">
+            <input id="ai-key" className="input grow" type={showKey ? 'text' : 'password'} value={s.aiApiKey} onChange={(e) => set({ aiApiKey: e.target.value.trim() })} autoComplete="off" spellCheck={false} placeholder="ta clé personnelle" />
+            <button className="btn icon small" aria-pressed={showKey} onClick={() => setShowKey(!showKey)} aria-label={showKey ? 'Masquer la clé IA' : 'Afficher la clé IA'}><Icon name="key" /></button>
+          </div>
+          {keyStorageWarning(secretStoreKind(), s.aiApiKey, !!s.aiClearKeyConsent) === 'secure' ? (
+            <p className="tiny muted">Elle reste sur cet appareil, chiffrée par le système, et n’est envoyée qu’à ce fournisseur. Jamais dans un bundle CrewLink.</p>
+          ) : (
+            <div className="col" style={{ gap: 6 }}>
+              <p className="small">
+                <strong>⚠ Pas de coffre chiffré sur cet appareil.</strong> Sans ton consentement, cette clé reste en mémoire pour la session seulement.
+              </p>
+              <label className="row" style={{ gap: 8, alignItems: 'flex-start' }}>
+                <input type="checkbox" checked={!!s.aiClearKeyConsent} onChange={(e) => set({ aiClearKeyConsent: e.target.checked })} style={{ marginTop: 3 }} />
+                <span className="small">Je comprends : garder cette clé IA sur cet appareil {secretStoreKind() === 'basic' ? 'sous simple obfuscation' : 'en clair'}.</span>
+              </label>
+              {s.aiApiKey && (
+                <div className="row wrap">
+                  <button className="chip" onClick={() => set({ aiApiKey: '', aiClearKeyConsent: false })}>Effacer la clé IA</button>
+                </div>
+              )}
+            </div>
+          )}
+        </div>
+      )}
+      <div className="row wrap">
+        <button className="btn small" disabled={!s.aiGatewayEnabled || testing || DEMO} onClick={() => void test()}>
+          {testing ? <span className="spinner" /> : <Icon name="bolt" />} Tester la connexion IA
+        </button>
+        <button className="btn small ghost" onClick={() => useStore.getState().setView('crewos')}>Ouvrir l’écran CrewOS</button>
+        <button className="btn small ghost" onClick={() => useStore.getState().setView('studio')}>Ouvrir Studio OS</button>
+      </div>
+      <div className="field">
+        <label htmlFor="autonomy-level-settings">Autonomie des agents</label>
+        <select id="autonomy-level-settings" value={s.autonomyLevel} onChange={(e) => set({ autonomyLevel: Number(e.target.value) as 0 | 1 | 2 | 3 | 4 })}>
+          <option value={0}>0 · Manuel</option>
+          <option value={1}>1 · Suggestions</option>
+          <option value={2}>2 · Supervisé</option>
+          <option value={3}>3 · Autonome borné</option>
+          <option value={4}>4 · Studio autonome borné</option>
+        </select>
+        <p className="tiny muted">Publier, vendre, dépenser, contacter, supprimer, partager du sensible ou télécharger une licence ambiguë demandent toujours ton approbation.</p>
+      </div>
+      <label className="row" style={{ gap: 8, alignItems: 'flex-start' }}>
+        <input type="checkbox" checked={s.localIntelligenceEnabled} onChange={(e) => set({ localIntelligenceEnabled: e.target.checked })} style={{ marginTop: 3 }} />
+        <span className="small">Intelligence intégrée légère active (RAG, goût, cache/distillation, précalcul idle ; budgets CPU/RAM/batterie stricts).</span>
+      </label>
+      <div className="field">
+        <label htmlFor="spotify-client-settings">Spotify TasteBridge — Client ID public</label>
+        <input id="spotify-client-settings" className="input" value={s.spotifyClientId} onChange={(e) => set({ spotifyClientId: e.target.value.trim() })} autoComplete="off" spellCheck={false} />
+        <p className="tiny muted">Métadonnées seulement. Aucun audio Spotify, aucun token dans CrewLink.</p>
+      </div>
+      <div className="field">
+        <label htmlFor="spotify-redirect-settings">Spotify — Redirect URI</label>
+        <input id="spotify-redirect-settings" className="input" value={s.spotifyRedirectUri} onChange={(e) => set({ spotifyRedirectUri: e.target.value.trim() })} autoComplete="off" spellCheck={false} placeholder="beatcrew://spotify-callback" />
+      </div>
+      {DEMO && <p className="tiny muted">Démo web : aucun appel réseau, l’AI Gateway se configure dans l’app Android ou Windows.</p>}
+    </div>
+  );
+}
+
+export function SettingsView() {
+  const s = useStore((st) => st.settings);
+  const set = useStore.getState().setSettings;
+  const [show, setShow] = useState(false);
+  const [testing, setTesting] = useState(false);
+  // Texte en cours de saisie du plafond ; null = on affiche la valeur enregistrée.
+  // Vider le champ ne désactive donc jamais le plafond par accident.
+  const [costText, setCostText] = useState<string | null>(null);
+  // les chiffres des crédits vivent dans les données entraînées, un chunk
+  // séparé chargé à l'ouverture de cet écran (voir trained-data.ts)
+  const [credits, setCredits] = useState<{ bars: number; heard: number } | null>(null);
+  useEffect(() => {
+    let alive = true;
+    void ensureTrainedData()
+      .then(() => {
+        if (alive) setCredits({ bars: grooveSummary().reduce((a, f) => a + f.bars, 0), heard: referencesHeard() });
+      })
+      .catch(() => {
+        /* crédits sans chiffres plutôt qu'un écran cassé */
+      });
+    return () => {
+      alive = false;
+    };
+  }, []);
+
+  const commitCost = () => {
+    if (costText === null) return;
+    const value = Number(costText.replace(',', '.'));
+    setCostText(null);
+    if (costText.trim() === '' || !Number.isFinite(value) || value < 0) return; // saisie invalide : on garde l’ancienne valeur
+    set({ maxCostPerRequestUsd: sanitizeMaxCostPerRequestUsd(value) });
+  };
+
+  const test = async () => {
+    setTesting(true);
+    // le SDK Anthropic n'est chargé qu'ici (et au premier usage du mode
+    // Claude) : ouvrir les réglages en mode local ne le parse pas
+    let describeApiError: ((e: unknown) => string) | null = null;
+    try {
+      const [{ default: Anthropic }, crew] = await Promise.all([import('@anthropic-ai/sdk'), import('../../agents/claude/crew')]);
+      describeApiError = crew.describeApiError;
+      const client = new Anthropic({ apiKey: s.apiKey, dangerouslyAllowBrowser: true, maxRetries: 1 });
+      const m = await client.models.retrieve(s.model);
+      useStore.getState().toast(`Clé valide : ${m.display_name ?? m.id} est disponible.`);
+    } catch (e) {
+      useStore.getState().toast(describeApiError ? describeApiError(e) : e instanceof Error ? e.message : String(e), 'error');
+    } finally {
+      setTesting(false);
+    }
+  };
+
+  return (
+    <div className="view">
+      <div className="grid2">
+        <div className="card col" style={{ gap: 12 }}>
+          <h2 className="h3">Agents Claude</h2>
+          <p className="small muted">
+            Sans clé, l’équipe locale fait tout sur l’appareil. Avec ta clé d’API Anthropic, Maestro et ses spécialistes Claude comprennent n’importe quelle demande, écrivent eux-mêmes les notes et délèguent entre eux. L’utilisation est facturée sur ton compte Anthropic.
+          </p>
+          {DEMO ? (
+            <p className="small muted">
+              Le mode Claude n’est pas disponible dans cette démo web, qui ne fait aucun appel réseau : aucune clé ne t’est demandée ici. Installe l’app Android ou Windows pour utiliser Maestro et ses spécialistes avec ta clé.
+            </p>
+          ) : (
+            <>
+              <div className="field">
+                <label htmlFor="set-key">Clé d’API Anthropic</label>
+                <div className="row">
+                  <input id="set-key" className="input grow" type={show ? 'text' : 'password'} value={s.apiKey} placeholder="sk-ant-…" onChange={(e) => set({ apiKey: e.target.value.trim() })} autoComplete="off" spellCheck={false} />
+                  <button className="btn icon small" aria-pressed={show} onClick={() => setShow(!show)} aria-label={show ? 'Masquer la clé' : 'Afficher la clé'}><Icon name="key" /></button>
+                </div>
+                {keyStorageWarning(secretStoreKind(), s.apiKey, !!s.clearKeyConsent) === 'secure' ? (
+                  <p className="tiny muted">
+                    Elle reste sur cet appareil, chiffrée par le système ({platform.isAndroid ? 'Keystore Android' : 'coffre de l’ordinateur'}), et n’est envoyée qu’à l’API d’Anthropic.
+                  </p>
+                ) : (
+                  <div className="col" style={{ gap: 6 }}>
+                    <p className="small">
+                      <strong>⚠ Pas de coffre chiffré sur cet appareil.</strong>{' '}
+                      {secretStoreKind() === 'basic'
+                        ? 'Le trousseau Linux est indisponible : le système ne propose qu’une obfuscation (basic_text), pas un vrai chiffrement. Une clé gardée ici serait lisible par quiconque accède à tes fichiers.'
+                        : 'Si tu gardes la clé ici, elle sera stockée en clair dans le stockage local de l’app, lisible par quiconque accède à ce profil ou à ces fichiers.'}{' '}
+                      Utilise une clé dédiée à BeatCrew, révocable, avec une limite de dépense dans la console Anthropic.
+                    </p>
+                    <label className="row" style={{ gap: 8, alignItems: 'flex-start' }}>
+                      <input
+                        type="checkbox"
+                        checked={!!s.clearKeyConsent}
+                        onChange={(e) => set({ clearKeyConsent: e.target.checked })}
+                        style={{ marginTop: 3 }}
+                      />
+                      <span className="small">
+                        Je comprends : garder ma clé sur cet appareil {secretStoreKind() === 'basic' ? 'sous cette simple obfuscation' : 'en clair'}.
+                        Sans cette case, la clé reste en mémoire pour cette session seulement et disparaît à la fermeture.
+                      </span>
+                    </label>
+                    {s.apiKey && s.clearKeyConsent && (
+                      <div className="row wrap">
+                        <span className="tiny muted">Clé gardée {secretStoreKind() === 'basic' ? 'obfusquée' : 'en clair'} sur cet appareil, à ta demande.</span>
+                        <button className="chip" onClick={() => set({ apiKey: '', clearKeyConsent: false })}>Effacer la clé</button>
+                      </div>
+                    )}
+                  </div>
+                )}
+              </div>
+              <div className="row wrap">
+                <button className="btn small" disabled={!s.apiKey || testing} onClick={() => void test()}>{testing ? <span className="spinner" /> : <Icon name="bolt" />} Tester la clé</button>
+                <button className="btn small ghost" onClick={() => openExternal('https://console.anthropic.com/settings/keys')}>Créer une clé (console Anthropic)</button>
+              </div>
+            </>
+          )}
+          <div className="field">
+            <label>Mode par défaut</label>
+            <div className="seg" role="group" aria-label="Mode par défaut">
+              <button className={s.agentMode === 'local' ? 'on' : ''} aria-pressed={s.agentMode === 'local'} onClick={() => set({ agentMode: 'local' })}>Intégrés légers</button>
+              <button className={s.agentMode === 'gateway' ? 'on' : ''} aria-pressed={s.agentMode === 'gateway'} onClick={() => set({ agentMode: 'gateway' })}>Cloud gratuit + outils</button>
+              <button className={s.agentMode === 'claude' ? 'on' : ''} aria-pressed={s.agentMode === 'claude'} onClick={() => set({ agentMode: 'claude' })}>Claude</button>
+            </div>
+          </div>
+          <div className="field">
+            <label htmlFor="set-model">Modèle de Maestro (producteur)</label>
+            <select id="set-model" value={s.model} onChange={(e) => set({ model: e.target.value })}>
+              {CLAUDE_MODELS.map((m) => <option key={m.id} value={m.id}>{m.label} — {m.input} $ / {m.output} $ par million de jetons</option>)}
+            </select>
+            <p className="tiny muted">{modelInfo(s.model).note}</p>
+          </div>
+          <div className="field">
+            <label htmlFor="set-smodel">Modèle des spécialistes</label>
+            <select id="set-smodel" value={s.specialistModel} onChange={(e) => set({ specialistModel: e.target.value })}>
+              {CLAUDE_MODELS.map((m) => <option key={m.id} value={m.id}>{m.label}</option>)}
+            </select>
+          </div>
+          <div className="row wrap" style={{ gap: 14 }}>
+            <div className="field">
+              <label htmlFor="set-effort">Réflexion de Maestro</label>
+              <select id="set-effort" value={s.effort} onChange={(e) => set({ effort: e.target.value as Effort })}>
+                {EFFORTS.map((x) => <option key={x.id} value={x.id}>{x.label}</option>)}
+              </select>
+            </div>
+            <div className="field">
+              <label htmlFor="set-seffort">Réflexion des spécialistes</label>
+              <select id="set-seffort" value={s.specialistEffort} onChange={(e) => set({ specialistEffort: e.target.value as Effort })}>
+                {EFFORTS.map((x) => <option key={x.id} value={x.id}>{x.label}</option>)}
+              </select>
+            </div>
+            <div className="field">
+              <label htmlFor="set-turns">Tours max</label>
+              <input id="set-turns" className="input" type="number" min={5} max={120} value={s.maxTurns} onChange={(e) => set({ maxTurns: Math.max(5, Math.min(120, +e.target.value || 40)) })} style={{ width: 90 }} />
+            </div>
+          </div>
+          <div className="field">
+            <label htmlFor="set-cost-cap">Plafond de coût par demande (USD)</label>
+            <input
+              id="set-cost-cap"
+              className="input"
+              type="number"
+              min={0}
+              max={MAX_COST_PER_REQUEST_USD_LIMIT}
+              step={0.5}
+              value={costText ?? String(s.maxCostPerRequestUsd)}
+              onChange={(e) => setCostText(e.target.value)}
+              onBlur={commitCost}
+              onKeyDown={(e) => { if (e.key === 'Enter') e.currentTarget.blur(); }}
+              style={{ width: 110 }}
+            />
+            <p className="tiny muted">
+              Maestro et ses spécialistes s’arrêtent proprement avant tout nouvel appel dès que ce montant estimé est atteint pour une seule demande (le dernier appel, déjà facturé, peut le dépasser). Par défaut : {DEFAULT_MAX_COST_PER_REQUEST_USD} $. Mets 0 pour ne pas avoir de plafond ; vider le champ ne change rien.
+            </p>
+            {s.maxCostPerRequestUsd === 0 && (
+              <p className="tiny">Aucun plafond : une demande qui boucle peut coûter très cher sur ta clé. Pense à surveiller le compteur et le bouton « Arrêter ».</p>
+            )}
+          </div>
+        </div>
+
+        <AiGatewaySettings />
+
+        <Banks />
+
+        <div className="card col" style={{ gap: 12 }}>
+          <h2 className="h3">Préférences</h2>
+          <div className="row wrap">
+            <button className={`chip ${s.metronome ? 'on' : ''}`} aria-pressed={s.metronome} onClick={() => set({ metronome: !s.metronome })}>Métronome</button>
+            <button className={`chip ${s.frenchNotes ? 'on' : ''}`} aria-pressed={s.frenchNotes} onClick={() => set({ frenchNotes: !s.frenchNotes })}>Notes en Do Ré Mi</button>
+          </div>
+          <div className="sep" />
+          <h2 className="h3">Tes goûts</h2>
+          <p className="small muted">
+            Après chaque beat, « J’aime » ou « Pas pour moi » apprend à Visio les sous-styles, les instruments et les tempos que tu préfères, style par style. Tout reste sur cet appareil. {tasteCount(loadTaste()) ? `${tasteCount(loadTaste())} avis enregistrés.` : 'Aucun avis pour l’instant.'}
+          </p>
+          <div className="row wrap">
+            <button className="chip" onClick={() => { resetTaste(); useStore.getState().toast('Goûts effacés : Visio repart de zéro.'); }}>Effacer mes goûts</button>
+          </div>
+          <div className="sep" />
+          <h2 className="h3">À propos</h2>
+          <p className="small muted">
+            BeatCrew 1.0 · {platform.name()} · moteur audio Web Audio, sons de batterie et disques samplés générés par l’app (libres de droits). Projets enregistrés automatiquement sur l’appareil.
+          </p>
+          {platform.isAndroid && (
+            <p className="small muted">
+              Sauvegarde Android : tes projets, samples et banques importées sont inclus dans la sauvegarde automatique d’Android (cloud et transfert vers un nouveau téléphone), pour ne pas perdre ton travail en changeant d’appareil. Ta clé API n’y est jamais : elle reste chiffrée sur ce téléphone. Tu peux couper la sauvegarde de l’app dans les réglages Android.
+            </p>
+          )}
+          <p className="small muted">Raccourcis : espace = lecture, Ctrl+Z / Ctrl+Y = annuler / rétablir, touches 1-4, A-R, Q-F, W-V = pads.</p>
+          <div className="sep" />
+          <h2 className="h3">Crédits et licences</h2>
+          <p className="small muted">
+            Groove des batteurs : les modèles de placement, de nuances, de grooves et de fills de Kicko sont appris sur le Groove MIDI Dataset (Magenta, Google LLC), sous licence Creative Commons Attribution 4.0 — J. Gillick, A. Roberts, J. Engel, M. Gorman, P. Bamman, « Learning to Groove with Inverse Sequence Transformations », ICML 2019 ({credits ? credits.bars : '…'} mesures de batteurs professionnels). Aucun enregistrement n’est embarqué : seulement des statistiques.
+          </p>
+          <p className="small muted">
+            Références de mix et d’arrangement : Mixo, Masta et Visio visent les mesures (volume, punch, largeur, courbe tonale, mouvement de l’énergie) de {credits ? credits.heard : '…'} productions publiées par des netlabels sous licences Creative Commons sur l’Internet Archive, écoutées par l’oreille de l’équipe. Seules des statistiques par style sont embarquées : aucun son ni aucune note. Merci à leurs artistes ; la liste complète est dans le dépôt (training/CORPUS.md).
+          </p>
+          <Notices />
+          <p className="small muted">
+            Contenu généré par IA : les beats sont composés avec l’assistance d’agents d’IA (locaux ou Claude). Chaque WAV exporté l’indique dans ses métadonnées (titre, logiciel, mention « AI-generated content »). Les sons de batterie, les instruments et les disques samplés sont synthétisés par l’app : aucun échantillon tiers à déclarer.
+          </p>
+        </div>
+      </div>
+    </div>
+  );
+}

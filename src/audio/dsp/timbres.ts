@@ -1,0 +1,174 @@
+// Spectral timbres for the sustained instruments. A sine, a saw or a square
+// through a filter all end up sounding like "a synth"; real sustained
+// instruments are defined by which harmonics they have and by the fixed
+// resonances that shape them: the drawbars of an organ, the body of a violin,
+// the bell of a trumpet, the reed of a clarinet (odd harmonics), the vowels
+// of a choir (formants). Each timbre gives the harmonic amplitudes for a note,
+// played back by the oscillators as a custom waveform.
+
+import type { Timbre } from '../../core/types';
+
+export type { Timbre };
+
+interface Formant {
+  /** centre, Hz */
+  f: number;
+  /** bandwidth, Hz */
+  bw: number;
+  /** level, dB */
+  db: number;
+}
+
+interface TimbreSpec {
+  label: string;
+  /** the oscillator runs at this ratio of the note (an organ's 16' foot sounds an octave down) */
+  ratio: number;
+  /** amplitude of harmonic n (1-based) before the formants */
+  source: (n: number) => number;
+  /** fixed resonances in Hz, added on top of a floor (dB) */
+  formants?: Formant[];
+  floorDb?: number;
+  /** highest harmonic frequency kept, Hz */
+  maxHz?: number;
+}
+
+/** Hammond-style drawbar levels (0-8) for 16', 5 1/3', 8', 4', 2 2/3', 2', 1 3/5', 1 1/3', 1'. */
+function drawbars(levels: number[]): (n: number) => number {
+  // in harmonics of the 16' foot: 1, 3, 2, 4, 6, 8, 10, 12, 16
+  const slots = [1, 3, 2, 4, 6, 8, 10, 12, 16];
+  const amp = new Map<number, number>();
+  slots.forEach((h, i) => {
+    if (levels[i] > 0) amp.set(h, Math.pow(10, ((levels[i] - 8) * 3) / 20));
+  });
+  return (n) => amp.get(n) ?? 0;
+}
+
+export const TIMBRES: Record<Timbre, TimbreSpec> = {
+  'organ-gospel': { label: 'Orgue gospel', ratio: 0.5, source: drawbars([8, 8, 8, 8, 0, 0, 0, 0, 0]) },
+  'organ-jazz': { label: 'Orgue jazz', ratio: 0.5, source: drawbars([8, 8, 8, 0, 0, 0, 0, 0, 0]) },
+  'organ-full': { label: 'Orgue plein', ratio: 0.5, source: drawbars([8, 8, 8, 8, 8, 8, 8, 8, 8]) },
+  'organ-house': { label: 'Orgue house', ratio: 0.5, source: drawbars([0, 0, 8, 8, 6, 8, 0, 0, 8]) },
+  strings: {
+    label: 'Cordes (violons)',
+    ratio: 1,
+    source: (n) => 1 / n,
+    // air and wood modes of the body, the bridge hill around 2.5-3 kHz
+    formants: [{ f: 280, bw: 90, db: 6 }, { f: 480, bw: 150, db: 3 }, { f: 1000, bw: 300, db: 2 }, { f: 2700, bw: 1100, db: 7 }],
+    floorDb: -6,
+    maxHz: 9000,
+  },
+  cello: {
+    label: 'Violoncelle',
+    ratio: 1,
+    source: (n) => 1 / n,
+    formants: [{ f: 110, bw: 50, db: 5 }, { f: 220, bw: 90, db: 4 }, { f: 420, bw: 200, db: 3 }, { f: 1500, bw: 700, db: 5 }],
+    floorDb: -6,
+    maxHz: 6000,
+  },
+  brass: {
+    label: 'Trompette',
+    ratio: 1,
+    source: (n) => Math.pow(n, -0.6),
+    formants: [{ f: 1200, bw: 900, db: 8 }, { f: 2500, bw: 1200, db: 2 }],
+    floorDb: -10,
+    maxHz: 7000,
+  },
+  horn: {
+    label: 'Cor',
+    ratio: 1,
+    source: (n) => Math.pow(n, -0.9),
+    formants: [{ f: 450, bw: 300, db: 8 }, { f: 900, bw: 500, db: 3 }],
+    floorDb: -14,
+    maxHz: 3500,
+  },
+  sax: {
+    label: 'Saxophone',
+    ratio: 1,
+    source: (n) => Math.pow(n, -0.7),
+    formants: [{ f: 500, bw: 200, db: 6 }, { f: 1500, bw: 500, db: 7 }, { f: 2700, bw: 700, db: 3 }],
+    floorDb: -10,
+    maxHz: 8000,
+  },
+  clarinet: {
+    label: 'Clarinette',
+    ratio: 1,
+    // a closed pipe: the odd harmonics carry the sound in the low register
+    source: (n) => (n % 2 === 1 ? 1 / n : 0.12 / n),
+    formants: [{ f: 1500, bw: 1500, db: 2 }],
+    floorDb: -2,
+    maxHz: 6000,
+  },
+  flute: {
+    label: 'Flûte',
+    ratio: 1,
+    source: (n) => [1, 0.32, 0.14, 0.06, 0.03, 0.015][n - 1] ?? 0,
+  },
+  whistle: {
+    label: 'Sifflement',
+    ratio: 1,
+    source: (n) => [1, 0.06, 0.01][n - 1] ?? 0,
+  },
+  'choir-ah': {
+    label: 'Chœur « ah »',
+    ratio: 1,
+    source: (n) => 1 / n,
+    formants: [{ f: 800, bw: 80, db: 0 }, { f: 1150, bw: 90, db: -6 }, { f: 2900, bw: 120, db: -32 }, { f: 3900, bw: 130, db: -20 }],
+    floorDb: -40,
+    maxHz: 5000,
+  },
+  'choir-oo': {
+    label: 'Chœur « ou »',
+    ratio: 1,
+    source: (n) => 1 / n,
+    formants: [{ f: 325, bw: 50, db: 0 }, { f: 700, bw: 60, db: -12 }, { f: 2530, bw: 170, db: -30 }],
+    floorDb: -44,
+    maxHz: 4000,
+  },
+  accordion: {
+    label: 'Accordéon',
+    ratio: 1,
+    source: (n) => Math.pow(n, -0.45),
+    formants: [{ f: 1200, bw: 1400, db: 4 }],
+    floorDb: -6,
+    maxHz: 7000,
+  },
+  harmonica: {
+    label: 'Harmonica',
+    ratio: 1,
+    source: (n) => Math.pow(n, -0.5),
+    formants: [{ f: 1800, bw: 900, db: 7 }, { f: 3200, bw: 900, db: 3 }],
+    floorDb: -8,
+    maxHz: 8000,
+  },
+};
+
+/** Gain in dB of a set of formants (resonances on a floor), at frequency f. */
+function formantDb(f: number, formants: Formant[], floorDb: number): number {
+  // sum the resonances' powers: each a band-pass with its own bandwidth
+  let power = Math.pow(10, floorDb / 10);
+  for (const r of formants) {
+    const x = (f - r.f) / (r.bw / 2);
+    power += Math.pow(10, r.db / 10) / (1 + x * x);
+  }
+  return 10 * Math.log10(power);
+}
+
+/**
+ * Harmonic amplitudes (index n = harmonic n of the oscillator, index 0 unused)
+ * for a note of frequency `hz`, up to the sample rate's limit.
+ */
+export function timbreHarmonics(timbre: Timbre, hz: number, sampleRate: number): Float32Array {
+  const spec = TIMBRES[timbre];
+  const f0 = hz * spec.ratio;
+  const top = Math.min(sampleRate * 0.45, spec.maxHz ?? 12000);
+  const count = Math.max(1, Math.min(96, Math.floor(top / f0)));
+  const amps = new Float32Array(count + 1);
+  for (let n = 1; n <= count; n++) {
+    let a = spec.source(n);
+    if (a > 0 && spec.formants) a *= Math.pow(10, formantDb(n * f0, spec.formants, spec.floorDb ?? -12) / 20);
+    amps[n] = a;
+  }
+  return amps;
+}
+
+export const TIMBRE_NAMES = Object.keys(TIMBRES) as Timbre[];

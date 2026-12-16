@@ -1,0 +1,312 @@
+// The sound designer: drum kits made for the style and mood, instrument
+// choice, small variations so two beats never sound exactly alike.
+
+import type { DrumModel, DrumSound, DrumType, KeySignature, SynthPatch, Track, TrackRole } from '../../core/types';
+import { mod, scalePitchClasses } from '../../core/theory';
+import { Rng } from '../../core/random';
+import { SYNTH_PRESETS, drumSound } from '../../core/presets';
+import { makeBassTrack, makeDrumTrack, makeSamplerTrack, makeSynthTrack } from '../../core/project';
+import { renderDrum } from '../../audio/dsp/drums';
+import type { SampleStore } from '../../audio/samples';
+import { GM_PROGRAM } from '../../audio/soundfont';
+import { GM_DRUMS } from '../../audio/midi';
+import type { BankFinder } from '../types';
+import type { GenreId, GenreProfile } from '../genres';
+import { moodTags } from '../genres';
+
+/**
+ * The machines each style's kits come from, with their weights: a beat picks
+ * one for its kit, and a drum or two may come from another (an analog kick
+ * under an acoustic snare is a classic of hip-hop).
+ */
+const KIT_MACHINES: Record<GenreId, Array<[DrumModel, number]>> = {
+  trap: [['hard', 3], ['analog', 3], ['digital', 1], ['classic', 1]],
+  drill: [['hard', 3], ['analog', 2], ['classic', 1]],
+  boombap: [['dusty', 4], ['acoustic', 3], ['classic', 1]],
+  lofi: [['dusty', 5], ['acoustic', 2], ['classic', 1]],
+  rnb: [['analog', 3], ['acoustic', 2], ['digital', 1], ['classic', 1]],
+  afrobeats: [['acoustic', 3], ['digital', 2], ['classic', 1]],
+  amapiano: [['digital', 3], ['acoustic', 2], ['classic', 1]],
+  afrotrap: [['hard', 2], ['acoustic', 2], ['analog', 1]],
+  reggaeton: [['analog', 2], ['digital', 2], ['hard', 1]],
+  house: [['digital', 4], ['acoustic', 1], ['classic', 1]],
+  ukg: [['digital', 3], ['acoustic', 1], ['dusty', 1]],
+  dnb: [['acoustic', 3], ['dusty', 2], ['digital', 1]],
+  jerseyclub: [['hard', 2], ['analog', 2], ['digital', 1]],
+  phonk: [['analog', 3], ['dusty', 2], ['hard', 1]],
+  rage: [['hard', 4], ['digital', 1]],
+};
+
+/** Hand percussion has one way of being made. */
+const ACOUSTIC_ONLY = new Set<DrumType>(['bongo', 'tambourine', 'clave', 'triangle', 'shaker']);
+
+export function buildKit(genre: GenreProfile, mood: string, rng: Rng, opts: { toms?: boolean } = {}): Track[] {
+  const tracks: Track[] = [];
+  const machines = KIT_MACHINES[genre.id] ?? [['classic', 1]];
+  const machine = rng.weighted(machines);
+  for (const spec of genre.drums) {
+    if (!rng.chance(spec.presence ?? 1)) continue;
+    const s: DrumSound = { ...drumSound(spec.type), ...spec.sound };
+    // the kit's machine, sometimes another one of the style's for this drum
+    s.model = ACOUSTIC_ONLY.has(spec.type) ? 'acoustic' : machines.length > 1 && rng.chance(0.22) ? rng.weighted(machines.filter(([m]) => m !== machine)) : machine;
+    // and each sound is new every time: pitch, length, colour, attack, grit
+    s.seed = rng.int(1, 9999);
+    s.decay = Math.max(0.3, s.decay * rng.float(0.78, 1.25));
+    s.tone = Math.max(0, Math.min(1, s.tone + rng.float(-0.15, 0.15)));
+    s.punch = Math.max(0, Math.min(1, s.punch + rng.float(-0.12, 0.12)));
+    s.noise = Math.max(0, Math.min(1, s.noise + rng.float(-0.12, 0.12)));
+    if (spec.role === 'kick' || spec.role === 'snare' || spec.type === 'conga' || spec.type === 'tom' || spec.type === 'bongo') s.tune += rng.float(-2.5, 2.5);
+    switch (mood) {
+      case 'sombre':
+        s.tone = Math.max(0, s.tone - 0.1);
+        s.decay *= 1.08;
+        break;
+      case 'agressif':
+        s.drive = Math.min(1, s.drive + 0.2);
+        s.punch = Math.min(1, s.punch + 0.1);
+        break;
+      case 'chill':
+      case 'planant':
+        s.tone = Math.max(0, s.tone - 0.12);
+        s.punch = Math.max(0, s.punch - 0.12);
+        break;
+      case 'énergique':
+        s.punch = Math.min(1, s.punch + 0.1);
+        s.tone = Math.min(1, s.tone + 0.05);
+        break;
+    }
+    s.tune = Math.round(s.tune * 10) / 10;
+    s.decay = Math.round(s.decay * 100) / 100;
+    s.tone = Math.round(s.tone * 100) / 100;
+    s.punch = Math.round(s.punch * 100) / 100;
+    s.noise = Math.round(s.noise * 100) / 100;
+    const t = makeDrumTrack(spec.type, { name: spec.name, role: spec.role, sound: s });
+    tracks.push(t);
+  }
+  // real drummers' fills need toms
+  if (opts.toms && !tracks.some((t) => t.drum?.type === 'tom')) {
+    const s: DrumSound = { ...drumSound('tom'), seed: rng.int(1, 9999), decay: Math.round(rng.float(0.9, 1.2) * 100) / 100, tone: mood === 'sombre' ? 0.42 : 0.5, model: machine === 'dusty' || machine === 'acoustic' ? machine : 'acoustic' };
+    tracks.push(makeDrumTrack('tom', { name: 'Toms', role: 'perc', sound: s }));
+  }
+  const hasClosed = tracks.some((t) => t.drum?.type === 'hat');
+  const hasOpen = tracks.some((t) => t.drum?.type === 'openhat');
+  for (const t of tracks) {
+    t.chokeGroup = hasClosed && hasOpen && (t.drum?.type === 'hat' || t.drum?.type === 'openhat') ? 1 : undefined;
+  }
+  return tracks;
+}
+
+/** Base pitch (Hz) of the pitched drum voices, as synthesized at tune 0, per machine. */
+const BASE_HZ: Partial<Record<DrumType, number>> = { kick: 52, kick808: 46, snare: 185, tom: 110, conga: 230, perc: 620, cowbell: 562, bongo: 420 };
+const MODEL_HZ: Partial<Record<DrumModel, Partial<Record<DrumType, number>>>> = {
+  analog: { kick: 49, kick808: 45, snare: 180, tom: 100, conga: 240, perc: 600, bongo: 380 },
+  digital: { kick: 55, kick808: 47, snare: 190, tom: 115, conga: 250 },
+  acoustic: { kick: 58, kick808: 50, snare: 195, tom: 105, conga: 230, perc: 520, cowbell: 540 },
+  dusty: { kick: 58, kick808: 50, snare: 195, tom: 105, conga: 230, perc: 520, cowbell: 540 },
+  hard: { kick: 50, kick808: 45, snare: 190, tom: 100, conga: 240, perc: 600 },
+};
+
+function baseHz(type: DrumType, model?: DrumModel): number | undefined {
+  return (model && MODEL_HZ[model]?.[type]) ?? BASE_HZ[type];
+}
+
+function toneFactor(type: DrumType, tone: number, model?: DrumModel): number {
+  const classic = !model || model === 'classic';
+  if (type === 'kick' || type === 'kick808') return classic ? 0.92 + tone * 0.2 : 0.9 + tone * 0.2;
+  if (type === 'snare') return classic ? 1 : model === 'acoustic' || model === 'dusty' ? 0.9 + tone * 0.2 : 0.9 + tone * 0.25;
+  if (type === 'tom' || type === 'conga' || type === 'perc' || type === 'bongo') return classic ? 0.88 + tone * 0.3 : model === 'acoustic' || model === 'dusty' ? 0.9 + tone * 0.25 : 0.88 + tone * 0.3;
+  return 1;
+}
+
+/**
+ * Tunes the pitched drums to the key, as producers do: kick and 808 kick on
+ * the root or the fifth, snare body, toms, congas and percussion on notes
+ * of the scale. Returns how many sounds were tuned.
+ */
+export function tuneKit(tracks: Track[], key: KeySignature): number {
+  const scale = scalePitchClasses(key);
+  const rootFifth = [key.root, mod(key.root + 7, 12)];
+  let tuned = 0;
+  for (const t of tracks) {
+    const d = t.drum;
+    const base = d ? baseHz(d.type, d.model) : undefined;
+    if (!d || !base) continue;
+    const f = base * toneFactor(d.type, d.tone, d.model) * Math.pow(2, d.tune / 12);
+    const midi = 69 + 12 * Math.log2(f / 440);
+    const targets = d.type === 'kick' || d.type === 'kick808' || d.type === 'cowbell' ? rootFifth : scale;
+    let best = midi;
+    let dist = Infinity;
+    for (let m = Math.floor(midi) - 7; m <= Math.ceil(midi) + 7; m++) {
+      if (!targets.includes(mod(m, 12))) continue;
+      if (Math.abs(m - midi) < dist) {
+        dist = Math.abs(m - midi);
+        best = m;
+      }
+    }
+    d.tune = Math.round((d.tune + best - midi) * 100) / 100;
+    tuned++;
+  }
+  return tuned;
+}
+
+/** Picks the preset whose tags fit the mood best (with some chance). */
+export function pickPreset(presets: string[], mood: string, rng: Rng): string {
+  const tags = moodTags(mood);
+  return rng.weighted(
+    presets.map((p, i) => {
+      const info = SYNTH_PRESETS[p];
+      const fit = info ? info.tags.filter((t) => tags.includes(t)).length : 0;
+      return [p, 1 + fit * 1.5 + (i === 0 ? 0.5 : 0)] as const;
+    }),
+  );
+}
+
+export function varySynth(patch: SynthPatch, mood: string, rng: Rng): SynthPatch {
+  const p = { ...patch };
+  // every beat plays its own version of the instrument: brightness, length,
+  // attack, width of the ensemble, depth of the vibrato
+  p.cutoff = Math.round(p.cutoff * rng.float(0.75, 1.3));
+  p.release = Math.round(p.release * rng.float(0.85, 1.3) * 1000) / 1000;
+  if (p.attack > 0.01) p.attack = Math.round(p.attack * rng.float(0.75, 1.35) * 1000) / 1000;
+  if (p.unison > 1) p.spread = Math.round(p.spread * rng.float(0.7, 1.4) * 10) / 10;
+  if (p.vibDepth > 0.01) {
+    p.vibDepth = Math.round(p.vibDepth * rng.float(0.65, 1.4) * 10) / 10;
+    p.vibRate = Math.round(p.vibRate * rng.float(0.88, 1.12) * 100) / 100;
+  }
+  if (mood === 'sombre' || mood === 'mélancolique') p.cutoff = Math.round(p.cutoff * 0.8);
+  if (mood === 'joyeux' || mood === 'énergique') p.cutoff = Math.round(p.cutoff * 1.15);
+  if (mood === 'planant') {
+    p.attack = Math.round(p.attack * 1.4 * 1000) / 1000;
+    p.release = Math.round(p.release * 1.5 * 1000) / 1000;
+  }
+  return p;
+}
+
+export interface InstrumentTrack {
+  track: Track;
+  /** comfortable MIDI range for this instrument */
+  range: [number, number];
+}
+
+/**
+ * The instruments a recording plays better than any synthesis: when the user
+ * imported a bank that has them (General MIDI program), Sona takes them there.
+ * Synth leads, pads and 808s stay BeatCrew's own.
+ */
+const RECORDED_FIRST = new Set([
+  'piano', 'epiano', 'wurli', 'harpsichord', 'clav', 'celesta', 'bells', 'musicbox', 'vibraphone', 'marimba',
+  'organ', 'jazzorgan', 'accordion', 'harmonica', 'nylon', 'guitar', 'eguitar', 'cello', 'pizzicato', 'harp',
+  'strings', 'choir', 'choiroo', 'brass', 'horns', 'sax', 'clarinet', 'flute', 'koto', 'kalimba', 'steelpan',
+]);
+
+/** The General MIDI kits each style prefers, best first (0 Standard, 8 Room, 16 Power, 32 Jazz, 40 Brush). */
+const KIT_PROGRAMS: Partial<Record<GenreId, number[]>> = {
+  boombap: [8, 32, 0],
+  lofi: [40, 32, 8, 0],
+  rnb: [0, 8],
+  afrobeats: [0, 8],
+  amapiano: [0, 8],
+  afrotrap: [16, 0],
+  house: [0, 8],
+  ukg: [0, 8],
+  dnb: [16, 8, 0],
+};
+
+/**
+ * Plays a melodic instrument from the user's banks when one fits (most of
+ * the time: the modelled instruments still come back now and then).
+ * Returns what was taken, for the log.
+ */
+export function recordedInstrument(inst: InstrumentTrack | undefined, preset: string | undefined, banks: BankFinder | undefined, rng: Rng): string | null {
+  const synth = inst?.track.kind === 'synth' ? inst.track.synth : undefined;
+  if (!banks || !synth || !preset || !RECORDED_FIRST.has(preset)) return null;
+  const program = GM_PROGRAM[preset];
+  if (program === undefined || !rng.chance(0.85)) return null;
+  const ref = banks.program(program);
+  if (!ref) return null;
+  synth.bank = ref;
+  return ref.name;
+}
+
+/**
+ * The acoustic drums of a kit (kick, snare, hats, cymbals, toms, hand
+ * percussion) played from a recorded kit of the user's banks. Returns the
+ * kit's name, or null when there is none or nothing acoustic to replace.
+ */
+export function recordedKit(kit: Track[], genreId: GenreId, banks: BankFinder | undefined): string | null {
+  if (!banks) return null;
+  const acoustic = kit.filter((t) => t.kind === 'drum' && t.drum && !t.sampleId && t.drum.model === 'acoustic' && t.drum.type !== 'riser' && t.drum.type !== 'impact' && t.drum.type !== 'kick808');
+  if (!acoustic.length) return null;
+  const ref = banks.kit(KIT_PROGRAMS[genreId] ?? [0, 8]);
+  if (!ref) return null;
+  for (const t of acoustic) {
+    // recorded drums keep their own pitch: the tuning was worked out for the synthesized ones
+    t.drum!.bank = { ...ref, note: GM_DRUMS[t.drum!.type] };
+    t.drum!.tune = 0;
+  }
+  return ref.name;
+}
+
+/**
+ * Makes the track for a melodic role. "drum:<type>" presets play a drum
+ * sound chromatically through the sampler (phonk cowbell melodies).
+ */
+export function makeInstrument(role: TrackRole, preset: string, mood: string, rng: Rng, samples: SampleStore): InstrumentTrack {
+  if (preset.startsWith('drum:')) {
+    const type = preset.slice(5) as 'cowbell';
+    const sr = 44100;
+    const data = renderDrum(drumSound(type, { seed: rng.int(1, 999), decay: 1.1 }), sr);
+    const meta = samples.add({ sampleRate: sr, channels: [data] }, { name: `Cowbell (${role === 'melody' ? 'mélodie' : role})`, source: 'render' });
+    const track = makeSamplerTrack(meta.id, {
+      name: 'Cowbell',
+      role,
+      sampler: { mode: 'chromatic', rootNote: 73, release: 0.05 },
+    });
+    return { track, range: [64, 84] };
+  }
+  const info = SYNTH_PRESETS[preset] ?? SYNTH_PRESETS.piano;
+  const track = makeSynthTrack(role, SYNTH_PRESETS[preset] ? preset : 'piano', info.label);
+  track.synth = varySynth(track.synth!, mood, rng);
+  return { track, range: info.range };
+}
+
+/**
+ * The basses each style is played with, and how often: a trap 808 can be
+ * long and deep or short and knocking, afrobeats and R&B often ride an
+ * electric bass, house a filtered analog bass. Amapiano is absent on
+ * purpose or by omission (to confirm): `makeBass` then falls back to the
+ * profile's own preset, the log drum.
+ */
+const BASS_CHOICES: Partial<Record<GenreId, Array<[string, number]>>> = {
+  trap: [['808', 3], ['808deep', 2], ['808dist', 2], ['808punch', 1]],
+  drill: [['808', 3], ['808deep', 2], ['808dist', 1]],
+  boombap: [['upright', 2], ['finger', 2], ['synthbass', 1], ['sub', 1], ['moog', 1]],
+  lofi: [['upright', 3], ['finger', 2], ['sub', 1]],
+  rnb: [['808', 2], ['finger', 2], ['808deep', 1], ['moog', 1], ['sub', 1]],
+  afrobeats: [['finger', 3], ['synthbass', 2], ['moog', 1], ['808', 1]],
+  afrotrap: [['808', 2], ['808punch', 2], ['finger', 1]],
+  reggaeton: [['808', 2], ['808punch', 2], ['sub', 1]],
+  house: [['synthbass', 2], ['moog', 2], ['finger', 1], ['acid', 1]],
+  ukg: [['reese', 2], ['synthbass', 2], ['moog', 1], ['sub', 1]],
+  dnb: [['reese', 3], ['sub', 2], ['moog', 1]],
+  jerseyclub: [['808', 2], ['808punch', 2]],
+  phonk: [['808dist', 3], ['808', 1], ['808punch', 1]],
+  rage: [['808dist', 2], ['808', 2], ['808punch', 1]],
+};
+
+export function makeBass(genre: GenreProfile, mood: string, rng: Rng): Track {
+  const choices = BASS_CHOICES[genre.id];
+  const preset = choices ? rng.weighted(mood === 'sombre' && choices.some(([c]) => c === '808deep') ? [...choices, ['808deep', 2] as [string, number]] : choices) : genre.bass.preset;
+  const t = makeBassTrack(preset);
+  if (t.bass) {
+    t.bass = {
+      ...t.bass,
+      decay: Math.round(t.bass.decay * rng.float(0.85, 1.2) * 100) / 100,
+      tone: Math.round(Math.max(0, Math.min(1, t.bass.tone + rng.float(-0.12, 0.12))) * 100) / 100,
+      punch: Math.round(Math.max(0, Math.min(1, t.bass.punch + rng.float(-0.1, 0.1))) * 100) / 100,
+    };
+    if (mood === 'agressif') t.bass.drive = Math.min(1, t.bass.drive + 0.2);
+    t.bass.drive = Math.max(t.bass.drive, genre.mix.bassDrive * 0.6);
+  }
+  return t;
+}

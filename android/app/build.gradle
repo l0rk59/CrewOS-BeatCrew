@@ -1,0 +1,90 @@
+apply plugin: 'com.android.application'
+
+import groovy.json.JsonSlurper
+
+// Version Android dérivée de package.json (source unique de vérité) :
+// - versionName = version semver de package.json, telle quelle ;
+// - versionCode = ((majeur * 100 + mineur) * 100 + correctif) * 10000 + build,
+//   où « build » est le numéro de run CI passé par la propriété Gradle
+//   beatcrewBuildNumber (0 en local). Exemple : 1.0.0, build 0 → 100000000 ;
+//   1.0.0, run CI 42 → 100000042 ; 1.2.3, build 0 → 102030000.
+// La formule est monotone : toute hausse de version semver ou de numéro de
+// run donne un versionCode plus grand, ce qu'exige Google Play à chaque
+// publication. Contraintes vérifiées ci-dessous : mineur et correctif ≤ 99,
+// build ≤ 9999, majeur ≤ 20 (plafond Play : 2100000000). Un suffixe de
+// pré-version (1.1.0-beta.1) ne change pas le code : distinguer ces builds
+// par le numéro de run. Si le workflow CI était recréé (numéro de run
+// reparti de zéro), forcer un code supérieur au dernier publié avec
+// -PbeatcrewVersionCode=<entier>.
+def beatcrewPackage = new JsonSlurper().parse(file("$projectDir/../../package.json"))
+def beatcrewVersionName = beatcrewPackage.version.toString()
+def semverParts = beatcrewVersionName.tokenize('-.')
+if (semverParts.size() < 3 || !semverParts[0..2].every { it.isInteger() && it.length() <= 2 }) {
+    throw new GradleException("Version illisible dans package.json : ${beatcrewVersionName} (semver attendu, majeur/mineur/correctif de 1 ou 2 chiffres)")
+}
+def (versionMajor, versionMinor, versionPatch) = semverParts[0..2].collect { it.toInteger() }
+if (versionMajor > 20) {
+    throw new GradleException("Majeur ${versionMajor} trop grand pour la formule versionCode (20 max, plafond Google Play)")
+}
+def buildNumberText = (project.findProperty('beatcrewBuildNumber') ?: '0').toString()
+if (!buildNumberText.isInteger() || buildNumberText.toInteger() < 0 || buildNumberText.toInteger() > 9999) {
+    throw new GradleException("beatcrewBuildNumber doit être un entier entre 0 et 9999, reçu : ${buildNumberText}")
+}
+def computedVersionCode = ((versionMajor * 100 + versionMinor) * 100 + versionPatch) * 10000 + buildNumberText.toInteger()
+def versionCodeOverride = project.findProperty('beatcrewVersionCode')?.toString()
+if (versionCodeOverride != null && (!versionCodeOverride.isInteger() || versionCodeOverride.toInteger() < 1 || versionCodeOverride.toInteger() > 2100000000)) {
+    throw new GradleException("beatcrewVersionCode doit être un entier entre 1 et 2100000000, reçu : ${versionCodeOverride}")
+}
+def beatcrewVersionCode = versionCodeOverride != null ? versionCodeOverride.toInteger() : computedVersionCode
+
+def androidxAppCompatVersion = rootProject.ext.androidxAppCompatVersion
+def androidxCoordinatorLayoutVersion = rootProject.ext.androidxCoordinatorLayoutVersion
+def coreSplashScreenVersion = rootProject.ext.coreSplashScreenVersion
+def junitVersion = rootProject.ext.junitVersion
+def androidxJunitVersion = rootProject.ext.androidxJunitVersion
+def androidxEspressoCoreVersion = rootProject.ext.androidxEspressoCoreVersion
+
+android {
+    namespace = "app.beatcrew.studio"
+    compileSdk = rootProject.ext.compileSdkVersion
+    defaultConfig {
+        applicationId "fr.lorenzo.crewosbeatcrew"
+        minSdkVersion rootProject.ext.minSdkVersion
+        versionCode beatcrewVersionCode
+        versionName beatcrewVersionName
+        testInstrumentationRunner "androidx.test.runner.AndroidJUnitRunner"
+        aaptOptions {
+             // Files and dirs to omit from the packaged assets dir, modified to accommodate modern web apps.
+             // Default: https://android.googlesource.com/platform/frameworks/base/+/282e181b58cf72b6ca770dc7ca5f91f135444502/tools/aapt/AaptAssets.cpp#61
+            ignoreAssetsPattern = '!.svn:!.git:!.ds_store:!*.scc:.*:!CVS:!thumbs.db:!picasa.ini:!*~'
+        }
+    }
+    buildTypes {
+        release {
+            minifyEnabled true
+            proguardFiles getDefaultProguardFile('proguard-android-optimize.txt'), 'proguard-rules.pro'
+        }
+    }
+}
+
+dependencies {
+    implementation fileTree(include: ['*.jar'], dir: 'libs')
+    implementation "androidx.appcompat:appcompat:$androidxAppCompatVersion"
+    implementation "androidx.coordinatorlayout:coordinatorlayout:$androidxCoordinatorLayoutVersion"
+    implementation "androidx.core:core-splashscreen:$coreSplashScreenVersion"
+    implementation project(':capacitor-android')
+    testImplementation "junit:junit:$junitVersion"
+    androidTestImplementation "androidx.test.ext:junit:$androidxJunitVersion"
+    androidTestImplementation "androidx.test.espresso:espresso-core:$androidxEspressoCoreVersion"
+}
+
+apply from: 'capacitor.build.gradle'
+
+try {
+    def servicesJSON = file('google-services.json')
+    if (servicesJSON.text) {
+        apply plugin: 'com.google.gms.google-services'
+    }
+} catch(Exception e) {
+    logger.info("google-services.json not found, google-services plugin not applied. Push Notifications won't work")
+}

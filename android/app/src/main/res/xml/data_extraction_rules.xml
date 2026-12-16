@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Android 12 and later: the projects (IndexedDB) are backed up and move to a
+     new phone; the WebView's local storage and the encrypted API key never do (the
+     Keystore key that decrypts it stays on the phone anyway). -->
+<data-extraction-rules>
+    <cloud-backup>
+        <exclude domain="root" path="app_webview/Default/Local Storage/" />
+        <exclude domain="sharedpref" path="beatcrew.secure.xml" />
+    </cloud-backup>
+    <device-transfer>
+        <exclude domain="root" path="app_webview/Default/Local Storage/" />
+        <exclude domain="sharedpref" path="beatcrew.secure.xml" />
+    </device-transfer>
+</data-extraction-rules>

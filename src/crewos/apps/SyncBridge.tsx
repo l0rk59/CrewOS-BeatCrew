@@ -1,0 +1,267 @@
+/** SyncBridge — fichiers partagés, bundle workspace, pont BeatCrew (CrewLink). */
+import { useRef, useState } from 'react';
+import { analyzeAudioFile } from '../core/audio';
+import {
+  exportCrewLink, mergeCrewLink, parseBeatcrewZip, validateCrewLink,
+} from '../core/crewlink';
+import { putBlob } from '../core/idb';
+import { useStore } from '../core/store';
+import { exportBundle, newId, validateBundle } from '../core/workspace';
+import type { Sample } from '../core/types';
+import { EmptyState, downloadFile, formatBytes, formatDate } from './shared';
+
+function base64ToBlob(base64: string, mime: string): Blob {
+  const binary = atob(base64.replace(/\s/g, ''));
+  const bytes = new Uint8Array(binary.length);
+  for (let i = 0; i < binary.length; i++) bytes[i] = binary.charCodeAt(i);
+  return new Blob([bytes], { type: mime });
+}
+
+export default function SyncBridge() {
+  const { state, dispatch, navigate } = useStore();
+  const [msg, setMsg] = useState('');
+  const [report, setReport] = useState<string[]>([]);
+  const bundleRef = useRef<HTMLInputElement>(null);
+  const crewlinkRef = useRef<HTMLInputElement>(null);
+  const beatcrewRef = useRef<HTMLInputElement>(null);
+
+  const exportWorkspace = () => {
+    const bundle = exportBundle(state);
+    downloadFile('crewos-workspace.bundle.json', JSON.stringify(bundle, null, 2));
+    dispatch({
+      type: 'file/register',
+      file: {
+        id: newId('file'), name: 'crewos-workspace.bundle.json', kind: 'bundle',
+        sizeBytes: JSON.stringify(bundle).length,
+        sourceApp: 'syncbridge', createdAt: Date.now(), updatedAt: Date.now(),
+      },
+    });
+    setMsg('Bundle exporté : métadonnées et structure du workspace (sans blobs audio, sans clés API — elles ne quittent jamais l’appareil).');
+  };
+
+  const importWorkspace = async (file: File) => {
+    const text = await file.text();
+    const result = validateBundle(text);
+    if (!result.ok) { setMsg(`Import refusé : ${result.error}`); return; }
+    if (!window.confirm(
+      `Remplacer le workspace actuel par ce bundle ?\nContenu : ${result.summary}\n` +
+      'Pense à exporter ton workspace actuel avant, au cas où.',
+    )) return;
+    dispatch({ type: 'workspace/import', state: result.state });
+    setMsg(`Workspace importé : ${result.summary}`);
+  };
+
+  const exportToBeatCrew = () => {
+    const doc = exportCrewLink(state);
+    downloadFile('crewos-vers-beatcrew.crewlink.json', JSON.stringify(doc, null, 2));
+    setMsg(
+      'Fichier CrewLink exporté (métadonnées, idées, notes, tâches, releases, goût/feedback — sans audio brut ni secret). ' +
+      'Importe-le dans BeatCrew pour synchroniser les deux applis.',
+    );
+  };
+
+  const importCrewLink = async (file: File) => {
+    const text = await file.text();
+    const result = validateCrewLink(text);
+    if (!result.ok) { setMsg(`Import CrewLink refusé : ${result.error}`); setReport([]); return; }
+    const outcome = mergeCrewLink(state, result.doc);
+    for (const blob of outcome.blobs) {
+      await putBlob(blob.key, base64ToBlob(blob.base64, blob.mime));
+    }
+    const summary = `CrewLink ${result.doc.app} fusionné : ${outcome.report.added} ajout(s), ` +
+      `${outcome.report.updated} mise(s) à jour, ${outcome.report.skippedOlder} ignoré(s) (version locale plus récente).`;
+    dispatch({ type: 'workspace/replace', state: outcome.state, message: summary });
+    setMsg(summary);
+    setReport(outcome.report.details.slice(0, 40));
+  };
+
+  const importBeatcrew = async (file: File) => {
+    const bytes = new Uint8Array(await file.arrayBuffer());
+    const result = parseBeatcrewZip(bytes);
+    if (!result.ok) { setMsg(`Import .beatcrew refusé : ${result.error}`); return; }
+    const { data } = result;
+    const t = Date.now();
+    const releaseId = newId('release');
+    const noteId = newId('note');
+    let samplesAdded = 0;
+    const newSamples: Sample[] = [];
+    for (const sf of data.sampleFiles) {
+      const blobKey = newId('blob');
+      const blob = new Blob([sf.bytes.slice()], { type: 'audio/wav' });
+      await putBlob(blobKey, blob);
+      let durationSec = 0;
+      let peaks: number[] = [];
+      let levelDb: number | undefined;
+      try {
+        const analysis = await analyzeAudioFile(
+          new File([blob], sf.name, { type: 'audio/wav' }),
+        );
+        durationSec = analysis.durationSec;
+        peaks = analysis.peaks;
+        levelDb = analysis.levelDb;
+      } catch { /* métadonnées seules si non décodable */ }
+      newSamples.push({
+        id: newId('sample'), name: sf.name.replace(/\.[^.]+$/, ''),
+        kind: 'file', blobKey, mime: 'audio/wav', sizeBytes: sf.bytes.length,
+        durationSec, peaks, levelDb, bpm: data.bpm, musicalKey: data.musicalKey,
+        type: 'autre', tags: ['beatcrew', data.projectTitle], favorite: false,
+        sourceApp: 'syncbridge', createdAt: t, updatedAt: t,
+      });
+      samplesAdded += 1;
+    }
+    dispatch({
+      type: 'workspace/replace',
+      message: `Projet BeatCrew « ${data.projectTitle} » importé : release + note + ${samplesAdded} sample(s).`,
+      state: {
+        ...state,
+        samples: [...newSamples, ...state.samples],
+        releases: [{
+          id: releaseId, title: data.projectTitle, artist: 'Lorenzo',
+          status: 'production', releaseDate: '', platforms: [],
+          checklist: [
+            'Composition terminée', 'Arrangement validé', 'Mix terminé', 'Mastering terminé',
+            'Pochette prête', 'Métadonnées (titre, crédits, ISRC)', 'Distribution programmée',
+            'Annonce réseaux sociaux',
+          ].map((label) => ({ id: newId('chk'), label, done: false })),
+          sourceApp: 'syncbridge', createdAt: t, updatedAt: t,
+        }, ...state.releases],
+        notes: [{
+          id: noteId, title: `Projet BeatCrew : ${data.projectTitle}`,
+          body: data.summary, tags: ['beatcrew', 'projet'],
+          sourceApp: 'syncbridge', createdAt: t, updatedAt: t,
+        }, ...state.notes],
+      },
+    });
+    setMsg(`Projet « ${data.projectTitle} » importé : 1 release, 1 note, ${samplesAdded} sample(s) dans SampleVault.`);
+    setReport([]);
+  };
+
+  return (
+    <div className="page">
+      <header className="page-head">
+        <h1>🔗 SyncBridge</h1>
+        <p className="subtitle">
+          Le pont entre tes applis et tes appareils. Aujourd’hui : transfert par fichier
+          validé. Demain : synchro LAN chiffrée PC ↔ Android (voir la roadmap) — elle
+          n’est pas encore active, et on ne prétendra pas le contraire.
+        </p>
+      </header>
+
+      {msg && <p className="notice" role="status">{msg}</p>}
+      {report.length > 0 && (
+        <section className="panel" aria-label="Rapport d’import">
+          <h2>Rapport d’import (fusion sans écrasement silencieux)</h2>
+          <ul className="feed mono">
+            {report.map((line, i) => <li key={i}><div className="feed-item static"><span>{line}</span></div></li>)}
+          </ul>
+        </section>
+      )}
+
+      <section className="panel" aria-label="Pont BeatCrew">
+        <h2>🎧 BeatCrew Bridge — CrewLink v1</h2>
+        <p>
+          CrewOS et BeatCrew partagent le même protocole <code>.crewlink.json</code> :
+          mêmes IDs, fusion par date de mise à jour, aucun secret, audio seulement si
+          explicite et léger.
+        </p>
+        <ul className="flow-list">
+          <li><strong>SampleVault → sampler BeatCrew</strong> : tes samples tagués (BPM, tonalité) alimentent le sampler.</li>
+          <li><strong>IdeaCatcher → nouveau projet / brief BeatCrew</strong> : accords, BPM et mood deviennent le point de départ.</li>
+          <li><strong>MindCrew → contexte des agents BeatCrew</strong> : tes notes et références nourrissent les 12 agents.</li>
+          <li><strong>AgentHub ↔ 12 agents BeatCrew</strong> : tâches et réponses circulent dans les deux sens.</li>
+          <li><strong>ReleaseDeck ← projets BeatCrew</strong> : chaque projet devient une sortie à piloter.</li>
+          <li><strong>Goût & feedback partagés</strong> : ce que tu aimes dans une appli apprend à l’autre.</li>
+          <li><strong>AI Gateway hybride commun</strong> : même politique local/cloud des deux côtés.</li>
+        </ul>
+        <div className="card-actions">
+          <button type="button" className="btn primary" onClick={exportToBeatCrew}>
+            ⬆ Exporter vers BeatCrew (.crewlink.json)
+          </button>
+          <button type="button" className="btn" onClick={() => crewlinkRef.current?.click()}>
+            ⬇ Importer un .crewlink.json
+          </button>
+          <button type="button" className="btn" onClick={() => beatcrewRef.current?.click()}>
+            ⬇ Importer un projet .beatcrew
+          </button>
+          <input
+            ref={crewlinkRef} type="file" accept=".json,.crewlink.json,application/json" className="sr-only"
+            aria-label="Choisir un fichier CrewLink à importer"
+            onChange={(e) => { const f = e.target.files?.[0]; if (f) void importCrewLink(f); e.target.value = ''; }}
+          />
+          <input
+            ref={beatcrewRef} type="file" accept=".beatcrew,.zip" className="sr-only"
+            aria-label="Choisir un projet BeatCrew à importer"
+            onChange={(e) => { const f = e.target.files?.[0]; if (f) void importBeatcrew(f); e.target.value = ''; }}
+          />
+        </div>
+        <p className="muted small">
+          Chaque fiche (sample, idée, note, tâche, release) a aussi son bouton
+          « Envoyer à BeatCrew » pour un export ciblé.
+        </p>
+      </section>
+
+      <section className="panel" aria-label="Bundle du workspace">
+        <h2>📦 Bundle du workspace CrewOS</h2>
+        <p>
+          Sauvegarde/restauration complète des métadonnées (samples, idées, notes,
+          tâches, releases, apprentissage). Les blobs audio restent sur l’appareil
+          d’origine ; les clés API ne sont jamais incluses.
+        </p>
+        <div className="card-actions">
+          <button type="button" className="btn primary" onClick={exportWorkspace}>⬆ Exporter le bundle</button>
+          <button type="button" className="btn" onClick={() => bundleRef.current?.click()}>⬇ Importer un bundle</button>
+          <input
+            ref={bundleRef} type="file" accept=".json,application/json" className="sr-only"
+            aria-label="Choisir un bundle CrewOS à importer"
+            onChange={(e) => { const f = e.target.files?.[0]; if (f) void importWorkspace(f); e.target.value = ''; }}
+          />
+          <button
+            type="button" className="btn danger"
+            onClick={() => {
+              if (window.confirm('Réinitialiser le workspace avec les données de démo ? Tes données actuelles seront perdues (exporte un bundle avant).')) {
+                dispatch({ type: 'workspace/reset' });
+                setMsg('Workspace réinitialisé avec la démo.');
+              }
+            }}
+          >
+            Réinitialiser la démo
+          </button>
+        </div>
+      </section>
+
+      <section className="panel" aria-label="Registre des fichiers partagés">
+        <h2>🗂️ Fichiers partagés ({state.files.length})</h2>
+        {state.files.length === 0 && (
+          <EmptyState>
+            Aucun fichier enregistré. Importe un sample dans SampleVault ou exporte un bundle.
+          </EmptyState>
+        )}
+        <ul className="feed">
+          {state.files.map((f) => (
+            <li key={f.id}>
+              <div className="feed-item static">
+                <strong>{f.name}</strong>
+                <span className="muted">
+                  {f.kind} · {formatBytes(f.sizeBytes)} · depuis {f.sourceApp} · {formatDate(f.createdAt)}
+                </span>
+                <span className="card-actions">
+                  {f.refKind === 'sample' && f.refId && (
+                    <button type="button" className="btn small ghost" onClick={() => navigate('samplevault', f.refId)}>
+                      Voir le sample
+                    </button>
+                  )}
+                  <button
+                    type="button" className="btn small danger"
+                    onClick={() => dispatch({ type: 'file/delete', id: f.id })}
+                  >
+                    Retirer du registre
+                  </button>
+                </span>
+              </div>
+            </li>
+          ))}
+        </ul>
+      </section>
+    </div>
+  );
+}

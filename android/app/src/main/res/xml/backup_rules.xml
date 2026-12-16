@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Android 11 and earlier: same rules, the API key stays on the phone. -->
+<full-backup-content>
+    <exclude domain="root" path="app_webview/Default/Local Storage/" />
+        <exclude domain="sharedpref" path="beatcrew.secure.xml" />
+</full-backup-content>

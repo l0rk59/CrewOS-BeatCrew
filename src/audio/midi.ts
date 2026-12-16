@@ -1,0 +1,156 @@
+// Standard MIDI File export (type 1): one MIDI track per BeatCrew track.
+
+import type { AutoParam, DrumType, Project } from '../core/types';
+import { collectEvents, playLength, sectionSpans, type PlayMode } from '../core/timeline';
+import { AUTO_PARAMS, autoToAudio, autoValueAt } from '../core/automation';
+
+const PPQ = 96;
+const TICKS_PER_STEP = PPQ / 4;
+
+/** General MIDI drum notes, so the file plays with any drum kit. */
+export const GM_DRUMS: Record<DrumType, number> = {
+  kick: 36,
+  kick808: 35,
+  snare: 38,
+  clap: 39,
+  snap: 39,
+  rim: 37,
+  hat: 42,
+  openhat: 46,
+  ride: 51,
+  crash: 49,
+  tom: 45,
+  conga: 63,
+  perc: 75,
+  cowbell: 56,
+  shaker: 70,
+  woodblock: 76,
+  bongo: 60,
+  tambourine: 54,
+  clave: 75,
+  triangle: 81,
+  riser: 55,
+  impact: 57,
+};
+
+/** The General MIDI drum map (keys 35 to 81), as most SoundFont kits follow it. */
+export const GM_DRUM_NAMES: Record<number, string> = {
+  35: 'Grosse caisse acoustique', 36: 'Grosse caisse', 37: 'Side stick (rim)', 38: 'Caisse claire', 39: 'Clap',
+  40: 'Caisse claire électrique', 41: 'Tom basse grave', 42: 'Charley fermé', 43: 'Tom basse', 44: 'Charley au pied',
+  45: 'Tom grave', 46: 'Charley ouvert', 47: 'Tom médium grave', 48: 'Tom médium', 49: 'Crash', 50: 'Tom aigu',
+  51: 'Ride', 52: 'Cymbale chinoise', 53: 'Cloche de ride', 54: 'Tambourin', 55: 'Splash', 56: 'Cowbell',
+  57: 'Crash 2', 58: 'Vibraslap', 59: 'Ride 2', 60: 'Bongo aigu', 61: 'Bongo grave', 62: 'Conga étouffée',
+  63: 'Conga ouverte', 64: 'Conga grave', 65: 'Timbale aiguë', 66: 'Timbale grave', 67: 'Agogo aigu',
+  68: 'Agogo grave', 69: 'Cabasa', 70: 'Maracas', 71: 'Sifflet court', 72: 'Sifflet long', 73: 'Guiro court',
+  74: 'Guiro long', 75: 'Claves', 76: 'Wood-block aigu', 77: 'Wood-block grave', 78: 'Cuica étouffée',
+  79: 'Cuica ouverte', 80: 'Triangle étouffé', 81: 'Triangle',
+};
+
+function vlq(n: number): number[] {
+  let v = Math.max(0, Math.round(n));
+  const bytes = [v & 0x7f];
+  v >>= 7;
+  while (v > 0) {
+    bytes.unshift((v & 0x7f) | 0x80);
+    v >>= 7;
+  }
+  return bytes;
+}
+
+function textMeta(type: number, text: string): number[] {
+  const bytes = Array.from(new TextEncoder().encode(text));
+  return [0xff, type, ...vlq(bytes.length), ...bytes];
+}
+
+function chunk(id: string, data: number[]): number[] {
+  const len = data.length;
+  return [...Array.from(id, (c) => c.charCodeAt(0)), (len >>> 24) & 0xff, (len >>> 16) & 0xff, (len >>> 8) & 0xff, len & 0xff, ...data];
+}
+
+const CC: Record<AutoParam, number> = { volume: 7, pan: 10, filter: 74, reverb: 91, delay: 94 };
+
+/**
+ * The curves of a track as MIDI controller values over the timeline (only
+ * where they change). Volume follows the gain (unity = 100), pan is centred
+ * on 64, the filter reads as brightness.
+ */
+export function automationControllers(project: Project, trackId: string, mode: PlayMode, patternId: string | undefined, total: number): Array<{ step: number; cc: number; value: number }> {
+  const spans =
+    mode === 'pattern'
+      ? [{ pattern: project.patterns.find((p) => p.id === patternId) ?? project.patterns[0], start: 0, end: total }]
+      : sectionSpans(project).map((s) => ({ pattern: project.patterns.find((p) => p.id === s.section.patternId), start: s.start, end: s.end }));
+  const out: Array<{ step: number; cc: number; value: number }> = [];
+  const last: Partial<Record<AutoParam, number>> = {};
+  const used = new Set<AutoParam>();
+  for (const sp of spans) for (const l of sp.pattern?.automation?.[trackId] ?? []) if (l.points.length) used.add(l.param);
+  for (const span of spans) {
+    for (const param of used) {
+      const lane = span.pattern?.automation?.[trackId]?.find((l) => l.param === param && l.points.length);
+      for (let st = span.start; st < span.end; st++) {
+        const v = lane ? autoValueAt(lane.points, st - span.start) : AUTO_PARAMS[param].neutral;
+        const a = autoToAudio(param, v);
+        const value = Math.max(0, Math.min(127, Math.round(param === 'volume' ? Math.sqrt(a) * 100 : param === 'pan' ? 64 + a * 63 : param === 'filter' ? v * 127 : Math.min(127, a * 21))));
+        if (last[param] === value) continue;
+        last[param] = value;
+        out.push({ step: st, cc: CC[param], value });
+      }
+    }
+  }
+  return out;
+}
+
+export function projectToMidi(project: Project, mode: PlayMode, patternId?: string): Uint8Array {
+  const total = playLength(project, mode, patternId);
+  const events = collectEvents(project, {
+    mode,
+    patternId,
+    from: 0,
+    to: total,
+    tracks: new Set(project.tracks.map((t) => t.id)),
+    flat: true,
+  });
+  const tracks: number[][] = [];
+  const tempo = Math.round(60000000 / project.bpm);
+  tracks.push(
+    chunk('MTrk', [
+      0, ...textMeta(0x03, project.name),
+      0, 0xff, 0x51, 0x03, (tempo >> 16) & 0xff, (tempo >> 8) & 0xff, tempo & 0xff,
+      0, 0xff, 0x58, 0x04, 4, 2, 24, 8,
+      0, 0xff, 0x2f, 0x00,
+    ]),
+  );
+  let melodicChannel = 0;
+  for (const track of project.tracks) {
+    const evs = events.filter((e) => e.track.id === track.id);
+    if (evs.length === 0) continue;
+    const isDrum = track.kind === 'drum';
+    const ch = isDrum ? 9 : melodicChannel;
+    if (!isDrum) {
+      melodicChannel = (melodicChannel + 1) % 16;
+      if (melodicChannel === 9) melodicChannel = 10;
+    }
+    const raw: Array<{ tick: number; bytes: number[]; order: number }> = [];
+    for (const e of evs) {
+      const pitch = isDrum && track.drum ? GM_DRUMS[track.drum.type] : Math.max(0, Math.min(127, Math.round(e.pitch)));
+      const vel = Math.max(1, Math.min(127, Math.round(e.vel * 127)));
+      const on = Math.round(e.step * TICKS_PER_STEP);
+      const off = Math.max(on + 1, Math.round(e.end * TICKS_PER_STEP));
+      raw.push({ tick: on, bytes: [0x90 | ch, pitch, vel], order: 1 });
+      raw.push({ tick: off, bytes: [0x80 | ch, pitch, 0], order: 0 });
+    }
+    // drawn automation as controllers: volume (7), pan (10), brightness (74), a value per sixteenth along each curve
+    for (const c of automationControllers(project, track.id, mode, patternId, total)) raw.push({ tick: Math.round(c.step * TICKS_PER_STEP), bytes: [0xb0 | ch, c.cc, c.value], order: 0 });
+    raw.sort((a, b) => a.tick - b.tick || a.order - b.order);
+    const data: number[] = [0, ...textMeta(0x03, track.name)];
+    let last = 0;
+    for (const r of raw) {
+      data.push(...vlq(r.tick - last), ...r.bytes);
+      last = r.tick;
+    }
+    data.push(0, 0xff, 0x2f, 0x00);
+    tracks.push(chunk('MTrk', data));
+  }
+  const header = chunk('MThd', [0, 1, (tracks.length >> 8) & 0xff, tracks.length & 0xff, (PPQ >> 8) & 0xff, PPQ & 0xff]);
+  const all = [...header, ...tracks.flat()];
+  return new Uint8Array(all);
+}

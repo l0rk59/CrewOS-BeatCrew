@@ -1,0 +1,842 @@
+// Maestro, the producer: reads the brief, plans the beat and runs the crew
+// in order (sound design, sampling, harmony, drums, bass, melody, arrangement,
+// mix, mastering), then the critic. Also understands change requests in
+// plain French without any connection (keywords), for the offline mode.
+
+import type { ChordInfo, DrumType, KeySignature, Note, PartKind, Pattern, Project, ScaleName, Track } from '../core/types';
+import { Rng } from '../core/random';
+import { DEFAULT_FX, DEFAULT_MASTER, SYNTH_PRESETS } from '../core/presets';
+import { makeSamplerTrack, newSection } from '../core/project';
+import { NOTE_NAMES, NOTE_NAMES_FR, chordName, clamp, keyLabel, mod, transposeInterval } from '../core/theory';
+import { GENRES, genreById, type GenreId, type GenreProfile } from './genres';
+import { buildKit, makeBass, makeInstrument, recordedInstrument, recordedKit, tuneKit, type InstrumentTrack } from './music/sounds';
+import { chordPart, chordRhythmFor, chooseKey, contrastProgression, generateProgression, isMinorish, padPart, tileProgression, withTurnaround } from './music/harmony';
+import { generateDrums } from './music/drums';
+import { generateBass } from './music/bass';
+import { counterRange, fitMelody, generateCounter, generateMelody, thinMelody } from './music/melody';
+import { describeSections } from './music/arrange';
+import { autoMaster, autoMix } from './music/mixing';
+import { digRecord, flipBreak, flipRecord, type DigResult } from './music/digger';
+import { feelOf, formFor, lanesOf, planDirection, type Direction, type PartPlan } from './music/direction';
+import { composeSong } from './music/compose';
+import { reviewProject } from './music/critic';
+import type { Feel } from './music/groove';
+import { yieldAndCheckAborted, type AgentContext, type Brief } from './types';
+import { ensureTrainedData } from './trained-data';
+
+export interface PromptHints {
+  genre?: string;
+  mood?: string;
+  bpm?: number;
+  key?: KeySignature;
+  sample?: boolean;
+  noBass?: boolean;
+  melodyPreset?: string;
+  energy?: number;
+  complexity?: number;
+  rolls?: number;
+}
+
+const GENRE_WORDS: Array<[RegExp, GenreId]> = [
+  [/afro.?trap/, 'afrotrap'],
+  [/amapiano|log ?drum/, 'amapiano'],
+  [/afro ?beat|afrobeats|afro\b/, 'afrobeats'],
+  [/drill/, 'drill'],
+  [/boom ?bap|old ?school|90'?s/, 'boombap'],
+  [/lo.?fi|lofi/, 'lofi'],
+  [/r'?n'?b|rnb|trap ?soul/, 'rnb'],
+  [/reggaeton|dembow|latino/, 'reggaeton'],
+  [/house/, 'house'],
+  [/garage|ukg|2.?step/, 'ukg'],
+  [/drum ?(and|&|n) ?bass|dnb|jungle/, 'dnb'],
+  [/jersey/, 'jerseyclub'],
+  [/phonk|memphis|drift/, 'phonk'],
+  [/rage/, 'rage'],
+  [/trap/, 'trap'],
+];
+
+const MOOD_WORDS: Array<[RegExp, string]> = [
+  [/sombre|dark|noir|glauque|lugubre/, 'sombre'],
+  [/triste|m[ée]lancol|nostalg|sad/, 'mélancolique'],
+  [/[ée]nerg|hype|dansant|festif|bounce/, 'énergique'],
+  [/chill|calme|d[ée]tente|relax|doux/, 'chill'],
+  [/joyeu|heureu|happy|ensoleill|lumineu|gai/, 'joyeux'],
+  [/[ée]pique|cin[ée]ma|film|grandiose|orchestr/, 'épique'],
+  [/planant|r[êe]v|dreamy|a[ée]rien|atmosph/, 'planant'],
+  [/agressi|violent|hard|[ée]nerv[ée]|brutal/, 'agressif'],
+  [/romanti|love|amour|sensuel|sexy/, 'romantique'],
+];
+
+const INSTRUMENT_WORDS: Array<[RegExp, string]> = [
+  [/piano [ée]lectrique|rhodes|e.?piano/, 'epiano'],
+  [/piano/, 'piano'],
+  [/guitar/, 'guitar'],
+  [/fl[ûu]te/, 'flute'],
+  [/cloche|bell/, 'bells'],
+  [/corde|violon|string/, 'strings'],
+  [/ch(œ|oe)ur|choir|voix/, 'choir'],
+  [/orgue|organ/, 'organ'],
+  [/marimba/, 'marimba'],
+  [/kalimba/, 'kalimba'],
+  [/bo[îi]te [àa] musique|music ?box/, 'musicbox'],
+  [/supersaw/, 'supersaw'],
+  [/cuivre|brass|trompette/, 'brass'],
+  [/cowbell/, 'drum:cowbell'],
+  [/pluck/, 'pluck'],
+  [/synth|lead/, 'lead'],
+];
+
+const SOLFEGE: Record<string, number> = { do: 0, 'ré': 2, re: 2, mi: 4, fa: 5, sol: 7, la: 9, si: 11, c: 0, d: 2, e: 4, f: 5, g: 7, a: 9, b: 11 };
+
+export function interpretPrompt(text: string): PromptHints {
+  const t = text.toLowerCase();
+  const h: PromptHints = {};
+  if (!t.trim()) return h;
+  for (const [re, id] of GENRE_WORDS) if (re.test(t)) { h.genre = id; break; }
+  for (const [re, id] of MOOD_WORDS) if (re.test(t)) { h.mood = id; break; }
+  const bpm = /(\d{2,3})\s*bpm/.exec(t);
+  if (bpm) h.bpm = Math.max(50, Math.min(220, parseInt(bpm[1], 10)));
+  const key = /\b(do|ré|re|mi|fa|sol|la|si|[a-g])\s*(#|♯|dièse|b|♭|bémol)?\s*(mineur|majeur|minor|major|min|maj|m)\b/i.exec(text);
+  if (key) {
+    let root = SOLFEGE[key[1].toLowerCase()] ?? 0;
+    const acc = (key[2] ?? '').toLowerCase();
+    if (acc === '#' || acc === '♯' || acc === 'dièse') root += 1;
+    if (acc === 'b' || acc === '♭' || acc === 'bémol') root -= 1;
+    const minor = /^(mineur|minor|min|m)$/i.test(key[3]);
+    h.key = { root: mod(root, 12), scale: minor ? 'minor' : 'major' };
+  }
+  if (/sans sample|pas de sample/.test(t)) h.sample = false;
+  else if (/sample|chop|vinyle|disque|digg|flip/.test(t)) h.sample = true;
+  if (/sans (808|basse)|pas de (808|basse)/.test(t)) h.noBass = true;
+  for (const [re, preset] of INSTRUMENT_WORDS) if (re.test(t)) { h.melodyPreset = preset; break; }
+  if (/simple|minimal|[ée]pur[ée]/.test(t)) { h.complexity = 0.2; h.energy = -0.25; }
+  if (/complexe|technique|charg[ée]|riche/.test(t)) { h.complexity = 0.9; h.energy = 0.2; }
+  if (/roll/.test(t)) h.rolls = 1.8;
+  return h;
+}
+
+const NOUNS = ['Brume', 'Néon', 'Orage', 'Cendre', 'Velours', 'Béton', 'Comète', 'Mirage', 'Écho', 'Givre', 'Asphalte', 'Ombre', 'Vertige', 'Éclipse', 'Sirène', 'Rivière', 'Fumée', 'Satellite', 'Pluie', 'Lueur'];
+const TAILS: Record<string, string[]> = {
+  sombre: ['de minuit', 'sans retour', 'du sous-sol', 'en noir', 'des bas-fonds'],
+  'mélancolique': ['de novembre', 'sous la pluie', 'd’hier', 'en sourdine', 'du quai'],
+  'énergique': ['en feu', 'à pleine vitesse', 'du dancefloor', 'sous tension', 'du stade'],
+  chill: ['du dimanche', 'en douceur', 'du balcon', 'au ralenti', 'de la plage'],
+  joyeux: ['d’été', 'en couleurs', 'du matin', 'sous le soleil', 'de fête'],
+  'épique': ['des titans', 'de l’empire', 'du dernier acte', 'des sommets', 'de la légende'],
+  planant: ['dans les nuages', 'en apesanteur', 'd’ailleurs', 'des étoiles', 'en suspens'],
+  agressif: ['d’acier', 'sans pitié', 'du ring', 'en fusion', 'des tranchées'],
+  romantique: ['de velours', 'à deux', 'de la nuit', 'au clair de lune', 'en secret'],
+};
+
+export function beatName(mood: string, rng: Rng): string {
+  return `${rng.pick(NOUNS)} ${rng.pick(TAILS[mood] ?? TAILS.sombre)}`;
+}
+
+function drumRefs(tracks: Track[]) {
+  return tracks.filter((t) => t.kind === 'drum' && t.drum).map((t) => ({ id: t.id, role: t.role, type: t.drum!.type as DrumType }));
+}
+
+/** Expected share of drum hits played off the grid, for the review. */
+function humanExpected(feel: Feel): number {
+  return Math.min(0.9, (feel.pocket + feel.loose) * 1.5);
+}
+
+export async function produceBeat(brief: Brief, ctx: AgentContext): Promise<Project> {
+  // les modèles entraînés (grooves, progressions, références) sont un chunk
+  // séparé, chargé au premier beat ; aucun tirage n'est consommé ici, donc
+  // la même graine donne toujours le même beat
+  await ensureTrainedData();
+  const seed = brief.seed ?? Math.floor(Math.random() * 1e9);
+  const rng = new Rng(seed);
+  const hints = interpretPrompt(brief.prompt ?? '');
+  const genre = genreById(hints.genre ?? brief.genre);
+  const mood = hints.mood ?? (brief.mood || defaultMood(genre, rng));
+  const energy = clamp(brief.energy + (hints.energy ?? 0));
+  const complexity = clamp(hints.complexity ?? brief.complexity);
+  const log = ctx.log;
+  const full = brief.structure === 'song';
+
+  log('producer', 'start', `Brief reçu : ${genre.name}, ambiance ${mood}${brief.prompt ? ` — « ${brief.prompt.slice(0, 140)} »` : ''}. Je réunis l’équipe.`);
+
+  // sampling is decided first: a melodic sample changes the whole direction
+  const canSample = !!ctx.render;
+  const wantSample = brief.sampling === 'on' || hints.sample === true || (brief.sampling === 'auto' && hints.sample !== false && rng.chance(genre.sampling));
+  const useSample = wantSample && canSample;
+  if (wantSample && !canSample) log('producer', 'warn', 'Pas de moteur audio disponible : je fais ce beat sans sample.');
+  const digStyle = useSample ? (hints.sample && /break|batterie/.test((brief.prompt ?? '').toLowerCase()) ? 'break' as const : rng.pick(genre.digStyles)) : null;
+  const melodicSample = !!digStyle && digStyle !== 'break';
+
+  // 0. art direction
+  log('director', 'start', 'J’écris la direction artistique avant que quiconque joue une note…');
+  const dir = planDirection(genre, mood, rng, { energy, complexity, structure: brief.structure, melodyPreset: hints.melodyPreset, melodicSample, taste: brief.taste });
+  if (brief.taste && (Object.keys(brief.taste.lanes).length || Object.keys(brief.taste.presets).length)) {
+    log('director', 'info', 'Je tiens compte de tes avis précédents sur ce style (sous-styles, instruments et tempo que tu as aimés).');
+  }
+  // a reference track lends its tempo, key, swing and mix colour; nothing of it is copied
+  const ref = brief.reference?.profile;
+  const taken: string[] = [];
+  let bpm = brief.bpm ?? hints.bpm;
+  if (!bpm && ref && ref.bpmConfidence >= 0.08) {
+    taken.push('le tempo');
+    // its tempo, or the half / double that sits in the style
+    const mid = (genre.bpm[0] + genre.bpm[1]) / 2;
+    bpm = Math.round([ref.bpm / 2, ref.bpm, ref.bpm * 2].reduce((b, x) => (Math.abs(Math.log2(x / mid)) < Math.abs(Math.log2(b / mid)) ? x : b), ref.bpm));
+  }
+  if (!bpm) {
+    const [lo, hi] = genre.bpm;
+    const moodShift = mood === 'chill' || mood === 'planant' || mood === 'mélancolique' ? -0.15 : mood === 'énergique' || mood === 'agressif' ? 0.15 : 0;
+    bpm = Math.round(lo + (hi - lo) * clamp(0.5 + (energy - 0.5) * 0.6 + moodShift + (dir.lane.tempo ?? 0) * 0.3 + rng.float(-0.2, 0.2)));
+    // the tempo of the beats the user liked pulls halfway
+    if (brief.taste?.bpm) bpm = Math.round(Math.max(lo, Math.min(hi, (bpm + brief.taste.bpm) / 2)));
+  }
+  const rolledSwing = Math.round(rng.float(genre.swing[0], genre.swing[1]));
+  const refSwing = ref && ref.gridFit >= 0.5 ? (dir.feel.swingUnit === 2 ? ref.swing8 : ref.swing16) : undefined;
+  if (refSwing !== undefined) taken.push('le swing');
+  const swing = refSwing !== undefined ? Math.round(Math.max(50, Math.min(68, refSwing))) : rolledSwing;
+  let keyWish = brief.key ?? hints.key;
+  if (!keyWish && ref && ref.key.confidence >= 0.25) {
+    // the reference's tonic and mode, in the scale of that mode the style prefers
+    const scales = genre.scales.filter(([sc]) => isMinorish(sc) === ref.key.minor).sort((a, b) => b[1] - a[1]);
+    keyWish = { root: ref.key.root, scale: scales[0]?.[0] ?? (ref.key.minor ? 'minor' : 'major') };
+    taken.push('la tonalité');
+  }
+  const key = chooseKey(genre, mood, rng, keyWish);
+  if (ref && brief.reference) {
+    const keyName = ref.key.confidence >= 0.25 ? `${NOTE_NAMES_FR[ref.key.root]} ${ref.key.minor ? 'mineur' : 'majeur'}` : 'tonalité incertaine';
+    log(
+      'director',
+      'info',
+      `Morceau de référence « ${brief.reference.name} » : ${ref.bpm} BPM, ${keyName}, swing ${Math.max(ref.swing8, ref.swing16)} %, ${ref.loudness.lufs} LUFS, punch ${ref.loudness.psrDb} dB, largeur ${(ref.stereo.width * 100).toFixed(1)} %. J’en prends ${[...taken, 'la couleur du mix'].join(', ')} ; aucune note ni aucun son n’en est copié.`,
+    );
+  }
+  log('director', 'done', dir.art.notes[0], [...dir.art.notes.slice(1), '', 'Plan du morceau :', ...dir.art.plan.map((l) => `· ${l}`)].join('\n'));
+  log('producer', 'info', `Plan de production : ${bpm} BPM, swing ${swing} %${dir.feel.swingUnit === 2 && swing > 51 ? ' (sur les croches)' : ''}, ${keyLabel(key)}, ${full ? `morceau de ${dir.form.sections.reduce((a, x) => a + x.bars, 0)} mesures en ${dir.form.sections.length} sections` : 'boucle de 8 mesures'}${useSample ? ', construit autour d’un sample' : ''}. Chaque partie passe un contrôle qualité.`);
+
+  await yieldAndCheckAborted(ctx.signal);
+
+  // 1. sound design, from the palette
+  log('sound', 'start', `Je monte la palette : ${Object.values(dir.palette).filter(Boolean).join(', ') || 'batterie et basse'}…`);
+  const kit = buildKit(genre, mood, rng, { toms: dir.feel.realFills >= 0.4 });
+  const tunedCount = tuneKit(kit, key);
+  const tracks: Track[] = [...kit];
+  let bass: Track | null = null;
+  if (!hints.noBass) {
+    bass = makeBass(genre, mood, rng);
+    tracks.push(bass);
+  }
+  const chordsInst = dir.palette.chords && !melodicSample ? makeInstrument('chords', dir.palette.chords, mood, rng, ctx.samples) : undefined;
+  const melodyInst = dir.palette.melody && (!melodicSample || rng.chance(0.4)) ? makeInstrument('melody', dir.palette.melody, mood, rng, ctx.samples) : undefined;
+  const counterInst = dir.palette.counter ? makeInstrument('counter', dir.palette.counter, mood, rng, ctx.samples) : undefined;
+  // a second instrument doubles the hook an octave away (bells over a piano, a piano under bells)
+  // the production layers draw from their own dice, so adding them changes nothing else in the beat
+  const layers = new Rng((seed ^ 0x9e3779b9) >>> 0);
+  const doubleInst = melodyInst && melodyInst.track.kind === 'synth' && DOUBLE_STYLES.has(genre.id) && layers.chance(0.6) ? makeDouble(melodyInst, mood, layers, ctx) : undefined;
+  // a quiet atmosphere pad under the beat (when the chords are not already a pad)
+  const ambienceInst = chordsInst && !['pad', 'darkpad', 'glasspad', 'strings', 'choir', 'choiroo'].includes(dir.palette.chords ?? '') && layers.chance(0.55) ? makeAmbience(mood, layers, ctx) : undefined;
+  if (counterInst) counterInst.track.name = `Contre-chant (${counterInst.track.name.toLowerCase()})`;
+  // recorded instruments and kits from the user's banks, where a recording beats synthesis
+  const kitName = recordedKit(kit, genre.id, ctx.banks);
+  const recorded = [
+    recordedInstrument(chordsInst, dir.palette.chords, ctx.banks, rng),
+    recordedInstrument(melodyInst, dir.palette.melody, ctx.banks, rng),
+    recordedInstrument(counterInst, dir.palette.counter, ctx.banks, rng),
+  ].filter((x): x is string => !!x);
+  if (kitName || recorded.length) {
+    log('sound', 'info', `Je prends dans tes banques de sons : ${[kitName ? `le kit « ${kitName} » pour la batterie acoustique` : '', ...recorded.map((r) => `« ${r} »`)].filter(Boolean).join(', ')}. Des instruments enregistrés, joués à chaque note dans leur nuance.`);
+  }
+  log('sound', 'done', `Kit prêt : ${kit.map((t) => t.name).join(', ')}${bass ? ` + ${bass.name}` : ''}.${tunedCount ? ` ${tunedCount} sons accordés en ${keyLabel(key)}.` : ''} Chaque coup aura ses variantes (comme une main qui ne frappe jamais deux fois pareil).`);
+  await yieldAndCheckAborted(ctx.signal);
+
+  // 2. sampling
+  let dig: DigResult | undefined;
+  let chops: { track: Track; notes: Note[]; bars: number } | undefined;
+  let sampleChords: ChordInfo[] | null = null;
+  if (digStyle) {
+    const shift = genre.id === 'boombap' && digStyle !== 'break' && rng.chance(0.5) ? rng.pick([3, 4, 5]) : 0;
+    log('digger', 'start', `Je pars digger un disque ${digStyle === 'break' ? 'de batterie' : digStyle}${shift ? ` que je vais accélérer de ${shift} demi-tons (soul accélérée)` : ''}…`);
+    try {
+      dig = await digRecord({ style: digStyle, bpm, key, shift }, rng, ctx);
+      const track = makeSamplerTrack(dig.sampleId, {
+        name: digStyle === 'break' ? 'Break (chops)' : 'Sample (chops)',
+        role: 'chops',
+        sampler: { mode: 'slices', slices: dig.slices, pitch: dig.shift, choke: true, attack: 0.003, release: 0.02, sampleBpm: dig.bpm },
+      });
+      tracks.push(track);
+      if (digStyle === 'break') {
+        const f = flipBreak(dig, 4, genre, rng);
+        chops = { track, notes: f.notes, bars: 4 };
+        log('digger', 'done', f.report);
+      } else {
+        const f = flipRecord(dig, 4, rng);
+        chops = { track, notes: f.notes, bars: 4 };
+        sampleChords = f.chords;
+        log('digger', 'done', f.report);
+      }
+    } catch (e) {
+      if ((e as Error).name === 'AbortError') throw e;
+      log('digger', 'warn', `Le disque n’a pas pu être pressé (${(e as Error).message}). On continue sans sample.`);
+    }
+  }
+  await yieldAndCheckAborted(ctx.signal);
+  for (const inst of [chordsInst, melodyInst, counterInst, doubleInst, ambienceInst]) if (inst) tracks.push(inst.track);
+
+  // 3. composition, part by part, with quality gates
+  log('arranger', 'start', full ? 'Je découpe le morceau en parties : chacune aura son rôle (entrée, montée, refrain, respiration).' : 'Boucle de 8 mesures : une phrase de 4 mesures, sa réponse, un fill pour relancer.');
+  await yieldAndCheckAborted(ctx.signal);
+  const rolls = (hints.rolls ?? 1) * (0.6 + energy * 0.8);
+  const kick = tracks.find((t) => t.role === 'kick');
+  const composed = composeSong({
+    genre, dir, key, energy, complexity, rolls, log, rng: rng.fork(),
+    sampleChords,
+    mood,
+    keyLocked: !!keyWish?.scale,
+    avoid: brief.recentProgressions,
+    tracks: { drums: drumRefs(tracks), kick, bass: bass ?? undefined, chords: chordsInst, melody: melodyInst, counter: counterInst, double: doubleInst, ambience: ambienceInst, chops },
+  });
+  for (const pt of composed.patterns) for (const t of tracks) pt.notes[t.id] = pt.notes[t.id] ?? [];
+  await yieldAndCheckAborted(ctx.signal);
+  if (full) log('arranger', 'done', describeSections(composed.sections, bpm));
+  log('producer', 'info', `Contrôles qualité passés sur ${composed.patterns.length} parties.`, composed.gates.join('\n'));
+
+  const now = Date.now();
+  let project: Project = {
+    version: 1,
+    id: `prj_${seed.toString(36)}`,
+    name: brief.name || beatName(mood, rng),
+    bpm,
+    swing,
+    ...(dir.feel.swingUnit === 2 ? { swingUnit: 2 as const } : {}),
+    // the scale the harmony sings in (the key's root never changes)
+    key: composed.key,
+    genre: genre.id,
+    mood,
+    tracks,
+    patterns: composed.patterns,
+    sections: composed.sections,
+    master: { ...DEFAULT_MASTER },
+    fx: { ...DEFAULT_FX },
+    chords: composed.chords,
+    crew: {
+      energy,
+      complexity,
+      seed,
+      structure: brief.structure,
+      dig: dig ? { sampleId: dig.sampleId, style: dig.style, bpm: dig.bpm, shift: dig.shift } : undefined,
+      vision: dir.art,
+      ...(brief.reference ? { reference: brief.reference } : {}),
+      ...(composed.numerals ? { progression: composed.numerals } : {}),
+      ...(composed.ear ? { ear: { valence: composed.ear.valence, target: composed.ear.target.valence, tension: composed.ear.tension, color: composed.ear.color } } : {}),
+    },
+    createdAt: now,
+    updatedAt: now,
+  };
+
+  // 4. mix and master
+  log('mix', 'start', ctx.render ? 'J’écoute chaque piste et je règle les niveaux…' : 'Je règle le mix selon le style…');
+  const mixed = await autoMix(project, genre, ctx, composed.patterns[0].id, brief.reference);
+  project = mixed.project;
+  log('mix', 'done', `Mix réglé (${project.tracks.length} pistes).`, mixed.lines.join('\n'));
+  await yieldAndCheckAborted(ctx.signal);
+  log('master', 'start', 'Mastering…');
+  const mastered = await autoMaster(project, genre, ctx, brief.reference);
+  project = mastered.project;
+  log('master', 'done', mastered.lufs !== undefined ? `Volume final ${mastered.lufs.toFixed(1)} LUFS (cible ${(mastered.target ?? genre.mix.lufs).toFixed(1)}).` : 'Chaîne master réglée.', mastered.lines.join('\n'));
+
+  await yieldAndCheckAborted(ctx.signal);
+
+  // 5. the listening session
+  const review = reviewProject(project, { lockExpected: ['808', 'dembow'].includes(genre.bass.style), humanExpected: humanExpected(dir.feel) });
+  project = { ...project, crew: { ...project.crew!, review: review.scores } };
+  const scoreLine = Object.entries(review.scores).map(([k, v]) => `${k} ${v}/100`).join(' · ');
+  log('critic', 'done', `Écoute : ${scoreLine}.`, review.lines.join('\n'));
+  log('director', 'done', aAndR(review.scores, dir), review.lines.join('\n'));
+  log('producer', 'done', `« ${project.name} » est prêt : ${dir.lane.name}, ${bpm} BPM, ${keyLabel(composed.key)}, ${tracks.length} pistes. Rien n’est figé : tout se modifie à la main ou en demandant à l’équipe.`);
+  return project;
+}
+
+/** Styles where producers double their hooks (melodic trap, drill, R&B, afro, club). */
+const DOUBLE_STYLES = new Set<GenreId>(['trap', 'drill', 'rnb', 'afrobeats', 'amapiano', 'afrotrap', 'reggaeton', 'house', 'ukg', 'dnb', 'rage', 'jerseyclub']);
+
+/** The doubling layer: a bright bell over a low lead, a soft piano under a high one. */
+function makeDouble(melody: InstrumentTrack, mood: string, rng: Rng, ctx: AgentContext): InstrumentTrack {
+  // the double mostly sparkles an octave above the line: bright, light instruments with room up high
+  const preset = rng.pick(['bells', 'celesta', 'bells', 'pluck', 'glasspad']);
+  void melody;
+  const inst = makeInstrument('arp', preset, mood, rng, ctx.samples);
+  inst.track.name = `Doublure (${inst.track.name.toLowerCase()})`;
+  return inst;
+}
+
+/** The atmosphere pad: dark and wide for dark moods, glassy for dreamy ones, choir or strings for epic ones. */
+function makeAmbience(mood: string, rng: Rng, ctx: AgentContext): InstrumentTrack {
+  const preset = ['sombre', 'agressif', 'mélancolique'].includes(mood)
+    ? rng.pick(['darkpad', 'choiroo', 'darkpad'])
+    : mood === 'épique'
+      ? rng.pick(['strings', 'choir'])
+      : rng.pick(['glasspad', 'pad', 'choiroo']);
+  const inst = makeInstrument('pad', preset, mood, rng, ctx.samples);
+  inst.track.name = `Ambiance (${inst.track.name.toLowerCase()})`;
+  return inst;
+}
+
+/**
+ * The mood of a beat when the brief names none. Real productions of the urban
+ * styles are mostly in minor (60 to 68 % in the corpus the ear measured):
+ * the bright moods come up less often there; afro, amapiano, house and jersey
+ * club take them as often as the others.
+ */
+const BRIGHT_MOODS = new Set(['joyeux', 'énergique']);
+const SUNNY_STYLES = new Set(['afrobeats', 'amapiano', 'house', 'jerseyclub']);
+
+function defaultMood(genre: GenreProfile, rng: Rng): string {
+  return rng.weighted(genre.moods.map((m) => [m, BRIGHT_MOODS.has(m) && !SUNNY_STYLES.has(genre.id) ? 0.35 : 1] as const));
+}
+
+/** Visio's verdict, in the words of an A&R. */
+function aAndR(scores: Record<string, number>, dir: Direction): string {
+  const weak = Object.entries(scores).filter(([, v]) => v < 70).map(([k]) => k);
+  const strong = Object.entries(scores).filter(([, v]) => v >= 85).map(([k]) => k);
+  if (weak.length === 0) return `Validé. La direction « ${dir.lane.name} » est tenue de bout en bout${strong.length ? ` ; points forts : ${strong.join(', ')}` : ''}. Prêt à poser une voix dessus.`;
+  return `Validé avec réserves : ${weak.join(', ')} à retravailler${strong.length ? ` (points forts : ${strong.join(', ')})` : ''}. Demande « refais la ${weak.includes('harmonie') ? 'mélodie' : weak.includes('basse') ? 'basse' : 'batterie'} » pour une autre prise.`;
+}
+
+// ---------------------------------------------------------------- revisions
+
+/** What a part does, read from the pattern (its kind) and from what it actually contains. */
+function partPlanOf(p: Project, pt: Pattern, index: number): PartPlan {
+  const kind: PartKind = pt.part ?? (index === 0 ? 'hook' : index === 1 ? 'verse' : 'hook');
+  const has = (role: Track['role']) => p.tracks.some((t) => t.role === role && (pt.notes[t.id]?.length ?? 0) > 0);
+  const hasDrums = p.tracks.some((t) => t.kind === 'drum' && (pt.notes[t.id]?.length ?? 0) > 0);
+  const lead = kind === 'verse' || kind === 'intro' || kind === 'bridge' || kind === 'build' || kind === 'break';
+  const drums = !hasDrums ? 'none' : kind === 'verse' ? 'light' : kind === 'bridge' ? 'sparse' : kind === 'build' ? 'build' : kind === 'intro' ? 'intro' : 'full';
+  return {
+    id: pt.id,
+    kind,
+    name: pt.name,
+    bars: Math.max(1, Math.round(pt.length / 16)),
+    energy: pt.energy ?? (kind === 'hook' || kind === 'drop' || kind === 'loop' ? 0.9 : kind === 'verse' ? 0.62 : 0.4),
+    drums,
+    bass: has('bass'),
+    chords: !has('chords') ? 'none' : kind === 'hook' || kind === 'verse' || kind === 'drop' || kind === 'loop' ? 'full' : 'sustain',
+    melody: !has('melody') ? 'none' : kind === 'verse' ? 'thin' : kind === 'bridge' || kind === 'break' || kind === 'build' ? 'variation' : 'full',
+    counter: has('counter'),
+    extras: kind === 'hook' || kind === 'drop' || kind === 'loop',
+    harmony: kind === 'bridge' || kind === 'break' ? 'contrast' : 'main',
+    turnaround: lead,
+  };
+}
+
+function hookPattern(p: Project): Pattern {
+  return p.patterns.find((x) => x.part === 'hook' || x.part === 'drop' || x.part === 'loop') ?? p.patterns[0];
+}
+
+function trackByRole(p: Project, role: Track['role']): Track | undefined {
+  return p.tracks.find((t) => t.role === role);
+}
+
+function rangeOf(t: Track | undefined, fallback: [number, number]): [number, number] {
+  if (!t) return fallback;
+  if (t.kind === 'sampler') return [64, 84];
+  return SYNTH_PRESETS[t.synth?.preset ?? '']?.range ?? fallback;
+}
+
+function feelFor(p: Project, genre: GenreProfile): Feel {
+  const base = feelOf(genre.id);
+  const v = p.crew?.vision?.feel;
+  return v ? { ...base, family: v.family as Feel['family'], pocket: v.pocket, loose: v.loose, dynamics: v.dynamics, realGrooves: v.realGrooves, realFills: v.realFills } : base;
+}
+
+function laneFor(p: Project, genre: GenreProfile) {
+  return lanesOf(genre.id).find((l) => l.name === p.crew?.vision?.lane);
+}
+
+function withPatterns(p: Project, map: (pt: Pattern, i: number) => Record<string, Note[]> | null): Project {
+  return { ...p, patterns: p.patterns.map((pt, i) => { const n = map(pt, i); return n ? { ...pt, notes: { ...pt.notes, ...n } } : pt; }) };
+}
+
+export function redoDrums(p: Project, genre: GenreProfile, rng: Rng, opts: { rolls?: number; density?: number; complexity?: number }): Project {
+  const refs = drumRefs(p.tracks);
+  const energy = p.crew?.energy ?? 0.5;
+  const complexity = opts.complexity ?? p.crew?.complexity ?? 0.5;
+  const feel = feelFor(p, genre);
+  const club = ['house', 'ukg', 'amapiano', 'dnb', 'jerseyclub'].includes(genre.id);
+  return withPatterns(p, (pt, i) => {
+    const plan = partPlanOf(p, pt, i);
+    if (plan.drums === 'none') return null;
+    const d = generateDrums(genre, refs, {
+      bars: plan.bars,
+      density: opts.density ?? (plan.energy - 0.6) * 1.2 + (energy - 0.5) * 0.4,
+      rolls: opts.rolls ?? (0.6 + energy * 0.8) * (0.6 + plan.energy * 0.6),
+      complexity,
+      variant: plan.kind === 'verse' ? 'B' : 'A',
+      fill: plan.kind !== 'outro',
+      mode: plan.drums,
+      extras: plan.extras,
+      feel,
+      club,
+      takes: 6,
+    }, rng.fork());
+    return d.notes;
+  });
+}
+
+export function redoBass(p: Project, genre: GenreProfile, rng: Rng, opts: { glide?: number }): Project {
+  const bass = trackByRole(p, 'bass');
+  if (!bass) return p;
+  const kick = trackByRole(p, 'kick');
+  const complexity = p.crew?.complexity ?? 0.5;
+  return withPatterns(p, (pt, i) => {
+    const plan = partPlanOf(p, pt, i);
+    const chords = p.chords[pt.id] ?? p.chords[p.patterns[0].id];
+    if (!chords || (!plan.bass && p.patterns.length > 1 && pt.part)) return null;
+    const res = generateBass(p.key, chords, kick ? pt.notes[kick.id] ?? [] : [], {
+      bars: plan.bars, style: genre.bass.style, glide: opts.glide ?? genre.bass.glide, octaveJumps: genre.bass.octaveJumps,
+      low: genre.bass.low, high: genre.bass.high, complexity, density: plan.energy - 0.5,
+      light: plan.kind === 'verse' && genre.bass.style !== 'walking', variation: plan.bars >= 8, turnaround: plan.turnaround && !!pt.part,
+      sustain: plan.drums === 'sparse' || plan.drums === 'none' || plan.drums === 'intro',
+    }, rng.fork());
+    return { [bass.id]: res.notes };
+  });
+}
+
+export function redoMelody(p: Project, genre: GenreProfile, rng: Rng, opts: { density?: number }): Project {
+  const mel = trackByRole(p, 'melody');
+  if (!mel || !genre.melody) return p;
+  const [low, high] = rangeOf(mel, [62, 88]);
+  const hookPt = hookPattern(p);
+  const hookChords = p.chords[hookPt.id] ?? p.chords[p.patterns[0].id];
+  if (!hookChords) return p;
+  const lane = laneFor(p, genre);
+  const style = lane?.melodyStyle ?? genre.melody.style;
+  const density = opts.density ?? genre.melody.density;
+  const hookBars = Math.max(1, Math.round(hookPt.length / 16));
+  const bars = Math.min(8, hookBars);
+  const hook = generateMelody(p.key, tileProgression(hookChords, bars), { bars, style, density, low, high, triplets: genre.melody.triplets, complexity: p.crew?.complexity ?? 0.5 }, rng.fork());
+  const counter = trackByRole(p, 'counter');
+  return withPatterns(p, (pt, i) => {
+    const plan = partPlanOf(p, pt, i);
+    const chords = p.chords[pt.id] ?? hookChords;
+    const out: Record<string, Note[]> = {};
+    if (plan.melody === 'none' && pt.part) return null;
+    let notes: Note[];
+    if (plan.melody === 'variation' || plan.harmony === 'contrast') {
+      notes = generateMelody(p.key, chords, { bars: plan.bars, style, density: density * 0.7, low, high, triplets: 0, complexity: p.crew?.complexity ?? 0.5, motif: hook.motif, variation: true, drafts: 12 }, rng.fork()).notes;
+    } else {
+      const fitted = fitMelody(p.key, chords, hook.notes, bars, plan.bars, low, high);
+      notes = plan.melody === 'thin' ? thinMelody(fitted, plan.bars, chords) : fitted;
+    }
+    out[mel.id] = notes;
+    if (counter && (pt.notes[counter.id]?.length ?? 0) > 0) {
+      const [cl, ch] = counterRange(notes, rangeOf(counter, [55, 79]));
+      out[counter.id] = generateCounter(p.key, chords, notes, { bars: plan.bars, low: cl, high: ch }, rng.fork());
+    }
+    return out;
+  });
+}
+
+export function redoHarmony(p: Project, genre: GenreProfile, rng: Rng): Project {
+  const hookPt = hookPattern(p);
+  const lane = laneFor(p, genre);
+  const progBars = (lane?.harmonicRhythm ?? 1) < 1 ? 8 : 4;
+  const main = generateProgression(genre, p.key, { bars: progBars, complexity: p.crew?.complexity ?? 0.5, richness: 0.2 }, rng);
+  const contrast = contrastProgression(genre, p.key, main, rng);
+  const chordTrack = trackByRole(p, 'chords');
+  const counter = trackByRole(p, 'counter');
+  const mel = trackByRole(p, 'melody');
+  const chordsMap: Record<string, ChordInfo[]> = {};
+  const patterns = p.patterns.map((pt, i) => {
+    const plan = partPlanOf(p, pt, i);
+    let chords = tileProgression(plan.harmony === 'contrast' && pt.part ? contrast : main, plan.bars);
+    if (plan.turnaround && pt.part) chords = withTurnaround(chords, p.key, genre, plan.bars);
+    chordsMap[pt.id] = chords;
+    const notes = { ...pt.notes };
+    if (chordTrack && genre.chords && (plan.chords !== 'none' || !pt.part)) {
+      const [lo, hi] = rangeOf(chordTrack, [genre.chords.low, genre.chords.high]);
+      const rhythm = plan.chords === 'sustain' ? 'sustain' : chordRhythmFor(chordTrack.synth?.preset, lane?.chordRhythm ?? genre.chords.rhythm);
+      notes[chordTrack.id] = chordPart(chords, { rhythm, low: Math.max(lo, genre.chords.low), high: Math.min(hi + 4, genre.chords.high), bars: plan.bars, avoid: mel ? pt.notes[mel.id] : undefined }, rng);
+    }
+    if (counter && (pt.notes[counter.id]?.length ?? 0) > 0 && !mel) notes[counter.id] = padPart(chords, 57, 81);
+    return { ...pt, notes };
+  });
+  void hookPt;
+  return { ...p, patterns, chords: chordsMap };
+}
+
+function tileNotes(notes: Note[], fromBars: number, bars: number): Note[] {
+  const out: Note[] = [];
+  for (let o = 0; o < bars * 16; o += fromBars * 16) for (const n of notes) if (o + n.step < bars * 16) out.push({ ...n, step: o + n.step });
+  return out;
+}
+
+/**
+ * Archi builds a whole song around the parts that exist: each part of the
+ * style's form is derived from the hook (drums rewritten for the part,
+ * melody thinned or kept, bass and layers in or out), then the sections are
+ * laid out with their transitions. Parts the project already has are kept.
+ */
+export function songFromLoop(p: Project, genre: GenreProfile, rng: Rng): Project {
+  const form = formFor(genre.id, 'song');
+  const hook = hookPattern(p);
+  const hookBars = Math.max(1, Math.round(hook.length / 16));
+  const hookChords = p.chords[hook.id] ?? p.chords[p.patterns[0].id] ?? [];
+  const byKind = new Map<string, Pattern>();
+  p.patterns.forEach((pt, i) => {
+    const kind = pt.part ?? (i === 0 ? 'hook' : '');
+    if (kind && !byKind.has(kind)) byKind.set(kind, pt);
+  });
+  const patterns = p.patterns.map((pt) => (pt.id === hook.id && !pt.part ? { ...pt, part: 'hook' as PartKind } : pt));
+  const chordsMap: Record<string, ChordInfo[]> = { ...p.chords };
+  const patternOf = new Map<string, string>();
+  const feel = feelFor(p, genre);
+  const refs = drumRefs(p.tracks);
+  const club = form.id === 'club' || form.id === 'clubShort';
+  const role = (r: Track['role']) => p.tracks.filter((t) => t.role === r).map((t) => t.id);
+  for (const part of form.parts) {
+    const existing = part.id === 'verse2' ? undefined : byKind.get(part.kind);
+    if (existing) {
+      patternOf.set(part.id, existing.id);
+      continue;
+    }
+    if (part.kind === 'hook' || part.kind === 'drop') {
+      patternOf.set(part.id, hook.id);
+      continue;
+    }
+    const bars = part.bars;
+    const pt: Pattern = { id: `pat_${rng.int(1e5, 1e9).toString(36)}`, name: part.name, length: bars * 16, notes: {}, part: part.kind, energy: part.energy };
+    for (const t of p.tracks) pt.notes[t.id] = tileNotes(hook.notes[t.id] ?? [], hookBars, bars);
+    let chords = tileProgression(hookChords, bars);
+    if (part.turnaround) chords = withTurnaround(chords, p.key, genre, bars);
+    chordsMap[pt.id] = chords;
+    // drums written for the part
+    const d = part.drums === 'none' ? null : generateDrums(genre, refs, { bars, density: (part.energy - 0.6) * 1.2, rolls: 0.6 + part.energy * 0.6, complexity: p.crew?.complexity ?? 0.5, variant: part.kind === 'verse' ? 'B' : 'A', fill: part.kind !== 'outro', mode: part.drums, extras: part.extras, feel, club, switchUp: part.switchUp, takes: 4 }, rng.fork());
+    for (const t of p.tracks.filter((x) => x.kind === 'drum')) pt.notes[t.id] = d ? d.notes[t.id] ?? [] : [];
+    if (!part.bass) for (const id of role('bass')) pt.notes[id] = [];
+    if (part.melody === 'none') for (const id of role('melody')) pt.notes[id] = [];
+    else if (part.melody === 'thin') for (const id of role('melody')) pt.notes[id] = thinMelody(pt.notes[id], bars, chords);
+    if (!part.counter) for (const id of role('counter')) pt.notes[id] = [];
+    const chordTrack = trackByRole(p, 'chords');
+    if (chordTrack && genre.chords) {
+      const [lo, hi] = rangeOf(chordTrack, [genre.chords.low, genre.chords.high]);
+      pt.notes[chordTrack.id] = part.chords === 'none' ? [] : chordPart(chords, { rhythm: part.chords === 'sustain' ? 'sustain' : chordRhythmFor(chordTrack.synth?.preset, genre.chords.rhythm), low: Math.max(lo, genre.chords.low), high: Math.min(hi + 4, genre.chords.high), bars, avoid: pt.notes[role('melody')[0] ?? ''] }, rng);
+    }
+    if (part.kind === 'build') for (const id of role('chops')) pt.notes[id] = [];
+    patterns.push(pt);
+    patternOf.set(part.id, pt.id);
+  }
+  const sections = form.sections.filter((s) => patternOf.has(s.part)).map((s) => {
+    const sec = newSection(s.name, patternOf.get(s.part)!, s.bars);
+    sec.fx = { ...s.fx };
+    return sec;
+  });
+  return { ...p, patterns, chords: chordsMap, sections, crew: p.crew ? { ...p.crew, structure: 'song' } : p.crew };
+}
+
+/** Moves every pitched part to another key. */
+export function transposeProject(p: Project, key: KeySignature): Project {
+  const shift = transposeInterval(p.key.root, key.root);
+  const pitched = new Set(p.tracks.filter((t) => t.kind === 'synth' || t.kind === 'bass' || (t.kind === 'sampler' && t.sampler?.mode === 'chromatic')).map((t) => t.id));
+  const chopTracks = p.tracks.filter((t) => t.kind === 'sampler' && t.sampler?.mode === 'slices');
+  return {
+    ...p,
+    key,
+    tracks: p.tracks.map((t) => (chopTracks.includes(t) && t.sampler ? { ...t, sampler: { ...t.sampler, pitch: t.sampler.pitch + shift } } : t)),
+    patterns: p.patterns.map((pt) => ({
+      ...pt,
+      notes: Object.fromEntries(Object.entries(pt.notes).map(([id, ns]) => [id, pitched.has(id) ? ns.map((n: Note) => ({ ...n, pitch: n.pitch + shift })) : ns])),
+    })),
+    chords: Object.fromEntries(Object.entries(p.chords).map(([id, cs]) => [id, cs.map((c) => {
+      const tones = c.tones.map((x) => mod(x + shift, 12));
+      return { ...c, tones, name: chordName(tones) };
+    })])),
+  };
+}
+
+export interface Revision {
+  project: Project;
+  summary: string;
+  /** a whole new beat was asked for */
+  restart?: Brief;
+}
+
+/** Understands a change request in plain French (offline). */
+export async function reviseBeat(project: Project, instruction: string, ctx: AgentContext): Promise<Revision> {
+  await ensureTrainedData();
+  const t = instruction.toLowerCase();
+  const genre = genreById(project.genre);
+  const rng = new Rng(Date.now());
+  const done: string[] = [];
+  let p = project;
+  const log = ctx.log;
+  const hints = interpretPrompt(instruction);
+  log('producer', 'start', `Demande : « ${instruction} »`);
+
+  const other = hints.genre && hints.genre !== project.genre;
+  if (/nouveau beat|refais tout|recommence|autre beat/.test(t) || other) {
+    const g = GENRES.find((x) => x.id === (hints.genre ?? project.genre))!;
+    log('producer', 'info', `Je relance toute l’équipe sur un nouveau beat ${g.name}.`);
+    return {
+      project,
+      summary: `Nouveau beat ${g.name}`,
+      restart: {
+        genre: g.id,
+        mood: hints.mood ?? project.mood ?? g.moods[0],
+        bpm: hints.bpm,
+        key: hints.key,
+        structure: p.crew?.structure ?? 'loop',
+        sampling: hints.sample === true ? 'on' : hints.sample === false ? 'off' : 'auto',
+        complexity: p.crew?.complexity ?? 0.5,
+        energy: p.crew?.energy ?? 0.5,
+        prompt: instruction,
+      },
+    };
+  }
+
+  if (hints.bpm || /plus rapide|acc[ée]l[èe]re|faster|plus vite/.test(t) || /plus lent|ralen|slower|moins vite/.test(t)) {
+    const bpm = hints.bpm ?? Math.round(p.bpm + (/plus rapide|acc[ée]l[èe]re|faster|plus vite/.test(t) ? 8 : -8));
+    p = { ...p, bpm: Math.max(50, Math.min(220, bpm)) };
+    done.push(`tempo à ${p.bpm} BPM`);
+    log('producer', 'info', `Tempo réglé à ${p.bpm} BPM.`);
+  }
+
+  const darker = /plus sombre|dark|triste|mineur/.test(t);
+  const brighter = /plus joyeu|lumineu|happy|majeur|positi/.test(t);
+  await yieldAndCheckAborted(ctx.signal);
+  if (hints.key || darker || brighter) {
+    let key: KeySignature = hints.key ?? p.key;
+    if (!hints.key) {
+      const scale: ScaleName = darker ? (p.key.scale === 'minor' ? 'phrygian' : 'minor') : 'major';
+      key = { root: p.key.root, scale };
+    }
+    p = transposeProject(p, key);
+    p = { ...p, key };
+    p = redoHarmony(p, genre, rng);
+    p = redoMelody(p, genre, rng, {});
+    p = redoBass(p, genre, rng, {});
+    done.push(`passage en ${keyLabel(key)}`);
+    log('harmony', 'done', `Nouvelle grille en ${keyLabel(key)} : ${(p.chords[p.patterns[0].id] ?? []).map((c) => c.name).join(' → ')}.`);
+  } else if (/accord|chord|harmon|progression|grille/.test(t)) {
+    p = redoHarmony(p, genre, rng);
+    p = redoMelody(p, genre, rng, {});
+    p = redoBass(p, genre, rng, {});
+    done.push('nouvelle grille d’accords');
+    log('harmony', 'done', `Grille : ${(p.chords[p.patterns[0].id] ?? []).map((c) => c.name).join(' → ')}. Mélo et Subby suivent.`);
+  }
+
+  await yieldAndCheckAborted(ctx.signal);
+  if (/batterie|drum|groove|kick|snare|hi.?hat|charley|rythm|roll|caisse/.test(t)) {
+    const more = /plus|davantage|beaucoup|charg|[ée]nerg/.test(t);
+    const less = /moins|simple|calme|minimal|[ée]pur/.test(t);
+    p = redoDrums(p, genre, rng, {
+      rolls: /roll/.test(t) ? (less ? 0.3 : 1.9) : undefined,
+      density: more ? 0.5 : less ? -0.5 : undefined,
+      complexity: less ? 0.2 : more ? 0.8 : undefined,
+    });
+    done.push('nouvelle batterie');
+    log('drums', 'done', `Nouvelle batterie${more ? ' plus chargée' : less ? ' plus simple' : ''}.`);
+    if (genre.bass.style === '808' && !/808|basse/.test(t)) {
+      p = redoBass(p, genre, rng, {});
+      log('bass', 'info', 'La 808 suit le nouveau kick.');
+    }
+  }
+
+  await yieldAndCheckAborted(ctx.signal);
+  if (/808|basse|bass|sub/.test(t)) {
+    const glide = /gliss|slide/.test(t) ? (/moins|sans/.test(t) ? 0.05 : 0.85) : undefined;
+    p = redoBass(p, genre, rng, { glide });
+    done.push('nouvelle basse');
+    log('bass', 'done', `Nouvelle ligne de basse${glide && glide > 0.5 ? ' avec beaucoup de glissés' : ''}.`);
+  }
+
+  await yieldAndCheckAborted(ctx.signal);
+  if (/m[ée]lodie|melody|lead|topline|hook/.test(t)) {
+    const density = /simple|moins|calme|a[ée]r/.test(t) ? 0.25 : /plus|charg|rapide/.test(t) ? 0.75 : undefined;
+    p = redoMelody(p, genre, rng, { density });
+    done.push('nouvelle mélodie');
+    log('melody', 'done', 'Nouvelle mélodie écrite et validée par Critik.');
+  }
+
+  await yieldAndCheckAborted(ctx.signal);
+  if (/sample|chop|vinyle|disque|digg|flip/.test(t) && ctx.render) {
+    const style = rng.pick(genre.digStyles);
+    log('digger', 'start', `Je repars digger (${style})…`);
+    const dig = await digRecord({ style, bpm: p.bpm, key: p.key, shift: 0 }, rng, ctx);
+    const old = p.tracks.find((x) => x.role === 'chops');
+    const chops = makeSamplerTrack(dig.sampleId, {
+      name: style === 'break' ? 'Break (chops)' : 'Sample (chops)',
+      role: 'chops',
+      sampler: { mode: 'slices', slices: dig.slices, pitch: 0, choke: true, attack: 0.003, release: 0.02, sampleBpm: dig.bpm },
+    });
+    if (old) chops.id = old.id;
+    let flipNotes: Note[];
+    let flipReport: string;
+    let flipChords: ChordInfo[] | null = null;
+    if (style === 'break') {
+      const f = flipBreak(dig, 4, genre, rng);
+      flipNotes = f.notes;
+      flipReport = f.report;
+    } else {
+      const f = flipRecord(dig, 4, rng);
+      flipNotes = f.notes;
+      flipReport = f.report;
+      flipChords = f.chords;
+    }
+    p = {
+      ...p,
+      tracks: old ? p.tracks.map((x) => (x.id === old.id ? { ...chops, mixer: old.mixer } : x)) : [...p.tracks, chops],
+      patterns: p.patterns.map((pt) => ({ ...pt, notes: { ...pt.notes, [chops.id]: pt.part === 'build' ? [] : tileNotes(flipNotes, 4, Math.round(pt.length / 16)) } })),
+    };
+    if (flipChords) {
+      const fc = flipChords;
+      const cm: Record<string, ChordInfo[]> = {};
+      for (const pt of p.patterns) cm[pt.id] = tileProgression(fc, Math.max(1, Math.round(pt.length / 16)));
+      p = { ...p, chords: cm };
+      p = redoBass(p, genre, rng, {});
+    }
+    done.push('nouveau sample');
+    log('digger', 'done', flipReport);
+  }
+
+  await yieldAndCheckAborted(ctx.signal);
+  if (/structure|arrang|morceau complet|refrain|couplet/.test(t)) {
+    p = songFromLoop(p, genre, rng);
+    done.push('structure complète');
+    log('arranger', 'done', describeSections(p.sections, p.bpm));
+  }
+
+  await yieldAndCheckAborted(ctx.signal);
+  const mixAsked = /mix|niveau|volume|[ée]quilibr/.test(t);
+  const masterAsked = /master|fort|loud|puissan/.test(t);
+  if (mixAsked || done.length > 0) {
+    const mixed = await autoMix(p, genre, ctx, p.patterns[0].id, p.crew?.reference);
+    p = mixed.project;
+    if (mixAsked) {
+      done.push('mix refait');
+      log('mix', 'done', 'Mix refait.', mixed.lines.join('\n'));
+    }
+  }
+  if (masterAsked || mixAsked) {
+    const m = await autoMaster(p, genre, ctx, p.crew?.reference);
+    p = m.project;
+    done.push('master refait');
+    log('master', 'done', m.lufs !== undefined ? `Master à ${m.lufs.toFixed(1)} LUFS.` : 'Master refait.', m.lines.join('\n'));
+  }
+
+  await yieldAndCheckAborted(ctx.signal);
+  if (done.length === 0) {
+    p = redoMelody(redoDrums(p, genre, rng, {}), genre, rng, {});
+    done.push('variation de la batterie et de la mélodie');
+    log('producer', 'info', 'Je n’ai pas repéré de consigne précise : voici une variation. En mode Claude, l’équipe comprend les demandes libres.');
+  }
+  p = { ...p, updatedAt: Date.now() };
+  const summary = done.join(', ');
+  log('producer', 'done', `Fait : ${summary}.`);
+  return { project: p, summary };
+}
+
+export function genreOptions(): Array<{ id: string; name: string; bpm: string; description: string }> {
+  return GENRES.map((g) => ({ id: g.id, name: g.name, bpm: `${g.bpm[0]}–${g.bpm[1]}`, description: g.description }));
+}
+
+export function keyName(key: KeySignature): string {
+  return `${NOTE_NAMES[key.root]} ${key.scale}`;
+}

@@ -1,0 +1,57 @@
+// Packages the desktop app with electron-builder.
+// Usage: node scripts/package-desktop.mjs [win|linux|mac]  (after `npm run build`)
+import { cp, rm, access } from 'node:fs/promises';
+import { createRequire } from 'node:module';
+import { dirname, join } from 'node:path';
+import { fileURLToPath } from 'node:url';
+
+const require = createRequire(import.meta.url);
+const builder = require('electron-builder');
+const root = join(dirname(fileURLToPath(import.meta.url)), '..');
+const app = join(root, 'electron', 'app');
+const target = process.argv[2] ?? 'win';
+
+await access(join(root, 'dist', 'index.html')).catch(() => {
+  throw new Error('Run `npm run build` first.');
+});
+await rm(join(app, 'dist'), { recursive: true, force: true });
+await cp(join(root, 'dist'), join(app, 'dist'), { recursive: true });
+await cp(join(root, 'build', 'icon.png'), join(app, 'icon.png'));
+
+const electronVersion = require('electron/package.json').version;
+const version = require(join(app, 'package.json')).version;
+// rcedit (icon and version info in the .exe) needs Windows or Wine
+const editExe = process.platform === 'win32' || process.env.BEATCREW_EDIT_EXE === '1';
+
+const config = {
+  appId: 'app.beatcrew.studio',
+  productName: 'BeatCrew',
+  copyright: 'BeatCrew',
+  electronVersion,
+  directories: { app, output: join(root, 'release'), buildResources: join(root, 'build') },
+  files: ['**/*'],
+  asar: true,
+  win: {
+    // the NSIS installer builds its uninstaller by running itself: Windows (or Wine) only
+    target: process.platform === 'win32' || process.env.BEATCREW_NSIS === '1'
+      ? [{ target: 'nsis', arch: ['x64'] }, { target: 'portable', arch: ['x64'] }]
+      : [{ target: 'portable', arch: ['x64'] }, { target: 'zip', arch: ['x64'] }],
+    icon: join(root, 'build', 'icon.png'),
+    signAndEditExecutable: editExe,
+  },
+  nsis: {
+    oneClick: false,
+    perMachine: false,
+    allowToChangeInstallationDirectory: true,
+    artifactName: 'BeatCrew-Setup-${version}.exe',
+    shortcutName: 'BeatCrew',
+  },
+  portable: { artifactName: 'BeatCrew-${version}-portable.exe' },
+  linux: { target: [{ target: 'AppImage', arch: ['x64'] }], category: 'Audio', icon: join(root, 'build', 'icon.png'), artifactName: 'BeatCrew-${version}.AppImage' },
+  mac: { target: [{ target: 'dmg' }], category: 'public.app-category.music', icon: join(root, 'build', 'icon.png'), artifactName: 'BeatCrew-${version}.dmg' },
+};
+
+const platform = target === 'linux' ? builder.Platform.LINUX : target === 'mac' ? builder.Platform.MAC : builder.Platform.WINDOWS;
+const out = await builder.build({ targets: platform.createTarget(), config, publish: 'never' });
+console.log(`BeatCrew ${version}:`);
+for (const f of out) console.log(`  ${f}`);

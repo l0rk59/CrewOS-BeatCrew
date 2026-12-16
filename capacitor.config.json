@@ -1,0 +1,12 @@
+{
+  "appId": "fr.lorenzo.crewosbeatcrew",
+  "appName": "CrewOS BeatCrew",
+  "webDir": "dist",
+  "android": {
+    "backgroundColor": "#0b0d12",
+    "webContentsDebuggingEnabled": false
+  },
+  "server": {
+    "androidScheme": "https"
+  }
+}

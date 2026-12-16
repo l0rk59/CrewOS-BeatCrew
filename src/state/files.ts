@@ -1,0 +1,324 @@
+// Exports (WAV, stems, MIDI, project file) and imports.
+
+import { strFromU8, strToU8, unzipSync, zipSync } from 'fflate';
+import type { AudioData, Project, SampleMeta } from '../core/types';
+import { normalizeProject } from '../core/project';
+import { keyShort } from '../core/theory';
+import type { PlayMode } from '../core/timeline';
+import { decodeWav, encodeWav, type WavInfo } from '../audio/dsp/wav';
+import { projectToMidi } from '../audio/midi';
+import { renderProject, renderStems } from '../audio/engine/render';
+import { samples } from '../audio/samples';
+import { decodeAudioBytes, decodeAudioFile } from '../audio/io';
+import { saveFile } from '../platform';
+import { detectWatermark, embedWatermark, type WatermarkResult } from '../audio/dsp/watermark';
+import { encodeMp3 } from '../audio/mp3';
+
+/**
+ * Import quotas, checked on file.size before anything is read into memory.
+ * They are sized for real use (a stereo 24-bit WAV loop is ~16 MB a minute;
+ * a project with a full sample library is tens of MB) and only refuse files
+ * that would exhaust a phone's memory or that no BeatCrew export produces.
+ */
+const MIB = 1024 * 1024;
+export const MAX_SAMPLE_FILE_BYTES = 100 * MIB;
+export const MAX_SAMPLE_BATCH_BYTES = 256 * MIB;
+export const MAX_SAMPLE_FILES = 128;
+export const MAX_SAMPLE_SECONDS = 600;
+export const MAX_WATERMARK_FILE_BYTES = 200 * MIB; // same bound as a reference track
+export const MAX_PROJECT_FILE_BYTES = 256 * MIB;
+
+export interface ProjectImportLimits {
+  /** compressed .beatcrew size */
+  fileBytes: number;
+  /** zip entries, extracted or not */
+  entries: number;
+  /** uncompressed project.json */
+  jsonBytes: number;
+  /** one uncompressed sample WAV */
+  sampleBytes: number;
+  /** everything extracted, uncompressed */
+  totalBytes: number;
+  /** uncompressed/compressed ratio, only enforced past ratioFloorBytes */
+  ratio: number;
+  ratioFloorBytes: number;
+  samples: number;
+}
+
+export const PROJECT_IMPORT_LIMITS: ProjectImportLimits = {
+  fileBytes: MAX_PROJECT_FILE_BYTES,
+  entries: 1024,
+  jsonBytes: 16 * MIB,
+  sampleBytes: 192 * MIB,
+  totalBytes: 512 * MIB,
+  ratio: 100,
+  ratioFloorBytes: 32 * MIB,
+  samples: 512,
+};
+
+function fmtMib(bytes: number): string {
+  return bytes >= MIB ? `${Math.round(bytes / MIB)} Mo` : `${Math.max(1, Math.round(bytes / 1024))} Ko`;
+}
+
+/** Refuses an oversized import before its bytes are read. */
+export function assertImportSize(file: { name: string; size: number }, maxBytes: number, what: string): void {
+  if (file.size > maxBytes) {
+    throw new Error(`« ${file.name} » est trop lourd pour ${what} : ${fmtMib(file.size)} (maximum ${fmtMib(maxBytes)}).`);
+  }
+}
+
+/** Sample ids become zip entry names on export: no path separators, ever. */
+const SAFE_SAMPLE_ID = /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/;
+
+export function safeName(s: string): string {
+  return s.replace(/[\\/:*?"<>|]+/g, '').replace(/\s+/g, ' ').trim().slice(0, 60) || 'beat';
+}
+
+export function baseName(p: Project): string {
+  return safeName(`${p.name} - ${Math.round(p.bpm)}bpm - ${keyShort(p.key)}`);
+}
+
+/**
+ * What every exported file says about itself: its title, and that it was
+ * made with AI agents (machine-readable marking of generated content).
+ */
+export function wavInfo(p: Project, part?: string): WavInfo {
+  return {
+    title: part ? `${p.name} — ${part}` : p.name,
+    genre: p.genre,
+    software: 'BeatCrew',
+    comment: 'Créé avec BeatCrew : composition générée avec l’assistance d’agents d’IA (AI-generated content), puis éditable par l’utilisateur.',
+    date: new Date(p.updatedAt || Date.now()).toISOString().slice(0, 10),
+  };
+}
+
+/** Rendered and marked: every exported audio file carries the inaudible AI watermark (see watermark.ts). */
+async function renderMarked(p: Project, mode: PlayMode, patternId?: string): Promise<AudioData> {
+  const audio = await renderProject(p, { mode, patternId, loops: mode === 'pattern' ? 2 : 1, sampleRate: 44100, tail: 2 });
+  return embedWatermark(audio);
+}
+
+export async function exportWav(p: Project, mode: PlayMode, patternId?: string, bits: 16 | 24 | 32 = 24): Promise<string | null> {
+  const audio = await renderMarked(p, mode, patternId);
+  return saveFile(`${baseName(p)}${mode === 'pattern' ? ' (boucle)' : ''}.wav`, encodeWav(audio, bits, wavInfo(p)), 'audio/wav');
+}
+
+/** MP3 at 320 kbit/s, tagged (title, BeatCrew, AI-generated) and watermarked. */
+export async function exportMp3(p: Project, mode: PlayMode, patternId?: string): Promise<string | null> {
+  const audio = await renderMarked(p, mode, patternId);
+  const info = wavInfo(p);
+  const bytes = await encodeMp3(audio, 320, { title: info.title, genre: info.genre, software: info.software, comment: info.comment, date: info.date, aiGenerated: true });
+  return saveFile(`${baseName(p)}${mode === 'pattern' ? ' (boucle)' : ''}.mp3`, bytes, 'audio/mpeg');
+}
+
+/**
+ * Is this file a BeatCrew export? Looks for the AI watermark (the file is
+ * decoded, brought to 44.1 kHz, then read).
+ */
+export async function checkWatermark(file: File): Promise<WatermarkResult> {
+  assertImportSize(file, MAX_WATERMARK_FILE_BYTES, 'la vérification du filigrane');
+  let audio: AudioData;
+  try {
+    audio = await decodeAudioBytes(await file.arrayBuffer());
+  } catch {
+    throw new Error(`« ${file.name} » : format audio non reconnu (essaie un WAV, MP3, M4A, OGG ou FLAC).`);
+  }
+  return detectWatermark(await toRate(audio, 44100));
+}
+
+async function toRate(audio: AudioData, rate: number): Promise<AudioData> {
+  if (audio.sampleRate === rate) return audio;
+  const frames = Math.ceil((audio.channels[0].length * rate) / audio.sampleRate);
+  const ctx = new OfflineAudioContext(audio.channels.length, frames, rate);
+  const buf = ctx.createBuffer(audio.channels.length, audio.channels[0].length, audio.sampleRate);
+  audio.channels.forEach((ch, i) => buf.getChannelData(i).set(ch));
+  const src = ctx.createBufferSource();
+  src.buffer = buf;
+  src.connect(ctx.destination);
+  src.start();
+  const out = await ctx.startRendering();
+  return { sampleRate: rate, channels: Array.from({ length: out.numberOfChannels }, (_, i) => out.getChannelData(i).slice()) };
+}
+
+export async function exportStems(p: Project, mode: PlayMode, patternId: string | undefined, onProgress?: (done: number, total: number) => void): Promise<string | null> {
+  const stems = await renderStems(p, { mode, patternId, loops: mode === 'pattern' ? 2 : 1, sampleRate: 44100, tail: 2 }, onProgress);
+  const files: Record<string, Uint8Array> = {};
+  stems.forEach((s, i) => {
+    files[`${String(i + 1).padStart(2, '0')} ${safeName(s.track.name)}.wav`] = encodeWav(embedWatermark(s.audio), 24, wavInfo(p, s.track.name));
+  });
+  const zip = zipSync(files, { level: 0 });
+  return saveFile(`${baseName(p)} (stems).zip`, zip, 'application/zip');
+}
+
+export async function exportMidi(p: Project, mode: PlayMode, patternId?: string): Promise<string | null> {
+  return saveFile(`${baseName(p)}.mid`, projectToMidi(p, mode, patternId), 'audio/midi');
+}
+
+/** A .beatcrew file: the project and every sample of its library, zipped. */
+export function packProject(p: Project): Uint8Array {
+  const files: Record<string, Uint8Array> = {};
+  const ids = new Set([...(p.library ?? []), ...p.tracks.map((t) => t.sampleId).filter((x): x is string => !!x)]);
+  const metas: SampleMeta[] = [];
+  for (const id of ids) {
+    if (!SAFE_SAMPLE_ID.test(id)) continue;
+    const e = samples.get(id);
+    if (!e) continue;
+    files[`samples/${id}.wav`] = encodeWav(e.data, 24);
+    metas.push(e.meta);
+  }
+  files['project.json'] = strToU8(JSON.stringify({ app: 'BeatCrew', format: 1, project: p, samples: metas }));
+  return zipSync(files, { level: 6 });
+}
+
+export async function exportProjectFile(p: Project): Promise<string | null> {
+  return saveFile(`${safeName(p.name)}.beatcrew`, packProject(p), 'application/zip');
+}
+
+export interface UnpackedProject {
+  project: Project;
+  samples: Array<{ meta: SampleMeta; data: AudioData }>;
+}
+
+/**
+ * Opens a .beatcrew file under quotas. fflate's filter sees each entry's
+ * announced uncompressed size before that entry is inflated (and inflates
+ * into a buffer of exactly that size, so a lying header truncates rather
+ * than expands): entry count, per-entry and total sizes, and the
+ * compression ratio are all refused before the memory is spent. Only
+ * project.json and samples/*.wav are extracted; anything else is counted
+ * and skipped, so a future format can add entries without breaking this.
+ */
+export function unpackProject(bytes: Uint8Array, limits: ProjectImportLimits = PROJECT_IMPORT_LIMITS): UnpackedProject {
+  if (bytes.length > limits.fileBytes) {
+    throw new Error(`Ce projet est trop lourd : ${fmtMib(bytes.length)} (maximum ${fmtMib(limits.fileBytes)}).`);
+  }
+  let entries = 0;
+  let total = 0;
+  let quotaError: Error | null = null;
+  const fail = (message: string): never => {
+    quotaError = new Error(message);
+    throw quotaError;
+  };
+  const seen = new Set<string>();
+  let files: Record<string, Uint8Array>;
+  try {
+    files = unzipSync(bytes, {
+      filter: (f) => {
+        entries++;
+        if (entries > limits.entries) fail(`Ce fichier contient trop d’éléments (maximum ${limits.entries}).`);
+        const wanted = f.name === 'project.json' || /^samples\/[^/]+\.wav$/.test(f.name);
+        if (!wanted) return false;
+        if (seen.has(f.name)) fail('Ce fichier de projet est corrompu (élément en double).');
+        seen.add(f.name);
+        const cap = f.name === 'project.json' ? limits.jsonBytes : limits.sampleBytes;
+        if (f.originalSize > cap) {
+          fail(
+            f.name === 'project.json'
+              ? `Le projet décrit dans ce fichier est trop gros (maximum ${fmtMib(cap)}).`
+              : `Un sample de ce projet est trop gros (maximum ${fmtMib(cap)} par sample).`,
+          );
+        }
+        total += f.originalSize;
+        if (total > limits.totalBytes) {
+          fail(`Ce projet se décompresse en plus de ${fmtMib(limits.totalBytes)} : refusé.`);
+        }
+        if (total > limits.ratioFloorBytes && total > bytes.length * limits.ratio) {
+          fail('Ce fichier se décompresse de façon suspecte (ratio de compression anormal) : refusé.');
+        }
+        return true;
+      },
+    });
+  } catch (e) {
+    if (quotaError) throw quotaError;
+    throw new Error('Ce fichier n’est pas un projet BeatCrew lisible (archive corrompue).', { cause: e });
+  }
+  const json = files['project.json'];
+  if (!json) throw new Error('Ce fichier n’est pas un projet BeatCrew.');
+  let doc: unknown;
+  try {
+    doc = JSON.parse(strFromU8(json));
+  } catch {
+    throw new Error('Ce fichier de projet est corrompu (description illisible).');
+  }
+  if (typeof doc !== 'object' || doc === null || Array.isArray(doc)) {
+    throw new Error('Ce fichier n’est pas un projet BeatCrew.');
+  }
+  const head = doc as { app?: unknown; format?: unknown; project?: unknown; samples?: unknown };
+  if (head.app !== 'BeatCrew' || head.format !== 1) {
+    throw new Error('Ce fichier n’est pas un projet BeatCrew (format non reconnu ou version non prise en charge).');
+  }
+  if (typeof head.project !== 'object' || head.project === null || Array.isArray(head.project)) {
+    throw new Error('Ce fichier de projet est corrompu (projet absent).');
+  }
+  const project = normalizeProject(head.project);
+  const out: UnpackedProject['samples'] = [];
+  const metas = Array.isArray(head.samples) ? head.samples.slice(0, limits.samples) : [];
+  const seenSamples = new Set<string>();
+  for (const raw of metas) {
+    const meta = cleanSampleMeta(raw);
+    if (!meta || seenSamples.has(meta.id)) continue;
+    seenSamples.add(meta.id);
+    const wav = files[`samples/${meta.id}.wav`];
+    const data = wav ? decodeWav(wav) : null;
+    // a missing or unreadable sample is skipped: the project still opens,
+    // its track simply stays silent until the sample is re-imported
+    if (data && data.channels[0]?.length) out.push({ meta, data });
+  }
+  return { project, samples: out };
+}
+
+/** Sample metadata from a project file: checked, and rebuilt from the audio where it matters. */
+function cleanSampleMeta(raw: unknown): SampleMeta | null {
+  if (typeof raw !== 'object' || raw === null || Array.isArray(raw)) return null;
+  const m = raw as Record<string, unknown>;
+  if (typeof m.id !== 'string' || !SAFE_SAMPLE_ID.test(m.id)) return null;
+  const sources: SampleMeta['source'][] = ['import', 'mic', 'digger', 'resample', 'render'];
+  const bpm = typeof m.bpm === 'number' && Number.isFinite(m.bpm) ? Math.max(20, Math.min(400, m.bpm)) : undefined;
+  return {
+    id: m.id,
+    name: typeof m.name === 'string' && m.name.length > 0 ? m.name.slice(0, 200) : 'Sample',
+    // sampleRate/duration/channels are recomputed from the decoded audio on
+    // import (SampleStore.add); these placeholders only satisfy the type
+    sampleRate: 44100,
+    duration: 0,
+    channels: 1,
+    source: sources.includes(m.source as SampleMeta['source']) ? (m.source as SampleMeta['source']) : 'import',
+    ...(bpm !== undefined ? { bpm } : {}),
+    ...(typeof m.key === 'string' && m.key.length > 0 ? { key: m.key.slice(0, 20) } : {}),
+    createdAt: typeof m.createdAt === 'number' && Number.isFinite(m.createdAt) ? Math.max(0, Math.min(4102444800000, m.createdAt)) : Date.now(),
+  };
+}
+
+/** Imports audio files into the sample library, sizes checked before any decoding. */
+export async function importAudio(files: File[]): Promise<SampleMeta[]> {
+  if (files.length > MAX_SAMPLE_FILES) {
+    throw new Error(`Trop de fichiers à la fois : ${files.length} (maximum ${MAX_SAMPLE_FILES}).`);
+  }
+  let batch = 0;
+  for (const f of files) {
+    assertImportSize(f, MAX_SAMPLE_FILE_BYTES, 'un sample');
+    batch += f.size;
+    if (batch > MAX_SAMPLE_BATCH_BYTES) {
+      throw new Error(`Ces fichiers pèsent plus de ${fmtMib(MAX_SAMPLE_BATCH_BYTES)} au total : importe-les en plusieurs fois.`);
+    }
+  }
+  const out: SampleMeta[] = [];
+  for (const f of files) {
+    let data: AudioData;
+    try {
+      data = await decodeAudioFile(f);
+    } catch {
+      throw new Error(`« ${f.name} » : format audio non reconnu (essaie un WAV, MP3, M4A, OGG ou FLAC).`);
+    }
+    const frames = data.channels[0]?.length ?? 0;
+    if (!frames || !data.channels.length) throw new Error(`« ${f.name} » : aucun son dans ce fichier.`);
+    if (frames / data.sampleRate > MAX_SAMPLE_SECONDS) {
+      throw new Error(`« ${f.name} » dure plus de ${MAX_SAMPLE_SECONDS / 60} minutes : trop long pour un sample, découpe-le d’abord.`);
+    }
+    if (frames * data.channels.length > 64000000) {
+      throw new Error(`« ${f.name} » est trop gros une fois décodé pour la bibliothèque de samples.`);
+    }
+    out.push(samples.add(data, { name: f.name.replace(/\.[^.]+$/, '').slice(0, 200) || 'Sample', source: 'import' }));
+  }
+  return out;
+}

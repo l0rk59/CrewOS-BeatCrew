@@ -1,0 +1,145 @@
+import { useState } from 'react';
+import type { Section, SectionFx } from '../../core/types';
+import { newSection, sectionSteps } from '../../core/project';
+import { useStore } from '../../state/store';
+import { quickAction, startPlayback } from '../../state/session';
+import { usePlayhead } from '../hooks';
+import { Icon } from '../Icon';
+
+const FX: Array<{ key: keyof SectionFx; label: string }> = [
+  { key: 'filterSweep', label: 'Filtre qui s’ouvre' },
+  { key: 'riser', label: 'Montée (riser)' },
+  { key: 'impact', label: 'Impact au début' },
+  { key: 'dropLastBeat', label: 'Blanc sur le dernier temps' },
+];
+
+function fmtTime(steps: number, bpm: number): string {
+  const s = Math.round((steps / 4) * (60 / bpm));
+  return `${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')}`;
+}
+
+export function SongView() {
+  const project = useStore((s) => s.project);
+  const playMode = useStore((s) => s.playMode);
+  const [selId, setSelId] = useState<string | null>(project.sections[0]?.id ?? null);
+  const pos = usePlayhead();
+  const sel = project.sections.find((s) => s.id === selId) ?? project.sections[0];
+  const total = project.sections.reduce((a, s) => a + sectionSteps(s), 0);
+  let acc = 0;
+  const starts = project.sections.map((s) => {
+    const st = acc;
+    acc += sectionSteps(s);
+    return st;
+  });
+
+  const edit = (fn: (s: Section, all: Section[]) => void, coalesce?: string) =>
+    useStore.getState().update((p) => {
+      const s = p.sections.find((x) => x.id === sel?.id);
+      if (s) fn(s as Section, p.sections as Section[]);
+    }, coalesce ? { coalesce } : undefined);
+
+  const add = () => {
+    const s = newSection(`Section ${project.sections.length + 1}`, project.patterns[0].id, 8);
+    useStore.getState().update((p) => {
+      p.sections.push(s);
+    });
+    setSelId(s.id);
+  };
+
+  const move = (dir: -1 | 1) =>
+    useStore.getState().update((p) => {
+      const i = p.sections.findIndex((x) => x.id === sel?.id);
+      const j = i + dir;
+      if (i < 0 || j < 0 || j >= p.sections.length) return;
+      [p.sections[i], p.sections[j]] = [p.sections[j], p.sections[i]];
+    });
+
+  const duplicate = () => {
+    if (!sel) return;
+    const copy = { ...JSON.parse(JSON.stringify(sel)), id: `sec_${Math.random().toString(36).slice(2, 10)}` } as Section;
+    useStore.getState().update((p) => {
+      const i = p.sections.findIndex((x) => x.id === sel.id);
+      p.sections.splice(i + 1, 0, copy);
+    });
+    setSelId(copy.id);
+  };
+
+  const remove = () => {
+    if (!sel || project.sections.length <= 1) return;
+    useStore.getState().update((p) => {
+      p.sections = p.sections.filter((x) => x.id !== sel.id);
+    });
+    setSelId(null);
+  };
+
+  const playFrom = (i: number) => {
+    useStore.getState().setPlayMode('song');
+    startPlayback('song', undefined, starts[i]);
+  };
+
+  return (
+    <div className="view">
+      <div className="row wrap">
+        <h2 className="grow">Structure du morceau</h2>
+        <span className="small muted">{project.sections.length} sections · {total / 16} mesures · {fmtTime(total, project.bpm)}</span>
+        <button className="btn small accent" onClick={() => void quickAction('song')}><Icon name="wand" /> Structure auto</button>
+        <button className="btn small" onClick={add}><Icon name="plus" /> Section</button>
+      </div>
+      <div className="timeline" tabIndex={0} role="region" aria-label="Frise du morceau (défile avec les flèches)">
+        {project.sections.map((s, i) => {
+          const pattern = project.patterns.find((p) => p.id === s.patternId);
+          const here = playMode === 'song' && pos >= starts[i] && pos < starts[i] + sectionSteps(s);
+          return (
+            <button type="button" key={s.id} className={`sec ${s.id === sel?.id ? 'sel' : ''}`} style={{ width: Math.max(80, s.bars * 9) }} aria-pressed={s.id === sel?.id} aria-label={`Section ${s.name}, ${s.bars} mesure${s.bars > 1 ? 's' : ''}`} onClick={() => setSelId(s.id)}>
+              <b>{s.name}</b>
+              <span>{s.bars} mes. · {pattern?.name ?? '?'}</span>
+              {s.muted.length > 0 && <span>{s.muted.length} piste{s.muted.length > 1 ? 's' : ''} coupée{s.muted.length > 1 ? 's' : ''}</span>}
+              {here && <span className="fill" style={{ width: `${((pos - starts[i]) / sectionSteps(s)) * 100}%` }} />}
+            </button>
+          );
+        })}
+      </div>
+      {sel && (
+        <div className="card col" style={{ gap: 12 }}>
+          <div className="row wrap">
+            <input className="input" value={sel.name} onChange={(e) => edit((s) => { s.name = e.target.value; }, `sname:${sel.id}`)} aria-label="Nom de la section" style={{ width: 160 }} />
+            <select value={sel.patternId} onChange={(e) => edit((s) => { s.patternId = e.target.value; })} aria-label="Pattern">
+              {project.patterns.map((p) => <option key={p.id} value={p.id}>{p.name}</option>)}
+            </select>
+            <select value={sel.bars} onChange={(e) => edit((s) => { s.bars = +e.target.value; })} aria-label="Mesures">
+              {[1, 2, 4, 8, 12, 16, 24, 32].map((n) => <option key={n} value={n}>{n} mesure{n > 1 ? 's' : ''}</option>)}
+            </select>
+            <div className="spacer" />
+            <button className="btn small" onClick={() => playFrom(project.sections.indexOf(sel))}><Icon name="play" /> Jouer d’ici</button>
+            <button className="btn icon small" onClick={() => move(-1)} aria-label={`Déplacer la section ${sel.name} vers la gauche`}><Icon name="chevronL" /></button>
+            <button className="btn icon small" onClick={() => move(1)} aria-label={`Déplacer la section ${sel.name} vers la droite`}><Icon name="chevronR" /></button>
+            <button className="btn icon small" onClick={duplicate} aria-label={`Dupliquer la section ${sel.name}`}><Icon name="copy" /></button>
+            <button className="btn icon small danger" onClick={remove} aria-label={`Supprimer la section ${sel.name}`}><Icon name="trash" /></button>
+          </div>
+          <div className="field">
+            <label>Pistes jouées dans cette section</label>
+            <div className="row wrap">
+              {project.tracks.map((t) => {
+                const muted = sel.muted.includes(t.id);
+                return (
+                  <button key={t.id} className={`chip ${muted ? '' : 'on'}`} aria-pressed={!muted} aria-label={`${t.name} jouée dans la section ${sel.name}`} onClick={() => edit((s) => { s.muted = muted ? s.muted.filter((x) => x !== t.id) : [...s.muted, t.id]; })}>
+                    <span className="dot" style={{ background: muted ? 'var(--faint)' : t.color }} />
+                    {t.name}
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+          <div className="field">
+            <label>Transitions</label>
+            <div className="row wrap">
+              {FX.map((f) => (
+                <button key={f.key} className={`chip ${sel.fx[f.key] ? 'on' : ''}`} aria-pressed={sel.fx[f.key]} onClick={() => edit((s) => { s.fx = { ...s.fx, [f.key]: !s.fx[f.key] }; })}>{f.label}</button>
+              ))}
+            </div>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}

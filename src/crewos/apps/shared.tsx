@@ -1,0 +1,169 @@
+/** Composants partagés entre modules CrewOS. */
+import { useState } from 'react';
+import { AGENTS } from '../core/agents';
+import { exportCrewLink } from '../core/crewlink';
+import { useStore } from '../core/store';
+import { relationsFor } from '../core/workspace';
+import { resolveEntityApp } from '../core/connectivity';
+import type { AppId, EntityRef } from '../core/types';
+import { APP_LABELS, KIND_LABELS } from '../core/types';
+
+export function formatBytes(n: number): string {
+  if (!n) return '—';
+  if (n < 1024) return `${n} o`;
+  if (n < 1024 * 1024) return `${(n / 1024).toFixed(1)} Ko`;
+  if (n < 1024 * 1024 * 1024) return `${(n / 1024 / 1024).toFixed(1)} Mo`;
+  return `${(n / 1024 / 1024 / 1024).toFixed(2)} Go`;
+}
+
+export function formatDate(ts: number): string {
+  return new Date(ts).toLocaleString('fr-FR', {
+    day: '2-digit', month: 'short', hour: '2-digit', minute: '2-digit',
+  });
+}
+
+export function Waveform({ peaks, playing }: { peaks: number[]; playing?: boolean }) {
+  const bars = peaks.length ? peaks : [0.2];
+  return (
+    <svg
+      className={`waveform${playing ? ' playing' : ''}`}
+      viewBox={`0 0 ${bars.length * 3} 40`}
+      preserveAspectRatio="none"
+      aria-hidden="true"
+    >
+      {bars.map((p, i) => {
+        const h = Math.max(2, p * 38);
+        return <rect key={i} x={i * 3} y={(40 - h) / 2} width={2} height={h} rx={1} />;
+      })}
+    </svg>
+  );
+}
+
+export function TagList({ tags }: { tags: string[] }) {
+  if (!tags.length) return null;
+  return (
+    <span className="tags">
+      {tags.map((t) => (
+        <span key={t} className="tag">#{t}</span>
+      ))}
+    </span>
+  );
+}
+
+/** Relations visibles d'un objet, cliquables vers l'autre module. */
+export function RelationsList({ kind, id }: { kind: EntityRef['kind']; id: string }) {
+  const { state, navigate } = useStore();
+  const rels = relationsFor(state, kind, id);
+  if (!rels.length) return null;
+  return (
+    <div className="relations">
+      <span className="relations-title">Liens :</span>
+      {rels.map((r) => {
+        const other = r.from.id === id && r.from.kind === kind ? r.to : r.from;
+        return (
+          <button
+            key={r.id}
+            type="button"
+            className="relation-chip"
+            title={`${r.label} — ouvrir dans ${APP_LABELS[resolveEntityApp(state, other)]}`}
+            onClick={() => navigate(resolveEntityApp(state, other), other.id)}
+          >
+            {KIND_LABELS[other.kind]} · {other.label}
+          </button>
+        );
+      })}
+    </div>
+  );
+}
+
+/**
+ * Actions d'interconnexion génériques : envoyer un objet vers un agent
+ * ou le documenter dans MindCrew. Utilisées par tous les modules.
+ */
+export function CrossActions({ refObj, fromApp }: { refObj: EntityRef; fromApp: AppId }) {
+  const { dispatch, navigate } = useStore();
+  const [agentId, setAgentId] = useState('production');
+  const [sent, setSent] = useState('');
+
+  return (
+    <div className="cross-actions">
+      <label className="sr-only" htmlFor={`agent-${refObj.id}`}>Choisir un agent</label>
+      <select
+        id={`agent-${refObj.id}`}
+        value={agentId}
+        onChange={(e) => setAgentId(e.target.value)}
+      >
+        {AGENTS.map((a) => (
+          <option key={a.id} value={a.id}>{a.emoji} {a.name} — {a.role}</option>
+        ))}
+      </select>
+      <button
+        type="button"
+        className="btn small"
+        onClick={() => {
+          dispatch({
+            type: 'cross/sendToAgent', agentId,
+            prompt: `Que me conseilles-tu sur « ${refObj.label} » ?`,
+            context: [refObj], fromApp,
+          });
+          setSent('Agent consulté ✓');
+          navigate('agenthub');
+        }}
+      >
+        Demander à l’agent
+      </button>
+      <button
+        type="button"
+        className="btn small ghost"
+        onClick={() => {
+          dispatch({ type: 'cross/sendToMind', ref: refObj, fromApp });
+          setSent('Documenté dans MindCrew ✓');
+        }}
+      >
+        Vers MindCrew
+      </button>
+      {sent && <span className="sent-note" role="status">{sent}</span>}
+    </div>
+  );
+}
+
+export function EmptyState({ children }: { children: React.ReactNode }) {
+  return <div className="empty">{children}</div>;
+}
+
+export function downloadFile(filename: string, content: string | Blob, mime = 'application/json') {
+  const blob = typeof content === 'string' ? new Blob([content], { type: mime }) : content;
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = filename;
+  a.click();
+  window.setTimeout(() => URL.revokeObjectURL(url), 2000);
+}
+
+/**
+ * « Envoyer à BeatCrew » : export CrewLink ciblé d'un objet (métadonnées,
+ * sans audio brut ni secret). BeatCrew l'importe de son côté.
+ */
+export function SendToBeatCrew({ refObj }: { refObj: EntityRef }) {
+  const { state } = useStore();
+  const [sent, setSent] = useState(false);
+  return (
+    <>
+      <button
+        type="button"
+        className="btn small ghost"
+        title="Télécharge un fichier .crewlink.json ciblé à importer dans BeatCrew"
+        onClick={() => {
+          const doc = exportCrewLink(state, { only: [refObj] });
+          const safe = refObj.label.replace(/[^\w\- ]+/g, '').trim().replace(/\s+/g, '-').toLowerCase() || 'objet';
+          downloadFile(`crewos-vers-beatcrew-${safe}.crewlink.json`, JSON.stringify(doc, null, 2));
+          setSent(true);
+        }}
+      >
+        🎧 Envoyer à BeatCrew
+      </button>
+      {sent && <span className="sent-note" role="status">Fichier CrewLink téléchargé ✓</span>}
+    </>
+  );
+}

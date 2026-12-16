@@ -1,0 +1,25 @@
+node_modules/
+dist/
+release/
+*.log
+android/app/build/
+android/build/
+android/.gradle/
+android/local.properties
+android/app/src/main/assets/public/
+e2e/out/
+electron/app/icon.png
+# screenshots: e2e/smoke.mjs regenerates them; only a few are kept for the README
+docs/screenshots/*
+!docs/screenshots/desktop-1-agents.png
+!docs/screenshots/desktop-1b-reference.png
+!docs/screenshots/desktop-2-sequenceur.png
+!docs/screenshots/desktop-3-pianoroll.png
+!docs/screenshots/desktop-4-pads.png
+!docs/screenshots/desktop-5-sampler-disque.png
+!docs/screenshots/desktop-6-mixeur.png
+!docs/screenshots/mobile-1-agents.png
+!docs/screenshots/mobile-3-sequenceur.png
+dist-demo/
+eval-*.json
+coverage/

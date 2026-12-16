@@ -1,0 +1,143 @@
+import { useEffect, useState } from 'react';
+import { GENRES } from '../../agents/genres';
+import { keyLabel } from '../../core/theory';
+import { songSteps } from '../../core/project';
+import { useStore } from '../../state/store';
+import { db, type ProjectInfo } from '../../state/db';
+import { assertImportSize, checkWatermark, exportMidi, exportMp3, exportProjectFile, exportStems, exportWav, importAudio, MAX_PROJECT_FILE_BYTES } from '../../state/files';
+import { deleteStoredProject, importProject, newEmptyProject, openStoredProject, saveNow } from '../../state/session';
+import { pickFile, platform, confirmAction } from '../../platform';
+import { Icon } from '../Icon';
+
+export function ProjectView() {
+  const project = useStore((s) => s.project);
+  const playMode = useStore((s) => s.playMode);
+  const patternId = useStore((s) => s.patternId);
+  const [list, setList] = useState<ProjectInfo[]>([]);
+  const [busy, setBusy] = useState('');
+  const [progress, setProgress] = useState<number | null>(null);
+  const toast = useStore.getState().toast;
+
+  const refresh = () => {
+    if (db.available()) void db.listProjects().then(setList).catch(() => setList([]));
+  };
+  useEffect(refresh, [project.id]);
+
+  const run = async (label: string, fn: () => Promise<string | null | void>) => {
+    setBusy(label);
+    try {
+      const where = await fn();
+      if (where) toast(`Fichier ${where}.`);
+    } catch (e) {
+      toast((e as Error).message, 'error');
+    } finally {
+      setBusy('');
+      setProgress(null);
+    }
+  };
+
+  const seconds = Math.round((songSteps(project) / 4) * (60 / project.bpm));
+  const genre = GENRES.find((g) => g.id === project.genre);
+
+  return (
+    <div className="view">
+      <div className="grid2">
+        <div className="card col">
+          <h2 className="h3">Ce projet</h2>
+          <input className="input" value={project.name} onChange={(e) => useStore.getState().update((p) => { p.name = e.target.value; }, { coalesce: 'pname' })} aria-label="Nom du projet" />
+          <dl className="kv">
+            <dt>Style</dt><dd>{genre?.name ?? 'libre'}{project.mood ? ` · ${project.mood}` : ''}</dd>
+            {project.crew?.vision && <><dt>Direction</dt><dd>{project.crew.vision.lane} · {project.crew.vision.color.join(', ')}</dd></>}
+            <dt>Tempo</dt><dd>{project.bpm} BPM · swing {project.swing}{project.swingUnit === 2 ? ' (croches)' : ''}</dd>
+            <dt>Tonalité</dt><dd>{keyLabel(project.key)}</dd>
+            <dt>Pistes</dt><dd>{project.tracks.length} · {project.patterns.length} patterns · {project.sections.length} sections</dd>
+            <dt>Durée</dt><dd>{Math.floor(seconds / 60)}:{String(seconds % 60).padStart(2, '0')}</dd>
+            {project.crew?.review && <><dt>Écoute</dt><dd>{Object.entries(project.crew.review).map(([k, v]) => `${k} ${v}`).join(' · ')}</dd></>}
+          </dl>
+          {project.crew?.vision && <p className="small muted">Signature : {project.crew.vision.signature}.</p>}
+          <div className="row wrap">
+            <button className="btn small" onClick={() => void run('Nouveau projet…', async () => { await saveNow(); await newEmptyProject(); })}><Icon name="plus" /> Nouveau projet vide</button>
+          </div>
+        </div>
+
+        <div className="card col">
+          <h2 className="h3">Exporter</h2>
+          <p className="small muted">Le rendu se fait sur l’appareil{platform.isAndroid ? ', puis Android propose de l’enregistrer ou de l’envoyer' : ''}.</p>
+          <div className="row wrap">
+            <button className="btn small primary" disabled={!!busy} onClick={() => void run('Rendu du morceau…', () => exportWav(project, 'song'))}><Icon name="download" /> WAV du morceau</button>
+            <button className="btn small" disabled={!!busy} onClick={() => void run('Rendu et encodage MP3…', () => exportMp3(project, 'song'))}><Icon name="download" /> MP3 du morceau</button>
+            <button className="btn small" disabled={!!busy} onClick={() => void run('Rendu de la boucle…', () => exportWav(project, 'pattern', patternId))}><Icon name="download" /> WAV de la boucle</button>
+            <button className="btn small" disabled={!!busy} onClick={() => void run('Rendu des stems…', () => exportStems(project, playMode, patternId, (d, t) => setProgress(t ? d / t : 0)))}><Icon name="layers" /> Stems (ZIP)</button>
+            <button className="btn small" disabled={!!busy} onClick={() => void run('MIDI…', () => exportMidi(project, playMode, patternId))}><Icon name="piano" /> MIDI</button>
+            <button className="btn small" disabled={!!busy} onClick={() => void run('Projet…', () => exportProjectFile(project))}><Icon name="folder" /> Fichier projet (.beatcrew)</button>
+          </div>
+          {busy && (
+            <div className="col">
+              <div className="row small"><span className="spinner" /> {busy}</div>
+              {progress !== null && <div className="progress"><i style={{ width: `${Math.round(progress * 100)}%` }} /></div>}
+            </div>
+          )}
+          <p className="tiny muted">Stems et MIDI suivent le mode de lecture choisi en haut ({playMode === 'song' ? 'morceau' : 'pattern'}). MP3 à 320 kbit/s (encodeur LAME).</p>
+          <p className="tiny muted">
+            Chaque fichier audio exporté porte un filigrane inaudible et ses métadonnées indiquent qu’il a été créé avec des agents d’IA (règlement européen sur l’IA, art. 50). Le filigrane résiste au MP3, aux coupes et au changement de volume.{' '}
+            <button className="link" disabled={!!busy} onClick={() => void pickFile('audio/*,.wav,.mp3,.ogg,.flac,.m4a').then((f) => void (f[0] && run('Recherche du filigrane…', async () => {
+              const r = await checkWatermark(f[0]);
+              useStore.getState().toast(r.found ? `« ${f[0].name} » porte le filigrane BeatCrew (score ${r.score}).` : r.frames === 0 ? `« ${f[0].name} » : trop court ou silencieux pour être lu.` : `Pas de filigrane BeatCrew dans « ${f[0].name} » (score ${r.score}, seuil 6).`);
+            })))}>Vérifier un fichier</button>
+          </p>
+        </div>
+
+        <div className="card col">
+          <h2 className="h3">Importer</h2>
+          <div className="row wrap">
+            <button className="btn small" onClick={() => void pickFile('.beatcrew,application/zip').then((f) => f[0] && run('Ouverture…', async () => {
+              assertImportSize(f[0], MAX_PROJECT_FILE_BYTES, 'un projet');
+              await saveNow();
+              await importProject(new Uint8Array(await f[0].arrayBuffer()));
+              useStore.getState().toast('Projet ouvert.');
+            }))}>
+              <Icon name="upload" /> Ouvrir un .beatcrew
+            </button>
+            <button className="btn small" onClick={() => void pickFile('audio/*,.wav,.mp3,.ogg,.flac,.m4a', true).then((f) => void (f.length > 0 && run('Import…', async () => {
+              const m = await importAudio(f);
+              useStore.getState().toast(`${m.length} son${m.length > 1 ? 's' : ''} ajouté${m.length > 1 ? 's' : ''} au sampler.`);
+            })))}>
+              <Icon name="wave" /> Importer des sons
+            </button>
+          </div>
+        </div>
+      </div>
+
+      <div className="card col">
+        <div className="row">
+          <h2 className="h3 grow">Mes projets</h2>
+          <span className="small muted">enregistrés automatiquement sur cet appareil</span>
+        </div>
+        {list.length === 0 && <div className="empty small">Aucun projet enregistré pour l’instant.</div>}
+        {list.map((p) => (
+          <div key={p.id} className="lib-item" style={{ cursor: 'default' }}>
+            <Icon name="folder" size={18} />
+            <div className="meta">
+              <b>{p.name}{p.id === project.id ? ' (ouvert)' : ''}</b>
+              <span className="tiny muted">{GENRES.find((g) => g.id === p.genre)?.name ?? 'libre'} · {Math.round(p.bpm)} BPM · {new Date(p.updatedAt).toLocaleString('fr-FR', { dateStyle: 'short', timeStyle: 'short' })}</span>
+            </div>
+            {p.id !== project.id && (
+              <>
+                <button className="btn small" aria-label={`Ouvrir le projet ${p.name}`} onClick={() => void run('Ouverture…', async () => { await openStoredProject(p.id); })}>Ouvrir</button>
+                <button className="btn icon small danger" aria-label={`Supprimer le projet ${p.name}`} onClick={() => {
+                  // Supprime le projet puis purge ses samples orphelins
+                  // (audit R7) ; ceux partagés avec un autre projet survivent.
+                  if (confirmAction(`Supprimer « ${p.name} » ?`)) {
+                    void deleteStoredProject(p.id)
+                      .then(refresh)
+                      .catch((e: unknown) => toast(e instanceof Error ? e.message : 'Suppression impossible', 'error'));
+                  }
+                }}><Icon name="trash" /></button>
+              </>
+            )}
+          </div>
+        ))}
+      </div>
+    </div>
+  );
+}

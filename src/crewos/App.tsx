@@ -1,0 +1,148 @@
+/** CrewOS — coquille commune : navigation entre modules de l'écosystème. */
+import { useStore } from './core/store';
+import type { AppId } from './core/types';
+import { APP_LABELS } from './core/types';
+import Hub from './apps/Hub';
+import SampleVault from './apps/SampleVault';
+import IdeaCatcher from './apps/IdeaCatcher';
+import MindCrew from './apps/MindCrew';
+import AgentHub from './apps/AgentHub';
+import ReleaseDeck from './apps/ReleaseDeck';
+import EarLab from './apps/EarLab';
+import SyncBridge from './apps/SyncBridge';
+import AiGateway from './apps/AiGateway';
+import { lazy, Suspense } from 'react';
+const PhaseModule = lazy(() => import('./apps/PhaseModules'));
+import { PHASE_MODULES } from './core/modules';
+import { useEffect, useState } from 'react';
+import { INTENTIONS, runAutonomousStudio, type AutonomyLevel } from './core/connectivity';
+
+const NAV: { id: AppId; emoji: string }[] = [
+  { id: 'hub', emoji: '🎛️' },
+  { id: 'samplevault', emoji: '🎚️' },
+  { id: 'ideacatcher', emoji: '💡' },
+  { id: 'mindcrew', emoji: '🧠' },
+  { id: 'agenthub', emoji: '🤖' },
+  { id: 'releasedeck', emoji: '🚀' },
+  { id: 'earlab', emoji: '👂' },
+  { id: 'syncbridge', emoji: '🔗' },
+  { id: 'aigateway', emoji: '✨' },
+];
+
+export default function App({ embeddedRoute, hideSidebar = false }: { embeddedRoute?: AppId; hideSidebar?: boolean } = {}) {
+  const { route, navigate, state, dispatch, undo, canUndo } = useStore();
+  useEffect(() => { if (embeddedRoute && route.app !== embeddedRoute) navigate(embeddedRoute); }, [embeddedRoute, route.app, navigate]);
+  const [a11y, setA11y] = useState(() => {
+    try { return JSON.parse(localStorage.getItem('crewos-a11y') ?? '{}') as { large?: boolean; motion?: boolean; contrast?: boolean }; } catch { return {}; }
+  });
+  const [autonomy, setAutonomy] = useState<AutonomyLevel>(() => (localStorage.getItem('crewos-autonomy') as AutonomyLevel) || 'manuel');
+  const [killSwitch, setKillSwitch] = useState(() => localStorage.getItem('crewos-autonomy-kill') === '1');
+  useEffect(() => { localStorage.setItem('crewos-a11y', JSON.stringify(a11y)); }, [a11y]);
+  useEffect(() => { localStorage.setItem('crewos-autonomy', autonomy); }, [autonomy]);
+  useEffect(() => { localStorage.setItem('crewos-autonomy-kill', killSwitch ? '1' : '0'); }, [killSwitch]);
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'z') { e.preventDefault(); undo(); }
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k') { e.preventDefault(); navigate('hub'); setTimeout(() => document.getElementById('global-search')?.focus(), 50); }
+      if (e.altKey && e.key === '1') navigate('hub');
+      if (e.altKey && e.key === '2') navigate('samplevault');
+      if (e.altKey && e.key === '3') navigate('agentos');
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [undo, navigate]);
+  useEffect(() => {
+    if (autonomy !== 'autonome créatif' && autonomy !== 'autonome studio') return;
+    if (killSwitch) return;
+    const timer = window.setInterval(() => {
+      if (document.hidden || !navigator.onLine) return;
+      const result = runAutonomousStudio(state, { level: autonomy, online: navigator.onLine, killSwitch });
+      if (result.ok) dispatch({ type: 'workspace/replace', state: result.state, message: result.reason });
+    }, 60000);
+    return () => window.clearInterval(timer);
+  }, [autonomy, killSwitch, state, dispatch]);
+  const [navQuery, setNavQuery] = useState('');
+  const unread = state.inbox.filter((m) => !m.read).length;
+
+  return (
+    <div className={`shell${a11y.large ? ' a11y-large' : ''}${a11y.motion ? ' a11y-reduce-motion' : ''}${a11y.contrast ? ' a11y-contrast' : ''}`}>
+      {!hideSidebar && (<nav className="sidebar" aria-label="Modules CrewOS">
+        <div className="brand">
+          <span className="brand-mark" aria-hidden="true">🎛️</span>
+          <span className="brand-name">CrewOS</span>
+          <span className="brand-sub">studio interconnecté</span>
+        </div>
+        <ul className="nav-list">
+          {NAV.map((item) => (
+            <li key={item.id}>
+              <button
+                type="button"
+                className={`nav-item${route.app === item.id ? ' active' : ''}`}
+                aria-current={route.app === item.id ? 'page' : undefined}
+                onClick={() => navigate(item.id)}
+              >
+                <span aria-hidden="true">{item.emoji}</span>
+                <span className="nav-label">{APP_LABELS[item.id]}</span>
+                {item.id === 'hub' && unread > 0 && (
+                  <span className="badge" aria-label={`${unread} messages non lus`}>{unread}</span>
+                )}
+              </button>
+            </li>
+          ))}
+        </ul>
+        <div className="intentions" aria-label="Navigation par intention">
+          {INTENTIONS.map((intent) => (
+            <button key={intent.id} type="button" className="btn small ghost" onClick={() => navigate(intent.apps[0]!)}>
+              {intent.label}
+            </button>
+          ))}
+        </div>
+        <label className="sr-only" htmlFor="nav-search">Filtrer les modules</label>
+        <input id="nav-search" type="search" placeholder="Filtrer les modules…" value={navQuery} onChange={(e) => setNavQuery(e.target.value)} />
+        <div className="nav-groups">
+          {[...new Set(PHASE_MODULES.map((m) => m.family))].map((family) => (
+            <section key={family} aria-label={family}><h2>{family}</h2><ul className="nav-list">
+              {PHASE_MODULES.filter((m) => m.family === family && APP_LABELS[m.id].toLowerCase().includes(navQuery.toLowerCase())).map((m) => (
+                <li key={m.id}><button type="button" className={`nav-item${route.app === m.id ? ' active' : ''}`}
+                  aria-current={route.app === m.id ? 'page' : undefined} onClick={() => navigate(m.id)}>
+                  <span aria-hidden="true">{m.emoji}</span><span className="nav-label">{APP_LABELS[m.id]}</span>
+                </button></li>))}
+            </ul></section>))}
+        </div>
+        <details className="sidebar-settings">
+          <summary>Accessibilité, autonomie, batterie</summary>
+          <label className="check"><input type="checkbox" checked={Boolean(a11y.large)} onChange={(e) => setA11y({ ...a11y, large: e.target.checked })} /> Texte agrandi</label>
+          <label className="check"><input type="checkbox" checked={Boolean(a11y.motion)} onChange={(e) => setA11y({ ...a11y, motion: e.target.checked })} /> Réduire animations</label>
+          <label className="check"><input type="checkbox" checked={Boolean(a11y.contrast)} onChange={(e) => setA11y({ ...a11y, contrast: e.target.checked })} /> Contraste renforcé</label>
+          <label>Autonomous Studio
+            <select value={autonomy} onChange={(e) => setAutonomy(e.target.value as AutonomyLevel)}>
+              <option value="manuel">Manuel</option><option value="assisté">Assisté</option>
+              <option value="autonome créatif">Autonome créatif</option><option value="autonome studio">Autonome studio</option>
+            </select>
+          </label>
+          <label className="check"><input type="checkbox" checked={killSwitch} onChange={(e) => setKillSwitch(e.target.checked)} /> Kill switch autonomie</label>
+          <p className="muted small">Arrière-plan web : minuteur au premier plan seulement. Android/Windows natifs à valider sur appareils. Raccourcis Ctrl+K, Ctrl+Z, Alt+1/2/3.</p>
+        </details>
+        <button type="button" className="btn small ghost" disabled={!canUndo} onClick={undo}>↩ Annuler</button>
+        <p className="sidebar-foot">
+          Local-first · hybride IA
+          <br />
+          Pont BeatCrew : CrewLink v1
+        </p>
+      </nav>)}
+
+      <main className="main">
+        {route.app === 'hub' && <Hub />}
+        {route.app === 'samplevault' && <SampleVault />}
+        {route.app === 'ideacatcher' && <IdeaCatcher />}
+        {route.app === 'mindcrew' && <MindCrew />}
+        {route.app === 'agenthub' && <AgentHub />}
+        {route.app === 'releasedeck' && <ReleaseDeck />}
+        {route.app === 'earlab' && <EarLab />}
+        {route.app === 'syncbridge' && <SyncBridge />}
+        {route.app === 'aigateway' && <AiGateway />}
+        {PHASE_MODULES.some((m) => m.id === route.app) && <Suspense fallback={<p role="status">Chargement du module…</p>}><PhaseModule appId={route.app} /></Suspense>}
+      </main>
+    </div>
+  );
+}
