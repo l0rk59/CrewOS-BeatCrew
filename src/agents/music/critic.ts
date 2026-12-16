@@ -4,6 +4,7 @@
 import type { ChordInfo, KeySignature, Note, Pattern, Project, Track, TrackRole } from '../../core/types';
 import { mod, scalePitchClasses } from '../../core/theory';
 import { chordAtStep, chordScale, fitOf, isAvoid } from './harmony';
+import { analyzePocket, type PocketOptions, type PocketReport } from './groove';
 
 /** Metrical weight of a sixteenth inside a bar (5 = downbeat, 1 = weak 16th). */
 export function metricWeight(step: number): number {
@@ -236,8 +237,10 @@ export interface PartReview {
   variation: number;
   /** notes per bar, every track */
   density: number;
-  /** share of drum hits played off the grid (a human feel) */
+  /** share of drum hits played off the grid (informatif, plus récompensé tel quel) */
   human: number;
+  /** pocket systématique borné mesuré après retrait du swing (vague 3) */
+  pocket: PocketReport;
   /** drum hits in the part */
   drumHits: number;
 }
@@ -249,13 +252,16 @@ function isGridFraction(x: number): boolean {
   return [0, 0.25, 0.333, 0.5, 0.667, 0.75, 1].some((g) => Math.abs(f - g) < 0.006);
 }
 
-export function reviewPattern(project: Project, pattern: Pattern): PartReview {
+export function reviewPattern(project: Project, pattern: Pattern, opts: PocketOptions = {}): PartReview {
   const chords = project.chords[pattern.id] ?? project.chords[project.patterns[0]?.id ?? ''] ?? [];
-  return reviewNotes(project.tracks, chords, pattern, project.key);
+  return reviewNotes(project.tracks, chords, pattern, project.key, {
+    swing: project.swing, swingUnit: project.swingUnit,
+    cycleSteps: pattern.cycle?.cycleSteps, ...opts,
+  });
 }
 
 /** The same review for a pattern that is not in a project yet (while composing). */
-export function reviewNotes(tracks: Track[], chords: ChordInfo[], pattern: Pattern, key?: KeySignature): PartReview {
+export function reviewNotes(tracks: Track[], chords: ChordInfo[], pattern: Pattern, key?: KeySignature, pocketOpts: PocketOptions = {}): PartReview {
   const project = { tracks };
   const bars = Math.max(1, Math.round(pattern.length / 16));
   const byRole = (roles: TrackRole[]) => project.tracks.filter((t) => roles.includes(t.role));
@@ -349,6 +355,11 @@ export function reviewNotes(tracks: Track[], chords: ChordInfo[], pattern: Patte
     variation: playing > 0 ? changes / playing : 0,
     density: total / bars,
     human: drumHits ? off / drumHits : 0,
+    pocket: analyzePocket(
+      project.tracks.filter((x) => x.kind === 'drum')
+        .map((t) => ({ role: t.role, notes: pattern.notes[t.id] ?? [] })),
+      pocketOpts,
+    ),
     drumHits,
   };
 }
@@ -392,9 +403,9 @@ function worldHarmony(project: Project, parts: PartReview[]): { score: number; i
 }
 
 /** The listening session at the end: is it coherent, does it move, does it groove. */
-export function reviewProject(project: Project, opts: { lockExpected?: boolean; humanExpected?: number } = {}): ProjectReview {
+export function reviewProject(project: Project, opts: { lockExpected?: boolean; expectedPocket?: number } = {}): ProjectReview {
   const used = new Set(project.sections.map((s) => s.patternId));
-  const parts = project.patterns.filter((p) => used.has(p.id) || project.patterns.length === 1).map((p) => reviewPattern(project, p));
+  const parts = project.patterns.filter((p) => used.has(p.id) || project.patterns.length === 1).map((p) => reviewPattern(project, p, { expectedPocket: opts.expectedPocket }));
   const avg = (f: (r: PartReview) => number, list = parts) => (list.length ? list.reduce((a, r) => a + f(r), 0) / list.length : 0);
   const world = project.crew?.worldDeep;
   const measured = worldHarmony(project, parts);
@@ -427,7 +438,14 @@ export function reviewProject(project: Project, opts: { lockExpected?: boolean; 
   const scores: Record<string, number> = { harmonie: harmony, arrangement };
   // Monde : la basse suit le cycle (clave, tala…), pas le kick — aucun lock exigé.
   if (lock !== null && opts.lockExpected && !world) scores.basse = lock;
-  if (opts.humanExpected !== undefined) scores.groove = Math.round(Math.min(1, human / Math.max(0.05, opts.humanExpected)) * 100);
+  // Groove = pocket systématique borné (vague 3), plus le % hors grille :
+  // un jitter aléatoire ne marque plus comme un batteur.
+  const pocketParts = parts.filter((r) => r.pocket.hits > 0);
+  const pocketScore = pocketParts.length
+    ? Math.round(pocketParts.reduce((a, r) => a + r.pocket.score * r.pocket.hits, 0)
+      / pocketParts.reduce((a, r) => a + r.pocket.hits, 0))
+    : null;
+  if (opts.expectedPocket !== undefined && pocketScore !== null) scores.groove = pocketScore;
   const lines = [
     measured && world
       ? `Harmonie ${harmony}/100 : ${measured.inSystem}/${measured.total} notes pitchées dans le système ${world.scaleName} (${world.scaleCents.join('/')} cents, microtons inclus), mesuré sur les notes réelles.`
@@ -436,7 +454,9 @@ export function reviewProject(project: Project, opts: { lockExpected?: boolean; 
       ? `Basse et cycle : la basse suit le cycle ${world.rhythmName} (${world.cycleSteps} pas), pas le kick — aucun lock kick exigé dans ce système.`
       : lock !== null ? `Basse et kick : ${lock} % des notes de basse tombent avec un kick${opts.lockExpected ? '' : ' (le style laisse la basse plus libre)'}.` : '',
     `Mouvement : le groove change sur ${Math.round(variation * 100)} % des ${world ? 'cycles' : 'mesures'} (variations, fills, relances)${lift !== null ? ` ; le refrain est ${lift >= 0 ? `${Math.round(lift * 100)} % plus dense` : `${Math.round(-lift * 100)} % moins dense`} que le couplet` : ''}.`,
-    human > 0 ? `Groove : ${Math.round(human * 100)} % des coups de batterie sont placés à la main (hors grille), comme un batteur.` : 'Groove : batterie calée sur la grille.',
+    pocketParts.length
+      ? `Groove : pocket systématique ${pocketScore}/100 — offset moyen ${Math.round(avg((r) => r.pocket.meanOffset, pocketParts) * (60000 / Math.max(40, project.bpm) / 4))} ms après swing ${project.swing} %, dispersion ±${Math.round(avg((r) => r.pocket.spread, pocketParts) * (60000 / Math.max(40, project.bpm) / 4))} ms, ${Math.round(human * 100)} % de coups hors grille (informatif, pas récompensé tel quel).`
+      : 'Groove : aucune frappe de batterie à mesurer.',
   ].filter(Boolean);
   return { parts, scores, lines };
 }

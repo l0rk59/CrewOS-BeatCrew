@@ -2,7 +2,7 @@
 // Zod schema (validated before running: tool inputs are streamed, so the
 // server does not check them), a French log line, and an executor.
 
-import { z } from 'zod';
+import { z, type ZodType, type infer as Infer } from './schema';
 import type { ChannelSettings, ChordInfo, DrumModel, DrumType, LoudnessGoal, Note, Project, ScaleName, Section, Track, TrackRole } from '../../core/types';
 import { Rng, uid } from '../../core/random';
 import { BASS_PRESETS, SYNTH_PRESETS, drumSound, bassPreset, synthPreset, DRUM_LABELS } from '../../core/presets';
@@ -75,7 +75,7 @@ function spendGrowth(ws: Workspace, kind: keyof GrowthBudget, amount: number, ca
 export interface ToolDef {
   name: string;
   description: string;
-  schema: z.ZodType;
+  schema: ZodType;
   label(input: never, ws: Workspace): string;
   run(ws: Workspace, input: never, agent: AgentId): Promise<string> | string;
 }
@@ -346,7 +346,7 @@ const writeNotes = {
     notes: z.array(noteSchema).max(1024),
   }),
   label: (i: { pattern_id: string; track_id: string; notes: unknown[] }, ws: Workspace) => `Écrit ${i.notes.length} notes sur ${trackName(ws.project, i.track_id)} (${patternName(ws.project, i.pattern_id)})`,
-  run: (ws: Workspace, i: { pattern_id: string; track_id: string; mode?: 'replace' | 'add'; notes: Array<z.infer<typeof noteSchema>> }) => {
+  run: (ws: Workspace, i: { pattern_id: string; track_id: string; mode?: 'replace' | 'add'; notes: Array<Infer<typeof noteSchema>> }) => {
     const pt = needPattern(ws.project, i.pattern_id);
     const track = needTrack(ws.project, i.track_id);
     const parsed: Note[] = [];
@@ -902,8 +902,6 @@ export function toolByName(name: string): ToolDef | undefined {
 }
 
 /** JSON Schema for the API, from the Zod schema. */
-export function inputSchema(schema: z.ZodType): Record<string, unknown> {
-  const js = z.toJSONSchema(schema) as Record<string, unknown>;
-  delete js.$schema;
-  return js;
+export function inputSchema(schema: ZodType): Record<string, unknown> {
+  return schema.toJSONSchema();
 }

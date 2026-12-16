@@ -4,7 +4,7 @@
 // fallbacks. The loop runs on the device: every tool acts on local state.
 
 import Anthropic from '@anthropic-ai/sdk';
-import { z } from 'zod';
+import { z } from './schema';
 import { ALL_TOOLS, inputSchema, projectSummary, toolByName, type Workspace } from './tools';
 import { ROLE_TOOLS, systemFor, type ClaudeRole } from './prompts';
 import { addUsage, costCapReached, emptyUsage, modelInfo, sanitizeMaxCostPerRequestUsd, type Effort, type Usage } from './models';
