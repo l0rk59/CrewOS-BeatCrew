@@ -797,6 +797,12 @@ export class MasterBus {
   readonly input: GainNode;
   readonly analyser: AnalyserNode;
   readonly output: GainNode;
+  /**
+   * Gain de coupure anti-clic (pause/reprise/stop depuis pause), entre le
+   * soft-clip et le volume : le moteur le rampe en ~12 ms sans jamais
+   * toucher au volume du projet. Neutre (1) en lecture et en export.
+   */
+  readonly gate: GainNode;
   readonly sweep: BiquadFilterNode;
   private glue: DynamicsCompressorNode;
   private glueMakeup: GainNode;
@@ -872,7 +878,11 @@ export class MasterBus {
     this.clipIn = c.createGain();
     this.clipIn.gain.value = 0.5;
     this.clip = c.createWaveShaper();
-    this.clip.oversample = 'none';
+    // 2x : le soft-clip final génère des harmoniques qui replient en
+    // aliasing sans oversampling ; un seul nœud master, coût négligeable,
+    // même chemin pour tout le signal (aucun déphasage entre pistes).
+    this.clip.oversample = '2x';
+    this.gate = c.createGain();
     this.output = c.createGain();
     this.analyser = c.createAnalyser();
     this.analyser.fftSize = 2048;
@@ -894,7 +904,7 @@ export class MasterBus {
     this.inserts = new InsertChain(c);
     this.pre.connect(this.inserts.input);
     this.inserts.output.connect(this.limiter);
-    this.limiter.connect(this.clipIn).connect(this.clip).connect(this.output);
+    this.limiter.connect(this.clipIn).connect(this.clip).connect(this.gate).connect(this.output);
     if (!(ctx instanceof OfflineAudioContext)) this.output.connect(this.analyser);
     this.output.connect(destination);
   }
@@ -1104,6 +1114,9 @@ export class FxBuses {
   private predelay: DelayNode;
   private panA: StereoPannerNode;
   private panB: StereoPannerNode;
+  /** gain de retour delay, ducké sur le kick (delayDucking réel) */
+  private delayReturn: GainNode;
+  private ducking = 0;
   private irKey = '';
 
   constructor(private ctx: BaseAudioContext, master: AudioNode) {
@@ -1133,10 +1146,12 @@ export class FxBuses {
     this.panB = c.createStereoPanner();
     this.panA.pan.value = -0.7;
     this.panB.pan.value = 0.7;
+    this.delayReturn = c.createGain();
+    this.delayReturn.connect(master);
     this.delayIn.connect(delHp).connect(this.delayA);
-    this.delayA.connect(this.panA).connect(master);
+    this.delayA.connect(this.panA).connect(this.delayReturn);
     this.delayA.connect(this.fbA).connect(this.toneA).connect(this.delayB);
-    this.delayB.connect(this.panB).connect(master);
+    this.delayB.connect(this.panB).connect(this.delayReturn);
     this.delayB.connect(this.fbB).connect(this.toneB).connect(this.delayA);
   }
 
@@ -1155,13 +1170,32 @@ export class FxBuses {
     const pingPong = fx.delayPingPong !== false;
     setSmooth(this.panA.pan, pingPong ? -0.7 : -0.15, this.ctx, immediate);
     setSmooth(this.panB.pan, pingPong ? 0.7 : 0.15, this.ctx, immediate);
-    const ducking = Math.max(0, Math.min(1, fx.delayDucking ?? 0));
-    const fb = Math.max(0, Math.min(0.85, fx.delayFeedback)) * (1 - ducking * 0.35);
+    this.ducking = Math.max(0, Math.min(1, fx.delayDucking ?? 0));
+    const fb = Math.max(0, Math.min(0.85, fx.delayFeedback));
     setSmooth(this.fbA.gain, fb, this.ctx, immediate);
     setSmooth(this.fbB.gain, fb, this.ctx, immediate);
     const tone = 1200 + fx.delayTone * 9000;
     setSmooth(this.toneA.frequency, tone, this.ctx, immediate);
     setSmooth(this.toneB.frequency, tone, this.ctx, immediate);
+  }
+
+  /**
+   * Ducking réel du retour delay sur le kick : le retour s'efface sous
+   * l'attaque puis remonte entre les coups, au lieu d'une simple
+   * réduction statique du feedback.
+   */
+  duckDelay(t: number, releaseSec: number): void {
+    if (this.ducking <= 0.001) return;
+    const g = this.delayReturn.gain;
+    g.setTargetAtTime(1 - this.ducking * 0.75, t, 0.004);
+    g.setTargetAtTime(1, t + 0.04, Math.max(0.02, releaseSec) / 3);
+  }
+
+  /** Annule les duckings planifiés (stop/seek) : retour à gain neutre. */
+  resetDelayDuck(t: number): void {
+    const g = this.delayReturn.gain;
+    g.cancelScheduledValues(t);
+    g.setValueAtTime(1, t);
   }
 }
 
@@ -1294,5 +1328,6 @@ export class MixGraph {
 
   duckAll(t: number, releaseSec: number): void {
     for (const s of this.strips.values()) s.duckAt(t, releaseSec);
+    this.fx.duckDelay(t, releaseSec);
   }
 }

@@ -50,7 +50,11 @@ function infoChunk(info: WavInfo): Uint8Array {
 
 export function encodeWav(audio: AudioData, bitDepth: 16 | 24 | 32 = 16, info?: WavInfo): Uint8Array {
   const channels = audio.channels.length;
-  const length = audio.channels[0].length;
+  if (!channels || !Number.isFinite(audio.sampleRate) || audio.sampleRate < 1000 || audio.sampleRate > 384000) {
+    throw new Error('Export WAV impossible : audio vide ou fréquence invalide.');
+  }
+  // canaux de longueurs différentes : tronqués au plus court, jamais de trou
+  const length = Math.min(...audio.channels.map((ch) => ch.length));
   const bytesPerSample = bitDepth / 8;
   const blockAlign = channels * bytesPerSample;
   const dataSize = length * blockAlign;

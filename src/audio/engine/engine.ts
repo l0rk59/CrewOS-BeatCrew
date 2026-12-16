@@ -9,7 +9,7 @@ import { BufferCache, toAudioBuffer, warmInstruments } from './buffers';
 import { MixGraph, peakLevel } from './graph';
 import { Scheduler } from './scheduler';
 import { disconnectWhenEnded, playBuffer, type Voice } from './voices';
-import { GenerationGate, resyncStep } from './transport';
+import { clampSeekStep, GenerationGate, resyncStep } from './transport';
 import { banks } from '../banks';
 
 type Listener = () => void;
@@ -33,9 +33,20 @@ export class AudioEngine {
   private listeners = new Set<Listener>();
 
   playing = false;
+  /**
+   * Pause réelle : le contexte est suspendu (horloge gelée), donc voix,
+   * queues reverb/delay et grille reprennent exactement où elles se sont
+   * arrêtées. `playing` reste vrai pendant la pause ; `paused` distingue.
+   */
+  paused = false;
+  /** Point de départ posé à l'arrêt (scrub sans lecture), consommé au play. */
+  cue: { step: number; mode: PlayMode; patternId: string | undefined } | null = null;
   mode: PlayMode = 'pattern';
   patternId: string | undefined;
   metronome = false;
+  private suspendTimer: ReturnType<typeof setTimeout> | null = null;
+  /** le gate master est ouvert (false après un stop depuis la pause) */
+  private gateOpen = true;
 
   private anchorTime = 0;
   private anchorStep = 0;
@@ -67,8 +78,25 @@ export class AudioEngine {
     // inserts gate/de-esser/restauration/pitch-formant prêts avant le premier
     // son (rapide si déjà chargé ou si le projet n'en utilise pas)
     await this.graph!.preparePlugins(this.getProject());
-    if (this.ctx.state !== 'running') await this.ctx.resume();
+    // En pause, le contexte reste suspendu : un play() en warm-up ou un
+    // aperçu ne doit pas relancer la lecture gelée par surprise. La reprise
+    // explicite (resume/play finalisé) rouvre contexte et gate.
+    if (!this.paused) {
+      if (!this.gateOpen) this.rampGate(1, 0.008);
+      if (this.ctx.state !== 'running') await this.ctx.resume();
+    }
     return this.ctx;
+  }
+
+  /** Rampe courte du gate master : aucun clic de pause/reprise. */
+  private rampGate(to: number, seconds: number): void {
+    if (!this.ctx || !this.graph) return;
+    const g = this.graph.master.gate.gain;
+    const t = this.ctx.currentTime;
+    g.cancelScheduledValues(t);
+    g.setValueAtTime(g.value, t);
+    g.linearRampToValueAtTime(to, t + Math.max(0.001, seconds));
+    this.gateOpen = to > 0;
   }
 
   subscribe(fn: Listener): () => void {
@@ -123,7 +151,21 @@ export class AudioEngine {
       if (!this.gate.isCurrent(token)) return;
       this.graph!.sync(project, { immediate: true });
       // no await past this point: the swap below cannot be interleaved
+      const wasPaused = this.paused;
+      this.paused = false;
+      this.cue = null;
+      if (this.suspendTimer) clearTimeout(this.suspendTimer);
+      this.suspendTimer = null;
       this.teardown();
+      if (wasPaused) {
+        // l'ancienne lecture gelée est coupée (teardown, horloge encore
+        // gelée) avant de rouvrir contexte et gate : pas de bouffée de
+        // l'ancien morceau pendant le warm-up ni au redémarrage.
+        this.rampGate(1, 0.012);
+        void ctx.resume();
+      } else if (!this.gateOpen) {
+        this.rampGate(1, 0.008);
+      }
       this.mode = mode;
       this.patternId = patternId;
       this.bpm = project.bpm;
@@ -149,8 +191,111 @@ export class AudioEngine {
     // invalidate any start still warming up: it must not begin after this
     this.gate.invalidate();
     this.startingToken = null;
+    const wasPaused = this.paused;
+    this.paused = false;
+    this.cue = null;
+    if (this.suspendTimer) clearTimeout(this.suspendTimer);
+    this.suspendTimer = null;
     this.teardown();
+    if (wasPaused && this.ctx && this.ctx.state !== 'running') {
+      // les voix coupées finissent leur fondu en silence (gate fermé, rouvert
+      // au prochain ensure) et le contexte repart pour les aperçus.
+      void this.ctx.resume();
+    }
     this.emit();
+  }
+
+  /**
+   * Pause réelle : fondu gate de 12 ms puis suspension du contexte.
+   * L'horloge audio gèle — position, voix en cours, queues d'effets et
+   * automation reprennent à l'échantillon près à la reprise, sans
+   * re-déclencher les notes. Refusée à l'arrêt ou pendant un warm-up.
+   */
+  pause(): boolean {
+    if (!this.playing || this.paused || this.starting || !this.ctx) return false;
+    this.paused = true;
+    this.rampGate(0, 0.012);
+    if (this.suspendTimer) clearTimeout(this.suspendTimer);
+    this.suspendTimer = setTimeout(() => {
+      this.suspendTimer = null;
+      if (this.paused && this.ctx && this.ctx.state === 'running') void this.ctx.suspend();
+    }, 18);
+    this.emit();
+    return true;
+  }
+
+  /** Reprend exactement où la pause a gelé le contexte. */
+  resume(): boolean {
+    if (!this.paused || !this.ctx) return false;
+    if (this.suspendTimer) clearTimeout(this.suspendTimer);
+    this.suspendTimer = null;
+    this.paused = false;
+    // rampe planifiée sur l'horloge gelée : elle démarre avec la reprise
+    this.rampGate(1, 0.012);
+    if (this.ctx.state !== 'running') void this.ctx.resume();
+    this.emit();
+    return true;
+  }
+
+  /**
+   * Seek synchrone dans la boucle en cours (lecture ou pause), sans
+   * warm-up : les voix planifiées sont coupées en fondu court (anti-clic,
+   * les queues reverb/delay continuent), la grille est ré-ancrée et le
+   * scheduler remplit immédiatement la fenêtre d'avance. En pause, les
+   * notes sont planifiées sur l'horloge gelée et sonnent à la reprise.
+   */
+  seek(step: number): boolean {
+    if (!this.playing || !this.ctx || !this.scheduler) return false;
+    const project = this.getProject();
+    this.loopLen = playLength(project, this.mode, this.patternId);
+    const target = clampSeekStep(step, this.loopLen, this.mode);
+    const t = this.ctx.currentTime;
+    this.scheduler.stopAll(t);
+    for (const o of this.countInNodes) {
+      try {
+        o.stop(t);
+      } catch {
+        /* already ended */
+      }
+    }
+    this.countInNodes = [];
+    this.bpm = project.bpm;
+    this.anchorTime = t + 0.03;
+    this.anchorStep = target;
+    this.nextStep = target;
+    this.autoFresh = true;
+    this.tick();
+    this.emit();
+    return true;
+  }
+
+  /**
+   * Pose un point de départ à l'arrêt (scrub sans lancer la lecture) :
+   * le prochain play du même mode/pattern part de là. Stop l'efface.
+   */
+  setCue(step: number, mode: PlayMode, patternId: string | undefined): boolean {
+    if (this.playing) return false;
+    const len = playLength(this.getProject(), mode, patternId);
+    this.cue = { step: clampSeekStep(step, len, mode), mode, patternId };
+    this.emit();
+    return true;
+  }
+
+  /** Pas de départ pour ce mode/pattern : le cue posé, sinon 0. */
+  cueFor(mode: PlayMode, patternId: string | undefined): number {
+    return this.cue && this.cue.mode === mode && this.cue.patternId === patternId ? this.cue.step : 0;
+  }
+
+  /**
+   * Retour au premier plan : si le système a suspendu le contexte pendant
+   * la lecture (appel, verrouillage), on le relance ; la grille gelée avec
+   * lui reprend sans rafale (resyncStep couvre le cas timer throttlé).
+   * Une pause utilisateur n'est jamais levée ici.
+   */
+  onVisible(): void {
+    if (this.playing && !this.paused && this.ctx && this.ctx.state !== 'running') {
+      void this.ctx.resume();
+    }
   }
 
   /** Clears the timer and silences the voices, without touching the gate. */
@@ -175,9 +320,10 @@ export class AudioEngine {
     this.playing = false;
   }
 
-  /** Current step inside the loop, or -1 when stopped. */
+  /** Current step inside the loop, the cue when stopped on one, else -1. */
   position(): number {
-    if (!this.playing || !this.ctx) return -1;
+    if (!this.playing) return this.cue ? this.cue.step : -1;
+    if (!this.ctx) return -1;
     const latency = (this.ctx.baseLatency ?? 0) + ((this.ctx as AudioContext & { outputLatency?: number }).outputLatency ?? 0);
     const step = this.anchorStep + (this.ctx.currentTime - latency - this.anchorTime) / stepSeconds(this.bpm);
     if (step < 0) return 0;
@@ -283,6 +429,10 @@ export class AudioEngine {
 
   /** Plays one note of a track now (pads, piano roll, step entry). */
   async preview(track: Track, pitch: number, vel = 0.9, seconds = 0.4): Promise<Voice | null> {
+    // Un aperçu pendant la pause relance la lecture (état honnête, émis) :
+    // le contexte gelé ne peut pas jouer la note seule, et la planifier
+    // sur l'horloge gelée la ferait sonner en retard à la reprise.
+    if (this.paused) this.resume();
     const ctx = await this.ensure();
     const project = this.getProject();
     this.graph!.sync(project);
@@ -293,6 +443,7 @@ export class AudioEngine {
 
   /** Auditions raw audio (sample editor), from offset for duration seconds. */
   async previewAudio(data: AudioData, offset = 0, duration?: number): Promise<void> {
+    if (this.paused) this.resume();
     const ctx = await this.ensure();
     this.stopPreview();
     const buf = toAudioBuffer(ctx, data);
