@@ -75,3 +75,17 @@ Validation Xiaomi 15T Pro / PC / cluster / DAW / MIDI / micro réels, OAuth
 Spotify personnel, quotas cloud réels, premier run CI, signature, écoute A/B
 aveugle par Lorenzo. Aucun APK/AAB/installateur produit, aucun push.
 Exclusions : paroles/LyricLab, AcousticRoom, ChallengeRoom, Marketplace.
+
+## Intégration vague 4 (2026-12-16)
+
+Commits : `d10b0b1` données, `c004f15` fermeture sécurité/cœur/P2,
+`fd3e601` docs/matrice. Preuves d'intégration : **742/742 tests**
+(73 fichiers), typecheck strict OK, lint 0 erreur / 4 warnings,
+build OK (entrée 407 Ko, gzip 133 Ko), budget bundle OK (graphe
+initial 441 Ko/gzip 138 Ko, total 2 662 Ko/gzip 819 Ko), secret scan
+OK (384 fichiers). E2E core/axe non rejoués à l'intégration vague 4 :
+le Chromium sandbox refuse la connexion loopback
+(`ERR_CONNECTION_REFUSED` sur 127.0.0.1) ; référence verte = vague 2
+(E2E core desktop/mobile + axe 51 écrans), à revalider en CI réelle.
+Revues finales indépendantes read-only (sécurité/données, cœur)
+lancées après intégration ; verdicts à consigner avant arrêt.
