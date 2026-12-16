@@ -52,6 +52,18 @@ export interface ResyncInput {
  * are simply skipped — or null when the lag is within twice the lookahead
  * and normal scheduling should continue.
  */
+/**
+ * Borne une cible de seek/cue dans la boucle en cours. Morceau : clamp
+ * dans [0, longueur) — chercher après la fin vise la dernière fraction de
+ * pas, jamais un silence hors grille. Pattern : modulo, la boucle est
+ * circulaire. Entrée non finie ou boucle vide : 0.
+ */
+export function clampSeekStep(step: number, loopLen: number, mode: 'pattern' | 'song'): number {
+  if (!Number.isFinite(step) || !Number.isFinite(loopLen) || loopLen <= 0) return 0;
+  if (mode === 'pattern') return ((step % loopLen) + loopLen) % loopLen;
+  return Math.max(0, Math.min(step, Math.max(0, loopLen - 0.001)));
+}
+
 export function resyncStep(input: ResyncInput): number | null {
   const { now, anchorTime, anchorStep, nextStep, stepSec, lookahead } = input;
   const lead = Math.max(0, input.lead ?? 0.06);

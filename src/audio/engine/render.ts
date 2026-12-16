@@ -48,6 +48,8 @@ export function canRender(): boolean {
 
 export async function renderProject(project: Project, opts: RenderOptions): Promise<AudioData> {
   const sr = opts.sampleRate ?? 44100;
+  if (!Number.isFinite(sr) || sr < 8000 || sr > 192000) throw new Error(`Rendu impossible : fréquence ${sr} Hz invalide.`);
+  if (!Number.isFinite(project.bpm) || project.bpm < 20 || project.bpm > 400) throw new Error('Rendu impossible : tempo du projet invalide.');
   const base = playLength(project, opts.mode, opts.patternId);
   const total = opts.mode === 'pattern' ? base * Math.max(1, opts.loops ?? 1) : base;
   const from = Math.max(0, opts.fromStep ?? 0);
@@ -55,6 +57,9 @@ export async function renderProject(project: Project, opts: RenderOptions): Prom
   const stepSec = stepSeconds(project.bpm);
   const tail = opts.tail ?? 2;
   const seconds = Math.max(0.1, (to - from) * stepSec + tail);
+  if (!Number.isFinite(seconds) || seconds > 1800) {
+    throw new Error(`Rendu trop long (${Math.round(seconds / 60)} min, maximum 30 min) : raccourcis le morceau ou exporte par sections.`);
+  }
   const length = Math.ceil(seconds * sr);
   const ctx = new OfflineAudioContext({ numberOfChannels: 2, length, sampleRate: sr });
   const graph = new MixGraph(ctx);

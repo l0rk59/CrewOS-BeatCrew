@@ -386,6 +386,7 @@ export class Scheduler {
     this.mono.clear();
     this.choke.clear();
     for (const s of this.graph.strips.values()) s.resetDuck();
+    this.graph.fx.resetDelayDuck(t);
     const sweep = this.graph.master.sweep.frequency;
     sweep.cancelScheduledValues(0);
     sweep.setValueAtTime(20000, t);
