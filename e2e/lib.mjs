@@ -1,6 +1,6 @@
 // Harnais E2E partagé de l'application FUSIONNÉE (shell unifié).
 // L'ancien shell BeatCrew (.app/.nav) n'existe plus en mode embarqué :
-// toute navigation passe par .unified-nav / .unified-subnav.
+// toute navigation passe par le rail .unified-nav (PC) / bottom nav + .unified-subnav (mobile).
 import { createServer } from 'node:http';
 import { readFile, mkdir } from 'node:fs/promises';
 import { createRequire } from 'node:module';
@@ -66,9 +66,9 @@ export async function openUnified(browser, url, ctxOpts = {}, { onboarded = true
 /** Libellés longs des destinations -> entrée primaire de la bottom nav mobile. */
 const MOBILE_PRIMARY = {
   Accueil: 'Accueil',
-  'Agents / THE Brain': 'Agents',
-  'Studio BeatCrew': 'Studio',
-  'Mix / Effets': 'Mix',
+  Agents: 'Agents',
+  Studio: 'Studio',
+  'Mix et effets': 'Mix',
 };
 
 /**
@@ -77,7 +77,7 @@ const MOBILE_PRIMARY = {
  * destinations primaires, sinon « Plus » puis le panneau des secondaires.
  */
 export async function goUnified(page, destination, sub) {
-  const desktopNav = page.locator('.unified-nav button', { hasText: destination }).first();
+  const desktopNav = page.locator('.unified-nav button:visible', { hasText: destination }).first();
   if (await desktopNav.isVisible().catch(() => false)) {
     await desktopNav.click();
   } else if (MOBILE_PRIMARY[destination]) {
@@ -89,7 +89,7 @@ export async function goUnified(page, destination, sub) {
     }
     await panelBtn.click();
   }
-  if (sub) await page.locator('.unified-subnav button', { hasText: sub }).first().click();
+  if (sub) await page.locator('.unified-subnav button:visible', { hasText: sub }).first().click();
   await page.waitForTimeout(350);
 }
 

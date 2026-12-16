@@ -41,16 +41,32 @@ const axeSource = await readFile(require.resolve('axe-core/axe.min.js'), 'utf8')
 const { server, url } = await serve({ '/__axe.js': axeSource });
 const browser = await chromium.launch(launchOpts());
 const SURFACES = [
-  ['Accueil','Hub'],['Agents / THE Brain','Agents BeatCrew'],['Studio BeatCrew','Séquenceur'],
-  ['Studio BeatCrew','Piano roll'],['Studio BeatCrew','Pads'],['Studio BeatCrew','Sampler'],
-  ['Mix / Effets','Mixeur BeatCrew'],['Studio BeatCrew','Morceau'],['Accueil','Projet BeatCrew'],
-  ['Bibliothèque','SampleVault'],['Bibliothèque','Voice Sample Lab'],['Agents / THE Brain','ModelLab / THE Brain'],
-  ['Release / Droits','RightsLedger'],['Runtime / Cluster / Cloud','Studio OS BeatCrew'],['Réglages','Réglages BeatCrew'],
+  ['Accueil','Hub'],['Agents','Agents BeatCrew'],['Studio','Séquenceur'],
+  ['Studio','Piano roll'],['Studio','Pads'],['Studio','Sampler'],
+  ['Mix et effets','Mixeur BeatCrew'],['Studio','Morceau'],['Accueil','Projet BeatCrew'],
+  ['Bibliothèque','SampleVault'],['Bibliothèque','Voice Sample Lab'],['Bibliothèque','Plugins internes'],
+  ['Idées','Capturer une idée'],['Agents','ModelLab / THE Brain'],
+  ['Sorties et droits','RightsLedger'],['Sorties et droits','Préparer une sortie'],
+  ['Spotify et ressources','Ton goût Spotify'],
+  ['Modèles et appareils','Studio OS BeatCrew'],['Modèles et appareils','Synchro et pont'],
+  ['Réglages','Réglages BeatCrew'],
 ];
 const summary = {};
 
 async function checkScreen(page, label) {
   const r = await page.evaluate(async () => {
+    // Mesure à état stable : attendre la fin des animations finies
+    // (fadein du fil/toast, transition d'écran) — un texte en cours
+    // d'opacité est classé incomplete par axe sans être illisible.
+    // Les animations infinies (pulse, spinner) sont ignorées.
+    const finite = document.getAnimations({ subtree: true }).filter((a) => {
+      const t = a.effect?.getTiming?.();
+      return a.playState === 'running' && t && t.iterations !== Infinity;
+    });
+    await Promise.race([
+      Promise.allSettled(finite.map((a) => a.finished)),
+      new Promise((resolve) => setTimeout(resolve, 900)),
+    ]);
     const res = await window.axe.run(document, { runOnly: { type: 'tag', values: ['wcag2a', 'wcag2aa', 'wcag21a', 'wcag21aa', 'wcag22aa', 'best-practice'] } });
     // targets under 24 x 24 CSS px (WCAG 2.5.8), visible ones
     const small = [];
@@ -86,18 +102,40 @@ async function checkScreen(page, label) {
       }
       return `body > ${parts.join(' > ')}`;
     };
+    // Éléments exacts des nœuds incomplete, stockés pour la re-mesure :
+    // le sélecteur axe est générique (« p », « button ») et un chemin
+    // nth-of-type reconstruit peut devenir ambigu/introuvable après un
+    // re-render (CI #8 : agents+toast et Réglages, 1 nœud chacun).
+    // Le xpath fourni par axe désigne le nœud exact ; on garde la
+    // référence DOM elle-même, re-mesurée telle quelle plus bas.
+    window.__a11yUnknownEls = [];
     for (const rule of res.incomplete.filter((x) => x.id === 'color-contrast')) {
       for (const node of rule.nodes) {
         let el = null;
-        try { el = document.querySelector(node.target.join(' ')); } catch { /* sélecteur axe non rejouable */ }
-        if ((el && (el.closest('.btn.primary, .btn.accent, .pad, .unified-hero, .subnav, .toast, .strip, .sec, .icon-btn, fieldset label, h2, .mixer, .tracks, .voice-lab, .page-head, button[aria-label="Plus aigu"], button[aria-label="Plus grave"]') || el.closest('[aria-hidden="true"]'))) || /nm-text|Muet|Solo/.test(node.target.join(' '))) contrastKnown++;
-        else contrastUnknown.push(el ? uniquePath(el) : node.target.join(' '));
+        try {
+          const xp = Array.isArray(node.xpath) ? node.xpath[0] : node.xpath;
+          if (xp) el = document.evaluate(xp, document, null, XPathResult.FIRST_ORDERED_NODE_TYPE, null).singleNodeValue;
+        } catch { /* xpath non rejouable */ }
+        if (!el) {
+          try { el = document.querySelector(node.target.join(' ')); } catch { /* sélecteur axe non rejouable */ }
+        }
+        if ((el && (el.closest('.subnav, .toast, .strip, .sec, .icon-btn, fieldset label, h2, .mixer, .tracks, .voice-lab, .page-head, button[aria-label="Plus aigu"], button[aria-label="Plus grave"]') || el.closest('[aria-hidden="true"]'))) || /nm-text|Muet|Solo/.test(node.target.join(' '))) contrastKnown++;
+        else {
+          contrastUnknown.push(el ? uniquePath(el) : node.target.join(' '));
+          window.__a11yUnknownEls.push(el);
+        }
       }
     }
+    const main = document.querySelector('.unified-main');
+    const overflowX = Math.max(
+      document.documentElement.scrollWidth - window.innerWidth,
+      main ? main.scrollWidth - main.clientWidth : 0,
+    );
     return {
+      overflowX,
       contrastKnown,
       contrastUnknown: contrastUnknown.slice(0, 6),
-      contrastUnknownSelectors: [...new Set(contrastUnknown)],
+      contrastUnknownSelectors: contrastUnknown, // aligné par index sur __a11yUnknownEls, pas de dédup
       contrastUnknownCount: contrastUnknown.length,
       violations: res.violations.map(map),
       incomplete: res.incomplete.map(map),
@@ -120,21 +158,26 @@ async function checkScreen(page, label) {
       return { top: main?.scrollTop ?? 0, left: main?.scrollLeft ?? 0 };
     });
     const stillUnknown = [];
-    for (const selector of r.contrastUnknownSelectors) {
-      const verdict = await page.evaluate(async (sel) => {
-        let el = null;
-        try {
-          const matches = document.querySelectorAll(sel);
-          if (matches.length !== 1) return matches.length ? 'sélecteur ambigu' : 'introuvable';
-          el = matches[0];
-        } catch { return 'introuvable'; }
+    for (let i = 0; i < r.contrastUnknownSelectors.length; i++) {
+      const selector = r.contrastUnknownSelectors[i];
+      const verdict = await page.evaluate(async (idx) => {
+        const el = window.__a11yUnknownEls?.[idx];
+        if (!el || !el.isConnected) return 'introuvable';
         el.scrollIntoView({ block: 'center', inline: 'center', behavior: 'instant' });
-        await new Promise((resolve) => setTimeout(resolve, 90));
+        await new Promise((resolve) => setTimeout(resolve, 140));
+        const finite = el.getAnimations({ subtree: true }).filter((a) => {
+          const t = a.effect?.getTiming?.();
+          return a.playState === 'running' && t && t.iterations !== Infinity;
+        });
+        await Promise.race([
+          Promise.allSettled(finite.map((a) => a.finished)),
+          new Promise((resolve) => setTimeout(resolve, 700)),
+        ]);
         const res = await window.axe.run(el, { runOnly: { type: 'rule', values: ['color-contrast'] } });
         if (res.violations.some((x) => x.nodes.length)) return 'violation';
         if (res.incomplete.some((x) => x.nodes.length)) return 'incomplete';
         return 'mesuré conforme';
-      }, selector).catch(() => 'erreur');
+      }, i).catch(() => 'erreur');
       if (verdict === 'mesuré conforme') r.contrastRemeasured++;
       else stillUnknown.push(`${selector.split(' > ').slice(-3).join(' > ')} (${verdict})`);
     }
@@ -146,7 +189,7 @@ async function checkScreen(page, label) {
     r.contrastUnknownCount = stillUnknown.length;
   }
   summary[label] = r;
-  console.log(`\n== ${label}: ${r.violations.length} règles en échec, ${r.smallCount} cibles < 24 px, ${r.clickableCount} zone(s) cliquable(s) non interactive(s), ${r.incomplete.length} règle(s) incomplete`);
+  console.log(`\n== ${label}: ${r.violations.length} règles en échec, ${r.smallCount} cibles < 24 px, ${r.clickableCount} zone(s) cliquable(s) non interactive(s), ${r.incomplete.length} règle(s) incomplete, débordement horizontal ${r.overflowX}px`);
   for (const x of r.violations) console.log(`  [${x.impact}] ${x.id} ×${x.n} — ${x.help} — ${x.sample.slice(0, 140)}`);
   if (r.small.length) console.log('  petites cibles :', r.small.slice(0, 6).join(' ; '));
   if (r.clickables.length) console.log('  cliquables non interactifs :', r.clickables.slice(0, 6).join(' ; '));
@@ -185,12 +228,41 @@ for (const [label, opts] of [['desktop', { viewport: { width: 1280, height: 860 
       await checkScreen(page, `${label}:pianoroll+note`);
     }
   }
+  if (label === 'desktop') {
+    // Retour terrain PC : aucun débordement, lecteur jamais coupé,
+    // aux largeurs laptop réelles (rail PC déduit par le layout).
+    await goUnified(page, 'Agents', 'Agents BeatCrew');
+    for (const w of [1280, 1366, 1440, 1536, 1920]) {
+      await page.setViewportSize({ width: w, height: 860 });
+      await page.waitForTimeout(350);
+      const m = await page.evaluate(() => {
+        const main = document.querySelector('.unified-main');
+        const player = document.querySelector('.pb-player');
+        const r = player?.getBoundingClientRect();
+        return {
+          overflowX: Math.max(document.documentElement.scrollWidth - window.innerWidth,
+            main ? main.scrollWidth - main.clientWidth : 0),
+          player: r ? { left: Math.round(r.left), right: Math.round(r.right), width: Math.round(r.width) } : null,
+          transports: document.querySelectorAll('.unified-transport-mini').length
+            + document.querySelectorAll('.app.embedded .topbar').length,
+          navs: document.querySelectorAll('.unified-nav').length,
+        };
+      });
+      const playerOk = !m.player || (m.player.left >= 0 && m.player.right <= w + 1);
+      summary[`largeur-${w}`] = {
+        violations: [], smallCount: 0, clickableCount: 0, contrastUnknownCount: 0,
+        incomplete: [], overflowX: m.overflowX,
+        ...(playerOk && m.transports === 1 && m.navs === 1 ? {} : { overflowX: Math.max(m.overflowX, 2) }),
+      };
+      console.log(`\n== largeur ${w}px: débordement ${m.overflowX}px, lecteur ${m.player ? `${m.player.left}→${m.player.right} (${m.player.width}px)` : 'absent'}, transports ${m.transports}, navs ${m.navs}`);
+    }
+  }
   await context.close();
 }
 await browser.close();
 server.close();
 const bad = Object.entries(summary).filter(([, r]) =>
-  r.violations.length || r.smallCount || r.clickableCount || r.contrastUnknownCount);
+  r.violations.length || r.smallCount || r.clickableCount || r.contrastUnknownCount || r.overflowX > 1);
 const incompleteTotal = Object.values(summary).reduce((a, r) => a + r.incomplete.length, 0);
 if (bad.length) {
   console.log(`\nÉchec : ${bad.map(([k]) => k).join(', ')}`);
@@ -203,6 +275,7 @@ if (bad.length) {
       ...(r.smallCount ? [`cibles<24px x${r.smallCount} ${r.small.join(' ; ')}`] : []),
       ...(r.clickableCount ? [`cliquables x${r.clickableCount} ${r.clickables.join(' ; ')}`] : []),
       ...(r.contrastUnknownCount ? [`contraste non vérifié x${r.contrastUnknownCount} ${r.contrastUnknown.join(' | ')}`] : []),
+      ...(r.overflowX > 1 ? [`débordement horizontal ${r.overflowX}px`] : []),
     ].join(' ; ')}]`).join(' || ');
     const msg = `Échec a11y : ${detail}`.replace(/%/g, '%25').replace(/\r/g, '%0D').replace(/\n/g, '%0A').slice(0, 4000);
     console.log(`::error title=e2e:a11y::${msg}`);

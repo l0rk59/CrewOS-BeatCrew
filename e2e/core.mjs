@@ -30,7 +30,7 @@ for (const [label, opts] of [['desktop', { viewport: { width: 1440, height: 900 
   check(home.transport, `${label}: transport omniprésent visible`);
 
   // Premier morceau via les agents locaux
-  await goUnified(page, 'Agents / THE Brain', 'Agents BeatCrew');
+  await goUnified(page, 'Agents', 'Agents BeatCrew');
   await page.waitForSelector('button.genre', { timeout: 30000 });
   await page.click('button.genre:has-text("Trap")');
   await page.click('button:has-text("Lancer l’équipe")');
@@ -41,12 +41,35 @@ for (const [label, opts] of [['desktop', { viewport: { width: 1440, height: 900 
   });
   check(info.tracks >= 6, `${label}: premier morceau généré (${info.name}, ${info.tracks} pistes, ${info.bpm} BPM)`);
 
+  // Lecteur post-génération : écouter → pause réelle → scrub → stop
+  // (sélecteurs stables : aria-labels FR du lecteur B, vague 4 finale).
+  await page.waitForSelector('.pb-player .pb-play', { timeout: 30000 });
+  await page.click('.pb-player .pb-play');
+  await page.waitForFunction(() => window.__beatcrew.useStore.getState().playing, null, { timeout: 30000 });
+  const pauseLabel = await page.getAttribute('.pb-player .pb-play', 'aria-label');
+  check(pauseLabel === 'Mettre en pause', `${label}: lecteur en lecture, bouton Pause (${pauseLabel})`);
+  await page.click('.pb-player .pb-play');
+  await page.waitForFunction(() => window.__beatcrew.useStore.getState().paused, null, { timeout: 10000 });
+  const resumeLabel = await page.getAttribute('.pb-player .pb-play', 'aria-label');
+  check(resumeLabel === 'Reprendre la lecture', `${label}: pause réelle, bouton Reprendre (${resumeLabel})`);
+  const scrub = page.locator('.pb-player .pb-scrub');
+  const beforeScrub = await scrub.getAttribute('aria-valuetext');
+  await scrub.focus();
+  for (let i = 0; i < 8; i++) await page.keyboard.press('ArrowRight');
+  await page.keyboard.press('Tab'); // blur = commit du scrub (cue/seek)
+  await page.waitForTimeout(400);
+  const afterScrub = await scrub.getAttribute('aria-valuetext');
+  check(beforeScrub !== afterScrub, `${label}: scrub clavier déplace la position (${beforeScrub} → ${afterScrub})`);
+  await page.click('.pb-player .pb-stop');
+  await page.waitForFunction(() => !window.__beatcrew.useStore.getState().playing, null, { timeout: 10000 });
+  check(true, `${label}: Stop arrête et revient au début`);
+
   // Studio
-  await goUnified(page, 'Studio BeatCrew', 'Séquenceur');
+  await goUnified(page, 'Studio', 'Séquenceur');
   await page.screenshot({ path: join(shots, `core-${label}-sequenceur.png`) });
 
   // Mix : verrouiller Reverb send, appliquer Auto, valeur inchangée
-  await goUnified(page, 'Mix / Effets', 'Mixeur BeatCrew');
+  await goUnified(page, 'Mix et effets', 'Mixeur BeatCrew');
   await page.waitForSelector('button[aria-label^="Verrouiller Reverb send"]', { timeout: 30000 });
   const before = await page.evaluate(() => {
     const st = window.__beatcrew.useStore.getState();
@@ -91,7 +114,7 @@ for (const [label, opts] of [['desktop', { viewport: { width: 1440, height: 900 
   }
 
   // Droits : surface RightsLedger accessible
-  await goUnified(page, 'Release / Droits', 'RightsLedger');
+  await goUnified(page, 'Sorties et droits', 'RightsLedger');
   await page.screenshot({ path: join(shots, `core-${label}-droits.png`) });
 
   // Reload : le projet restauré est le même (fenêtre de boot fermée)

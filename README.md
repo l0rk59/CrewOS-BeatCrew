@@ -104,13 +104,13 @@ Une caisse claire, c'est une recette (un bruit filtré, une résonance, une
 enveloppe) de quelques lignes de code. Un piano est modélisé (cordes,
 marteau, table) et rendu à la volée. Tailles mesurées sur le build web du
 2026-12-16 (`npm run build` + `npm run bundle:budget`, qui bloque toute
-dérive) : graphe initial du premier écran **441 Ko** (gzip 138 Ko, chunk
-d'entrée 397 Ko + CSS), **total JS+CSS embarqué 2 662 Ko** (gzip 819 Ko,
-49 fichiers, le reste en chunks paresseux : SDK, lamejs, studio, CrewOS…).
-Aucun APK/AAB ni installateur Windows n'a encore été produit pour
-l'application fusionnée : leurs tailles finales (WebView Android fournie
-par le système ; Chromium embarqué côté Electron) restent à mesurer au
-premier packaging réel, pas à annoncer d'avance.
+dérive) : graphe initial du premier écran **453 Ko** (gzip 135 Ko, chunk
+d'entrée 377 Ko + CSS), **total JS+CSS embarqué 2 824 Ko** (gzip 864 Ko,
+59 fichiers, le reste en chunks paresseux : SDK, lamejs, studio, CrewOS…).
+La CI GitHub Actions produit des artefacts APK/AAB Android non signés et
+Windows (installateur + portable) ; la signature et la validation sur
+appareils réels restent les étapes de release, pas des tailles annoncées
+d'avance.
 
 Pour aller plus loin que la synthèse, BeatCrew lit les **banques SoundFont**
 (.sf2, .sf3), le format standard des instruments échantillonnés : Réglages →
@@ -266,7 +266,7 @@ Xiaomi/Windows, limites) : [docs/PACKAGING.md](docs/PACKAGING.md).
 
 ### Android
 
-L'APK sera construit par GitHub Actions après le premier push décidé :
+L'APK est construit par GitHub Actions à chaque run du workflow :
 **Actions > CrewOS BeatCrew Unified > dernière exécution > Artifacts**
 (`crewos-beatcrew-android-unsigned`). Installe-le sur le téléphone (autoriser
 l'installation d'applications inconnues). Android 8.0 minimum.
@@ -285,10 +285,10 @@ Windows SmartScreen peut avertir parce que l'application n'est pas signée :
 ### Publier une version
 
 Pas encore de job release ni de signature branchés dans
-`.github/workflows/unified.yml` : premier run CI, secrets de signature
-Android/Windows et vérification des artefacts d'abord (voir
-[docs/PACKAGING.md](docs/PACKAGING.md)). Aucun push sans décision de
-Lorenzo sur la destination.
+`.github/workflows/unified.yml` : la CI produit des artefacts non signés
+vérifiés (quality, e2e, Android, Windows) ; secrets de signature
+Android/Windows et validation appareils réels d'abord (voir
+[docs/PACKAGING.md](docs/PACKAGING.md)).
 
 ## Développer
 
