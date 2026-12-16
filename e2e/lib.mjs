@@ -63,9 +63,32 @@ export async function openUnified(browser, url, ctxOpts = {}, { onboarded = true
   return { context, page, errors };
 }
 
-/** Navigation unifiée par libellés visibles (destination puis sous-écran). */
+/** Libellés longs des destinations -> entrée primaire de la bottom nav mobile. */
+const MOBILE_PRIMARY = {
+  Accueil: 'Accueil',
+  'Agents / THE Brain': 'Agents',
+  'Studio BeatCrew': 'Studio',
+  'Mix / Effets': 'Mix',
+};
+
+/**
+ * Navigation unifiée par libellés visibles (destination puis sous-écran),
+ * desktop ET mobile : nav desktop si visible, sinon bottom nav pour les
+ * destinations primaires, sinon « Plus » puis le panneau des secondaires.
+ */
 export async function goUnified(page, destination, sub) {
-  await page.locator('.unified-nav button', { hasText: destination }).first().click();
+  const desktopNav = page.locator('.unified-nav button', { hasText: destination }).first();
+  if (await desktopNav.isVisible().catch(() => false)) {
+    await desktopNav.click();
+  } else if (MOBILE_PRIMARY[destination]) {
+    await page.locator('.unified-bottom-nav button', { hasText: MOBILE_PRIMARY[destination] }).first().click();
+  } else {
+    const panelBtn = page.locator('.unified-plus-panel button', { hasText: destination }).first();
+    if (!(await panelBtn.isVisible().catch(() => false))) {
+      await page.locator('#unified-plus-btn').click();
+    }
+    await panelBtn.click();
+  }
   if (sub) await page.locator('.unified-subnav button', { hasText: sub }).first().click();
   await page.waitForTimeout(350);
 }

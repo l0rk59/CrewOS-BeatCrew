@@ -1,9 +1,8 @@
-/** Hub — vue d'ensemble de l'écosystème, recherche globale, inbox, activité. */
-import { useMemo, useState } from 'react';
+/** Hub — vue d'ensemble de l'écosystème, inbox, activité. La recherche
+ * globale vit dans la coquille unifiée (pas de doublon ici, lot C). */
 import { useStore } from '../core/store';
-import { globalSearch } from '../core/workspace';
 import type { AppId } from '../core/types';
-import { APP_LABELS, KIND_LABELS } from '../core/types';
+import { APP_LABELS } from '../core/types';
 import { EmptyState, downloadFile, formatDate } from './shared';
 import { redactDiagnostics } from '../core/platform';
 import { PHASE_MODULES } from '../core/modules';
@@ -28,8 +27,6 @@ export const APP_REGISTRY: { id: AppId; emoji: string; tagline: string }[] = [
 
 export default function Hub() {
   const { state, dispatch, navigate } = useStore();
-  const [query, setQuery] = useState('');
-  const hits = useMemo(() => globalSearch(state, query), [state, query]);
   const unread = state.inbox.filter((m) => !m.read).length;
   const insights = dashboardInsights(state);
   const audit = auditConnectivity(state);
@@ -60,82 +57,6 @@ export default function Hub() {
         </p>
       </header>
 
-      <div className="search-box">
-        <label htmlFor="global-search">Recherche globale</label>
-        <input
-          id="global-search"
-          type="search"
-          placeholder="Chercher un sample, une idée, une note, une release…"
-          value={query}
-          onChange={(e) => setQuery(e.target.value)}
-        />
-        {query.trim() && (
-          <ul className="search-results">
-            {hits.length === 0 && <li className="muted">Aucun résultat pour « {query} ».</li>}
-            {hits.map((h) => (
-              <li key={`${h.ref.kind}-${h.ref.id}`}>
-                <button type="button" onClick={() => navigate(h.app, h.ref.id)}>
-                  <strong>{KIND_LABELS[h.ref.kind]} · {h.ref.label}</strong>
-                  <span>{APP_LABELS[h.app]} — {h.snippet}</span>
-                </button>
-              </li>
-            ))}
-          </ul>
-        )}
-      </div>
-
-      <section className="panel" aria-label="Démarrage et diagnostics">
-        <h2>Bien démarrer</h2>
-        <p>1. Importe un sample · 2. Envoie-le vers une idée ou un agent · 3. Crée un snapshot · 4. Exporte vers BeatCrew. Raccourci : filtre les modules dans la barre latérale, Annuler restaure l’état précédent.</p>
-        <button type="button" className="btn small" onClick={() => downloadFile('crewos-diagnostics.json', JSON.stringify(redactDiagnostics({ exportedAt: new Date().toISOString(), counts: { samples: state.samples.length, ideas: state.ideas.length, notes: state.notes.length, activity: state.activity.slice(0, 20) } }), null, 2))}>
-          Exporter diagnostics expurgés
-        </button>
-      </section>
-      <section className="panel" aria-label="Tableau de bord vivant">
-        <h2>Studio vivant</h2>
-        <p>Connectivité : {audit.ok ? 'aucune référence cassée' : `${insights.connectivity.errors} erreur(s)`} · {insights.connectivity.alerts} alerte(s) · {audit.linkedModuleRecords}/{audit.moduleRecords} fiches modules reliées.</p>
-        <p>Idées chaudes : {insights.hotIdeas.map((i) => i.title).join(', ') || 'aucune'} · Releases en cours : {insights.releasesInProgress.length} · Backup : {insights.backupAgeDays === null ? 'aucun snapshot' : `${insights.backupAgeDays} jour(s)`}.</p>
-        {insights.nextActions.length > 0 && <ul>{insights.nextActions.map((a) => <li key={a}>{a}</li>)}</ul>}
-        <h3>Templates workflows</h3>
-        <div className="card-actions">
-          {WORKFLOW_TEMPLATES.map((t) => (
-            <button key={t.id} type="button" className="btn small" title={t.description}
-              onClick={() => dispatch({ type: 'workspace/replace', state: buildWorkflowState(state, t.id), message: `Workflow ${t.title} créé et relié.` })}>
-              {t.title}
-            </button>
-          ))}
-        </div>
-        <h3>Apprentissage actif</h3>
-        <p>{learningQuestion.question}</p>
-        <div className="card-actions">
-          {learningQuestion.options.map((option) => (
-            <button key={option} type="button" className="btn small"
-              onClick={() => dispatch({ type: 'learning/tasteSeed', weights: { [option]: 1 }, source: 'question A/B Hub' })}>
-              {option}
-            </button>
-          ))}
-        </div>
-        <h3>Agents évalués</h3>
-        <ul>{evaluations.map((e) => <li key={e.agentId}>{e.name} : {e.tasks} tâche(s), score {e.score === null ? 'à évaluer' : `${e.score}%`}, moteur {e.lastEngine}</li>)}</ul>
-        <h3>Confidentialité et sauvegarde</h3>
-        <ul>{privacy.map((row) => <li key={row.category}>{row.category} : {row.count} · {row.destination} · contrôle : {row.control}</li>)}</ul>
-        <p>{backup.rule} — {backup.copies.map((c) => `${c.label}: ${c.ok ? 'OK' : 'manquant'}`).join(' · ')}. {backup.restoreTest}.</p>
-        <div className="card-actions">
-          <button type="button" className="btn small" onClick={() => downloadFile('crewos-open-formats.json', JSON.stringify(openFormatsManifest(state), null, 2))}>Formats ouverts</button>
-          <button type="button" className="btn small" onClick={() => downloadFile('crewos-droits.csv', rightsCsv(state), 'text/csv')}>Droits CSV</button>
-          <button type="button" className="btn small" onClick={() => downloadFile('crewos-melodie.musicxml', musicXmlForNotes('CrewOS'), 'application/vnd.recordare.musicxml+xml')}>MusicXML</button>
-          <button type="button" className="btn small" onClick={() => navigate('agentos')}>Autonomous Studio</button>
-          <button type="button" className="btn small" onClick={() => navigate('modellab')}>Local Intelligence Max</button>
-        </div>
-        <h3>Stockage intelligence Xiaomi 1 To</h3>
-        <p>Budgets configurables par défaut : chaud {DEFAULT_STORAGE_BUDGET.hotGb} Go, tiède {DEFAULT_STORAGE_BUDGET.warmGb} Go, froid {DEFAULT_STORAGE_BUDGET.coldGb} Go, garde libre {DEFAULT_STORAGE_BUDGET.safetyFreeGb} Go. {storage.note}</p>
-        <ul>{storage.tiers.map((tier) => <li key={tier.tier}>{tier.tier} : {tier.usedGb.toFixed(3)} / {tier.budgetGb} Go ({tier.percent.toFixed(1)}%, {tier.alert}) — {tier.categories.join(', ')} — synchro : {tier.sync}</li>)}</ul>
-        <p>{storage.safetyAlert}. Nettoyage : {cleanup.suggestions.join(' · ')}</p>
-        <p>Synchro sélective PC ↔ Xiaomi : {syncPlan.tiers.join(', ')} · estimation {syncPlan.estimatedGb.toFixed(3)} Go · froid seulement Wi-Fi + charge + demande explicite.</p>
-        <details><summary>Aide, onboarding, bêta</summary>
-          <p>Premier beat : template workflow → mission AgentOS → MixCheck → droits → release. Bêta locale : changelog dans le dépôt, undo global Ctrl+Z, snapshot avant mission/autonomie, diagnostics expurgés ci-dessus.</p>
-        </details>
-      </section>
       <section aria-label="Applications de l’écosystème">
         <div className="app-grid">
           {APP_REGISTRY.map((app) => (
@@ -203,6 +124,61 @@ export default function Hub() {
           </ul>
         </section>
       </div>
+      <details className="hub-diagnostics">
+        <summary>Diagnostics, studio vivant et aide</summary>
+      <section className="panel" aria-label="Démarrage et diagnostics">
+        <h2>Bien démarrer</h2>
+        <p>1. Importe un sample · 2. Envoie-le vers une idée ou un agent · 3. Crée un snapshot · 4. Exporte vers BeatCrew. Raccourci : filtre les modules dans la barre latérale, Annuler restaure l’état précédent.</p>
+        <button type="button" className="btn small" onClick={() => downloadFile('crewos-diagnostics.json', JSON.stringify(redactDiagnostics({ exportedAt: new Date().toISOString(), counts: { samples: state.samples.length, ideas: state.ideas.length, notes: state.notes.length, activity: state.activity.slice(0, 20) } }), null, 2))}>
+          Exporter diagnostics expurgés
+        </button>
+      </section>
+      <section className="panel" aria-label="Tableau de bord vivant">
+        <h2>Studio vivant</h2>
+        <p>Connectivité : {audit.ok ? 'aucune référence cassée' : `${insights.connectivity.errors} erreur(s)`} · {insights.connectivity.alerts} alerte(s) · {audit.linkedModuleRecords}/{audit.moduleRecords} fiches modules reliées.</p>
+        <p>Idées chaudes : {insights.hotIdeas.map((i) => i.title).join(', ') || 'aucune'} · Releases en cours : {insights.releasesInProgress.length} · Backup : {insights.backupAgeDays === null ? 'aucun snapshot' : `${insights.backupAgeDays} jour(s)`}.</p>
+        {insights.nextActions.length > 0 && <ul>{insights.nextActions.map((a) => <li key={a}>{a}</li>)}</ul>}
+        <h3>Templates workflows</h3>
+        <div className="card-actions">
+          {WORKFLOW_TEMPLATES.map((t) => (
+            <button key={t.id} type="button" className="btn small" title={t.description}
+              onClick={() => dispatch({ type: 'workspace/replace', state: buildWorkflowState(state, t.id), message: `Workflow ${t.title} créé et relié.` })}>
+              {t.title}
+            </button>
+          ))}
+        </div>
+        <h3>Apprentissage actif</h3>
+        <p>{learningQuestion.question}</p>
+        <div className="card-actions">
+          {learningQuestion.options.map((option) => (
+            <button key={option} type="button" className="btn small"
+              onClick={() => dispatch({ type: 'learning/tasteSeed', weights: { [option]: 1 }, source: 'question A/B Hub' })}>
+              {option}
+            </button>
+          ))}
+        </div>
+        <h3>Agents évalués</h3>
+        <ul>{evaluations.map((e) => <li key={e.agentId}>{e.name} : {e.tasks} tâche(s), score {e.score === null ? 'à évaluer' : `${e.score}%`}, moteur {e.lastEngine}</li>)}</ul>
+        <h3>Confidentialité et sauvegarde</h3>
+        <ul>{privacy.map((row) => <li key={row.category}>{row.category} : {row.count} · {row.destination} · contrôle : {row.control}</li>)}</ul>
+        <p>{backup.rule} — {backup.copies.map((c) => `${c.label}: ${c.ok ? 'OK' : 'manquant'}`).join(' · ')}. {backup.restoreTest}.</p>
+        <div className="card-actions">
+          <button type="button" className="btn small" onClick={() => downloadFile('crewos-open-formats.json', JSON.stringify(openFormatsManifest(state), null, 2))}>Formats ouverts</button>
+          <button type="button" className="btn small" onClick={() => downloadFile('crewos-droits.csv', rightsCsv(state), 'text/csv')}>Droits CSV</button>
+          <button type="button" className="btn small" onClick={() => downloadFile('crewos-melodie.musicxml', musicXmlForNotes('CrewOS'), 'application/vnd.recordare.musicxml+xml')}>MusicXML</button>
+          <button type="button" className="btn small" onClick={() => navigate('agentos')}>Autonomous Studio</button>
+          <button type="button" className="btn small" onClick={() => navigate('modellab')}>Local Intelligence Max</button>
+        </div>
+        <h3>Stockage intelligence Xiaomi 1 To</h3>
+        <p>Budgets configurables par défaut : chaud {DEFAULT_STORAGE_BUDGET.hotGb} Go, tiède {DEFAULT_STORAGE_BUDGET.warmGb} Go, froid {DEFAULT_STORAGE_BUDGET.coldGb} Go, garde libre {DEFAULT_STORAGE_BUDGET.safetyFreeGb} Go. {storage.note}</p>
+        <ul>{storage.tiers.map((tier) => <li key={tier.tier}>{tier.tier} : {tier.usedGb.toFixed(3)} / {tier.budgetGb} Go ({tier.percent.toFixed(1)}%, {tier.alert}) — {tier.categories.join(', ')} — synchro : {tier.sync}</li>)}</ul>
+        <p>{storage.safetyAlert}. Nettoyage : {cleanup.suggestions.join(' · ')}</p>
+        <p>Synchro sélective PC ↔ Xiaomi : {syncPlan.tiers.join(', ')} · estimation {syncPlan.estimatedGb.toFixed(3)} Go · froid seulement Wi-Fi + charge + demande explicite.</p>
+        <details><summary>Aide, onboarding, bêta</summary>
+          <p>Premier beat : template workflow → mission AgentOS → MixCheck → droits → release. Bêta locale : changelog dans le dépôt, undo global Ctrl+Z, snapshot avant mission/autonomie, diagnostics expurgés ci-dessus.</p>
+        </details>
+      </section>
+      </details>
     </div>
   );
 }

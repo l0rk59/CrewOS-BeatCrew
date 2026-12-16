@@ -22,7 +22,7 @@
 // usage: VITE_BEATCREW_E2E=1 npm run build && node e2e/a11y.mjs [dist dir]
 import { readFile } from 'node:fs/promises';
 import { createRequire } from 'node:module';
-import { chromium, devices, launchOpts, serve, openUnified } from './lib.mjs';
+import { chromium, devices, launchOpts, serve, openUnified, goUnified } from './lib.mjs';
 const require = createRequire(import.meta.url);
 const axeSource = await readFile(require.resolve('axe-core/axe.min.js'), 'utf8');
 const { server, url } = await serve({ '/__axe.js': axeSource });
@@ -99,8 +99,7 @@ for (const [label, opts] of [['desktop', { viewport: { width: 1280, height: 860 
   await page.addScriptTag({ url: `${url}__axe.js` });
   for (const [dest, sub] of SURFACES) {
     const v = sub;
-    await page.locator('.unified-nav button', { hasText: dest }).first().click();
-    await page.locator('.unified-subnav button', { hasText: sub }).first().click();
+    await goUnified(page, dest, sub);
     await page.waitForTimeout(450);
     await checkScreen(page, `${label}:${v}`);
     if (v === 'Agents BeatCrew') {

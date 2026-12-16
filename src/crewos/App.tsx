@@ -60,7 +60,7 @@ export default function App({ embeddedRoute, hideSidebar = false }: { embeddedRo
       const mod = e.ctrlKey || e.metaKey;
       if (mod && e.code === 'KeyZ' && !e.shiftKey && !isTypingTarget(e.target)) { e.preventDefault(); undo(); return; }
       if (hideSidebar) return;
-      if (mod && e.code === 'KeyK') { e.preventDefault(); navigate('hub'); setTimeout(() => document.getElementById('global-search')?.focus(), 50); return; }
+      if (mod && e.code === 'KeyK') { e.preventDefault(); document.getElementById('nav-search')?.focus(); return; }
       if (e.altKey && !mod && !isTypingTarget(e.target)) {
         const idx = altDestinationIndex(e.code);
         if (idx === 0) navigate('hub');
@@ -90,7 +90,7 @@ export default function App({ embeddedRoute, hideSidebar = false }: { embeddedRo
   const controls = (
     <>
       <details className="sidebar-settings">
-        <summary>Accessibilité, autonomie, batterie</summary>
+        <summary>Accessibilité et autonomie</summary>
         <label className="check"><input type="checkbox" checked={Boolean(a11y.large)} onChange={(e) => setA11y({ ...a11y, large: e.target.checked })} /> Texte agrandi</label>
         <label className="check"><input type="checkbox" checked={Boolean(a11y.motion)} onChange={(e) => setA11y({ ...a11y, motion: e.target.checked })} /> Réduire animations</label>
         <label className="check"><input type="checkbox" checked={Boolean(a11y.contrast)} onChange={(e) => setA11y({ ...a11y, contrast: e.target.checked })} /> Contraste renforcé</label>
@@ -163,7 +163,7 @@ export default function App({ embeddedRoute, hideSidebar = false }: { embeddedRo
 
       {hideSidebar && (
         <div className="embedded-bar" role="region" aria-label="Contrôles CrewOS">
-          <strong>{APP_LABELS[route.app]}</strong>
+          <strong className="embedded-title">{APP_LABELS[route.app]}</strong>
           {unread > 0 && <span className="badge" aria-label={`${unread} messages non lus`}>{unread} non lu{unread > 1 ? 's' : ''}</span>}
           {killSwitch && <span className="badge" role="status">Kill switch actif</span>}
           {controls}
