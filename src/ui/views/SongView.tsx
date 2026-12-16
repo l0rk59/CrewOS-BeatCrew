@@ -2,7 +2,8 @@ import { useState } from 'react';
 import type { Section, SectionFx } from '../../core/types';
 import { newSection, sectionSteps } from '../../core/project';
 import { useStore } from '../../state/store';
-import { quickAction, startPlayback } from '../../state/session';
+import { quickAction } from '../../state/session';
+import { seekSong } from '../Transport';
 import { usePlayhead } from '../hooks';
 import { Icon } from '../Icon';
 import { CREW, type AgentId } from '../../agents/types';
@@ -99,10 +100,7 @@ export function SongView() {
     setSelId(null);
   };
 
-  const playFrom = (i: number) => {
-    useStore.getState().setPlayMode('song');
-    startPlayback('song', undefined, starts[i]);
-  };
+  const playFrom = (i: number) => seekSong(starts[i], true);
 
   return (
     <div className="view sb-view sb-song">
