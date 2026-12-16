@@ -15,14 +15,22 @@ import { generateDrums } from './music/drums';
 import { generateBass } from './music/bass';
 import { counterRange, fitMelody, generateCounter, generateMelody, thinMelody } from './music/melody';
 import { describeSections } from './music/arrange';
-import { autoMaster, autoMix } from './music/mixing';
+import { autoMaster, measuredMix, ruleMix } from './music/mixing';
 import { digRecord, flipBreak, flipRecord, type DigResult } from './music/digger';
 import { feelOf, formFor, lanesOf, planDirection, type Direction, type PartPlan } from './music/direction';
 import { composeSong } from './music/compose';
 import { critiqueVeto, reviewProject } from './music/critic';
-import type { Feel } from './music/groove';
+import { scoreProject } from './music/scoring';
+import { runTournament } from './music/tournament';
+import type { AgentId } from './types';
+import { candidateFeatures, predictReward } from './taste';
+import { expectedPocketOf, type Feel } from './music/groove';
 import { yieldAndCheckAborted, type AgentContext, type Brief } from './types';
 import { ensureTrainedData } from './trained-data';
+import {
+  applyAutoEffectsRack, defaultEffectsRackState, isParamLocked,
+  type EffectsRackState,
+} from '../integration/effects-rack';
 import { applyWorldDeep, explicitWorldBlueprint } from './music/worldDeep';
 import { generateWorldCandidate, type WorldExternalEvidence } from '../crewos/core/worldMusic';
 import {
@@ -143,9 +151,87 @@ function drumRefs(tracks: Track[]) {
   return tracks.filter((t) => t.kind === 'drum' && t.drum).map((t) => ({ id: t.id, role: t.role, type: t.drum!.type as DrumType }));
 }
 
-/** Expected share of drum hits played off the grid, for the review. */
-function humanExpected(feel: Feel): number {
-  return Math.min(0.9, (feel.pocket + feel.loose) * 1.5);
+/** Pocket systématique attendu du style (0 = programmé droit, 1 = joué laid-back). */
+function pocketExpected(feel: Feel, worldHumanizeMs?: number): number {
+  if (worldHumanizeMs !== undefined) return Math.max(0.08, Math.min(0.85, worldHumanizeMs / 18));
+  return expectedPocketOf(feel);
+}
+
+
+/**
+ * Ordre du pipeline (vague 2) : règles du genre → rack d'effets auto
+ * (genre/blueprint, verrous de Lorenzo restaurés) → envois appris du
+ * goût → mix MESURÉ → mastering MESURÉ. Le projet livré est exactement
+ * celui qui a été mesuré : aucun paramètre ne change après le master
+ * sans remesure. Avant, la session appliquait le rack après coup.
+ */
+export async function mixMasterMeasured(
+  project: Project,
+  genre: GenreProfile,
+  ctx: AgentContext,
+  opts: {
+    patternId?: string;
+    reference?: Brief['reference'];
+    tasteFx?: { reverb?: number; delay?: number };
+  } = {},
+): Promise<{ project: Project; mixLines: string[]; masterLines: string[]; lufs?: number; target?: number }> {
+  const rack: EffectsRackState = ctx.effectsRack ?? defaultEffectsRackState();
+  let p = ruleMix(project, genre);
+  const rackResult = applyAutoEffectsRack(p, rack);
+  p = rackResult.project;
+  if (rackResult.mode === 'auto') {
+    ctx.log('mix', 'done',
+      `Effets réglés automatiquement par les agents (${rackResult.applied} réglage(s) piste(s) + retours reverb/delay${rackResult.skipped ? `, ${rackResult.skipped} ignoré(s) par verrou/bypass` : ''}), avant le mix mesuré et le mastering. Touche-les en manuel dans Mix quand tu veux : tes verrous ne seront jamais écrasés.`,
+      rackResult.explanations.join('\n'));
+  } else {
+    ctx.log('mix', 'info',
+      rackResult.explanations[0] ?? 'Effets non modifiés automatiquement.',
+      rackResult.explanations.join('\n'));
+  }
+  // Envois appris des verrous manuels de Lorenzo : les parties mélodiques
+  // tendent à mi-chemin vers ses valeurs (jamais kick/basse, jamais un
+  // paramètre verrouillé, jamais un écrasement sec) — avant la mesure.
+  const tasteFx = opts.tasteFx;
+  if (tasteFx && (tasteFx.reverb !== undefined || tasteFx.delay !== undefined)) {
+    const melodic = new Set(['melody', 'chords', 'counter', 'pad', 'arp', 'chops']);
+    p = {
+      ...p,
+      tracks: p.tracks.map((t) => {
+        if (!melodic.has(t.role)) return t;
+        const mixer = { ...t.mixer };
+        if (tasteFx.reverb !== undefined && !isParamLocked(rack, t, 'reverb', p)) {
+          mixer.reverb = Math.round((mixer.reverb + tasteFx.reverb) / 2 * 1000) / 1000;
+        }
+        if (tasteFx.delay !== undefined && !isParamLocked(rack, t, 'delay', p)) {
+          mixer.delay = Math.round((mixer.delay + tasteFx.delay) / 2 * 1000) / 1000;
+        }
+        return { ...t, mixer };
+      }),
+    };
+    ctx.log('mix', 'info', `Envois tendus vers tes verrous manuels sur ce style (${[
+      tasteFx.reverb !== undefined ? `reverb ≈ ${Math.round(tasteFx.reverb * 100)} %` : '',
+      tasteFx.delay !== undefined ? `delay ≈ ${Math.round(tasteFx.delay * 100)} %` : '',
+    ].filter(Boolean).join(', ')}) : appris de tes réglages verrouillés, à mi-chemin du mix auto, verrous exacts intacts.`);
+  }
+  const lockedOf = (track: Track): ReadonlySet<string> => {
+    const locked = new Set<string>(track.mixer.lockedFxParams ?? []);
+    for (const param of ['volume', 'lowCut', 'eqHigh']) {
+      if (isParamLocked(rack, track, param, p)) locked.add(param);
+    }
+    return locked;
+  };
+  const mixed = await measuredMix(p, genre, ctx, opts.patternId, opts.reference, lockedOf);
+  p = mixed.project;
+  await yieldAndCheckAborted(ctx.signal);
+  ctx.log('master', 'start', 'Mastering…');
+  const mastered = await autoMaster(p, genre, ctx, opts.reference);
+  return {
+    project: mastered.project,
+    mixLines: ['EQ, panoramique, envois et sidechain réglés pour le style.', ...mixed.lines],
+    masterLines: mastered.lines,
+    lufs: mastered.lufs,
+    target: mastered.target,
+  };
 }
 
 export async function produceBeat(brief: Brief, ctx: AgentContext): Promise<Project> {
@@ -161,8 +247,10 @@ export async function produceBeat(brief: Brief, ctx: AgentContext): Promise<Proj
   const mood = hints.mood ?? (brief.mood || defaultMood(genre, rng));
   // Penchants appris des retouches de Lorenzo sur ce style (« plus
   // simple », « plus calme »…) : décalage borné, jamais un brief écrasé.
-  const energy = clamp(brief.energy + (hints.energy ?? 0) + (brief.taste?.energyLean ?? 0));
-  const complexity = clamp((hints.complexity ?? brief.complexity) + (brief.taste?.complexityLean ?? 0));
+  const energy = clamp(brief.energy + (hints.energy ?? 0) + (brief.taste?.energyLean ?? 0)
+    + (brief.taste?.explore?.energyOffset ?? 0));
+  const complexity = clamp((hints.complexity ?? brief.complexity) + (brief.taste?.complexityLean ?? 0)
+    + (brief.taste?.explore?.complexityOffset ?? 0));
   const log = ctx.log;
   const full = brief.structure === 'song';
 
@@ -181,6 +269,9 @@ export async function produceBeat(brief: Brief, ctx: AgentContext): Promise<Proj
   const dir = planDirection(genre, mood, rng, { energy, complexity, structure: brief.structure, melodyPreset: hints.melodyPreset, melodicSample, taste: brief.taste });
   if (brief.taste && (Object.keys(brief.taste.lanes).length || Object.keys(brief.taste.presets).length)) {
     log('director', 'info', 'Je tiens compte de tes avis précédents sur ce style (sous-styles, instruments et tempo que tu as aimés).');
+  }
+  if (brief.taste?.explore) {
+    log('director', 'info', `Exploration goût légère : ${brief.taste.explore.reason}. Le brief reste maître, c'est un décalage borné pour apprendre ce que tu gardes.`);
   }
   if (brief.taste?.energyLean || brief.taste?.complexityLean) {
     const bits = [
@@ -393,49 +484,178 @@ export async function produceBeat(brief: Brief, ctx: AgentContext): Promise<Proj
     log(
       'harmony',
       'done',
-      `Système monde profond « ${worldBp.name} » propagé dans le projet : ${worldBp.scale.name} (${worldBp.scale.cents.join('/')} cents), cycle ${worldBp.rhythm.name}, ${deep.microtonalNotes} notes microtonales, pistes ${deep.replacedTracks.join(', ')}.`,
+      `Système monde profond « ${worldBp.name} » propagé dans le projet : ${worldBp.scale.name} (${worldBp.scale.cents.join('/')} cents), cycle ${worldBp.rhythm.name}, forme du blueprint (${project.sections.map((x) => x.name).join(' → ')}), ${deep.microtonalNotes} notes microtonales, instruments internes ${deep.instruments.map((a) => `${a.role}=${a.preset}`).join(', ')}${deep.silencedTracks.length ? `, pistes incompatibles retirées : ${deep.silencedTracks.join(', ')}` : ''}.`,
       [...deep.candidate.explanations, ...deep.candidate.risks].join('\n'),
     );
   }
 
-  // 4. mix and master
-  log('mix', 'start', ctx.render ? 'J’écoute chaque piste et je règle les niveaux…' : 'Je règle le mix selon le style…');
-  const mixed = await autoMix(project, genre, ctx, composed.patterns[0].id, brief.reference);
-  project = mixed.project;
-  // Envois appris des verrous manuels de Lorenzo : les parties mélodiques
-  // tendent à mi-chemin vers ses valeurs verrouillées (jamais kick/basse,
-  // jamais un écrasement sec).
-  if (brief.taste?.fx && (brief.taste.fx.reverb !== undefined || brief.taste.fx.delay !== undefined)) {
-    const melodic = new Set(['melody', 'chords', 'counter', 'pad', 'arp', 'chops']);
+  // 3ter. tournoi/itération automatique bornée au stade NOTES (vague 3) :
+  // candidats par graines filles déterministes, ScoreCard, réparation
+  // ciblée du rôle le plus faible, arrêt seuil/plateau/budget/rounds,
+  // variante Pareto conservée pour A/B. Zéro geste de Lorenzo,
+  // annulable entre candidats, un seul mix/master mesuré ensuite :
+  // celui du gagnant. Les verrous de Lorenzo (rack) s'appliquent après,
+  // dans le pipeline mesuré, inchangés.
+  const lockExpected = ['808', 'dembow'].includes(genre.bass.style) && !worldBp;
+  if (brief.tournament !== false) {
+    const childRng = (seedKey: string) => {
+      let h = 2166136261;
+      for (let i = 0; i < seedKey.length; i++) { h ^= seedKey.charCodeAt(i); h = Math.imul(h, 16777619); }
+      return new Rng((h >>> 0) || 1);
+    };
+    const worldBase = worldBp && !brief.bpm && !hints.bpm
+      ? { ...preWorldProject, bpm: Math.round((worldBp.bpm[0] + worldBp.bpm[1]) / 2) }
+      : preWorldProject;
+    const worldVariant = (seedKey: string): Project => applyWorldDeep(worldBase, worldBp!, {
+      seed: seedKey, energy, externalEvidence: generationEvidence,
+    }).project;
+    const repairArrangement = (p: Project, rng: Rng): Project => ({
+      ...p,
+      patterns: p.patterns.map((pt) => {
+        const calm = ['verse', 'break', 'bridge', 'intro', 'outro'].includes(pt.part ?? '');
+        if (!calm) return pt;
+        // Creux allégés : les couches légères respirent, le sommet lift.
+        const notes = { ...pt.notes };
+        for (const t of p.tracks) {
+          if (!['hat', 'openhat', 'perc', 'counter', 'arp'].includes(t.role)) continue;
+          notes[t.id] = (notes[t.id] ?? []).filter((n) => rng.chance(0.62) || n.vel >= 0.85);
+        }
+        return { ...pt, notes };
+      }),
+    });
+    const repairSound = (p: Project): Project => {
+      const melodic = p.tracks.filter((t) => ['melody', 'counter', 'chords', 'pad', 'arp'].includes(t.role));
+      const pans = [-0.32, 0.28, -0.14, 0.38, -0.42];
+      const panOf = new Map(melodic.map((t, i) => [t.id, pans[i % pans.length]]));
+      const meanPitch = (role: string) => {
+        const track = p.tracks.find((t) => t.role === role);
+        const ns = track ? p.patterns.flatMap((pt) => pt.notes[track.id] ?? []) : [];
+        return ns.length ? ns.reduce((a, n) => a + n.pitch, 0) / ns.length : null;
+      };
+      const melMean = meanPitch('melody');
+      const counterMean = meanPitch('counter');
+      const counterDown = melMean !== null && counterMean !== null && Math.abs(melMean - counterMean) < 6;
+      const counterId = p.tracks.find((t) => t.role === 'counter')?.id;
+      return {
+        ...p,
+        tracks: p.tracks.map((t) => panOf.has(t.id)
+          ? { ...t, mixer: { ...t.mixer, pan: panOf.get(t.id)! } } : t),
+        patterns: counterDown && counterId
+          ? p.patterns.map((pt) => ({
+              ...pt,
+              notes: {
+                ...pt.notes,
+                [counterId]: (pt.notes[counterId] ?? []).map((n) => ({ ...n, pitch: Math.max(36, n.pitch - 12) })),
+              },
+            }))
+          : p.patterns,
+      };
+    };
+    const repairGenre = (p: Project, weakest: AgentId, seedKey: string): Project => {
+      const rng = childRng(seedKey);
+      switch (weakest) {
+        case 'drums': return redoDrums(p, genre, rng, { complexity: clamp(complexity + 0.08) });
+        case 'bass': return redoBass(p, genre, rng, {});
+        case 'melody': return redoMelody(p, genre, rng, {});
+        case 'harmony': return redoBass(redoMelody(redoHarmony(p, genre, rng), genre, rng, {}), genre, rng, {});
+        case 'arranger': return repairArrangement(redoDrums(p, genre, rng, {}), rng);
+        case 'sound': return repairSound(p);
+        default: return redoMelody(p, genre, rng, {});
+      }
+    };
+    const budgetMs = brief.tournament?.budgetMs ?? 3000;
+    const result = await runTournament<Project>({
+      initial: { seed: worldBp ? worldSeed : `seed:${seed}`, value: project },
+      generateVariant: (index, seedKey) => {
+        if (worldBp) return worldVariant(seedKey);
+        const rng = childRng(seedKey);
+        return index === 1
+          ? redoBass(redoMelody(project, genre, rng, {}), genre, rng, {})
+          : redoBass(redoMelody(redoHarmony(redoDrums(project, genre, rng, {}), genre, rng), genre, rng, {}), genre, rng, {});
+      },
+      repair: (best, weakest, _round, seedKey) => worldBp
+        ? worldVariant(seedKey)
+        : repairGenre(best.value, weakest, seedKey),
+      score: (value) => scoreProject(value),
+      // Bonus goût borné du modèle de récompense (verdicts réels ≥16,
+      // deux classes) : ±0,8 pt au classement, jamais un veto de goût.
+      tasteBonus: brief.taste?.reward
+        ? (value) => (predictReward(brief.taste!.reward!, candidateFeatures(value)) - 0.5) * 1.6
+        : undefined,
+      // Motifs veto mesurés (review) : jamais échangés contre du global.
+      penalty: (value) => {
+        const review = reviewProject(value, {
+          lockExpected, expectedPocket: pocketExpected(dir.feel, worldBp?.rhythm.humanizeMs),
+        });
+        const harmonie = review.scores.harmonie ?? 100;
+        let p = harmonie < 50 ? 12 : Math.max(0, 85 - harmonie) * 0.12;
+        if ((review.scores.arrangement ?? 100) < 35) p += 8;
+        if ((review.scores.groove ?? 100) < 35) p += 6;
+        return p;
+      },
+      maxCandidates: brief.tournament?.maxCandidates ?? 3,
+      maxRounds: brief.tournament?.maxRounds ?? 2,
+      budgetMs,
+      threshold: brief.tournament?.threshold ?? 91.5,
+      checkAborted: () => yieldAndCheckAborted(ctx.signal),
+    });
+    project = result.winner.value;
+    if (worldBp) worldSeed = result.winner.seed;
+    const journalLines = result.journal.map((r) =>
+      `round ${r.round} · ${r.seed} · global ${r.global ?? '—'} · ${r.action} · ${r.accepted ? 'accepté' : 'écarté'}${r.stopReason ? ` · arrêt ${r.stopReason}` : ''}`);
     project = {
       ...project,
-      tracks: project.tracks.map((t) => {
-        if (!melodic.has(t.role)) return t;
-        const mixer = { ...t.mixer };
-        if (brief.taste!.fx!.reverb !== undefined) mixer.reverb = Math.round((mixer.reverb + brief.taste!.fx!.reverb) / 2 * 1000) / 1000;
-        if (brief.taste!.fx!.delay !== undefined) mixer.delay = Math.round((mixer.delay + brief.taste!.fx!.delay) / 2 * 1000) / 1000;
-        return { ...t, mixer };
-      }),
+      crew: project.crew ? {
+        ...project.crew,
+        tournament: {
+          candidates: result.evaluated,
+          winnerSeed: result.winner.seed,
+          winnerGlobal: result.winner.card.global,
+          stopReason: result.stopReason,
+          budgetMs,
+          elapsedMs: result.elapsedMs,
+          rounds: result.journal,
+          ...(result.pareto ? {
+            pareto: {
+              seed: result.pareto.seed,
+              global: result.pareto.card.global,
+              strengths: result.pareto.strengths,
+              roleScores: Object.fromEntries(
+                Object.entries(result.pareto.card.roles).map(([k, v]) => [k, v.score]),
+              ),
+            },
+          } : {}),
+        },
+      } : project.crew,
     };
-    log('mix', 'info', `Envois tendus vers tes verrous manuels sur ce style (${[
-      brief.taste.fx.reverb !== undefined ? `reverb ≈ ${Math.round(brief.taste.fx.reverb * 100)} %` : '',
-      brief.taste.fx.delay !== undefined ? `delay ≈ ${Math.round(brief.taste.fx.delay * 100)} %` : '',
-    ].filter(Boolean).join(', ')}) : appris de tes réglages verrouillés, à mi-chemin du mix auto.`);
+    if (result.pareto && ctx.onTournamentVariant) {
+      ctx.onTournamentVariant(result.pareto.value, {
+        seed: result.pareto.seed,
+        global: result.pareto.card.global,
+        strengths: result.pareto.strengths,
+      });
+    }
+    log('critic', 'done',
+      `Tournoi borné : ${result.evaluated} candidat(s) notes, gagnant global ${result.winner.card.global ?? '—'}/100 (arrêt ${result.stopReason}, ${result.elapsedMs} ms)${result.pareto ? `, variante Pareto ${result.pareto.card.global ?? '—'}/100 conservée pour A/B${result.pareto.strengths.length ? ` (${result.pareto.strengths.join(' ; ')})` : ''}` : ''}. Aucun geste demandé : tu écoutes, tu gardes, tu retouches ou tu jettes.`,
+      journalLines.join('\n'));
   }
-  log('mix', 'done', `Mix réglé (${project.tracks.length} pistes).`, mixed.lines.join('\n'));
-  await yieldAndCheckAborted(ctx.signal);
-  log('master', 'start', 'Mastering…');
-  const mastered = await autoMaster(project, genre, ctx, brief.reference);
-  project = mastered.project;
-  log('master', 'done', mastered.lufs !== undefined ? `Volume final ${mastered.lufs.toFixed(1)} LUFS (cible ${(mastered.target ?? genre.mix.lufs).toFixed(1)}).` : 'Chaîne master réglée.', mastered.lines.join('\n'));
 
+  // 4. mix and master : rack auto AVANT mix/master mesurés (vague 2)
+  log('mix', 'start', ctx.render ? 'J’écoute chaque piste et je règle les niveaux…' : 'Je règle le mix selon le style…');
+  const finished = await mixMasterMeasured(project, genre, ctx, {
+    patternId: composed.patterns[0].id,
+    reference: brief.reference,
+    tasteFx: brief.taste?.fx,
+  });
+  project = finished.project;
+  log('mix', 'done', `Mix réglé (${project.tracks.length} pistes).`, finished.mixLines.join('\n'));
+  log('master', 'done', finished.lufs !== undefined ? `Volume final ${finished.lufs.toFixed(1)} LUFS (cible ${(finished.target ?? genre.mix.lufs).toFixed(1)}).` : 'Chaîne master réglée.', finished.masterLines.join('\n'));
   await yieldAndCheckAborted(ctx.signal);
 
   // 5. the listening session, with a bounded adverse veto: hard measured
   // motifs only, at most one retake, the better take wins, Lorenzo can
   // always keep either. Never an infinite critique loop, never taste.
-  const lockExpected = ['808', 'dembow'].includes(genre.bass.style) && !worldBp;
-  let review = reviewProject(project, { lockExpected, humanExpected: humanExpected(dir.feel) });
+  let review = reviewProject(project, { lockExpected, expectedPocket: pocketExpected(dir.feel, worldBp?.rhythm.humanizeMs) });
   const veto = critiqueVeto(review.scores, { lockExpected });
   // Verdict veto persisté dans crew (voir CrewMeta.veto) : mis à jour selon
   // l'issue de la relance, jamais seulement journalisé.
@@ -457,12 +677,13 @@ export async function produceBeat(brief: Brief, ctx: AgentContext): Promise<Proj
         const retryRng = new Rng((seed ^ 0x51ab3) >>> 0);
         retry = redoBass(redoMelody(redoHarmony(redoDrums(project, genre, retryRng, {}), genre, retryRng), genre, retryRng, {}), genre, retryRng, {});
       }
-      const retryMixed = await autoMix(retry, genre, ctx, retry.patterns[0].id, brief.reference);
-      retry = retryMixed.project;
-      await yieldAndCheckAborted(ctx.signal);
-      const retryMastered = await autoMaster(retry, genre, ctx, brief.reference);
-      retry = retryMastered.project;
-      const retryReview = reviewProject(retry, { lockExpected, humanExpected: humanExpected(dir.feel) });
+      const retryFinished = await mixMasterMeasured(retry, genre, ctx, {
+        patternId: retry.patterns[0].id,
+        reference: brief.reference,
+        tasteFx: brief.taste?.fx,
+      });
+      retry = retryFinished.project;
+      const retryReview = reviewProject(retry, { lockExpected, expectedPocket: pocketExpected(dir.feel, worldBp?.rhythm.humanizeMs) });
       const mean = (scores: Record<string, number>) => {
         const values = Object.values(scores);
         return values.length ? values.reduce((a, v) => a + v, 0) / values.length : 0;
@@ -1055,21 +1276,22 @@ async function reviseBeatInner(project: Project, instruction: string, ctx: Agent
   await yieldAndCheckAborted(ctx.signal);
   const mixAsked = /mix|niveau|volume|[ée]quilibr/.test(t);
   const masterAsked = /master|fort|loud|puissan/.test(t);
-  if (mixAsked || done.length > 0) {
-    const mixed = await autoMix(p, genre, ctx, p.patterns[0].id, p.crew?.reference);
-    p = mixed.project;
+  if (mixAsked || masterAsked || done.length > 0) {
+    // Même ordre mesuré que la génération : rack auto (verrous restaurés)
+    // avant mix mesuré et mastering — le projet livré est celui mesuré.
+    const finished = await mixMasterMeasured(p, genre, ctx, {
+      patternId: p.patterns[0].id,
+      reference: p.crew?.reference,
+    });
+    p = finished.project;
     if (mixAsked) {
       done.push('mix refait');
-      log('mix', 'done', 'Mix refait.', mixed.lines.join('\n'));
-    } else {
-      log('mix', 'info', 'Je rééquilibre le mix après la retouche (niveaux mesurés piste par piste).', mixed.lines.join('\n'));
+      log('mix', 'done', 'Mix refait.', finished.mixLines.join('\n'));
+    } else if (done.length > 0) {
+      log('mix', 'info', 'Je rééquilibre le mix après la retouche (effets auto puis niveaux mesurés piste par piste).', finished.mixLines.join('\n'));
     }
-  }
-  if (masterAsked || mixAsked) {
-    const m = await autoMaster(p, genre, ctx, p.crew?.reference);
-    p = m.project;
-    done.push('master refait');
-    log('master', 'done', m.lufs !== undefined ? `Master à ${m.lufs.toFixed(1)} LUFS.` : 'Master refait.', m.lines.join('\n'));
+    if (masterAsked || mixAsked) done.push('master refait');
+    log('master', 'done', finished.lufs !== undefined ? `Master à ${finished.lufs.toFixed(1)} LUFS.` : 'Master refait.', finished.masterLines.join('\n'));
   }
 
   await yieldAndCheckAborted(ctx.signal);
