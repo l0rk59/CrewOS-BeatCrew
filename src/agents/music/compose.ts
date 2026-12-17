@@ -364,10 +364,19 @@ export function composeSong(input: ComposeInput): ComposeResult {
       const held = melodyNotes.filter((n) => n.len >= 1.5).map((n) => n.pitch).sort((a, b) => a - b);
       const top = Math.min(amb.range[1], 72, held.length ? held[Math.floor(held.length * 0.05)] - 1 : 72);
       // and it leaves out any of its notes a semitone from what the melodies hold over it
-      const lines = [melodyNotes, tracks.double ? notes[tracks.double.track.id] ?? [] : [], tracks.counter ? notes[tracks.counter.track.id] ?? [] : []].flat();
-      notes[amb.track.id] = padPart(chords, Math.max(amb.range[0], 48, top - 14), top).filter(
-        (p) => !lines.some((m) => m.step < p.step + p.len && m.step + m.len > p.step && [1, 11, 13].includes(Math.abs(m.pitch - p.pitch))),
-      );
+      const lines = [melodyNotes, tracks.double ? notes[tracks.double.track.id] ?? [] : [], tracks.counter ? notes[tracks.counter.track.id] ?? [] : [], tracks.chords ? notes[tracks.chords.track.id] ?? [] : []].flat();
+      // v7 : le pad ne double plus les accords/mélodie à l'unisson
+      // (masquage mesuré) — note décalée d'une octave dans le registre
+      // du pad quand elle tombe sur une hauteur déjà tenue, frottement
+      // au demi-ton toujours retiré.
+      notes[amb.track.id] = padPart(chords, Math.max(amb.range[0], 48, top - 14), top)
+        .filter((p) => !lines.some((m) => m.step < p.step + p.len && m.step + m.len > p.step && [1, 11, 13].includes(Math.abs(m.pitch - p.pitch))))
+        .map((p) => {
+          const unison = lines.some((m) => m.step < p.step + p.len && m.step + m.len > p.step && m.pitch === p.pitch);
+          if (!unison) return p;
+          const shifted = p.pitch + 12 <= top + 4 ? p.pitch + 12 : p.pitch - 12;
+          return { ...p, pitch: shifted };
+        });
       const L = bars * 16;
       setLane(pattern, amb.track.id, 'filter', L >= 32 ? [{ step: 0, value: 0.55 }, { step: L / 2, value: 0.82 }, { step: L - 1, value: 0.6 }] : [{ step: 0, value: 0.6 }, { step: L - 1, value: 0.8 }]);
     }

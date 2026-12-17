@@ -219,11 +219,24 @@ export function generateBass(key: KeySignature, chords: ChordInfo[], kick: Note[
       break;
     }
     case 'reese': {
+      // v7 : ré-articulation par mesure avec mouvement (quinte/octave
+      // en glissé) — avant, une note tenue par accord (0,75 attaque/
+      // mesure mesurée en liquid, lock 1,0 : basse immobile sur le kick).
       for (const c of chords) {
         const step = c.bar * 16;
         const r = root(step);
-        notes.push({ step, len: c.bars * 16 - 0.1, pitch: r, vel: 0.9 });
-        if (rng.chance(p.complexity * 0.6)) notes.push({ step: step + 8 * c.bars, len: 8 * c.bars - 0.1, pitch: rng.chance(0.5) ? r + 12 : r + 7, vel: 0.85, slide: true });
+        for (let b = 0; b < c.bars; b++) {
+          const at = step + b * 16;
+          const move = b === 0 ? r
+            : rng.chance(0.45) ? r + 7 : rng.chance(0.5) ? r + 12 : r;
+          notes.push({
+            step: at, len: 15.9, pitch: move,
+            vel: b === 0 ? 0.9 : 0.84, ...(b > 0 && move !== r ? { slide: true } : {}),
+          });
+          if (rng.chance(p.complexity * 0.5)) {
+            notes.push({ step: at + 10, len: 5.9, pitch: rng.chance(0.5) ? r + 12 : r + 7, vel: 0.8, slide: true });
+          }
+        }
       }
       notes.sort((a, b) => a.step - b.step);
       slides = legato(notes, total, 32, p.glide, rng);
