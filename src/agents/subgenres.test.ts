@@ -164,10 +164,13 @@ describe('auto-crew et verrou persistant', () => {
     }
   });
 
-  it('sans verrou : rotation automatique, sous-genre cohérent attaché', () => {
-    const { brief: b } = chooseAutoBrief(emptyTaste(), 86400000 * 5);
+  it('sans verrou : libre par défaut, aucun genre ni sous-genre imposé', () => {
+    const { brief: b, label } = chooseAutoBrief(emptyTaste(), 86400000 * 5);
     expect(b.styleLocked).toBeUndefined();
-    if (b.subgenre) expect(subgenreById(b.subgenre)?.genre).toBe(b.genre);
+    expect(b.free).toBe(true);
+    expect(b.genre).toBe('');
+    expect(b.subgenre).toBeUndefined();
+    expect(label.startsWith('libre — ')).toBe(true);
   });
 
   it('ids légers (chunk d’entrée) = ids du catalogue, sans dérive', () => {

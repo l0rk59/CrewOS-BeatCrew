@@ -60,6 +60,8 @@ export interface TasteVerdict {
   liked: boolean;
   /** features du candidat jugé (vague 3) : ce qui a été gardé/jeté, mesuré */
   features?: CandidateFeatures;
+  /** sources du mélange libre jugé (rotation/exploration, pas une étiquette) */
+  freeSources?: string[];
 }
 
 /** Features mesurées d'un candidat au moment du verdict garder/jeter. */
@@ -152,6 +154,24 @@ export interface TasteBias {
    * Absent sans évidence suffisante — jamais un goût fabriqué.
    */
   reward?: { weights: number[]; bias: number; samples: number };
+  /**
+   * Signal du moteur libre (agents/music/free.ts) : centroïdes
+   * caractéristiques gardés/jetés (même espace que rewardVector,
+   * force bornée par le nombre de verdicts), humeurs apprises,
+   * sources déjà entendues (exploration) et récentes (rotation),
+   * affinités Spotify/CrewOS en prior faible. Aucune étiquette de
+   * genre ne décide : ce sont les caractéristiques qui pèsent.
+   */
+  free?: {
+    liked?: number[];
+    disliked?: number[];
+    moods?: Record<string, number>;
+    seen?: Record<string, number>;
+    avoid?: string[];
+    affinities?: Record<string, number>;
+    /** scores d'étiquette existants (genre/sous-genre aimés/rejetés) : signal secondaire borné */
+    labels?: Record<string, number>;
+  };
 }
 
 export function emptyTaste(): Taste {
@@ -159,6 +179,7 @@ export function emptyTaste(): Taste {
 }
 
 const MAX_TASTE_VERDICTS = 500;
+const r3 = (x: number) => Math.round(x * 1000) / 1000;
 
 /** Records a like or a dislike of the project's direction. */
 export function recordFeedback(taste: Taste, p: Project, liked: boolean): Taste {
@@ -173,7 +194,7 @@ export function recordFeedback(taste: Taste, p: Project, liked: boolean): Taste 
     const copy: GenreTaste = current
       ? {
           ...current, lanes: { ...current.lanes }, presets: { ...current.presets },
-          ...(current.moods ? { moods: { ...current.moods } } : {}), ...(current.subgenres ? { subgenres: { ...current.subgenres } } : {}),
+          ...(current.moods ? { moods: { ...current.moods } } : {}),
           ...(current.subgenres ? { subgenres: { ...current.subgenres } } : {}),
           ...(current.bandit ? { bandit: Object.fromEntries(Object.entries(current.bandit).map(([k, v]) => [k, { ...v }])) } : {}),
         }
@@ -186,8 +207,8 @@ export function recordFeedback(taste: Taste, p: Project, liked: boolean): Taste 
   const decayed = ensure(genre);
   if (decayed.bandit) {
     for (const arm of Object.values(decayed.bandit)) {
-      arm.pulls = Math.round(arm.pulls * 0.98 * 1000) / 1000;
-      arm.reward = Math.round(arm.reward * 0.98 * 1000) / 1000;
+      arm.pulls = r3(arm.pulls * 0.98);
+      arm.reward = r3(arm.reward * 0.98);
     }
   }
   const apply = (verdict: TasteVerdict, sign: 1 | -1) => {
@@ -195,25 +216,21 @@ export function recordFeedback(taste: Taste, p: Project, liked: boolean): Taste 
     const d = (verdict.liked ? 1 : -1) * sign;
     if (verdict.liked) g.likes = Math.max(0, g.likes + sign);
     else g.dislikes = Math.max(0, g.dislikes + sign);
-    if (verdict.lane) g.lanes[verdict.lane] = clamp((g.lanes[verdict.lane] ?? 0) + d, -4, 6);
-    if (verdict.subgenre) {
-      g.subgenres = { ...(g.subgenres ?? {}), [verdict.subgenre]: clamp((g.subgenres?.[verdict.subgenre] ?? 0) + d, -4, 6) };
-      if (!g.subgenres[verdict.subgenre]) delete g.subgenres[verdict.subgenre];
-    }
-    if (verdict.mood && verdict.liked) {
-      g.moods = { ...(g.moods ?? {}), [verdict.mood]: clamp((g.moods?.[verdict.mood] ?? 0) + sign, 0, 12) };
-      if (!g.moods[verdict.mood]) delete g.moods[verdict.mood];
-    }
-    for (const preset of verdict.presets) {
-      g.presets[preset] = clamp((g.presets[preset] ?? 0) + d, -4, 6);
-    }
+    const bump = (scores: Record<string, number>, key: string, delta: number, hi = 6) => {
+      scores[key] = clamp((scores[key] ?? 0) + delta, hi === 6 ? -4 : 0, hi);
+      if (!scores[key]) delete scores[key];
+    };
+    if (verdict.lane) bump(g.lanes, verdict.lane, d);
+    if (verdict.subgenre) bump(g.subgenres ??= {}, verdict.subgenre, d);
+    if (verdict.mood && verdict.liked) bump(g.moods ??= {}, verdict.mood, sign, 12);
+    for (const preset of verdict.presets) bump(g.presets, preset, d);
     // Bras du bandit : lane, presets, buckets énergie/complexité,
     // structure et blueprint monde du candidat réellement jugé.
     g.bandit = g.bandit ?? {};
     for (const arm of banditArmsOf(verdict)) {
       const current = g.bandit[arm] ?? { pulls: 0, reward: 0 };
-      current.pulls = Math.max(0, Math.round((current.pulls + sign) * 1000) / 1000);
-      current.reward = Math.round((current.reward + d) * 1000) / 1000;
+      current.pulls = Math.max(0, r3(current.pulls + sign));
+      current.reward = r3(current.reward + d);
       if (current.pulls <= 0 && sign < 0) delete g.bandit[arm];
       else g.bandit[arm] = current;
     }
@@ -231,6 +248,8 @@ export function recordFeedback(taste: Taste, p: Project, liked: boolean): Taste 
     bpm: p.bpm,
     liked,
     features: candidateFeatures(p),
+    ...(p.crew?.free?.sources.length
+      ? { freeSources: p.crew.free.sources.map((s) => s.id) } : {}),
   };
   apply(verdict, 1);
   const verdicts: Record<string, TasteVerdict> = { ...(taste.verdicts ?? {}), [key]: verdict };
@@ -260,21 +279,26 @@ export function verdictFor(taste: Taste, p: Project): boolean | undefined {
 }
 
 /** The leanings for a style: exp(score × 0.45) per lane and per preset. */
+const expScores = (scores: Record<string, number>) =>
+  Object.fromEntries(Object.entries(scores).map(([k, v]) => [k, Math.exp(v * 0.45)]));
+const roundedLean = (v: number, bound: number) => {
+  const c = clamp(v, -bound, bound);
+  return c !== 0 ? Math.round(c * 100) / 100 : undefined;
+};
+const swingLeanOf = (taste: Taste) => taste.blind?.swing
+  ? Math.round(clamp(taste.blind.swing * 0.6, -3, 3) * 10) / 10 : undefined;
+
 export function biasFor(taste: Taste, genreId: string): TasteBias | undefined {
   const g = taste.genres[genreId];
   if (!g) {
     // A/B aveugle seul (aucun verdict sur ce style) : les penchants
     // d'oreille s'appliquent quand même, bornés comme les autres.
     if (!taste.blind?.battles) return undefined;
-    const leanOnly = (score: number) => {
-      const v = clamp(score * 0.03, -0.18, 0.18);
-      return v !== 0 ? Math.round(v * 100) / 100 : undefined;
-    };
     return {
       lanes: {}, presets: {},
-      energyLean: leanOnly(taste.blind.energy),
-      complexityLean: leanOnly(taste.blind.complexity + taste.blind.density * 0.5),
-      swingLean: Math.round(clamp(taste.blind.swing * 0.6, -3, 3) * 10) / 10 || undefined,
+      energyLean: roundedLean(taste.blind.energy * 0.03, 0.18),
+      complexityLean: roundedLean((taste.blind.complexity + taste.blind.density * 0.5) * 0.03, 0.18),
+      swingLean: swingLeanOf(taste) || undefined,
     };
   }
   const hasSignal = g.likes + g.dislikes > 0
@@ -282,21 +306,99 @@ export function biasFor(taste: Taste, genreId: string): TasteBias | undefined {
     || (g.fx && g.fx.samples > 0)
     || (g.bandit && Object.keys(g.bandit).length > 0);
   if (!hasSignal) return undefined;
-  const map = (scores: Record<string, number>) => Object.fromEntries(Object.entries(scores).map(([k, v]) => [k, Math.exp(v * 0.45)]));
-  const lean = (score: number | undefined) => {
-    const v = clamp((score ?? 0) * 0.04, -0.24, 0.24);
-    return v !== 0 ? Math.round(v * 100) / 100 : undefined;
-  };
+  const lean = (score: number | undefined, blind: number) =>
+    roundedLean((roundedLean((score ?? 0) * 0.04, 0.24) ?? 0)
+      + clamp(blind * 0.03, -0.18, 0.18), 0.24);
   return {
-    lanes: map(g.lanes),
-    presets: map(g.presets),
+    lanes: expScores(g.lanes),
+    presets: expScores(g.presets),
     bpm: g.likes >= 2 && g.bpm !== null ? g.bpm : undefined,
-    energyLean: (() => { const v = clamp((lean(g.leans?.energy) ?? 0) + clamp((taste.blind?.energy ?? 0) * 0.03, -0.18, 0.18), -0.24, 0.24); return v !== 0 ? Math.round(v * 100) / 100 : undefined; })(),
-    complexityLean: (() => { const v = clamp((lean(g.leans?.complexity) ?? 0) + clamp(((taste.blind?.complexity ?? 0) + (taste.blind?.density ?? 0) * 0.5) * 0.03, -0.18, 0.18), -0.24, 0.24); return v !== 0 ? Math.round(v * 100) / 100 : undefined; })(),
-    swingLean: taste.blind?.swing ? Math.round(clamp(taste.blind.swing * 0.6, -3, 3) * 10) / 10 : undefined,
+    energyLean: lean(g.leans?.energy, taste.blind?.energy ?? 0),
+    complexityLean: lean(g.leans?.complexity,
+      (taste.blind?.complexity ?? 0) + (taste.blind?.density ?? 0) * 0.5),
+    swingLean: swingLeanOf(taste),
     fx: g.fx && g.fx.samples > 0 ? { reverb: g.fx.reverb, delay: g.fx.delay } : undefined,
     explore: exploreArm(g),
     reward: rewardModelFor(taste, genreId),
+  };
+}
+
+/**
+ * Goût du moteur LIBRE : agrégé sur tous les verdicts garder/jeter,
+ * par caractéristiques (centroïdes énergie/complexité/tempo/swing/
+ * densité des morceaux gardés vs jetés), directions et instruments
+ * aimés tous styles confondus, modèle de récompense global. Le genre
+ * du morceau jugé ne sert qu'à compter les sources entendues
+ * (exploration/rotation bornées), jamais à imposer une étiquette.
+ */
+export function freeBiasFor(taste: Taste): TasteBias | undefined {
+  const verdicts = Object.values(taste.verdicts ?? {});
+  const liked = verdicts.filter((v) => v.liked);
+  const disliked = verdicts.filter((v) => !v.liked);
+  const genres = Object.entries(taste.genres);
+  const genreSignal = genres.some(([, g]) => g.likes + g.dislikes > 0
+    || Object.keys(g.moods ?? {}).length || Object.keys(g.subgenres ?? {}).length);
+  if (!verdicts.length && !genreSignal && !taste.affinities && !taste.blind?.battles) {
+    return undefined;
+  }
+  // Agrégation tous styles confondus, en une passe : directions,
+  // instruments, humeurs et scores d'étiquette secondaires bornés.
+  const lanes: Record<string, number> = {};
+  const presets: Record<string, number> = {};
+  const moods: Record<string, number> = {};
+  const labels: Record<string, number> = {};
+  const addScores = (into: Record<string, number>, from?: Record<string, number>, scale = 1) => {
+    for (const [k, v] of Object.entries(from ?? {})) {
+      into[k] = clamp((into[k] ?? 0) + v * scale, -4, 6);
+    }
+  };
+  for (const [genre, g] of genres) {
+    addScores(lanes, g.lanes);
+    addScores(presets, g.presets);
+    addScores(moods, g.moods);
+    addScores(labels, g.subgenres);
+    const net = clamp(g.likes - g.dislikes, -4, 6);
+    if (net) labels[genre] = net;
+  }
+  addScores(moods, taste.moodAffinities, 1 / 3);
+  const centroid = (vs: TasteVerdict[]): number[] | undefined => {
+    const xs = vs.filter((v) => v.features);
+    if (!xs.length) return undefined;
+    // Force bornée : 1 verdict penche à peine, 6+ à pleine dose.
+    const k = Math.min(1, xs.length / 6) / xs.length;
+    const sum = new Array(6).fill(0);
+    for (const v of xs) rewardVector(v.features!).forEach((x, i) => { sum[i] += x; });
+    return sum.map((v) => r3(v * k));
+  };
+  const lean = (key: 'energy' | 'complexity') => {
+    const mean = (vs: TasteVerdict[]) => {
+      const xs = vs.filter((v) => v.features);
+      return xs.length
+        ? xs.reduce((a, v) => a + v.features![key], 0) / xs.length : null;
+    };
+    const l = mean(liked);
+    return l === null ? undefined : roundedLean((l - (mean(disliked) ?? 0.5)) * 0.3, 0.18);
+  };
+  const seen: Record<string, number> = {};
+  for (const v of verdicts) {
+    for (const id of [v.genre, v.subgenre, v.features?.worldBlueprintId, ...(v.freeSources ?? [])]) {
+      if (id) seen[id] = (seen[id] ?? 0) + 1;
+    }
+  }
+  const avoid = [...new Set(verdicts.slice(-3).flatMap((v) => v.freeSources ?? []))];
+  const likedBpms = liked.map((v) => v.bpm).sort((a, b) => a - b);
+  return {
+    lanes: expScores(lanes),
+    presets: expScores(presets),
+    bpm: likedBpms.length >= 2 ? likedBpms[likedBpms.length >> 1] : undefined,
+    energyLean: lean('energy'),
+    complexityLean: lean('complexity'),
+    swingLean: swingLeanOf(taste),
+    reward: rewardModelFor(taste),
+    free: {
+      liked: centroid(liked), disliked: centroid(disliked),
+      seen, moods, avoid, affinities: taste.affinities, labels,
+    },
   };
 }
 
@@ -374,16 +476,16 @@ function exploreArm(g: GenreTaste): TasteBias['explore'] {
 export interface RewardSample { x: number[]; y: 0 | 1 }
 export interface RewardModel { weights: number[]; bias: number; samples: number }
 
-/** Vecteur de features normalisé (échelles fixes documentées). */
+/** Vecteur caractéristique normalisé (échelles fixes documentées). */
+export const featureVector = (
+  energy: number, complexity: number, bpm: number, swing: number,
+  density: number, globalScore?: number,
+) => [energy, complexity, (bpm - 60) / 120, (swing - 50) / 25, density / 60,
+  globalScore === undefined ? 0.5 : (globalScore - 70) / 30]
+  .map((x, i) => (i === 5 && globalScore === undefined ? 0 : clamp(x) * 2 - 1));
+
 export function rewardVector(f: CandidateFeatures): number[] {
-  return [
-    f.energy * 2 - 1,
-    f.complexity * 2 - 1,
-    clamp((f.bpm - 60) / 120) * 2 - 1,
-    clamp((f.swing - 50) / 25) * 2 - 1,
-    clamp(f.density / 60) * 2 - 1,
-    f.globalScore !== undefined ? clamp((f.globalScore - 70) / 30) * 2 - 1 : 0,
-  ];
+  return featureVector(f.energy, f.complexity, f.bpm, f.swing, f.density, f.globalScore);
 }
 
 export function trainRewardModel(samples: RewardSample[]): RewardModel | null {
@@ -430,9 +532,9 @@ export function aucScore(samples: RewardSample[], predict: (x: number[]) => numb
   return wins / (pos.length * neg.length);
 }
 
-function rewardModelFor(taste: Taste, genreId: string): TasteBias['reward'] {
+function rewardModelFor(taste: Taste, genreId?: string): TasteBias['reward'] {
   const samples: RewardSample[] = Object.values(taste.verdicts ?? {})
-    .filter((v) => v.genre === genreId && v.features)
+    .filter((v) => (!genreId || v.genre === genreId) && v.features)
     .map((v) => ({ x: rewardVector(v.features!), y: v.liked ? 1 as const : 0 as const }));
   const model = trainRewardModel(samples);
   return model ?? undefined;
@@ -448,22 +550,35 @@ export function correctionLeans(instruction: string): { energy: number; complexi
   let energy = 0;
   let complexity = 0;
   const labels: string[] = [];
-  if (/plus simple|minimal|[ée]pur|moins charg|all[ée]g|d[ée]pouill/.test(t)) { complexity -= 1; labels.push('plus simple'); }
-  if (/plus charg|plus complexe|plus riche|plus technique|densifie|remplis/.test(t)) { complexity += 1; labels.push('plus chargé'); }
-  if (/plus [ée]nerg|plus dansant|plus hype|plus de punch|plus fort|plus agressi/.test(t)) { energy += 1; labels.push('plus énergique'); }
-  if (/plus calme|plus chill|plus doux|plus planant|apaise|adoucis/.test(t)) { energy -= 1; labels.push('plus calme'); }
-  if (/plus de rolls|rolls/.test(t) && !/moins|sans/.test(t)) { complexity += 1; labels.push('plus de rolls'); }
+  const rules: Array<[RegExp, 'e' | 'c', number, string]> = [
+    [/plus simple|minimal|[ée]pur|moins charg|all[ée]g|d[ée]pouill/, 'c', -1, 'plus simple'],
+    [/plus charg|plus complexe|plus riche|plus technique|densifie|remplis/, 'c', 1, 'plus chargé'],
+    [/plus [ée]nerg|plus dansant|plus hype|plus de punch|plus fort|plus agressi/, 'e', 1, 'plus énergique'],
+    [/plus calme|plus chill|plus doux|plus planant|apaise|adoucis/, 'e', -1, 'plus calme'],
+  ];
+  for (const [re, axis, delta, label] of rules) {
+    if (!re.test(t)) continue;
+    if (axis === 'e') energy += delta; else complexity += delta;
+    labels.push(label);
+  }
+  if (/rolls/.test(t) && !/moins|sans/.test(t)) { complexity += 1; labels.push('plus de rolls'); }
   return { energy, complexity, labels };
+}
+
+/** Copie mutable du goût d'un style (ou style vierge). */
+function copyGenreTaste(taste: Taste, genreId: string): GenreTaste {
+  const current = taste.genres[genreId];
+  return current
+    ? { ...current, lanes: { ...current.lanes }, presets: { ...current.presets },
+        ...(current.moods ? { moods: { ...current.moods } } : {}) }
+    : { likes: 0, dislikes: 0, lanes: {}, presets: {}, bpm: null };
 }
 
 /** Enregistre une retouche réussie comme signal de goût du style. */
 export function recordCorrection(taste: Taste, genreId: string, instruction: string): { taste: Taste; labels: string[] } {
   const { energy, complexity, labels } = correctionLeans(instruction);
   if (!genreId || (!energy && !complexity)) return { taste, labels: [] };
-  const current = taste.genres[genreId];
-  const g: GenreTaste = current
-    ? { ...current, lanes: { ...current.lanes }, presets: { ...current.presets }, ...(current.moods ? { moods: { ...current.moods } } : {}) }
-    : { likes: 0, dislikes: 0, lanes: {}, presets: {}, bpm: null };
+  const g = copyGenreTaste(taste, genreId);
   g.leans = {
     energy: clamp((g.leans?.energy ?? 0) + energy, -6, 6),
     complexity: clamp((g.leans?.complexity ?? 0) + complexity, -6, 6),
@@ -486,17 +601,13 @@ export function recordManualLocks(taste: Taste, p: Project): { taste: Taste; lea
     if (locked.includes('delay') && Number.isFinite(track.mixer.delay)) values.delay.push(clamp(track.mixer.delay, 0, 1));
   }
   if (!values.reverb.length && !values.delay.length) return { taste, learned: [] };
-  const current = taste.genres[genreId];
-  const g: GenreTaste = current
-    ? { ...current, lanes: { ...current.lanes }, presets: { ...current.presets }, ...(current.moods ? { moods: { ...current.moods } } : {}) }
-    : { likes: 0, dislikes: 0, lanes: {}, presets: {}, bpm: null };
+  const g = copyGenreTaste(taste, genreId);
   const fx = { ...(g.fx ?? { samples: 0 }) };
   const learned: string[] = [];
   for (const key of ['reverb', 'delay'] as const) {
     if (!values[key].length) continue;
     const mean = values[key].reduce((a, v) => a + v, 0) / values[key].length;
-    fx[key] = fx[key] === undefined ? Math.round(mean * 1000) / 1000
-      : Math.round((fx[key]! * 0.6 + mean * 0.4) * 1000) / 1000;
+    fx[key] = r3(fx[key] === undefined ? mean : fx[key]! * 0.6 + mean * 0.4);
     learned.push(`${key} ≈ ${Math.round(fx[key]! * 100)} %`);
   }
   fx.samples = Math.min(1000, fx.samples + 1);
@@ -527,16 +638,16 @@ export function crewTastePrompt(taste: Taste, genreId: string): string {
   const lanes = top(g?.lanes);
   const presets = top(g?.presets);
   const parts = [
-    'Application de musique du monde : ne centre pas les choix sur un seul genre ou une seule culture.',
+    'Application de musique du monde : ne centre pas les choix sur un genre.',
     'Aucune fonction liée aux paroles.',
   ];
-  if (lanes.length) parts.push(`Directions aimées par Lorenzo dans ce style : ${lanes.join(', ')}.`);
+  if (lanes.length) parts.push(`Directions aimées : ${lanes.join(', ')}.`);
   const subs = top(g?.subgenres);
-  if (subs.length) parts.push(`Sous-genres aimés par Lorenzo : ${subs.join(', ')} (le rap de base reste neutre, les couleurs se règlent).`);
+  if (subs.length) parts.push(`Sous-genres aimés : ${subs.join(', ')}.`);
   if (presets.length) parts.push(`Instruments aimés : ${presets.join(', ')}.`);
   if (g?.leans?.complexity) parts.push(g.leans.complexity < 0 ? 'Ses retouches demandent plus simple/épuré.' : 'Ses retouches demandent plus chargé/riche.');
   if (g?.leans?.energy) parts.push(g.leans.energy < 0 ? 'Ses retouches demandent plus calme.' : 'Ses retouches demandent plus énergique.');
-  parts.push('Son écoute Spotify (rap français notamment) est une référence de goût parmi d’autres, pas un modèle à copier.');
+  parts.push('Son écoute Spotify est une référence parmi d’autres, pas un modèle.');
   return parts.join(' ');
 }
 
@@ -613,13 +724,16 @@ export function tasteCount(taste: Taste): number {
 const MAX_TASTE_GENRES = 64;
 const MAX_TASTE_SCORES = 128;
 
+const badTasteKey = (key: string) =>
+  // eslint-disable-next-line no-control-regex -- frontière d'import : les caractères de contrôle sont précisément ce qu'on refuse/retire
+  !key || key.length > 120 || /[\u0000-\u001f\u007f]/.test(key);
+
 function cleanScores(raw: unknown): Record<string, number> {
   if (typeof raw !== 'object' || raw === null || Array.isArray(raw)) return {};
   const out: Record<string, number> = {};
   for (const [key, value] of Object.entries(raw as Record<string, unknown>)) {
     if (Object.keys(out).length >= MAX_TASTE_SCORES) break;
-    // eslint-disable-next-line no-control-regex -- frontière d'import : les caractères de contrôle sont précisément ce qu'on refuse/retire
-    if (!key || key.length > 120 || /[\u0000-\u001f\u007f]/.test(key)) continue;
+    if (badTasteKey(key)) continue;
     if (typeof value !== 'number' || !Number.isFinite(value)) continue;
     out[key] = clamp(value, -4, 6);
   }
@@ -631,8 +745,7 @@ function cleanBandit(raw: unknown): GenreTaste['bandit'] {
   const out: NonNullable<GenreTaste['bandit']> = {};
   for (const [key, value] of Object.entries(raw as Record<string, unknown>)) {
     if (Object.keys(out).length >= 96) break;
-    // eslint-disable-next-line no-control-regex -- frontière d'import
-    if (!key || key.length > 120 || /[\u0000-\u001f\u007f]/.test(key)) continue;
+    if (badTasteKey(key)) continue;
     if (typeof value !== 'object' || value === null || Array.isArray(value)) continue;
     const arm = value as Record<string, unknown>;
     if (typeof arm.pulls !== 'number' || !Number.isFinite(arm.pulls)) continue;
@@ -656,11 +769,11 @@ function cleanFeatures(raw: unknown): CandidateFeatures | undefined {
     bpm: num(f.bpm, 20, 400, 120),
     swing: num(f.swing, 0, 100, 50),
     density: num(f.density, 0, 500, 0),
-    ...(typeof f.globalScore === 'number' && Number.isFinite(f.globalScore)
-      ? { globalScore: clamp(f.globalScore, 0, 100) } : {}),
+    globalScore: typeof f.globalScore === 'number' && Number.isFinite(f.globalScore)
+      ? clamp(f.globalScore, 0, 100) : undefined,
     structure: f.structure === 'loop' ? 'loop' : 'song',
-    ...(typeof f.worldBlueprintId === 'string' && f.worldBlueprintId.length <= 80
-      ? { worldBlueprintId: f.worldBlueprintId } : {}),
+    worldBlueprintId: typeof f.worldBlueprintId === 'string' && f.worldBlueprintId.length <= 80
+      ? f.worldBlueprintId : undefined,
   };
 }
 
@@ -670,24 +783,28 @@ function cleanFeatures(raw: unknown): CandidateFeatures | undefined {
  * et scores sont bornés, et aucun champ arbitraire (secret compris) ne passe.
  */
 export function normalizeTaste(raw: unknown): Taste {
-  if (typeof raw !== 'object' || raw === null || Array.isArray(raw)) return emptyTaste();
-  const source = (raw as Record<string, unknown>).genres;
-  if (typeof source !== 'object' || source === null || Array.isArray(source)) return emptyTaste();
+  const rec = (x: unknown): Record<string, unknown> | null =>
+    typeof x === 'object' && x !== null && !Array.isArray(x)
+      ? x as Record<string, unknown> : null;
+  const root = rec(raw);
+  if (!root) return emptyTaste();
+  const source = rec(root.genres);
+  if (!source) return emptyTaste();
   const genres: Record<string, GenreTaste> = {};
-  for (const [genre, value] of Object.entries(source as Record<string, unknown>)) {
+  for (const [genre, value] of Object.entries(source)) {
     if (Object.keys(genres).length >= MAX_TASTE_GENRES) break;
-    // eslint-disable-next-line no-control-regex -- frontière d'import : les caractères de contrôle sont précisément ce qu'on refuse/retire
-    if (!genre || genre.length > 80 || /[\u0000-\u001f\u007f]/.test(genre)) continue;
-    if (typeof value !== 'object' || value === null || Array.isArray(value)) continue;
-    const g = value as Record<string, unknown>;
+    if (genre.length > 80 || badTasteKey(genre)) continue;
+    const g = rec(value);
+    if (!g) continue;
     const count = (v: unknown): number =>
       typeof v === 'number' && Number.isFinite(v) ? Math.max(0, Math.min(100000, Math.round(v))) : 0;
-    const rawLeans = typeof g.leans === 'object' && g.leans !== null && !Array.isArray(g.leans)
-      ? g.leans as Record<string, unknown> : null;
+    const rawLeans = rec(g.leans);
     const leanScore = (v: unknown) => typeof v === 'number' && Number.isFinite(v) ? clamp(Math.round(v), -6, 6) : 0;
-    const rawFx = typeof g.fx === 'object' && g.fx !== null && !Array.isArray(g.fx)
-      ? g.fx as Record<string, unknown> : null;
+    const rawFx = rec(g.fx);
     const fxValue = (v: unknown) => typeof v === 'number' && Number.isFinite(v) ? clamp(v, 0, 1) : undefined;
+    const moods = cleanScores(g.moods);
+    const subgenres = cleanScores(g.subgenres);
+    const bandit = cleanBandit(g.bandit);
     genres[genre] = {
       likes: count(g.likes),
       dislikes: count(g.dislikes),
@@ -698,24 +815,22 @@ export function normalizeTaste(raw: unknown): Taste {
         ? { leans: { energy: leanScore(rawLeans.energy), complexity: leanScore(rawLeans.complexity) } } : {}),
       ...(rawFx && count(rawFx.samples) > 0
         ? { fx: { reverb: fxValue(rawFx.reverb), delay: fxValue(rawFx.delay), samples: count(rawFx.samples) } } : {}),
-      ...(typeof g.moods === 'object' && g.moods !== null && !Array.isArray(g.moods)
-        && Object.keys(cleanScores(g.moods)).length
-        ? { moods: Object.fromEntries(Object.entries(cleanScores(g.moods)).map(([k, v]) => [k, clamp(v, 0, 12)])) } : {}),
-      ...(typeof g.subgenres === 'object' && g.subgenres !== null && !Array.isArray(g.subgenres)
-        && Object.keys(cleanScores(g.subgenres)).length
-        ? { subgenres: cleanScores(g.subgenres) } : {}),
-      ...(cleanBandit(g.bandit) ? { bandit: cleanBandit(g.bandit) } : {}),
+      ...(Object.keys(moods).length
+        ? { moods: Object.fromEntries(Object.entries(moods).map(([k, v]) => [k, clamp(v, 0, 12)])) } : {}),
+      ...(Object.keys(subgenres).length ? { subgenres } : {}),
+      ...(bandit ? { bandit } : {}),
     };
   }
   const verdicts: Record<string, TasteVerdict> = {};
-  const rawVerdicts = (raw as Record<string, unknown>).verdicts;
-  if (typeof rawVerdicts === 'object' && rawVerdicts !== null && !Array.isArray(rawVerdicts)) {
-    for (const [key, value] of Object.entries(rawVerdicts as Record<string, unknown>)) {
+  const rawVerdicts = rec(root.verdicts);
+  if (rawVerdicts) {
+    for (const [key, value] of Object.entries(rawVerdicts)) {
       if (Object.keys(verdicts).length >= MAX_TASTE_VERDICTS) break;
-      if (!key || key.length > 200 || typeof value !== 'object' || value === null || Array.isArray(value)) continue;
-      const v = value as Record<string, unknown>;
+      const v = rec(value);
+      if (!key || key.length > 200 || !v) continue;
       if (typeof v.genre !== 'string' || !v.genre || v.genre.length > 80) continue;
       if (typeof v.liked !== 'boolean') continue;
+      const features = cleanFeatures(v.features);
       verdicts[key] = {
         genre: v.genre,
         mood: typeof v.mood === 'string' && v.mood.length <= 40 ? v.mood : undefined,
@@ -726,25 +841,30 @@ export function normalizeTaste(raw: unknown): Taste {
           : [],
         bpm: typeof v.bpm === 'number' && Number.isFinite(v.bpm) ? Math.max(20, Math.min(400, Math.round(v.bpm))) : 120,
         liked: v.liked,
-        ...(cleanFeatures(v.features) ? { features: cleanFeatures(v.features) } : {}),
+        ...(features ? { features } : {}),
+        ...(Array.isArray(v.freeSources)
+          ? {
+              freeSources: v.freeSources
+                .filter((x): x is string => typeof x === 'string' && x.length <= 80)
+                .slice(0, 4),
+            }
+          : {}),
       };
     }
   }
   const cleanAffinities = (rawAff: unknown): Record<string, number> => {
-    if (typeof rawAff !== 'object' || rawAff === null || Array.isArray(rawAff)) return {};
+    const aff = rec(rawAff);
+    if (!aff) return {};
     const out: Record<string, number> = {};
-    for (const [key, value] of Object.entries(rawAff as Record<string, unknown>)) {
+    for (const [key, value] of Object.entries(aff)) {
       if (Object.keys(out).length >= 64) break;
-      // eslint-disable-next-line no-control-regex -- frontière d'import
-      if (!key || key.length > 80 || /[\u0000-\u001f\u007f]/.test(key)) continue;
+      if (key.length > 80 || badTasteKey(key)) continue;
       if (typeof value !== 'number' || !Number.isFinite(value) || value <= 0) continue;
       out[key] = Math.round(clamp(value, 0, 10) * 100) / 100;
     }
     return out;
   };
-  const root = raw as Record<string, unknown>;
-  const rawBlind = typeof root.blind === 'object' && root.blind !== null && !Array.isArray(root.blind)
-    ? root.blind as Record<string, unknown> : null;
+  const rawBlind = rec(root.blind);
   const blindNum = (v: unknown) => typeof v === 'number' && Number.isFinite(v) ? clamp(v, -6, 6) : 0;
   const blind = rawBlind && typeof rawBlind.battles === 'number' && rawBlind.battles > 0
     ? {
@@ -755,6 +875,7 @@ export function normalizeTaste(raw: unknown): Taste {
     : undefined;
   const affinities = cleanAffinities(root.affinities);
   const moodAffinities = cleanAffinities(root.moodAffinities);
+  const signature = normalizeSignature(root.signature);
   return {
     version: 1, genres,
     ...(Object.keys(verdicts).length ? { verdicts } : {}),
@@ -763,7 +884,7 @@ export function normalizeTaste(raw: unknown): Taste {
     ...(typeof root.affinitySource === 'string' && root.affinitySource.length <= 120
       ? { affinitySource: root.affinitySource } : {}),
     ...(blind ? { blind } : {}),
-    ...(normalizeSignature(root.signature) ? { signature: normalizeSignature(root.signature) } : {}),
+    ...(signature ? { signature } : {}),
   };
 }
 
@@ -788,16 +909,17 @@ export function mergeTaste(local: Taste, imported: Taste): Taste {
       return out;
     };
     const likes = current.likes + g.likes;
-    const bpm =
-      current.bpm !== null && g.bpm !== null
-        ? Math.round((current.bpm * Math.max(1, current.likes) + g.bpm * Math.max(1, g.likes)) / (Math.max(1, current.likes) + Math.max(1, g.likes)))
-        : current.bpm ?? g.bpm;
+    const wA = Math.max(1, current.likes);
+    const wB = Math.max(1, g.likes);
+    const bpm = current.bpm !== null && g.bpm !== null
+      ? Math.round((current.bpm * wA + g.bpm * wB) / (wA + wB))
+      : current.bpm ?? g.bpm;
     const mergeFx = (): GenreTaste['fx'] => {
       const a = current.fx; const b = g.fx;
       if (!a) return b ? { ...b } : undefined;
       if (!b) return { ...a };
       const avg = (x: number | undefined, y: number | undefined) =>
-        x !== undefined && y !== undefined ? Math.round(((x * a.samples + y * b.samples) / (a.samples + b.samples)) * 1000) / 1000 : x ?? y;
+        x !== undefined && y !== undefined ? r3((x * a.samples + y * b.samples) / (a.samples + b.samples)) : x ?? y;
       return { reverb: avg(a.reverb, b.reverb), delay: avg(a.delay, b.delay), samples: a.samples + b.samples };
     };
     const mergeBandit = (): GenreTaste['bandit'] => {
@@ -813,12 +935,13 @@ export function mergeTaste(local: Taste, imported: Taste): Taste {
       }
       return Object.keys(out).length ? out : undefined;
     };
+    const bandit = mergeBandit();
     genres[genre] = {
       likes,
       dislikes: current.dislikes + g.dislikes,
       lanes: mergeScores(current.lanes, g.lanes),
       presets: mergeScores(current.presets, g.presets),
-      ...(mergeBandit() ? { bandit: mergeBandit() } : {}),
+      ...(bandit ? { bandit } : {}),
       bpm,
       leans: {
         energy: clamp((current.leans?.energy ?? 0) + (g.leans?.energy ?? 0), -6, 6),
@@ -827,14 +950,13 @@ export function mergeTaste(local: Taste, imported: Taste): Taste {
       fx: mergeFx(),
     };
   }
+  const blindSum = (key: 'energy' | 'complexity' | 'density' | 'swing' | 'bpm') =>
+    clamp((a.blind?.[key] ?? 0) + (b.blind?.[key] ?? 0), -6, 6);
   const blind = (a.blind || b.blind)
     ? {
         battles: (a.blind?.battles ?? 0) + (b.blind?.battles ?? 0),
-        energy: clamp((a.blind?.energy ?? 0) + (b.blind?.energy ?? 0), -6, 6),
-        complexity: clamp((a.blind?.complexity ?? 0) + (b.blind?.complexity ?? 0), -6, 6),
-        density: clamp((a.blind?.density ?? 0) + (b.blind?.density ?? 0), -6, 6),
-        swing: clamp((a.blind?.swing ?? 0) + (b.blind?.swing ?? 0), -6, 6),
-        bpm: clamp((a.blind?.bpm ?? 0) + (b.blind?.bpm ?? 0), -6, 6),
+        energy: blindSum('energy'), complexity: blindSum('complexity'),
+        density: blindSum('density'), swing: blindSum('swing'), bpm: blindSum('bpm'),
       }
     : undefined;
   return normalizeTaste({
@@ -859,7 +981,7 @@ export function tasteRecap(taste: Taste): string[] {
     .filter(([, g]) => g.likes + g.dislikes > 0)
     .sort((a, b) => (b[1].likes + b[1].dislikes) - (a[1].likes + a[1].dislikes));
   if (!genres.length) {
-    lines.push('Rien appris pour l’instant : garde, jette ou note un morceau et les agents retiendront tes verdicts, sur cet appareil uniquement.');
+    lines.push('Rien appris pour l’instant : garde, jette ou note un morceau, les agents retiendront tes verdicts.');
   }
   for (const [genre, g] of genres.slice(0, 6)) {
     const top = (scores: Record<string, number>, sign: 1 | -1) =>
@@ -871,8 +993,9 @@ export function tasteRecap(taste: Taste): string[] {
     const likedLanes = top(g.lanes, 1);
     const avoidedLanes = top(g.lanes, -1);
     const likedPresets = top(g.presets, 1);
+    const plural = (n: number) => (n > 1 ? 's' : '');
     const parts = [
-      `${genre} : ${g.likes} gardé${g.likes > 1 ? 's' : ''}/aimé${g.likes > 1 ? 's' : ''}, ${g.dislikes} jeté${g.dislikes > 1 ? 's' : ''}/refusé${g.dislikes > 1 ? 's' : ''}`,
+      `${genre} : ${g.likes} gardé${plural(g.likes)}/aimé${plural(g.likes)}, ${g.dislikes} jeté${plural(g.dislikes)}/refusé${plural(g.dislikes)}`,
       g.bpm ? `tempo aimé ≈ ${Math.round(g.bpm)} BPM` : null,
       likedLanes.length ? `directions préférées : ${likedLanes.join(', ')}` : null,
       avoidedLanes.length ? `à éviter : ${avoidedLanes.join(', ')}` : null,
@@ -893,10 +1016,10 @@ export function tasteRecap(taste: Taste): string[] {
     lines.push(`A/B aveugle : ${b.battles} duel(s) tranché(s) à l'oreille${dims.length ? `, ton oreille penche ${dims.join(', ')}` : ''}.`);
   }
   if (taste.signature?.enabled) {
-    lines.push(`Signature sonore ${taste.signature.locked ? 'verrouillée' : 'active'} à ${Math.round(taste.signature.amount * 100)} % : appliquée partout par les agents.`);
+    lines.push(`Signature sonore ${taste.signature.locked ? 'verrouillée' : 'active'} à ${Math.round(taste.signature.amount * 100)} %.`);
   }
   if (taste.affinitySource) {
-    lines.push(`Affinités de départ : ${taste.affinitySource} (tes verdicts priment toujours).`);
+    lines.push(`Affinités de départ : ${taste.affinitySource} (tes verdicts priment).`);
   }
   return lines;
 }

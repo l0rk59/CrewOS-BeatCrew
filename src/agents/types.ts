@@ -134,6 +134,14 @@ export interface Brief {
   };
   /** signature personnelle explicite du brief (sinon celle du contexte) */
   signature?: SignatureProfile;
+  /**
+   * LIBRE PAR DÉFAUT (2026-12-17) : aucun genre imposé, les agents
+   * mélangent leurs grammaires internes (agents/music/free.ts).
+   * `genre` peut alors être '' ou 'libre'. Un pilotage explicite
+   * (genre/sous-genre/fusion/blueprint nommés, verrou) prime toujours ;
+   * une humeur ou un tempo dit en phrase oriente le mélange.
+   */
+  free?: boolean;
 }
 
 export type { ReferenceTrack };

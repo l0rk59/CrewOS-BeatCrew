@@ -489,49 +489,50 @@ export function applySubgenre(base: GenreProfile, sub: Subgenre, intensityRaw: n
   const note = (label: string, value: number, fmt: (v: number) => string) => {
     if (Math.abs(value) >= 0.005) summary.push(`${label} ${fmt(value)}`);
   };
+  const add = (v: number, delta: number) => clamp01(v + d(delta));
+  const bounded = (v: number, delta: number, lo: number, hi: number) =>
+    Math.max(lo, Math.min(hi, v + d(delta)));
+  const mixBounds: Record<string, [number, number]> = {
+    lufs: [-16, -6], reverbSize: [0.4, 5], delaySteps: [1, 12],
+  };
   const profile: GenreProfile = {
     ...base,
-    swing: [
-      Math.round(Math.max(50, Math.min(68, base.swing[0] + d(g.swing)))),
-      Math.round(Math.max(50, Math.min(68, base.swing[1] + d(g.swing)))),
-    ],
-    chordSize: [
-      Math.max(3, Math.min(5, base.chordSize[0] + Math.round(d(g.chordSize)))),
-      Math.max(3, Math.min(5, base.chordSize[1] + Math.round(d(g.chordSize)))),
-    ],
+    swing: base.swing.map((v) => Math.round(bounded(v, g.swing, 50, 68))) as [number, number],
+    chordSize: base.chordSize.map((v) =>
+      Math.max(3, Math.min(5, v + Math.round(d(g.chordSize))))) as [number, number],
     hatRolls: clamp01(base.hatRolls * (1 + d(g.rolls - 1))),
-    ghostSnares: clamp01(base.ghostSnares + d(g.ghostSnares)),
-    fills: clamp01(base.fills + d(g.fills)),
+    ghostSnares: add(base.ghostSnares, g.ghostSnares),
+    fills: add(base.fills, g.fills),
     humanize: Math.max(0, base.humanize + d(g.humanize)),
     bass: {
       ...base.bass,
-      glide: clamp01(base.bass.glide + d(g.bassGlide)),
-      octaveJumps: clamp01(base.bass.octaveJumps + d(g.bassOctaveJumps)),
+      glide: add(base.bass.glide, g.bassGlide),
+      octaveJumps: add(base.bass.octaveJumps, g.bassOctaveJumps),
     },
     melody: base.melody ? {
       ...base.melody,
-      density: clamp01(base.melody.density + d(g.melodyDensity)),
-      triplets: clamp01(base.melody.triplets + d(g.melodyTriplets)),
+      density: add(base.melody.density, g.melodyDensity),
+      triplets: add(base.melody.triplets, g.melodyTriplets),
     } : base.melody,
-    sampling: clamp01(base.sampling + d(g.sampling)),
-    mix: {
-      lufs: Math.max(-16, Math.min(-6, base.mix.lufs + d(g.mix.lufs))),
-      lofi: clamp01(base.mix.lofi + d(g.mix.lofi)),
-      reverbSize: Math.max(0.4, Math.min(5, base.mix.reverbSize + d(g.mix.reverbSize))),
-      delaySteps: Math.max(1, Math.min(12, Math.round(base.mix.delaySteps + d(g.mix.delaySteps)))),
-      sidechain: clamp01(base.mix.sidechain + d(g.mix.sidechain)),
-      drumDrive: clamp01(base.mix.drumDrive + d(g.mix.drumDrive)),
-      bassDrive: clamp01(base.mix.bassDrive + d(g.mix.bassDrive)),
-      glue: clamp01(base.mix.glue + d(g.mix.glue)),
-    },
+    sampling: add(base.sampling, g.sampling),
+    mix: Object.fromEntries(Object.keys(base.mix).map((k) => {
+      const key = k as keyof GenreProfile['mix'];
+      const bounds = mixBounds[k];
+      const v = bounds
+        ? bounded(base.mix[key], g.mix[key], bounds[0], bounds[1])
+        : add(base.mix[key], g.mix[key]);
+      return [k, k === 'delaySteps' ? Math.round(v) : v];
+    })) as GenreProfile['mix'],
   };
-  note('tempo', d(g.tempoBias), (v) => `${v > 0 ? '+' : ''}${Math.round(v * 100)} % de la plage`);
-  note('énergie', d(g.energy), (v) => `${v > 0 ? '+' : ''}${Math.round(v * 100)} %`);
+  const pct = (v: number) => `${v > 0 ? '+' : ''}${Math.round(v * 100)} %`;
+  const plus = (digits: number) => (v: number) => `${v > 0 ? '+' : ''}${v.toFixed(digits)}`;
+  note('tempo', d(g.tempoBias), (v) => `${pct(v)} de la plage`);
+  note('énergie', d(g.energy), pct);
   note('rolls hats', d(g.rolls - 1), (v) => `×${(1 + v).toFixed(2)}`);
-  note('glide 808', d(g.bassGlide), (v) => `${v > 0 ? '+' : ''}${v.toFixed(2)}`);
-  note('densité mélodie', d(g.melodyDensity), (v) => `${v > 0 ? '+' : ''}${v.toFixed(2)}`);
-  note('reverb', d(g.mix.reverbSize), (v) => `${v > 0 ? '+' : ''}${v.toFixed(1)}`);
-  note('loudness cible', d(g.mix.lufs), (v) => `${v > 0 ? '+' : ''}${v.toFixed(1)} LUFS`);
+  note('glide 808', d(g.bassGlide), plus(2));
+  note('densité mélodie', d(g.melodyDensity), plus(2));
+  note('reverb', d(g.mix.reverbSize), plus(1));
+  note('loudness cible', d(g.mix.lufs), (v) => `${plus(1)(v)} LUFS`);
   if (g.scaleFamily !== 'balanced') summary.push(`harmonie ${g.scaleFamily === 'minor' ? 'mineure' : 'majeure'}`);
   if (g.harmonicRhythm !== undefined) summary.push(`1 accord / ${g.harmonicRhythm < 1 ? '2 mesures' : 'mesure'}`);
   return {
