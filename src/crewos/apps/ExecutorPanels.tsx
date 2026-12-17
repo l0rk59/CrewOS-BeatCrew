@@ -21,6 +21,8 @@ import { useStore } from '../core/store';
 import type { ModuleRecord } from '../core/types';
 import { newId } from '../core/workspace';
 import { downloadFile } from './shared';
+import { hearingStatus, updateHearingSettings } from '../../audio/hearing-runtime';
+import { hearingToday } from '../../audio/hearing';
 import {
   downloadToQuarantine, searchFreeResources, type HuntedResource,
 } from '../core/resourceHunter';
@@ -248,6 +250,50 @@ export function RightsPanel({ records, saveData }: { records: ModuleRecord[]; sa
   );
 }
 
+/** HearingGuard mesuré (point 7) : dose automatique sur niveau master réel. */
+function MeasuredHearing() {
+  const [, setTick] = useState(0);
+  useEffect(() => {
+    const timer = window.setInterval(() => setTick((t) => t + 1), 5000);
+    return () => window.clearInterval(timer);
+  }, []);
+  const { state, settings, levelDbA, summary } = hearingStatus();
+  const today = hearingToday(state);
+  return (
+    <div className="notice" aria-label="Dose d’écoute mesurée">
+      <p><strong>🦻 Dose mesurée (automatique)</strong> — {summary}</p>
+      <p className="muted">
+        Dose du jour : {Math.round(today.dosePercent)} % · écoute continue : {Math.round(state.continuousSeconds / 60)} min
+        {levelDbA !== null ? ` · niveau estimé actuel : ${Math.round(levelDbA)} dBA` : ' · pas de lecture en cours'}
+      </p>
+      <div className="form-row">
+        <label>Calibration : 0 dBFS ≈ {settings.calibrationDb} dBA
+          <input type="range" min={80} max={115} step={1} value={settings.calibrationDb}
+            onChange={(e) => updateHearingSettings({ calibrationDb: Number(e.target.value) })} />
+        </label>
+        <label>
+          <input type="checkbox" checked={settings.comfortCapEnabled}
+            onChange={(e) => updateHearingSettings({ comfortCapEnabled: e.target.checked })} />
+          Plafond de confort automatique
+        </label>
+        <label>Plafond : {settings.comfortCapDbA} dBA estimés
+          <input type="range" min={70} max={95} step={1} value={settings.comfortCapDbA}
+            onChange={(e) => updateHearingSettings({ comfortCapDbA: Number(e.target.value) })} />
+        </label>
+        <label>Rappel de pause : {settings.breakAfterMinutes} min continues
+          <input type="range" min={15} max={240} step={15} value={settings.breakAfterMinutes}
+            onChange={(e) => updateHearingSettings({ breakAfterMinutes: Number(e.target.value) })} />
+        </label>
+      </div>
+      <p className="muted">
+        Niveau mesuré sur la sortie master réelle (après volume et plafond), converti par la
+        calibration ci-dessus : estimation de protection, pas une mesure SPL ni un avis médical.
+        Le plafond atténue automatiquement quand le niveau estimé dépasse la cible.
+      </p>
+    </div>
+  );
+}
+
 export function HearingPanel({ records, saveData }: { records: ModuleRecord[]; saveData: SaveData }) {
   const [level, setLevel] = useState(80);
   const [startedAt, setStartedAt] = useState<number | null>(null);
@@ -267,6 +313,7 @@ export function HearingPanel({ records, saveData }: { records: ModuleRecord[]; s
   const dose = hearingDose(sessions);
   return (
     <>
+      <MeasuredHearing />
       {sessions.length === 0
         ? <p className="notice">Aucune session journalisée pour l’instant — rien n’est inventé. Démarre le minuteur quand tu écoutes au casque, arrête-le à la pause.</p>
         : <p className="notice">{sessions.length} session(s) réelle(s) journalisée(s) : {dose.totalMinutes} min, dose estimée {dose.dose}. {dose.advice}</p>}
@@ -459,15 +506,22 @@ export function Phase7Panel({ appId, records, saveData }: {
       </>;
     case 'listeningworlds':
       return <>
-        <p className="notice">Aperçus d’écoute approchés par filtres réels, étiquetés approximations —
-          aucune mesure d’appareil prétendue.</p>
+        <p className="notice">Rendu réel du projet filtré par monde d’écoute, mesures avant/après —
+          approximation d’appareil étiquetée, aucune mesure d’appareil prétendue.</p>
         <div className="form-row">
           <label>Monde d’écoute<select value={world} onChange={(e) => setWorld(e.target.value as keyof typeof LISTENING_WORLDS)}>
             {Object.entries(LISTENING_WORLDS).map(([id, w]) => <option key={id} value={id}>{w.label}</option>)}
           </select></label>
         </div>
         <div className="card-actions">
-          <button type="button" className="btn primary" onClick={previewWorld}>🎧 Prévisualiser le filtre</button>
+          <button type="button" className="btn primary" onClick={async () => {
+            try {
+              await renderProcessExport('world', world, useBeatStore.getState().patternId, saveData, setMsg);
+            } catch (e) {
+              setMsg(`Rendu impossible : ${e instanceof Error ? e.message : String(e)}`);
+            }
+          }}>🎧 Rendre le projet filtré (WAV + mesures)</button>
+          <button type="button" className="btn" onClick={previewWorld}>Prévisualiser le filtre (démo)</button>
           <button type="button" className="btn" onClick={() => {
             const preset = LISTENING_WORLDS[world];
             saveData({ kind: 'listening-world', world, ...preset }, `Écoute ${preset.label} (approximation)`, preset.note);
@@ -638,6 +692,330 @@ export function Phase7Panel({ appId, records, saveData }: {
     default:
       return <p className="muted">Outil interconnecté prêt.</p>;
   }
+}
+
+/** Rendu réel du projet -> DSP module -> WAV exporté + fiche consignée. */
+async function renderProcessExport(
+  kind: 'vinyl' | 'world', worldId: string, patternId: string,
+  saveData: SaveData, setMsg: (m: string) => void,
+) {
+  const [eng, trained] = await Promise.all([
+    import('../../integration/module-engines'),
+    import('../../agents/trained-data'),
+  ]);
+  await trained.ensureTrainedData();
+  const { renderProject, canRender } = await import('../../audio/engine/render');
+  if (!canRender()) { setMsg('Rendu offline indisponible dans ce navigateur : rien de simulé.'); return; }
+  const current = useBeatStore.getState().project;
+  const audio = await renderProject(current, {
+    mode: current.sections.length ? 'song' : 'pattern',
+    patternId, loops: 2, onWarning: (w) => setMsg(w),
+  });
+  const result = kind === 'vinyl'
+    ? eng.vinylProcess(audio, { amount: 0.6 })
+    : eng.listeningWorldProcess(audio, worldId);
+  downloadFile(
+    kind === 'vinyl' ? `${current.name}-vinyle.wav` : `${current.name}-${worldId}.wav`,
+    new Blob([encodeWav(result.audio, 16) as BlobPart], { type: 'audio/wav' }), 'audio/wav',
+  );
+  saveData(result.data,
+    kind === 'vinyl' ? `Vinyle — ${current.name}` : `Écoute ${LISTENING_WORLDS[worldId]?.label ?? worldId} — ${current.name}`,
+    result.summary);
+  setMsg(result.summary);
+}
+
+/**
+ * Moteurs lot D : modules autrefois « aperçu » branchés sur le projet
+ * réel (GrooveDNA, MidiForge, TransitionLab, PatchVault, TextureLab,
+ * GenreAtlas, CoverForge, VinylLab). Chaque geste applique via le
+ * store (undo) ou exporte un fichier réel, et consigne sa fiche.
+ */
+export function EnginePanel({ appId, records, saveData }: {
+  appId: string; records: ModuleRecord[]; saveData: SaveData;
+}) {
+  const project = useBeatStore((s) => s.project);
+  const patternId = useBeatStore((s) => s.patternId);
+  const [msg, setMsg] = useState('');
+  const [busy, setBusy] = useState(false);
+  const [preset, setPreset] = useState('epiano');
+  const [genreId, setGenreId] = useState('boombap');
+  const [searchQuery, setSearchQuery] = useState('');
+  const [searchHits, setSearchHits] = useState<Array<{ id: string; kind: string; label: string; snippet: string; score: number }>>([]);
+  const canvasRef = useRef<HTMLCanvasElement | null>(null);
+  const pattern = project.patterns.find((p) => p.id === patternId) ?? project.patterns[0]!;
+
+  const engines = async () => {
+    const [eng, trained] = await Promise.all([
+      import('../../integration/module-engines'),
+      import('../../agents/trained-data'),
+    ]);
+    await trained.ensureTrainedData();
+    return eng;
+  };
+  const run = async (fn: (eng: Awaited<ReturnType<typeof engines>>) => void) => {
+    setBusy(true);
+    try { fn(await engines()); }
+    catch (e) { setMsg(e instanceof Error ? e.message : String(e)); }
+    finally { setBusy(false); }
+  };
+  const renderAndProcess = async (kind: 'vinyl' | 'world', worldId = 'telephone') => {
+    setBusy(true);
+    try { await renderProcessExport(kind, worldId, patternId, saveData, setMsg); }
+    catch (e) { setMsg(`Rendu impossible : ${e instanceof Error ? e.message : String(e)}`); }
+    finally { setBusy(false); }
+  };
+
+  switch (appId) {
+    case 'groovedna':
+      return <>
+        <p className="notice">Pocket réel de « {pattern.name} » mesuré contre les priors Groove MIDI
+          (batteurs humains, CC BY 4.0), puis applicable au pattern. Aucune fiche générique.</p>
+        <div className="card-actions">
+          <button type="button" className="btn" disabled={busy} onClick={() => void run((eng) => {
+            const report = eng.grooveDnaAnalyze(useBeatStore.getState().project, patternId);
+            saveData({ kind: 'groovedna-analyse', ...report }, `GrooveDNA — ${pattern.name}`, report.summary);
+            setMsg(report.summary);
+          })}>🧬 Analyser le pocket du pattern</button>
+          <button type="button" className="btn primary" disabled={busy} onClick={() => void run((eng) => {
+            applyExecutor(eng.grooveDnaApply(useBeatStore.getState().project, { patternId, mode: 'pocket' }),
+              'Pocket appliqué (GrooveDNA)', saveData, setMsg);
+          })}>Appliquer le pocket des batteurs</button>
+          <button type="button" className="btn" disabled={busy} onClick={() => void run((eng) => {
+            applyExecutor(eng.grooveDnaApply(useBeatStore.getState().project, { patternId, mode: 'quantize' }),
+              'Quantification (GrooveDNA)', saveData, setMsg);
+          })}>Quantifier droit</button>
+        </div>
+        {msg && <p role="status" className="sent-note">{msg}</p>}
+      </>;
+    case 'midiforge':
+      return <>
+        <p className="notice">Import .mid réel dans « {pattern.name} » (batterie éclatée par type GM,
+          lignes assignées par registre), transformations sur les notes, export MIDI du pattern.</p>
+        <div className="form-row">
+          <label>Fichier MIDI à importer<input type="file" accept=".mid,.midi,audio/midi" disabled={busy}
+            onChange={(e) => {
+              const file = e.target.files?.[0]; if (!file) return;
+              void (async () => {
+                const bytes = new Uint8Array(await file.arrayBuffer());
+                await run((eng) => applyExecutor(
+                  eng.midiForgeImport(useBeatStore.getState().project, bytes, { patternId, fileName: file.name }),
+                  `MIDI importé — ${file.name}`, saveData, setMsg,
+                ));
+              })();
+            }} /></label>
+        </div>
+        <div className="card-actions">
+          {([['quantize', 'Quantifier doux'], ['humanize', 'Humaniser'], ['transpose-up', '+1 demi-ton'],
+            ['transpose-down', '−1 demi-ton'], ['velocity-curve', 'Vélocités relevées']] as const).map(([op, label]) => (
+            <button key={op} type="button" className="btn" disabled={busy} onClick={() => void run((eng) => {
+              applyExecutor(eng.midiForgeTransform(useBeatStore.getState().project, { patternId, op }),
+                `MidiForge ${label}`, saveData, setMsg);
+            })}>{label}</button>
+          ))}
+          <button type="button" className="btn primary" disabled={busy} onClick={() => void (async () => {
+            const { projectToMidi } = await import('../../audio/midi');
+            const bytes = projectToMidi(useBeatStore.getState().project, 'pattern', patternId);
+            downloadFile(`${project.name}-${pattern.name}.mid`,
+              new Blob([bytes as BlobPart], { type: 'audio/midi' }), 'audio/midi');
+            setMsg(`Pattern « ${pattern.name} » exporté en MIDI (pistes du projet, ${project.bpm} BPM).`);
+          })()}>Exporter le pattern en MIDI</button>
+        </div>
+        {msg && <p role="status" className="sent-note">{msg}</p>}
+      </>;
+    case 'transitionlab':
+      return <>
+        <p className="notice">Transitions écrites dans « {pattern.name} » : notes FX réelles,
+          automation filtre, flags de sections. Écoutables dans le Studio.</p>
+        <div className="card-actions">
+          {([['riser-impact', '🌊 Riser + impact'], ['reverse-swell', 'Swell inversé'],
+            ['downlifter', 'Downlifter'], ['drop-silence', 'Silence + drop']] as const).map(([kind, label]) => (
+            <button key={kind} type="button" className="btn primary" disabled={busy} onClick={() => void run((eng) => {
+              applyExecutor(eng.transitionLabApply(useBeatStore.getState().project, { patternId, kind }),
+                `Transition ${label}`, saveData, setMsg);
+            })}>{label}</button>
+          ))}
+        </div>
+        {msg && <p role="status" className="sent-note">{msg}</p>}
+      </>;
+    case 'patchvault': {
+      const synthTracks = project.tracks.filter((t) => t.synth);
+      const capturedRecord = records.find((r) => (r.data as { kind?: string }).kind === 'patchvault-capture');
+      return <>
+        <p className="notice">Presets internes réels applicables aux pistes synthé de « {project.name} »
+          ({synthTracks.length} piste(s)), patch actuel capturable et réapplicable.</p>
+        <div className="form-row">
+          <label>Preset interne<select value={preset} onChange={(e) => setPreset(e.target.value)}>
+            {/* liste réelle du registre, chargée avec le panneau */}
+            <PatchPresetOptions />
+          </select></label>
+        </div>
+        <div className="card-actions">
+          <button type="button" className="btn primary" disabled={busy || !synthTracks.length} onClick={() => void run((eng) => {
+            applyExecutor(eng.patchVaultApply(useBeatStore.getState().project, { preset }),
+              `Patch ${preset} appliqué`, saveData, setMsg);
+          })}>Appliquer le preset</button>
+          <button type="button" className="btn" disabled={busy || !synthTracks.length} onClick={() => void run((eng) => {
+            const captured = eng.patchVaultCapture(useBeatStore.getState().project);
+            if (!captured) { setMsg('Aucune piste synthé à capturer.'); return; }
+            saveData({ kind: 'patchvault-capture', captured }, `Patch capturé — ${captured.trackName} (${captured.preset})`,
+              'Patch réel de la piste, réapplicable depuis PatchVault.');
+            setMsg(`Patch de ${captured.trackName} capturé (${captured.preset}).`);
+          })}>Capturer le patch actuel</button>
+          {capturedRecord && <button type="button" className="btn" disabled={busy} onClick={() => void run((eng) => {
+            const captured = (capturedRecord.data as { captured: Parameters<typeof eng.patchVaultApply>[1]['captured'] }).captured;
+            applyExecutor(eng.patchVaultApply(useBeatStore.getState().project, { captured }),
+              'Patch capturé réappliqué', saveData, setMsg);
+          })}>Réappliquer le patch capturé</button>}
+        </div>
+        {msg && <p role="status" className="sent-note">{msg}</p>}
+      </>;
+    }
+    case 'texturelab':
+      return <>
+        <p className="notice">Textures écrites en notes réelles sur les accords de « {pattern.name} »,
+          patch de piste ajusté. Pas une audition de démo.</p>
+        <div className="card-actions">
+          {([['pad', '🌫️ Pad tenu'], ['drone', 'Drone grave'], ['grain', 'Grains épars']] as const).map(([kind, label]) => (
+            <button key={kind} type="button" className="btn primary" disabled={busy} onClick={() => void run((eng) => {
+              applyExecutor(eng.textureLabGenerate(useBeatStore.getState().project, { patternId, kind }),
+                `Texture ${kind}`, saveData, setMsg);
+            })}>{label}</button>
+          ))}
+        </div>
+        {msg && <p role="status" className="sent-note">{msg}</p>}
+      </>;
+    case 'genreatlas':
+      return <>
+        <p className="notice">Atlas des 15 genres réels de la crew (BPM, swing, kit, feel, corpus).
+          Appliquer une direction ne détruit pas tes notes : les agents la suivront.</p>
+        <div className="form-row">
+          <label>Genre<select value={genreId} onChange={(e) => setGenreId(e.target.value)}>
+            <GenreOptions />
+          </select></label>
+        </div>
+        <div className="card-actions">
+          <button type="button" className="btn primary" disabled={busy} onClick={() => void run((eng) => {
+            applyExecutor(eng.genreAtlasApply(useBeatStore.getState().project, genreId as never),
+              `Direction ${genreId} (GenreAtlas)`, saveData, setMsg);
+          })}>🌍 Appliquer cette direction au projet</button>
+          <button type="button" className="btn" disabled={busy} onClick={() => void run((eng) => {
+            const atlas = eng.genreAtlas();
+            const entry = atlas.find((g) => g.id === genreId)!;
+            saveData({ kind: 'genreatlas-fiche', ...entry }, `GenreAtlas — ${entry.name}`,
+              `${entry.description} BPM ${entry.bpm[0]}–${entry.bpm[1]}, swing ${entry.swing[0]}–${entry.swing[1]}, kit ${entry.kit.join('/')}, feel ${entry.feelFamily} (corpus ${entry.corpusBars} mesures).`);
+            setMsg(`${entry.name} : ${entry.description}`);
+          })}>Consigner la fiche du genre</button>
+        </div>
+        {msg && <p role="status" className="sent-note">{msg}</p>}
+      </>;
+    case 'coverforge':
+      return <>
+        <p className="notice">Pochette carrée déterministe dérivée de « {project.name} »
+          (barres = densité de notes réelle par section), export PNG.</p>
+        <canvas ref={canvasRef} width={720} height={720} className="promo-canvas" aria-label="Pochette du morceau" />
+        <div className="card-actions">
+          <button type="button" className="btn primary" disabled={busy} onClick={() => void run((eng) => {
+            const spec = eng.coverForgeSpec(useBeatStore.getState().project);
+            const canvas = canvasRef.current; if (!canvas) return;
+            const x = canvas.getContext('2d'); if (!x) return;
+            const g = x.createLinearGradient(0, 0, 0, 720);
+            g.addColorStop(0, spec.palette.bg2); g.addColorStop(1, spec.palette.bg);
+            x.fillStyle = g; x.fillRect(0, 0, 720, 720);
+            const maxBar = Math.max(...spec.bars, 0.01);
+            const slot = 600 / spec.bars.length;
+            spec.bars.forEach((density, i) => {
+              const h = 40 + (density / maxBar) * 320;
+              x.fillStyle = spec.palette.accent;
+              x.fillRect(60 + i * slot + 4, 560 - h, Math.max(6, slot - 8), h);
+            });
+            x.fillStyle = spec.palette.text;
+            x.font = 'bold 64px sans-serif';
+            x.fillText(spec.title.slice(0, 22), 60, 150);
+            x.font = '34px sans-serif';
+            x.fillText(spec.subtitle, 60, 205);
+            saveData({ kind: 'coverforge', ...spec }, `Pochette — ${spec.title}`, spec.summary);
+            setMsg(spec.summary);
+          })}>🎨 Générer la pochette du projet</button>
+          <button type="button" className="btn" onClick={() =>
+            canvasRef.current?.toBlob((b) => b && downloadFile(`${project.name}-pochette.png`, b, 'image/png'))}>
+            Exporter PNG
+          </button>
+        </div>
+        {msg && <p role="status" className="sent-note">{msg}</p>}
+      </>;
+    case 'vinyllab':
+      return <>
+        <p className="notice">DSP vinyle réel sur le rendu de « {project.name} » (bande réduite,
+          saturation douce, wow, crackle, grave mono), mesures avant/après, export WAV.
+          Caractère approché, étiqueté.</p>
+        <div className="card-actions">
+          <button type="button" className="btn primary" disabled={busy} onClick={() => void renderAndProcess('vinyl')}>
+            💿 Rendre + appliquer le vinyle (WAV)
+          </button>
+        </div>
+        {msg && <p role="status" className="sent-note">{msg}</p>}
+      </>;
+    case 'smartsearch':
+      return <>
+        <label>Recherche dans le projet « {project.name} »
+          <input value={searchQuery} placeholder="piste, pattern, accord, BPM…"
+            onChange={(e) => {
+              const q = e.target.value;
+              setSearchQuery(q);
+              void engines().then((eng) => {
+                setSearchHits(eng.smartSearch(
+                  eng.projectSearchEntries(useBeatStore.getState().project), q, 30,
+                ));
+              });
+            }} /></label>
+        <ul className="feed">{searchHits.map((h) => (
+          <li key={`${h.kind}-${h.id}`}><div className="feed-item static">
+            <strong>{h.label}</strong><span>{h.kind} · score {h.score} · {h.snippet}</span>
+          </div></li>
+        ))}</ul>
+        {searchQuery && searchHits.length === 0 && <p>Aucun résultat dans le projet</p>}
+        {searchHits.length > 0 && <button type="button" className="btn" onClick={() => {
+          saveData({ kind: 'smartsearch-projet', query: searchQuery, hits: searchHits },
+            `Recherche projet « ${searchQuery} »`, `${searchHits.length} résultat(s) classé(s) dans le projet.`);
+          setMsg('Recherche projet consignée.');
+        }}>Sauvegarder la recherche projet</button>}
+        {msg && <p role="status" className="sent-note">{msg}</p>}
+      </>;
+    default:
+      return <p className="muted">Outil interconnecté prêt.</p>;
+  }
+}
+
+function PatchPresetOptions() {
+  const [options, setOptions] = useState<Array<{ id: string; label: string }>>([]);
+  useEffect(() => {
+    let live = true;
+    void import('../../integration/module-engines').then((eng) => {
+      if (live) setOptions(eng.patchVaultPresets());
+    });
+    return () => { live = false; };
+  }, []);
+  if (!options.length) return <option value="epiano">Piano électrique</option>;
+  return <>{options.map((o) => <option key={o.id} value={o.id}>{o.label}</option>)}</>;
+}
+
+function GenreOptions() {
+  const [options, setOptions] = useState<Array<{ id: string; name: string; bpm: [number, number] }>>([]);
+  useEffect(() => {
+    let live = true;
+    void Promise.all([
+      import('../../integration/module-engines'),
+      import('../../agents/trained-data'),
+    ]).then(async ([eng, trained]) => {
+      await trained.ensureTrainedData();
+      if (live) setOptions(eng.genreAtlas().map((g) => ({ id: g.id, name: g.name, bpm: g.bpm })));
+    });
+    return () => { live = false; };
+  }, []);
+  if (!options.length) return <option value="boombap">Boom bap</option>;
+  return <>{options.map((o) => (
+    <option key={o.id} value={o.id}>{o.name} ({o.bpm[0]}–{o.bpm[1]} BPM)</option>
+  ))}</>;
 }
 
 /** ResourceHunter réel : Openverse + Wikimedia sans clé, CC0/CC-BY, quarantaine. */
