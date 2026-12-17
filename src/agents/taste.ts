@@ -737,3 +737,45 @@ export function mergeTaste(local: Taste, imported: Taste): Taste {
     affinitySource: a.affinitySource,
   });
 }
+
+/**
+ * Récap visible de ce que les agents ont appris de Lorenzo :
+ * verdicts garder/jeter/j'aime par style, directions et instruments
+ * préférés/évités, tempo aimé, penchants des retouches. Faits du
+ * Taste local uniquement, aucune invention ; vide = dit comme tel.
+ */
+export function tasteRecap(taste: Taste): string[] {
+  const lines: string[] = [];
+  const genres = Object.entries(taste.genres)
+    .filter(([, g]) => g.likes + g.dislikes > 0)
+    .sort((a, b) => (b[1].likes + b[1].dislikes) - (a[1].likes + a[1].dislikes));
+  if (!genres.length) {
+    lines.push('Rien appris pour l’instant : garde, jette ou note un morceau et les agents retiendront tes verdicts, sur cet appareil uniquement.');
+  }
+  for (const [genre, g] of genres.slice(0, 6)) {
+    const top = (scores: Record<string, number>, sign: 1 | -1) =>
+      Object.entries(scores)
+        .filter(([, v]) => v * sign > 0)
+        .sort((a, b) => (b[1] - a[1]) * sign)
+        .slice(0, 3)
+        .map(([name]) => name);
+    const likedLanes = top(g.lanes, 1);
+    const avoidedLanes = top(g.lanes, -1);
+    const likedPresets = top(g.presets, 1);
+    const parts = [
+      `${genre} : ${g.likes} gardé${g.likes > 1 ? 's' : ''}/aimé${g.likes > 1 ? 's' : ''}, ${g.dislikes} jeté${g.dislikes > 1 ? 's' : ''}/refusé${g.dislikes > 1 ? 's' : ''}`,
+      g.bpm ? `tempo aimé ≈ ${Math.round(g.bpm)} BPM` : null,
+      likedLanes.length ? `directions préférées : ${likedLanes.join(', ')}` : null,
+      avoidedLanes.length ? `à éviter : ${avoidedLanes.join(', ')}` : null,
+      likedPresets.length ? `instruments préférés : ${likedPresets.join(', ')}` : null,
+      g.leans && (Math.abs(g.leans.energy) > 0.4 || Math.abs(g.leans.complexity) > 0.4)
+        ? `retouches : ${g.leans.energy > 0.4 ? 'plus d’énergie' : g.leans.energy < -0.4 ? 'plus calme' : ''}${g.leans.complexity > 0.4 ? ' plus chargé' : g.leans.complexity < -0.4 ? ' plus simple' : ''}`.trim()
+        : null,
+    ].filter(Boolean);
+    lines.push(parts.join(' · '));
+  }
+  if (taste.affinitySource) {
+    lines.push(`Affinités de départ : ${taste.affinitySource} (tes verdicts priment toujours).`);
+  }
+  return lines;
+}

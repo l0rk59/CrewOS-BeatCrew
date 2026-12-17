@@ -106,6 +106,29 @@ export function planOrnament(ornament: string | undefined, durSec: number): Orna
   }
   // rasgueado : l'accord est balayé, chaque corde décalée
   if (/rasgueado/.test(o)) return { ...EMPTY, stagger: 0.016 };
+  // picado flamenco : attaque nette, micro-accent d'aller-retour
+  // (note de grâce voisine très brève, sans glissé)
+  if (/picado/.test(o)) {
+    return {
+      ...EMPTY,
+      grace: [{ offset: Math.min(0.09, d * 0.35), semis: 0, velScale: 0.55, len: 0.045 }],
+    };
+  }
+  // ligado flamenco : liaison par glissé court depuis la voisine
+  if (/ligado/.test(o)) {
+    const glide = Math.min(0.12, d * 0.35);
+    return { ...EMPTY, pitchCurve: curve([[0, -200], [glide, 0]]) };
+  }
+  // mordente flamenco : voisine inférieure puis retour (≠ mordent)
+  if (/mordente/.test(o)) {
+    return {
+      ...EMPTY,
+      grace: [
+        { offset: 0.04, semis: -1, velScale: 0.65, len: 0.045 },
+        { offset: 0.085, semis: 0, velScale: 0.8, len: 0.06 },
+      ],
+    };
+  }
   // tremolo koto / tremolo : AM rapide
   if (/tremolo/.test(o)) return { ...EMPTY, tremolo: { hz: 11, depth: 0.55 } };
   // vibrato tardif : entre après l'attaque
