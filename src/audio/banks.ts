@@ -11,13 +11,20 @@ import type { BankFinder } from '../agents/types';
 import { db, type BankInfo } from '../state/db';
 import { parseSoundFont, sampleAudio, zonesFor, type SfPreset, type SoundFont } from './soundfont';
 import { LruCache } from '../core/lru';
+import type { PackManifest, PackStore } from '../packs/store';
 
 export type { BankInfo };
 
-interface Decoded {
-  data: Float32Array;
+export interface Decoded {
+  /** canaux décodés (stéréo préservée pour les samples SFZ) */
+  channels: Float32Array[];
   sampleRate: number;
 }
+
+/** Banque parsée : SF2/SF3 (fichier unique) ou pack SFZ (OPFS). */
+type LoadedBank =
+  | { kind: 'sf2'; sf: SoundFont }
+  | { kind: 'sfz'; presets: SfPreset[]; samplePaths: string[] };
 
 /**
  * The largest bank accepted, checked on file.size before reading. Kept at
@@ -62,11 +69,21 @@ export function banksToEvict(
   return out;
 }
 
-/** Ogg Vorbis (SF3 samples) through the platform's decoder, at the sample's own rate. */
-async function decodeOgg(ogg: ArrayBuffer, sampleRate: number): Promise<Decoded> {
+const MAX_DECODED_FRAMES = 64_000_000;
+
+/**
+ * Décode un sample fichier (WAV/FLAC/Ogg/MP3 selon la plateforme) en
+ * préservant la stéréo. decodeAudioData : FLAC lu par Chrome/WebView
+ * récents, pas garanti partout — un sample illisible reste silencieux,
+ * le reste du pack joue (voir rapport, limite dite).
+ */
+async function decodeFileBytes(bytes: ArrayBuffer, sampleRate = 44100): Promise<Decoded> {
   const ctx = new OfflineAudioContext(1, 1, Math.max(8000, Math.min(96000, sampleRate || 44100)));
-  const buf = await ctx.decodeAudioData(ogg);
-  return { data: buf.getChannelData(0).slice(), sampleRate: buf.sampleRate };
+  const buf = await ctx.decodeAudioData(bytes);
+  if (buf.length > MAX_DECODED_FRAMES) throw new Error('échantillon trop long dans cette banque');
+  const channels: Float32Array[] = [];
+  for (let i = 0; i < Math.min(2, buf.numberOfChannels); i++) channels.push(buf.getChannelData(i).slice());
+  return { channels, sampleRate: buf.sampleRate };
 }
 
 /** The key a note asks the bank for: the drum's place in the kit, or the note itself. */
@@ -84,14 +101,38 @@ function wantedNotes(project: Project, trackId: string, only?: { pitch: number; 
 
 function bankOf(project: Project, trackId: string): BankRef | undefined {
   const t = project.tracks.find((x) => x.id === trackId);
-  return t?.kind === 'synth' ? t.synth?.bank : t?.kind === 'drum' && !t.sampleId ? t.drum?.bank : undefined;
+  if (t?.kind === 'synth') return t.synth?.bank;
+  if (t?.kind === 'bass') return t.bass?.bank;
+  return t?.kind === 'drum' && !t.sampleId ? t.drum?.bank : undefined;
+}
+
+/** Id stable d'un pack SFZ : un projet survit à une réinstallation du pack. */
+export function sfzBankId(packId: string): string {
+  return `sfz-${packId}`;
+}
+
+export function bankInfoOfManifest(m: PackManifest): BankInfo {
+  return {
+    id: sfzBankId(m.packId),
+    name: m.name,
+    copyright: m.attribution,
+    size: m.totalBytes,
+    compressed: false,
+    presets: m.presets.map((p) => ({ name: p.name, bank: p.bank, program: p.program, preset: p.path })),
+    importedAt: m.installedAt,
+    kind: 'sfz',
+    packId: m.packId,
+  };
 }
 
 class BankLibrary {
   private infos: BankInfo[] = [];
   /** banques parsées, de la moins récemment utilisée à la plus récente */
-  private loaded = new Map<string, SoundFont>();
-  private loading = new Map<string, Promise<SoundFont | null>>();
+  private loaded = new Map<string, LoadedBank>();
+  private loading = new Map<string, Promise<LoadedBank | null>>();
+  /** manifestes des packs SFZ installés, par id de banque */
+  private manifests = new Map<string, PackManifest>();
+  private packStorePromise: Promise<PackStore | null> | null = null;
   // Échantillons décodés, bornés en octets (audit P4) : avant, tout ce qui
   // avait été décodé depuis le démarrage restait en mémoire. Un échantillon
   // évincé est redécodé par le prochain warm()/ensure() ; la lecture d'une
@@ -99,7 +140,7 @@ class BankLibrary {
   private audio = new LruCache<string, Decoded>({
     maxEntries: 2048,
     maxWeight: 256 * 1024 * 1024,
-    weightOf: (d) => d.data.byteLength,
+    weightOf: (d) => d.channels.reduce((a, c) => a + c.byteLength, 0),
   });
   /** banques des deux derniers projets préparés : jamais évincées (le projet
    *  en lecture peut différer de celui qu'un agent écoute en rendu) */
@@ -115,15 +156,50 @@ class BankLibrary {
   /** Reads the list of banks once (the files themselves stay in the database until needed). */
   init(): Promise<void> {
     if (!this.ready) {
-      this.ready = (db.available() ? db.listBanks() : Promise.resolve([] as BankInfo[]))
-        .then((list) => {
-          const kept = this.infos.filter((b) => this.memoryOnly.has(b.id));
-          this.infos = [...list, ...kept].sort((a, b) => a.importedAt - b.importedAt);
-          this.emit();
-        })
-        .catch(() => undefined);
+      this.ready = (async () => {
+        const list = db.available() ? await db.listBanks().catch(() => [] as BankInfo[]) : [];
+        // packs SFZ : l'état installé est dérivé des manifestes OPFS,
+        // jamais d'un marqueur localStorage qui peut désynchroniser
+        const sfzInfos: BankInfo[] = [];
+        try {
+          const store = await this.packStore();
+          if (store) {
+            const { listPackManifests } = await import('../packs/install');
+            for (const m of await listPackManifests(store)) {
+              this.manifests.set(sfzBankId(m.packId), m);
+              sfzInfos.push(bankInfoOfManifest(m));
+            }
+          }
+        } catch {
+          /* OPFS illisible : les packs SFZ sont simplement absents */
+        }
+        const kept = this.infos.filter((b) => this.memoryOnly.has(b.id) || b.kind === 'sfz');
+        const byId = new Map<string, BankInfo>();
+        for (const b of [...list, ...sfzInfos, ...kept]) byId.set(b.id, b);
+        this.infos = [...byId.values()].sort((a, b) => a.importedAt - b.importedAt);
+        this.emit();
+      })().catch(() => undefined);
     }
     return this.ready;
+  }
+
+  /** Store OPFS des packs (chunk paresseux), null si indisponible. */
+  packStore(): Promise<PackStore | null> {
+    this.packStorePromise ??= import('../packs/store')
+      .then((m) => m.opfsPackStore())
+      .catch(() => null);
+    return this.packStorePromise;
+  }
+
+  /** Enregistre un pack SFZ fraîchement installé (état = manifeste). */
+  registerSfzPack(manifest: PackManifest): BankInfo {
+    const info = bankInfoOfManifest(manifest);
+    this.manifests.set(info.id, manifest);
+    this.loaded.delete(info.id);
+    this.infos = [...this.infos.filter((b) => b.id !== info.id), info]
+      .sort((a, b) => a.importedAt - b.importedAt);
+    this.emit();
+    return info;
   }
 
   list(): BankInfo[] {
@@ -151,7 +227,7 @@ class BankLibrary {
    * If the device will not store it (no room, private browsing), it stays
    * for this session and `stored` says so.
    */
-  async import(file: File): Promise<{ info: BankInfo; stored: boolean }> {
+  async import(file: File, opts: { packId?: string } = {}): Promise<{ info: BankInfo; stored: boolean }> {
     if (file.size > MAX_BANK_BYTES) throw new Error(`« ${file.name} » est trop lourde pour une banque de sons : ${(file.size / 1e9).toFixed(1).replace('.', ',')} Go (maximum 1,5 Go).`);
     const bytes = await file.arrayBuffer();
     const sf = parseSoundFont(bytes);
@@ -164,6 +240,7 @@ class BankLibrary {
       compressed: sf.compressed,
       presets: sf.presets.filter((p) => p.zones.length).map((p) => ({ name: p.name, bank: p.bank, program: p.program })),
       importedAt: Date.now(),
+      ...(opts.packId ? { packId: opts.packId } : {}),
     };
     let stored = false;
     if (db.available()) {
@@ -181,7 +258,7 @@ class BankLibrary {
       }
     }
     if (!stored) this.memoryOnly.add(info.id);
-    this.loaded.set(info.id, sf);
+    this.loaded.set(info.id, { kind: 'sf2', sf });
     this.trimLoaded(info.id);
     this.infos = [...this.infos, info];
     this.emit();
@@ -189,7 +266,16 @@ class BankLibrary {
   }
 
   async remove(id: string): Promise<void> {
-    if (db.available() && !this.memoryOnly.has(id)) await db.deleteBank(id);
+    const info = this.infos.find((b) => b.id === id);
+    if (info?.kind === 'sfz' && info.packId) {
+      // retrait réel : manifeste + données OPFS supprimés
+      const store = await this.packStore();
+      if (store) {
+        const { removePack } = await import('../packs/install');
+        await removePack(store, info.packId);
+      }
+      this.manifests.delete(id);
+    } else if (db.available() && !this.memoryOnly.has(id)) await db.deleteBank(id);
     this.memoryOnly.delete(id);
     this.loaded.delete(id);
     this.inUse.delete(id);
@@ -214,23 +300,34 @@ class BankLibrary {
     }
   }
 
-  private load(id: string): Promise<SoundFont | null> {
+  private load(id: string): Promise<LoadedBank | null> {
     const have = this.loaded.get(id);
     if (have) {
       this.touchLoaded(id);
       return Promise.resolve(have);
     }
-    if (!db.available()) return Promise.resolve(null);
     let p = this.loading.get(id);
     if (!p) {
-      p = db
-        .loadBank(id)
-        .then((bytes) => {
-          if (!bytes) return null;
-          const sf = parseSoundFont(bytes);
-          this.loaded.set(id, sf);
-          this.trimLoaded(id);
-          return sf;
+      p = (async (): Promise<LoadedBank | null> => {
+        const manifest = this.manifests.get(id);
+        if (manifest) {
+          const store = await this.packStore();
+          if (!store) return null;
+          const { loadSfzBank } = await import('../packs/install');
+          const bank = await loadSfzBank(store, manifest);
+          return { kind: 'sfz', presets: bank.presets, samplePaths: bank.samplePaths };
+        }
+        if (!db.available()) return null;
+        const bytes = await db.loadBank(id);
+        if (!bytes) return null;
+        return { kind: 'sf2', sf: parseSoundFont(bytes) };
+      })()
+        .then((bank) => {
+          if (bank) {
+            this.loaded.set(id, bank);
+            this.trimLoaded(id);
+          }
+          return bank;
         })
         .catch(() => null)
         .finally(() => this.loading.delete(id));
@@ -240,10 +337,18 @@ class BankLibrary {
   }
 
   /** The preset a track asks for, if its bank is loaded (synchronous, for the scheduler). */
-  preset(ref: { id: string; bank: number; program: number }): SfPreset | null {
-    const sf = this.loaded.get(ref.id);
-    if (sf) this.touchLoaded(ref.id);
-    return sf?.presets.find((p) => p.bank === ref.bank && p.program === ref.program) ?? null;
+  preset(ref: { id: string; bank: number; program: number; preset?: string }): SfPreset | null {
+    const bank = this.loaded.get(ref.id);
+    if (bank) this.touchLoaded(ref.id);
+    const presets = bank?.kind === 'sf2' ? bank.sf.presets : bank?.presets;
+    if (!presets) return null;
+    // preset SFZ précis d'abord ; sinon premier bank/programme égal
+    // (les presets SFZ du manifeste sont triés sustain d'abord)
+    if (ref.preset) {
+      const exact = presets.find((p) => p.path === ref.preset);
+      if (exact) return exact;
+    }
+    return presets.find((p) => p.bank === ref.bank && p.program === ref.program) ?? null;
   }
 
   /** Decoded audio of a sample, if warmed (synchronous, for the scheduler). */
@@ -254,10 +359,25 @@ class BankLibrary {
   private async decode(id: string, index: number): Promise<void> {
     const key = `${id}|${index}`;
     if (this.audio.has(key)) return;
-    const sf = await this.load(id);
-    if (!sf) return;
+    const bank = await this.load(id);
+    if (!bank) return;
     try {
-      this.audio.set(key, await sampleAudio(sf, index, (ogg) => decodeOgg(ogg, sf.samples[index]?.sampleRate ?? 44100)));
+      if (bank.kind === 'sfz') {
+        const store = await this.packStore();
+        const path = bank.samplePaths[index];
+        if (!store || !path) return;
+        const bytes = await store.read(path);
+        if (!bytes) return;
+        const copy = bytes.slice().buffer as ArrayBuffer;
+        this.audio.set(key, await decodeFileBytes(copy));
+      } else {
+        const sf = bank.sf;
+        const mono = await sampleAudio(sf, index, async (ogg) => {
+          const decoded = await decodeFileBytes(ogg, sf.samples[index]?.sampleRate ?? 44100);
+          return { data: decoded.channels[0], sampleRate: decoded.sampleRate };
+        });
+        this.audio.set(key, { channels: [mono.data], sampleRate: mono.sampleRate });
+      }
     } catch {
       /* a broken sample stays silent; the rest of the bank plays */
     }
@@ -289,6 +409,8 @@ class BankLibrary {
       if (!(await this.load(ref.id))) continue;
       const preset = this.preset(ref);
       if (!preset) continue;
+      // zonesFor rend toutes les variantes RR/lorand de la note : on les
+      // décode toutes (LRU borné en octets), la sélection n'en joue qu'une
       const wanted = new Set<number>();
       for (const note of wantedNotes(project, t.id, only)) {
         for (const z of zonesFor(preset, note.pitch, Math.round(note.vel * 127))) wanted.add(z.sample);
@@ -321,23 +443,36 @@ class BankLibrary {
 
   /** The crew's view of what is installed. */
   finder(): BankFinder {
-    const ref = (b: BankInfo, p: { name: string; bank: number; program: number }): BankRef => ({ id: b.id, bank: p.bank, program: p.program, name: `${p.name} (${b.name})` });
+    const ref = (b: BankInfo, p: { name: string; bank: number; program: number; preset?: string }): BankRef => ({
+      id: b.id, bank: p.bank, program: p.program, name: `${p.name} (${b.name})`,
+      ...(p.preset ? { preset: p.preset } : {}),
+    });
+    // priorité SFZ enregistré (bank=1 mélodique, kits bank=128) sur le
+    // SF3/SF2 à programme égal ; dans un pack, sustain d'abord (trié
+    // à l'installation)
+    const ordered = [...this.infos.filter((b) => b.kind === 'sfz'), ...this.infos.filter((b) => b.kind !== 'sfz')];
     return {
       program: (program) => {
-        for (const b of this.infos) {
-          const p = b.presets.find((x) => x.bank === 0 && x.program === program) ?? b.presets.find((x) => x.program === program && x.bank < 120);
+        for (const bankWanted of [1, 0]) {
+          for (const b of ordered) {
+            const p = b.presets.find((x) => x.bank === bankWanted && x.program === program);
+            if (p) return ref(b, p);
+          }
+        }
+        for (const b of ordered) {
+          const p = b.presets.find((x) => x.program === program && x.bank < 120);
           if (p) return ref(b, p);
         }
         return null;
       },
       kit: (programs) => {
         for (const program of programs) {
-          for (const b of this.infos) {
+          for (const b of ordered) {
             const p = b.presets.find((x) => x.bank === 128 && x.program === program);
             if (p) return ref(b, p);
           }
         }
-        for (const b of this.infos) {
+        for (const b of ordered) {
           const p = b.presets.find((x) => x.bank === 128);
           if (p) return ref(b, p);
         }
@@ -346,7 +481,7 @@ class BankLibrary {
       find: (query) => {
         const q = query.trim().toLowerCase();
         const m = /^(\d+)\s*:\s*(\d+)$/.exec(q);
-        for (const b of this.infos) {
+        for (const b of ordered) {
           const p = m ? b.presets.find((x) => x.bank === +m[1] && x.program === +m[2]) : b.presets.find((x) => x.name.toLowerCase() === q) ?? b.presets.find((x) => x.name.toLowerCase().includes(q));
           if (p) return ref(b, p);
         }

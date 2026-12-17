@@ -36,9 +36,15 @@ export function modelRoot(pitch: number): number {
   return Math.round(pitch / 3) * 3;
 }
 
-/** Two strengths: soft (darker) and hard (brighter). */
-export function modelLayer(vel: number): 0 | 1 {
-  return vel < 0.62 ? 0 : 1;
+/**
+ * Brillance continue selon la vélocité (anti-cartoon : avant, deux couches
+ * seulement, le timbre sautait d'un coup à vel 0,62 comme un jouet).
+ * Quantifiée en 4 pas pour le cache de rendus : 0 = doux/sombre,
+ * 1 = fort/brillant, interpolée dans chaque modèle.
+ */
+export function modelLayer(vel: number): number {
+  const b = Math.max(0, Math.min(1, (vel - 0.3) / 0.65));
+  return Math.round(b * 3) / 3;
 }
 
 const midiHz = (m: number) => 440 * Math.pow(2, (m - 69) / 12);
@@ -88,21 +94,43 @@ function addClick(out: Float32Array, sr: number, ms: number, cutoff: number, amp
   }
 }
 
-function finish(out: Float32Array, sr: number, peak = 0.85): Float32Array {
-  // a 1.5 ms fade in (no click), 40 ms fade out at the end of the render, peak level
+function finish(out: Float32Array, sr: number, midi = 60): Float32Array {
+  // saturation parallèle douce passe-bas ~6 kHz : une copie saturée et
+  // assombrie sous le signal propre — corps et harmoniques paires sans
+  // l'agressivité métallique des partiels aigus nus (anti-cartoon)
+  const lp = new OnePole(6000, sr);
+  for (let i = 0; i < out.length; i++) {
+    const x = out[i];
+    out[i] = x + 0.16 * Math.tanh(1.8 * lp.process(x));
+  }
+  // a 1.5 ms fade in (no click), 40 ms fade out at the end of the render
   const fin = Math.round(0.0015 * sr);
   for (let i = 0; i < fin && i < out.length; i++) out[i] *= i / fin;
   const fout = Math.min(out.length, Math.round(0.04 * sr));
   for (let i = 0; i < fout; i++) out[out.length - 1 - i] *= i / fout;
+  // compensation de registre : -2 dB/octave au-dessus de MIDI 72, au lieu
+  // du pic constant 0,85 qui rendait les aigus aussi forts que le médium
+  // (la mélodie aiguë écrasait tout, effet comptine)
+  const peak = 0.85 * Math.pow(10, (-2 * Math.max(0, midi - 72)) / 12 / 20);
   let max = 0;
   for (let i = 0; i < out.length; i++) max = Math.max(max, Math.abs(out[i]));
   if (max > 0) for (let i = 0; i < out.length; i++) out[i] *= peak / max;
   return out;
 }
 
+/** Modes de corps 180-400 Hz + bruit de résonateur : la caisse derrière la lame. */
+function addBody(out: Float32Array, sr: number, seed: number, amount = 1): void {
+  addModes(out, sr, [
+    { f: 205, a: 0.05 * amount, t60: 0.2 },
+    { f: 315, a: 0.035 * amount, t60: 0.13 },
+    { f: 395, a: 0.02 * amount, t60: 0.09 },
+  ]);
+  addClick(out, sr, 55, 850, 0.02 * amount, seed);
+}
+
 // ------------------------------------------------------------------ piano
 
-function piano(midi: number, layer: 0 | 1, sr: number): Float32Array {
+function piano(midi: number, bright: number, sr: number): Float32Array {
   const f0 = midiHz(midi);
   const dur = clamp(5.2 - (midi - 36) * 0.055, 1.4, 5);
   const out = new Float32Array(Math.round(dur * sr));
@@ -110,7 +138,7 @@ function piano(midi: number, layer: 0 | 1, sr: number): Float32Array {
   const B = clamp(0.00006 * Math.pow(2, ((midi - 40) / 12) * 1.25), 0.00002, 0.004);
   const detune = midi < 40 ? [-0.7, 0.7] : [-1.1, 0.15, 1.2];
   const maxN = Math.max(1, Math.min(36, Math.floor((sr * 0.44) / f0), Math.floor(11000 / f0)));
-  const rolloff = layer ? 1.05 : 1.55;
+  const rolloff = 1.55 - bright * 0.5;
   const strike = 1 / 7.6; // the hammer hits near 1/8 of the string: those partials are weak
   const base = clamp(5.5 * Math.pow(261.6 / f0, 0.55), 0.8, 12);
   const modes: Mode[] = [];
@@ -119,26 +147,28 @@ function piano(midi: number, layer: 0 | 1, sr: number): Float32Array {
     for (let n = 1; n <= maxN; n++) {
       const fn = n * f0 * Math.sqrt(1 + B * n * n) * dt;
       const a = (Math.abs(Math.sin(Math.PI * n * strike)) + 0.08) / Math.pow(n, rolloff) / detune.length;
-      const t60 = base / (1 + 0.045 * Math.pow(n, 1.6) * (layer ? 1.25 : 1));
+      const t60 = base / (1 + 0.045 * Math.pow(n, 1.6) * (1 + bright * 0.25));
       modes.push({ f: fn, a, t60 });
     }
   }
   addModes(out, sr, modes);
   // the thump of the hammer and the soundboard
-  addClick(out, sr, layer ? 14 : 10, layer ? 4200 : 1800, layer ? 0.09 : 0.05, midi * 7 + layer);
-  addModes(out, sr, [{ f: 98, a: 0.02, t60: 0.08 }, { f: 186, a: 0.012, t60: 0.06 }]);
-  return finish(out, sr);
+  addClick(out, sr, 10 + bright * 4, 1800 + bright * 2400, 0.05 + bright * 0.04, midi * 7 + Math.round(bright * 3));
+  // table d'harmonie relevée dans le bas-médium (180/320 Hz) : le corps
+  // du piano là où l'oreille l'attend, pas un grondement sous 100 Hz
+  addModes(out, sr, [{ f: 180, a: 0.035, t60: 0.14 }, { f: 320, a: 0.02, t60: 0.1 }]);
+  return finish(out, sr, midi);
 }
 
 // ------------------------------------------------------------------ electric piano
 
-function epiano(midi: number, layer: 0 | 1, sr: number): Float32Array {
+function epiano(midi: number, bright: number, sr: number): Float32Array {
   const f0 = midiHz(midi);
   const dur = clamp(4.2 - (midi - 48) * 0.045, 1.2, 4.5);
   const out = new Float32Array(Math.round(dur * sr));
   const tau = clamp(1.7 * Math.pow(261.6 / f0, 0.45), 0.35, 4);
   // hard hits drive the pickup: more FM, the bark
-  const i0 = layer ? 2.4 : 0.9;
+  const i0 = 0.9 + bright * 1.5;
   const tauI = 0.22;
   const w = (2 * Math.PI * f0) / sr;
   for (let i = 0; i < out.length; i++) {
@@ -148,20 +178,20 @@ function epiano(midi: number, layer: 0 | 1, sr: number): Float32Array {
     out[i] = Math.exp(-t / tau) * Math.sin(w * i + idx * mod);
   }
   // the tine: a high, quickly dying partial
-  addModes(out, sr, [{ f: f0 * 7.1, a: layer ? 0.18 : 0.07, t60: 0.12 }, { f: f0 * 2, a: 0.08, t60: tau * 1.5 }]);
-  addClick(out, sr, 6, 3000, layer ? 0.05 : 0.025, midi * 13 + layer);
-  return finish(out, sr);
+  addModes(out, sr, [{ f: f0 * 7.1, a: 0.07 + bright * 0.11, t60: 0.12 }, { f: f0 * 2, a: 0.08, t60: tau * 1.5 }]);
+  addClick(out, sr, 6, 3000, 0.025 + bright * 0.025, midi * 13 + Math.round(bright * 3));
+  return finish(out, sr, midi);
 }
 
 /** Wurlitzer: a steel reed near a pickup, more odd harmonics, a growl when struck hard. */
-function wurli(midi: number, layer: 0 | 1, sr: number): Float32Array {
+function wurli(midi: number, bright: number, sr: number): Float32Array {
   const f0 = midiHz(midi);
   const dur = clamp(3 - (midi - 48) * 0.035, 1, 3.4);
   const out = new Float32Array(Math.round(dur * sr));
   const tau = clamp(1.15 * Math.pow(261.6 / f0, 0.45), 0.3, 2.8);
-  const i0 = layer ? 1.9 : 0.7;
+  const i0 = 0.7 + bright * 1.2;
   const w = (2 * Math.PI * f0) / sr;
-  const growl = layer ? 2.2 : 1.3;
+  const growl = 1.3 + bright * 0.9;
   const norm = Math.tanh(growl);
   for (let i = 0; i < out.length; i++) {
     const t = i / sr;
@@ -170,21 +200,21 @@ function wurli(midi: number, layer: 0 | 1, sr: number): Float32Array {
     // the amp breaks up a little: odd harmonics
     out[i] = Math.tanh(x * growl) / norm;
   }
-  addClick(out, sr, 5, 2500, layer ? 0.04 : 0.02, midi * 19 + layer);
-  return finish(out, sr);
+  addClick(out, sr, 5, 2500, 0.02 + bright * 0.02, midi * 19 + Math.round(bright * 3));
+  return finish(out, sr, midi);
 }
 
 // ------------------------------------------------------------------ bars and tines
 
 type BarKind = 'bell' | 'celesta' | 'musicbox' | 'kalimba' | 'marimba' | 'vibraphone' | 'steelpan';
 
-function bars(midi: number, layer: 0 | 1, sr: number, kind: BarKind): Float32Array {
+function bars(midi: number, bright01: number, sr: number, kind: BarKind): Float32Array {
   const f0 = midiHz(midi);
   const reg = Math.pow(523.25 / f0, 0.35);
   let modes: Mode[];
   let dur: number;
   let click: [number, number, number, number];
-  const bright = layer ? 1 : 0.55;
+  const bright = 0.45 + bright01 * 0.55;
   switch (kind) {
     case 'bell':
       // a glockenspiel-like bar with a bell's octave: shimmering, long
@@ -197,7 +227,7 @@ function bars(midi: number, layer: 0 | 1, sr: number, kind: BarKind): Float32Arr
         { f: f0 * 5.404, a: 0.2 * bright, t60: 0.45 * reg },
         { f: f0 * 8.933, a: 0.08 * bright, t60: 0.2 * reg },
       ];
-      click = [4, 8000, 0.04 * bright, 2000];
+      click = [4, 5200, 0.04 * bright, 1600];
       break;
     case 'musicbox':
       // a steel comb tine, plucked
@@ -207,7 +237,7 @@ function bars(midi: number, layer: 0 | 1, sr: number, kind: BarKind): Float32Arr
         { f: f0 * 6.27, a: 0.22 * bright, t60: 0.3 * reg },
         { f: f0 * 17.55, a: 0.05 * bright, t60: 0.08 },
       ];
-      click = [3, 9000, 0.05 * bright, 3000];
+      click = [3, 5600, 0.05 * bright, 2200];
       break;
     case 'kalimba':
       // a tine on a wooden box
@@ -264,12 +294,15 @@ function bars(midi: number, layer: 0 | 1, sr: number, kind: BarKind): Float32Arr
   }
   const out = new Float32Array(Math.round(dur * sr));
   addModes(out, sr, modes);
-  addClick(out, sr, click[0], click[1], click[2], midi * 17 + layer + kind.length, click[3]);
+  // clic de maillet adouci (×0,55) + corps de résonateur : une lame
+  // posée sur une caisse, pas un échantillon de sonnette de jeu vidéo
+  addClick(out, sr, click[0], click[1], click[2] * 0.55, midi * 17 + Math.round(bright01 * 3) + kind.length, click[3]);
+  addBody(out, sr, midi * 23 + kind.length, kind === 'marimba' || kind === 'kalimba' ? 1.2 : 0.8);
   if (kind === 'vibraphone') {
     // the motor turns the resonator lids: a slow, deep tremolo
     for (let i = 0; i < out.length; i++) out[i] *= 0.78 + 0.22 * Math.cos((2 * Math.PI * 5.2 * i) / sr);
   }
-  return finish(out, sr);
+  return finish(out, sr, midi);
 }
 
 // ------------------------------------------------------------------ plucked strings
@@ -335,15 +368,15 @@ function pluck(out: Float32Array, sr: number, f0: number, t60: number, cutoff: n
   }
 }
 
-function plucked(midi: number, layer: 0 | 1, sr: number, kind: StringKind): Float32Array {
+function plucked(midi: number, bright: number, sr: number, kind: StringKind): Float32Array {
   const spec = STRINGS[kind];
   const f0 = midiHz(midi);
   const reg = Math.pow(261.6 / f0, 0.35);
   const out = new Float32Array(Math.round(clamp(spec.dur * reg, 0.5, 5.5) * sr));
   const t60 = clamp(spec.t60 * Math.pow(261.6 / f0, 0.3), 0.3, 9);
-  pluck(out, sr, f0, t60, layer ? spec.hard : spec.soft, spec.pick, midi * 31 + layer + kind.length);
+  pluck(out, sr, f0, t60, spec.soft * Math.pow(spec.hard / spec.soft, bright), spec.pick, midi * 31 + Math.round(bright * 3) + kind.length);
   // a harpsichord couples a second string an octave up (the 4' choir)
-  if (kind === 'harpsichord') pluck(out, sr, f0 * 2, t60 * 0.7, spec.hard, 0.09, midi * 37 + layer, 0.35);
+  if (kind === 'harpsichord') pluck(out, sr, f0 * 2, t60 * 0.7, spec.hard, 0.09, midi * 37 + Math.round(bright * 3), 0.35);
   if (spec.body) {
     const body = spec.body(sr);
     for (let i = 0; i < out.length; i++) {
@@ -352,7 +385,7 @@ function plucked(midi: number, layer: 0 | 1, sr: number, kind: StringKind): Floa
       out[i] = x;
     }
   }
-  return finish(out, sr);
+  return finish(out, sr, midi);
 }
 
 
@@ -395,16 +428,16 @@ const WORLD_STRINGS: Record<WorldStringKind, WorldStringSpec> = {
   guzheng: { dur: 3.6, t60: 4.2, soft: 3800, hard: 9000, pick: 0.08, courses: [-2, 2], buzz: 0.03, body: [[300, 2, 4], [1000, 2, 3], [2600, 1.5, 2]] },
 };
 
-function worldString(midi: number, layer: 0 | 1, sr: number, kind: WorldStringKind): Float32Array {
+function worldString(midi: number, bright: number, sr: number, kind: WorldStringKind): Float32Array {
   const spec = WORLD_STRINGS[kind];
   const f0 = midiHz(midi);
   const reg = Math.pow(261.6 / f0, 0.3);
   const out = new Float32Array(Math.round(clamp(spec.dur * reg, 0.5, 6) * sr));
   const t60 = clamp(spec.t60 * reg, 0.3, 9);
-  const cutoff = layer ? spec.hard : spec.soft;
+  const cutoff = spec.soft * Math.pow(spec.hard / spec.soft, bright);
   spec.courses.forEach((cents, i) => {
     pluck(out, sr, f0 * Math.pow(2, cents / 1200), t60, cutoff, spec.pick,
-      midi * 41 + layer * 7 + i * 131 + kind.length,
+      midi * 41 + Math.round(bright * 3) * 7 + i * 131 + kind.length,
       (i === 0 ? 1 : 0.72) / Math.sqrt(spec.courses.length));
   });
   // sympathiques : excitées par la note, elles montent en retard puis tiennent
@@ -415,7 +448,7 @@ function worldString(midi: number, layer: 0 | 1, sr: number, kind: WorldStringKi
     const tail = new Float32Array(out.length);
     addModes(tail, sr, modes);
     const rise = Math.round(0.09 * sr);
-    for (let i = 0; i < out.length; i++) out[i] += tail[i] * Math.min(1, i / rise) * (layer ? 1 : 0.7);
+    for (let i = 0; i < out.length; i++) out[i] += tail[i] * Math.min(1, i / rise) * (0.7 + bright * 0.3);
   }
   // jawari : le chevalet mange le fondamental, la corde le garde quand même
   if (spec.buzz > 0.4) addModes(out, sr, [{ f: f0, a: 0.32, t60: t60 * 0.75 }]);
@@ -430,7 +463,7 @@ function worldString(midi: number, layer: 0 | 1, sr: number, kind: WorldStringKi
     // jawari / mirliton : la corde frotte le chevalet plat — saturation
     // asymétrique qui crée les harmoniques + grésillement proportionnel
     // à l'amplitude (le buzz suit la note, il ne la précède pas).
-    const rng = new Rng(midi * 53 + layer + kind.length);
+    const rng = new Rng(midi * 53 + Math.round(bright * 3) + kind.length);
     const hp = new Biquad('highpass', 1800, 0.7, sr);
     const drive = 1 + spec.buzz * 3.2;
     const norm = Math.tanh(drive);
@@ -440,8 +473,8 @@ function worldString(midi: number, layer: 0 | 1, sr: number, kind: WorldStringKi
       out[i] = shaped * 0.92 + hp.process(rng.float(-1, 1)) * Math.abs(x) * spec.buzz * 0.1;
     }
   }
-  addClick(out, sr, layer ? 5 : 3, cutoff, layer ? 0.07 : 0.04, midi * 59 + layer);
-  return finish(out, sr);
+  addClick(out, sr, 3 + bright * 2, cutoff, 0.04 + bright * 0.03, midi * 59 + Math.round(bright * 3));
+  return finish(out, sr, midi);
 }
 
 type ModalKind = 'balafon' | 'mbira' | 'saron' | 'gender' | 'gong' | 'handpan'
@@ -481,13 +514,13 @@ const MODALS: Record<ModalKind, ModalSpec> = {
   tubular: { dur: 4.6, modes: [[0.5, 0.35, 1], [1, 1, 0.9], [2.02, 0.5, 0.6], [2.74, 0.34, 0.45], [3.76, 0.2, 0.3], [5.4, 0.08, 0.16]], ombakCents: 0, buzz: 0, click: [4, 4200, 0.05] },
 };
 
-function modal(midi: number, layer: 0 | 1, sr: number, kind: ModalKind): Float32Array {
+function modal(midi: number, bright01: number, sr: number, kind: ModalKind): Float32Array {
   const spec = MODALS[kind];
   const f0 = midiHz(midi);
   const reg = Math.pow(523.25 / f0, 0.32);
   const dur = clamp(spec.dur * reg, 0.4, 7);
   const out = new Float32Array(Math.round(dur * sr));
-  const bright = layer ? 1 : 0.55;
+  const bright = 0.45 + bright01 * 0.55;
   const sets = spec.ombakCents > 0 ? [0, spec.ombakCents] : [0];
   sets.forEach((cents, setIdx) => {
     const dt = Math.pow(2, cents / 1200);
@@ -508,26 +541,28 @@ function modal(midi: number, layer: 0 | 1, sr: number, kind: ModalKind): Float32
     }
   }
   if (spec.buzz > 0.02) {
-    const rng = new Rng(midi * 67 + layer + kind.length);
+    const rng = new Rng(midi * 67 + Math.round(bright01 * 3) + kind.length);
     const bp = new Biquad('bandpass', 2600, 0.8, sr);
     for (let i = 0; i < out.length; i++) {
       out[i] += bp.process(rng.float(-1, 1)) * Math.abs(out[i]) * spec.buzz * 0.35;
     }
   }
-  addClick(out, sr, spec.click[0], spec.click[1], spec.click[2] * bright, midi * 71 + layer + kind.length);
-  return finish(out, sr);
+  addClick(out, sr, spec.click[0], Math.min(spec.click[1], 6000), spec.click[2] * bright * 0.6, midi * 71 + Math.round(bright01 * 3) + kind.length);
+  if (kind !== 'gong') addBody(out, sr, midi * 29 + kind.length, 0.7);
+  return finish(out, sr, midi);
 }
 
 /** Renders one note of a modelled instrument (mono, MODEL_SR unless given). */
-export function renderModelNote(model: InstrumentModel, midi: number, layer: 0 | 1, sr = MODEL_SR): Float32Array {
+export function renderModelNote(model: InstrumentModel, midi: number, layer: number, sr = MODEL_SR): Float32Array {
   const m = clamp(Math.round(midi), 12, 115);
+  const bright = clamp(layer, 0, 1);
   switch (model) {
     case 'piano':
-      return piano(m, layer, sr);
+      return piano(m, bright, sr);
     case 'epiano':
-      return epiano(m, layer, sr);
+      return epiano(m, bright, sr);
     case 'wurli':
-      return wurli(m, layer, sr);
+      return wurli(m, bright, sr);
     case 'guitar':
     case 'nylon':
     case 'eguitar':
@@ -536,7 +571,7 @@ export function renderModelNote(model: InstrumentModel, midi: number, layer: 0 |
     case 'harpsichord':
     case 'clav':
     case 'pizzicato':
-      return plucked(m, layer, sr, model);
+      return plucked(m, bright, sr, model);
     case 'oud':
     case 'qanun':
     case 'sitar':
@@ -544,7 +579,7 @@ export function renderModelNote(model: InstrumentModel, midi: number, layer: 0 |
     case 'kora':
     case 'ngoni':
     case 'guzheng':
-      return worldString(m, layer, sr, model);
+      return worldString(m, bright, sr, model);
     case 'balafon':
     case 'mbira':
     case 'saron':
@@ -554,8 +589,8 @@ export function renderModelNote(model: InstrumentModel, midi: number, layer: 0 |
     case 'xylophone':
     case 'glockenspiel':
     case 'tubular':
-      return modal(m, layer, sr, model);
+      return modal(m, bright, sr, model);
     default:
-      return bars(m, layer, sr, model);
+      return bars(m, bright, sr, model);
   }
 }

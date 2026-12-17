@@ -472,6 +472,110 @@ export function spectralBalance(audio: AudioData, maxFrames = 200): SpectralBala
   };
 }
 
+export interface BandShares {
+  /** part d'énergie 20-60 Hz (0..1) */
+  sub: number;
+  /** 60-120 Hz : le corps de la basse/kick, là où vivent les harmoniques 2 */
+  low: number;
+  /** 120-500 Hz */
+  lowMid: number;
+  /** 500-2000 Hz */
+  mid: number;
+  /** 2000-6000 Hz */
+  presence: number;
+  /** >6000 Hz (jusqu'à 20 kHz) */
+  air: number;
+  /** énergie side / énergie mid (0 = mono) */
+  sideMid: number;
+  /** énergie moyenne du mid (mean square) : pondération entre patterns */
+  midEnergy: number;
+}
+
+/** Combine des parts mesurées sur plusieurs patterns, pondérées par
+ * l'énergie mid × le poids (mesures) de chaque pattern : l'image
+ * spectrale du morceau, pas seulement du hook (l'intro amapiano
+ * kick/hat/pad ne ressemble pas au drop, audit v3). */
+export function combineBandShares(parts: Array<{ shares: BandShares; weight: number }>): BandShares {
+  const w = parts.map(({ shares, weight }) => Math.max(0, weight) * Math.max(shares.midEnergy, 1e-12));
+  const total = w.reduce((a, b) => a + b, 0) || 1;
+  const mix = (key: keyof BandShares) =>
+    parts.reduce((s, { shares }, i) => s + shares[key] * w[i], 0) / total;
+  return {
+    sub: mix('sub'), low: mix('low'), lowMid: mix('lowMid'), mid: mix('mid'),
+    presence: mix('presence'), air: mix('air'), sideMid: mix('sideMid'),
+    midEnergy: parts.reduce((s, { shares, weight }) => s + shares.midEnergy * weight, 0)
+      / Math.max(1, parts.reduce((s, { weight }) => s + weight, 0)),
+  };
+}
+
+const SHARE_BANDS: Array<[keyof Omit<BandShares, 'sideMid'>, number, number]> = [
+  ['sub', 20, 60],
+  ['low', 60, 120],
+  ['lowMid', 120, 500],
+  ['mid', 500, 2000],
+  ['presence', 2000, 6000],
+  ['air', 6000, 20000],
+];
+
+/**
+ * Parts d'énergie par bande, façon Welch (fenêtres de Hann recouvrantes,
+ * puissance moyennée) sur le canal mid — la même définition que l'audit
+ * externe des WAV (scipy.signal.welch, nperseg 16384 à 44,1 kHz).
+ * Anti-cartoon 2026-12-17 : les écarts en tiers d'octave vs références
+ * laissaient passer un sub à 68 % de l'énergie et des aigus à 3,6 % ;
+ * le garde-fou spectral du master mesure donc directement ces parts.
+ * À 22,05 kHz la bande air est tronquée à 11 kHz : mesurer à 44,1 kHz
+ * pour comparer aux cibles.
+ */
+export function bandShares(audio: AudioData): BandShares {
+  const sr = audio.sampleRate;
+  const L = audio.channels[0];
+  const R = audio.channels[1] ?? L;
+  const empty: BandShares = { sub: 0, low: 0, lowMid: 0, mid: 0, presence: 0, air: 0, sideMid: 0, midEnergy: 0 };
+  if (!L || L.length === 0) return empty;
+  const n = Math.min(L.length, R.length);
+  let midE = 0;
+  let sideE = 0;
+  const mono = new Float32Array(n);
+  for (let i = 0; i < n; i++) {
+    const l = Number.isFinite(L[i]) ? L[i] : 0;
+    const r = Number.isFinite(R[i]) ? R[i] : 0;
+    mono[i] = (l + r) * 0.5;
+    midE += (l + r) * (l + r);
+    sideE += (l - r) * (l - r);
+  }
+  // ~5,4 Hz/bin aux deux fréquences usuelles, comme le Welch d'audit
+  // (2,7 Hz/bin) à un facteur 2 près : assez fin pour séparer 49 Hz de 98.
+  const size = sr >= 40000 ? 8192 : 4096;
+  const maxFrames = 600;
+  const hop = Math.max(size / 2, Math.floor(Math.max(1, n - size) / maxFrames));
+  const frames = spectrogram(mono, size, hop);
+  const binHz = sr / size;
+  const acc: Record<string, number> = { sub: 0, low: 0, lowMid: 0, mid: 0, presence: 0, air: 0 };
+  for (const mag of frames) {
+    for (let k = 1; k < mag.length; k++) {
+      const f = k * binHz;
+      if (f < 20 || f >= 20000) continue;
+      const e = mag[k] * mag[k];
+      for (const [name, lo, hi] of SHARE_BANDS) {
+        if (f >= lo && f < hi) { acc[name] += e; break; }
+      }
+    }
+  }
+  const total = SHARE_BANDS.reduce((s, [name]) => s + acc[name], 0);
+  if (total <= 0) return { ...empty, sideMid: midE > 0 ? sideE / midE : 0, midEnergy: midE / (4 * Math.max(1, n)) };
+  return {
+    sub: acc.sub / total,
+    low: acc.low / total,
+    lowMid: acc.lowMid / total,
+    mid: acc.mid / total,
+    presence: acc.presence / total,
+    air: acc.air / total,
+    sideMid: midE > 0 ? sideE / midE : 0,
+    midEnergy: midE / (4 * Math.max(1, n)),
+  };
+}
+
 export type HitClass = 'kick' | 'snare' | 'hat' | 'other';
 
 /** Rough drum-hit class from a short segment (used to chop breaks). */

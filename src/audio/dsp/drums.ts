@@ -114,7 +114,8 @@ function classicDrum(p: DrumSound, sr: number): Float32Array {
         phase += (TWO_PI * f) / sr;
         const att = Math.min(1, t / 0.0006);
         let s = Math.sin(phase) * Math.exp(-t / tauA) * att;
-        if (!is808) s += 0.25 * Math.sin(phase * 0.5) * Math.exp(-t / (tauA * 0.7)) * p.tone;
+        // sous-octave réduite (~0,08) : avant 0,25×tone gonflait le 20-40 Hz
+        if (!is808) s += 0.08 * Math.sin(phase * 0.5) * Math.exp(-t / (tauA * 0.7)) * (0.5 + 0.5 * p.tone);
         const click = clickHp.process(noise()) * Math.exp(-t / 0.0035) * (0.35 + p.noise) * p.punch;
         out[i] = s + click * 0.6;
       }
@@ -637,9 +638,14 @@ function analog(p: DrumSound, c: Ctx): Float32Array | null {
     case 'kick808': {
       const long = p.type === 'kick808';
       const f0 = (long ? 45 : 49) * c.tune * (0.9 + p.tone * 0.2);
-      const out = buf(c, (long ? 1.3 : 0.75) * c.decay + 0.2);
+      const out = buf(c, (long ? 1.3 : 0.45) * c.decay + 0.12);
       const len = out.length / c.sr;
-      addSweep(out, c.sr, f0, f0 * (1.25 + p.punch * 0.7), 0.018 + (1 - p.punch) * 0.016, len * 0.42, 1);
+      // Kick court + knock à l'octave (stems v3 : le kick analog
+      // portait 54 % de l'énergie du mix, 92 % sous 60 Hz, tau ~0,21 s
+      // fusionné avec la 808). Il claque dans 60-250 Hz, le sub
+      // soutenu appartient à la basse.
+      addSweep(out, c.sr, f0, f0 * (1.25 + p.punch * 0.7), 0.018 + (1 - p.punch) * 0.016, len * (long ? 0.38 : 0.28), 0.88);
+      if (!long) addSweep(out, c.sr, f0 * 2, f0 * 3.2, 0.006, 0.035, 0.45);
       return finish(out, c.sr, c.level, 0.05 + p.drive * 0.6);
     }
     case 'snare': {
@@ -948,8 +954,9 @@ function hard(p: DrumSound, c: Ctx): Float32Array | null {
     case 'kick':
     case 'kick808': {
       const f0 = (p.type === 'kick808' ? 45 : 50) * c.tune * (0.9 + p.tone * 0.2);
-      const out = buf(c, (p.type === 'kick808' ? 1.1 : 0.55) * c.decay + 0.15);
-      addSweep(out, c.sr, f0, f0 * 1.4, 0.02, (out.length / c.sr) * 0.4, 0.9);
+      const out = buf(c, (p.type === 'kick808' ? 1.1 : 0.4) * c.decay + 0.1);
+      // même dé-fusion que l'analog : sub plus court, le knock porte
+      addSweep(out, c.sr, f0, f0 * 1.4, 0.02, (out.length / c.sr) * (p.type === 'kick808' ? 0.36 : 0.28), 0.88);
       // the knock on top: a short high blip and a click
       addSweep(out, c.sr, 140 * c.tune, 400, 0.005, 0.018, 0.6);
       addNoise(out, c, { amp: 0.5 + p.punch * 0.4, tau: 0.003, hp: 3500 });
@@ -961,8 +968,9 @@ function hard(p: DrumSound, c: Ctx): Float32Array | null {
       if (!d || !cl) return null;
       const out = new Float32Array(Math.max(d.length, cl.length));
       for (let i = 0; i < out.length; i++) out[i] = (d[i] ?? 0) + 0.9 * (cl[i] ?? 0);
-      // bright and loud: a lift above 5 kHz before the clipper
-      filterAll(out, [new Biquad('highpass', 160, 0.7, c.sr), new Biquad('highshelf', 5000, 0.7, c.sr, 5)]);
+      // lift above 5 kHz before the clipper, borné (stems v3 : la
+      // snare hard portait 87 % de l'énergie >6 kHz du mix trap)
+      filterAll(out, [new Biquad('highpass', 160, 0.7, c.sr), new Biquad('highshelf', 5000, 0.7, c.sr, 2.5)]);
       return finish(out, c.sr, c.level, 0.65 + p.drive * 0.35);
     }
     case 'clap': {
