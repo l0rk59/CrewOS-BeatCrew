@@ -33,7 +33,8 @@
     "eval:notes": "jiti scripts/eval/harness.ts --mutants",
     "release:manifest": "node scripts/release-manifest.mjs",
     "signing:check": "node scripts/signing-check.mjs",
-    "eval:sousgenres": "jiti scripts/eval/sousgenres.ts"
+    "eval:sousgenres": "jiti scripts/eval/sousgenres.ts",
+    "eval:inf-son": "jiti scripts/eval/inf-son.ts"
   },
   "devDependencies": {
     "@capacitor/android": "^9.1.0",

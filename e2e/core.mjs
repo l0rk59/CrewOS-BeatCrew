@@ -102,6 +102,8 @@ for (const [label, opts] of [['desktop', { viewport: { width: 1440, height: 900 
     // audio a refusé l'autoplay), puis pause → reprise → pause → scrub
     // → stop, chaque transition vérifiée état + libellé.
     await page.waitForSelector('.pb-player .pb-play', { timeout: 30000 });
+    // CI #17 : amener le lecteur au centre (parcours réel), clics réels ensuite
+    await page.locator('.pb-player').scrollIntoViewIfNeeded();
     // État terminal du démarrage auto : en lecture, ou warm-up fini sans
     // lecture (autoplay refusé). `starting` distingue les deux sans délai
     // aveugle ni clic pendant le warm-up (qui annulerait le démarrage).

@@ -51,3 +51,9 @@ préparé, à ouvrir comme extension quand le relais existera.
 4. Agents relisant les commentaires ouverts et proposant la correction
    (entraînement : le fil devient un signal de goût par projet).
 5. Droits/splits (point 6) alimentés par les membres du fil.
+
+## Relais v2 chiffré (vague infinité, lot C)
+
+Protocole v2 de bout en bout (enveloppes AES-256-GCM, file offline,
+conflits automatiques), noyau serveur prêt à héberger et recette :
+`docs/RELAIS-SECURITE-SORTIE.md`. Toujours aucun serveur déployé.
