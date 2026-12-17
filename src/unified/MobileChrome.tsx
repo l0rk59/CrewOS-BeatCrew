@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import { useStore as useBeatCrewStore } from '../state/store';
 import { keyLabel } from '../core/theory';
+import { formatClock, songDurationSeconds } from '../core/project';
 import { CREW } from '../agents/types';
 import { ALL_MUSIC_BLUEPRINTS } from './musicBlueprints';
 import { FIRST_TRACK_5_MIN, PROJECT_TEMPLATES } from './templates';
@@ -199,11 +200,11 @@ export function DawHome({ sessionReady, onGo, onCreate, onCapture, onPickBluepri
   }, [sessionReady, project.id]);
 
   const pattern = project.patterns.find((p) => p.id === patternId) ?? project.patterns[0];
-  const totalSteps = project.sections.reduce((sum, s) => {
-    const p = project.patterns.find((x) => x.id === s.patternId);
-    return sum + s.bars * (p?.length ?? 16);
-  }, 0);
-  const seconds = project.bpm > 0 ? Math.round((totalSteps / 4) * (60 / project.bpm)) : 0;
+  // Durée réelle (source unique core/project) : mesures × 16 pas ou
+  // cycles monde, carte tempo intégrée. L'ancien calcul multipliait
+  // les mesures par la longueur du pattern (64-128 pas) : ×4 à ×8
+  // trop long à l'écran (26:45 signalé par Lorenzo le 2026-12-17).
+  const seconds = songDurationSeconds(project);
   const lastKind = new Map<string, string>();
   for (const e of log) lastKind.set(e.agent, e.kind);
   const agentStatus = (id: string): string => {
@@ -230,10 +231,10 @@ export function DawHome({ sessionReady, onGo, onCreate, onCapture, onPickBluepri
               </p>
             </div>
             <dl className="daw-meta">
-              <div><dt>Tempo</dt><dd>{project.bpm} BPM</dd></div>
+              <div><dt>Tempo</dt><dd>{Math.round(project.bpm)} BPM</dd></div>
               <div><dt>Tonalité</dt><dd>{keyLabel(project.key)}</dd></div>
-              <div><dt>Swing</dt><dd>{project.swing}%</dd></div>
-              <div><dt>Durée</dt><dd>{Math.floor(seconds / 60)}:{String(seconds % 60).padStart(2, '0')}</dd></div>
+              <div><dt>Swing</dt><dd>{Math.round(project.swing)}%</dd></div>
+              <div><dt>Durée</dt><dd>{formatClock(seconds)}</dd></div>
               <div><dt>Pistes</dt><dd>{project.tracks.length}</dd></div>
               <div><dt>Sections</dt><dd>{project.sections.length}</dd></div>
             </dl>

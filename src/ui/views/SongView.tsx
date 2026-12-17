@@ -1,6 +1,6 @@
 import { useState } from 'react';
 import type { Section, SectionFx } from '../../core/types';
-import { newSection, sectionSteps } from '../../core/project';
+import { formatClock, newSection, sectionSteps, stepPositionSeconds } from '../../core/project';
 import { useStore } from '../../state/store';
 import { quickAction } from '../../state/session';
 import { seekSong } from '../Transport';
@@ -32,10 +32,7 @@ const FX: Array<{ key: keyof SectionFx; label: string }> = [
   { key: 'dropLastBeat', label: 'Blanc sur le dernier temps' },
 ];
 
-function fmtTime(steps: number, bpm: number): string {
-  const s = Math.round((steps / 4) * (60 / bpm));
-  return `${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')}`;
-}
+
 
 export function SongView() {
   const project = useStore((s) => s.project);
@@ -114,7 +111,7 @@ export function SongView() {
           <CrewMini ids={['arranger', 'director']} />
         </div>
         <div className="sb-hero-side">
-          <span className="sb-stats">{project.sections.length} sections · {hasCycles ? `${total} pas (cycles monde)` : `${total / 16} mesures`} · {fmtTime(total, project.bpm)}</span>
+          <span className="sb-stats">{project.sections.length} sections · {hasCycles ? `${total} pas (cycles monde)` : `${total / 16} mesures`} · {formatClock(stepPositionSeconds(project, total))}</span>
           <div className="sb-hero-actions">
             <button className="btn accent sb-cta" onClick={() => void quickAction('song')}><Icon name="wand" /> Structure auto</button>
             <button className="btn sb-cta" onClick={() => playFrom(0)}><Icon name="play" /> Jouer le morceau</button>
@@ -131,7 +128,7 @@ export function SongView() {
             <button type="button" key={s.id} className={`sec ${s.id === sel?.id ? 'sel' : ''}`} style={{ width: Math.max(80, sectionSteps(s, pattern) * 9 / 16), flexGrow: sectionSteps(s, pattern) }} aria-pressed={s.id === sel?.id} onClick={() => setSelId(s.id)}>
               <b>{s.name}</b>
               <span>{sectionLabel(s)} · {pattern?.name ?? '?'}</span>
-              <span className="sb-sec-time">à {fmtTime(starts[i], project.bpm)}</span>
+              <span className="sb-sec-time">à {formatClock(stepPositionSeconds(project, starts[i]))}</span>
               {s.muted.length > 0 && <span>{s.muted.length} piste{s.muted.length > 1 ? 's' : ''} coupée{s.muted.length > 1 ? 's' : ''}</span>}
               {here && <span className="fill" style={{ width: `${((pos - starts[i]) / sectionSteps(s, pattern)) * 100}%` }} />}
             </button>
@@ -192,14 +189,14 @@ export function SongView() {
       <aside className="sb-card sb-song-summary" aria-label="Résumé du morceau">
         <h3 className="h3">Résumé</h3>
         <dl className="kv" style={{ marginTop: 10 }}>
-          <dt>Durée</dt><dd>{fmtTime(total, project.bpm)} à {Math.round(project.bpm)} BPM</dd>
+          <dt>Durée</dt><dd>{formatClock(stepPositionSeconds(project, total))} à {Math.round(project.bpm)} BPM</dd>
           <dt>Sections</dt><dd>{project.sections.length}</dd>
           <dt>Patterns</dt><dd>{project.patterns.length}</dd>
           <dt>Pistes</dt><dd>{project.tracks.length}</dd>
         </dl>
         <ol className="small muted" style={{ margin: '12px 0', paddingLeft: 20, lineHeight: 1.7 }}>
           {project.sections.map((sec, i) => (
-            <li key={sec.id}>{sec.name} — {sectionLabel(sec)} · à {fmtTime(starts[i], project.bpm)}</li>
+            <li key={sec.id}>{sec.name} — {sectionLabel(sec)} · à {formatClock(stepPositionSeconds(project, starts[i]))}</li>
           ))}
         </ol>
         <div className="row wrap">

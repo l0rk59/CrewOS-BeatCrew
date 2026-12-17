@@ -10,6 +10,8 @@ import { DESTINATIONS, PRIMARY_MOBILE, unifiedSearch, type SearchHit, type Surfa
 import { altDestinationIndex, isTypingTarget, parseQuickIdea } from './shortcuts';
 import type { A11yPrefs } from './MobileChrome';
 const MiniTransport = lazy(() => import('./MobileChrome').then((m) => ({ default: m.MiniTransport })));
+const AutoDownloadBanner = lazy(() => import('./AutoDownloadBanner').then((m) => ({ default: m.AutoDownloadBanner })));
+const AutoCrewBanner = lazy(() => import('../ui/views/AutoCrewBanner').then((m) => ({ default: m.AutoCrewBanner })));
 const MenuPanel = lazy(() => import('./MobileChrome').then((m) => ({ default: m.MenuPanel })));
 const PlusPanel = lazy(() => import('./MobileChrome').then((m) => ({ default: m.PlusPanel })));
 const DawHome = lazy(() => import('./MobileChrome').then((m) => ({ default: m.DawHome })));
@@ -20,7 +22,6 @@ import {
 } from '../state/storage-alerts';
 import '../crewos/styles.css';
 import './unified.css';
-import { AutoCrewBanner } from '../ui/views/AutoCrewBanner';
 import { UNIFIED_NAVIGATE_EVENT, destForBeatView, type UnifiedNavigateDetail } from './navigate-event';
 import type { View } from '../state/store';
 
@@ -529,7 +530,7 @@ function Shell() {
       )}
 
       {!sessionReady && <p className="unified-state" role="status" aria-live="polite">Restauration de ton dernier projet… les surfaces Studio s’ouvrent dès qu’il est prêt.</p>}
-      {destId === 'accueil' && <AutoCrewBanner />}
+      {destId === 'accueil' && <Suspense fallback={null}><AutoCrewBanner /></Suspense>}
       {destId === 'accueil' && surface.kind === 'crewos' && surface.app === 'hub' && (
         <Suspense fallback={<p className="unified-state" role="status">Chargement de l’accueil studio…</p>}>
         <DawHome sessionReady={sessionReady}
@@ -579,6 +580,8 @@ function Shell() {
           </div>
         ))}
       </div>
+
+      <Suspense fallback={null}><AutoDownloadBanner /></Suspense>
 
       <Suspense fallback={null}><MiniTransport onAgents={() => go({ kind: 'beatcrew', view: 'agents' }, 'agents')} /></Suspense>
 
