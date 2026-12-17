@@ -308,6 +308,11 @@ export class RelayOutbox {
     return n;
   }
 
+  /** Copie des entrées, pour l'affichage de la file (UI relais). */
+  list(): OutboxEntry[] {
+    return [...this.entries.values()].sort((a, b) => a.enqueuedAt - b.enqueuedAt);
+  }
+
   get pendingCount(): number {
     return [...this.entries.values()].filter((e) => e.state === 'pending').length;
   }

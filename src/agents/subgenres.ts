@@ -314,9 +314,13 @@ export const SUBGENRES: Subgenre[] = [
     id: 'club-liquid', family: 'club', label: 'Liquid DnB',
     description: 'Breakbeat léger à 174, nappes qui flottent, basse ronde.',
     genre: 'dnb', mood: 'planant', lane: 'Liquid',
+    // v7 entraînement : condition la plus faible mesurée (84,5) —
+    // mélodie trop éparse (contour 0), reverb 3,7 s qui noie, accords
+    // de 2 mesures immobiles. Densité mélodique et rythme harmonique
+    // relevés, reverb ramenée à une pièce liquid lisible.
     grammar: G({
-      energy: -0.05, melodyDensity: 0.05, chordSize: 1, harmonicRhythm: 0.5,
-      scaleFamily: 'balanced', mix: { lufs: -1, reverbSize: 0.8, bassDrive: -0.1 },
+      energy: -0.02, melodyDensity: 0.14, chordSize: 1, harmonicRhythm: 1,
+      scaleFamily: 'balanced', mix: { lufs: -1, reverbSize: 0.45, bassDrive: -0.1 },
     }),
   },
   {
