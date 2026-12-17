@@ -51,7 +51,30 @@ const config = {
   mac: { target: [{ target: 'dmg' }], category: 'public.app-category.music', icon: join(root, 'build', 'icon.png'), artifactName: 'CrewOS-BeatCrew-${version}.dmg' },
 };
 
+// Garde-fou CI Windows (run #14) : @huggingface/transformers ne doit
+// jamais revenir en dépendance de production. Il n'est importé que par
+// le worker renderer (src/localai/worker.ts) et Vite le bundle déjà
+// (chunk worker + ort-wasm ~27 Mo dans dist) ; en production,
+// electron-builder collecte ses dépendances Node (onnxruntime-node,
+// stubbé par overrides, absent de node_modules en CI Windows) et le
+// packaging meurt sur « production dependency not found ».
+const rootPkg = require(join(root, 'package.json'));
+if (rootPkg.dependencies?.['@huggingface/transformers']) {
+  const msg = '@huggingface/transformers est en dependencies : le déplacer en devDependencies (bundlé par Vite, sinon electron-builder cherche onnxruntime-node et le job windows échoue).';
+  console.error(`::error title=package-desktop::${msg}`);
+  throw new Error(msg);
+}
+
 const platform = target === 'linux' ? builder.Platform.LINUX : target === 'mac' ? builder.Platform.MAC : builder.Platform.WINDOWS;
-const out = await builder.build({ targets: platform.createTarget(), config, publish: 'never' });
+let out;
+try {
+  out = await builder.build({ targets: platform.createTarget(), config, publish: 'never' });
+} catch (err) {
+  // Annotation GitHub Actions lisible sans ouvrir les logs (le job
+  // windows du run #14 n'affichait que « exit code 1 »).
+  const detail = String(err?.message ?? err).replace(/\s+/g, ' ').slice(0, 900);
+  console.error(`::error title=package-desktop (${target})::electron-builder a échoué : ${detail}`);
+  throw err;
+}
 console.log(`CrewOS BeatCrew ${version}:`);
 for (const f of out) console.log(`  ${f}`);

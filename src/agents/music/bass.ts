@@ -66,10 +66,17 @@ function pickPitch(root: number, chord: ChordInfo, key: KeySignature, p: BassPar
   const scale = scaleRange(key, p.low, p.high + 12);
   const third = scale.find((x) => x > root && mod(x, 12) === chord.tones[1]) ?? root;
   const seventh = scale.find((x) => x > root && mod(x - root, 12) >= 10) ?? root;
+  // Corps 60-120 Hz (v4, trap mesuré 9,8 % contre ~28 % en
+  // référence) : la fondamentale 808 vit à 41-58 Hz et son
+  // harmonique 2 à 82-117 Hz — remonter le registre sortirait les
+  // deux du corps. La quinte, elle, pose sa fondamentale à
+  // 62-87 Hz, plein dans le corps : un peu plus de quintes hors
+  // temps forts (0,12→0,17), la fondamentale des temps forts et
+  // le sub restent intacts.
   return rng.weighted([
-    [root, 0.55],
+    [root, 0.5],
     [root + 12, p.octaveJumps],
-    [fifth, 0.12],
+    [fifth, 0.17],
     [third, 0.07],
     [seventh, 0.05],
   ]);
