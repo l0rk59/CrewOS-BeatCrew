@@ -7,6 +7,136 @@ import type { AudioData } from '../core/types';
 
 export type FlacBitDepth = 16 | 24;
 
+/** Métadonnées embarquées (Vorbis comment + pochette PICTURE). Sans paroles. */
+export interface FlacMeta {
+  title?: string;
+  artist?: string;
+  genre?: string;
+  date?: string;
+  comment?: string;
+  bpm?: number;
+  musicalKey?: string;
+  aiGenerated?: boolean;
+  coverPng?: Uint8Array;
+  copyright?: string;
+  composer?: string;
+  publisher?: string;
+  isrc?: string;
+}
+
+function vorbisComments(meta: FlacMeta, pictureAsComment = false): string[] {
+  const out: string[] = [];
+  if (meta.title) out.push(`TITLE=${meta.title}`);
+  if (meta.artist) out.push(`ARTIST=${meta.artist}`);
+  if (meta.genre) out.push(`GENRE=${meta.genre}`);
+  if (meta.date) out.push(`DATE=${meta.date}`);
+  if (meta.comment) out.push(`COMMENT=${meta.comment}`);
+  if (meta.bpm) out.push(`BPM=${Math.round(meta.bpm)}`);
+  if (meta.musicalKey) out.push(`KEY=${meta.musicalKey}`);
+  if (meta.copyright) out.push(`COPYRIGHT=${meta.copyright}`);
+  if (meta.composer) out.push(`COMPOSER=${meta.composer}`);
+  if (meta.publisher) out.push(`PUBLISHER=${meta.publisher}`);
+  if (meta.isrc) out.push(`ISRC=${meta.isrc}`);
+  if (meta.aiGenerated) out.push('AI_GENERATED=yes');
+  if (pictureAsComment && meta.coverPng?.length) {
+    const body = pictureBody(meta.coverPng);
+    let bin = '';
+    for (let i = 0; i < body.length; i += 0x8000) {
+      bin += String.fromCharCode(...body.subarray(i, i + 0x8000));
+    }
+    out.push(`METADATA_BLOCK_PICTURE=${btoa(bin)}`);
+  }
+  out.push('ENCODER=BeatCrew');
+  return out;
+}
+
+function vorbisCommentBody(meta: FlacMeta, vendor = 'BeatCrew', pictureAsComment = false): Uint8Array {
+  const enc = new TextEncoder();
+  const vendorBytes = enc.encode(vendor);
+  const comments = vorbisComments(meta, pictureAsComment).map((c) => enc.encode(c));
+  const size = 4 + vendorBytes.length + 4 + comments.reduce((a, c) => a + 4 + c.length, 0);
+  const body = new Uint8Array(size);
+  const view = new DataView(body.buffer);
+  let o = 0;
+  view.setUint32(o, vendorBytes.length, true); o += 4;
+  body.set(vendorBytes, o); o += vendorBytes.length;
+  view.setUint32(o, comments.length, true); o += 4;
+  for (const c of comments) { view.setUint32(o, c.length, true); o += 4; body.set(c, o); o += c.length; }
+  return body;
+}
+
+/** Corps d'un bloc PICTURE FLAC (type 3 = pochette avant, PNG). */
+function pictureBody(png: Uint8Array): Uint8Array {
+  const enc = new TextEncoder();
+  const mime = enc.encode('image/png');
+  const desc = enc.encode('Pochette');
+  const width = png.length >= 24 ? new DataView(png.buffer, png.byteOffset + 16).getUint32(0) : 0;
+  const height = png.length >= 24 ? new DataView(png.buffer, png.byteOffset + 20).getUint32(0) : 0;
+  const body = new Uint8Array(4 + 4 + mime.length + 4 + desc.length + 16 + 4 + png.length);
+  const view = new DataView(body.buffer);
+  let o = 0;
+  view.setUint32(o, 3); o += 4;
+  view.setUint32(o, mime.length); o += 4; body.set(mime, o); o += mime.length;
+  view.setUint32(o, desc.length); o += 4; body.set(desc, o); o += desc.length;
+  view.setUint32(o, width); view.setUint32(o + 4, height);
+  view.setUint32(o + 8, 24); view.setUint32(o + 12, 0); o += 16;
+  view.setUint32(o, png.length); o += 4; body.set(png, o);
+  return body;
+}
+
+export interface FlacMetadataRead {
+  sampleRate: number;
+  channels: number;
+  bitsPerSample: number;
+  comments: Record<string, string>;
+  picture: { mime: string; width: number; height: number; bytes: number } | null;
+}
+
+/** Relit les métadonnées d'un FLAC natif (vérification d'export). */
+export function readFlacMetadata(bytes: Uint8Array): FlacMetadataRead | null {
+  if (bytes.length < 42 || new TextDecoder().decode(bytes.slice(0, 4)) !== 'fLaC') return null;
+  let pos = 4;
+  let sampleRate = 0; let channels = 0; let bitsPerSample = 0;
+  const comments: Record<string, string> = {};
+  let picture: FlacMetadataRead['picture'] = null;
+  while (pos + 4 <= bytes.length) {
+    const last = (bytes[pos]! & 0x80) !== 0;
+    const type = bytes[pos]! & 0x7f;
+    const len = (bytes[pos + 1]! << 16) | (bytes[pos + 2]! << 8) | bytes[pos + 3]!;
+    const body = bytes.slice(pos + 4, pos + 4 + len);
+    if (body.length < len) return null;
+    if (type === 0 && len >= 18) {
+      sampleRate = (body[10]! << 12) | (body[11]! << 4) | (body[12]! >> 4);
+      channels = ((body[12]! >> 1) & 7) + 1;
+      bitsPerSample = (((body[12]! & 1) << 4) | (body[13]! >> 4)) + 1;
+    } else if (type === 4 && len >= 8) {
+      const view = new DataView(body.buffer, body.byteOffset);
+      let o = 4 + view.getUint32(0, true);
+      if (o + 4 <= len) {
+        const count = view.getUint32(o, true); o += 4;
+        for (let i = 0; i < count && o + 4 <= len; i++) {
+          const clen = view.getUint32(o, true); o += 4;
+          const text = new TextDecoder().decode(body.slice(o, o + clen)); o += clen;
+          const eq = text.indexOf('=');
+          if (eq > 0) comments[text.slice(0, eq).toUpperCase()] = text.slice(eq + 1);
+        }
+      }
+    } else if (type === 6 && len >= 32) {
+      const view = new DataView(body.buffer, body.byteOffset);
+      let o = 4;
+      const mimeLen = view.getUint32(o); o += 4;
+      const mime = new TextDecoder().decode(body.slice(o, o + mimeLen)); o += mimeLen;
+      const descLen = view.getUint32(o); o += 4 + descLen;
+      const width = view.getUint32(o); const height = view.getUint32(o + 4); o += 16;
+      const dataLen = view.getUint32(o);
+      picture = { mime, width, height, bytes: dataLen };
+    }
+    pos += 4 + len;
+    if (last) break;
+  }
+  return { sampleRate, channels, bitsPerSample, comments, picture };
+}
+
 class BitWriter {
   private bytes: number[] = [];
   private acc = 0;
@@ -211,15 +341,19 @@ function concat(parts: Uint8Array[]): Uint8Array {
   return out;
 }
 
-/** FLAC natif (.flac), sans perte, encodé localement. */
-export function encodeFlac(audio: AudioData, bitDepth: FlacBitDepth = 16): Uint8Array {
+/** FLAC natif (.flac), sans perte, encodé localement, métadonnées + pochette. */
+export function encodeFlac(audio: AudioData, bitDepth: FlacBitDepth = 16, meta?: FlacMeta): Uint8Array {
   const { streamInfo, frames } = buildFlac(audio, bitDepth);
-  return concat([
-    new TextEncoder().encode('fLaC'),
-    metadataHeader(true, 0, streamInfo.length),
-    streamInfo,
-    ...frames,
-  ]);
+  const blocks: Array<{ type: number; body: Uint8Array }> = [{ type: 0, body: streamInfo }];
+  if (meta) {
+    blocks.push({ type: 4, body: vorbisCommentBody(meta) });
+    if (meta.coverPng?.length) blocks.push({ type: 6, body: pictureBody(meta.coverPng) });
+  }
+  const parts: Uint8Array[] = [new TextEncoder().encode('fLaC')];
+  blocks.forEach((block, i) => {
+    parts.push(metadataHeader(i === blocks.length - 1, block.type, block.body.length), block.body);
+  });
+  return concat([...parts, ...frames]);
 }
 
 function oggPage(packet: Uint8Array, opts: {
@@ -249,7 +383,7 @@ function oggPage(packet: Uint8Array, opts: {
  * Ogg FLAC (.ogg) : conteneur Ogg, codec FLAC sans perte (RFC 9639 §10.1).
  * Lisible par VLC/foobar/navigateurs récents ; ce n'est pas du Vorbis.
  */
-export function encodeOggFlac(audio: AudioData, bitDepth: FlacBitDepth = 16, vendor = 'BeatCrew'): Uint8Array {
+export function encodeOggFlac(audio: AudioData, bitDepth: FlacBitDepth = 16, vendor = 'BeatCrew', meta?: FlacMeta): Uint8Array {
   const { streamInfo, frames, blockSizes } = buildFlac(audio, bitDepth);
   const serial = 0x42435531;
   const firstPacket = concat([
@@ -259,11 +393,8 @@ export function encodeOggFlac(audio: AudioData, bitDepth: FlacBitDepth = 16, ven
     metadataHeader(false, 0, streamInfo.length),
     streamInfo,
   ]);
-  const vendorBytes = new TextEncoder().encode(vendor);
-  const commentBody = new Uint8Array(4 + vendorBytes.length + 4);
-  new DataView(commentBody.buffer).setUint32(0, vendorBytes.length, true);
-  commentBody.set(vendorBytes, 4);
-  new DataView(commentBody.buffer).setUint32(4 + vendorBytes.length, 0, true);
+  // Ogg FLAC : commentaires Vorbis + pochette en METADATA_BLOCK_PICTURE base64
+  const commentBody = vorbisCommentBody(meta ?? {}, vendor, true);
   const commentPacket = concat([metadataHeader(true, 4, commentBody.length), commentBody]);
   const pages: Uint8Array[] = [
     oggPage(firstPacket, { serial, sequence: 0, granule: 0, bos: true }),
