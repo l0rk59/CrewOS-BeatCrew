@@ -7,9 +7,8 @@
 // certification broadcast.
 
 import type { AudioData, MasterSettings } from '../../core/types';
+import { clamp, finiteOr as finite } from '../../core/util';
 
-const clamp = (v: number, lo: number, hi: number) => Math.max(lo, Math.min(hi, v));
-const finite = (v: number) => (Number.isFinite(v) ? v : 0);
 
 /** Correction PolyBLEP autour d'une discontinuité de phase. */
 export function polyBlep(phase: number, dt: number): number {

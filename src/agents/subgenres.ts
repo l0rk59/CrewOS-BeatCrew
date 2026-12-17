@@ -23,6 +23,7 @@
 
 import type { GenreId, GenreProfile } from './genres';
 import type { SubgenreId } from './subgenre-ids';
+import { clamp01 } from '../core/util';
 
 export type FamilyId = 'rap' | 'afro' | 'club' | 'latin' | 'soul';
 
@@ -462,7 +463,6 @@ export function subgenreFor(genreId: string, mood: string): Subgenre | undefined
     ?? SUBGENRES.find((s) => s.genre === genreId && s.mood === 'neutre');
 }
 
-const clamp01 = (x: number) => Math.max(0, Math.min(1, x));
 
 export interface AppliedSubgenre {
   subgenre: Subgenre;

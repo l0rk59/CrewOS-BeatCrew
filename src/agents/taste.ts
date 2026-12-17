@@ -587,6 +587,25 @@ export function topAffinityGenre(taste: Taste, genreIds: readonly string[]): str
   return best;
 }
 
+/**
+ * Score appris d'un sous-genre (tous genres confondus, le plus fort en
+ * valeur absolue) : négatif = Lorenzo l'a rejeté, l'auto-crew doit
+ * l'éviter au lieu de le reproposer en rotation aveugle.
+ */
+export function subgenreTasteScore(taste: Taste, subgenreId: string): number {
+  let best = 0;
+  for (const g of Object.values(taste.genres)) {
+    const v = g.subgenres?.[subgenreId] ?? 0;
+    if (Math.abs(v) > Math.abs(best)) best = v;
+  }
+  return best;
+}
+
+/** Score appris d'une ambiance dans un style (négatif = rejetée). */
+export function moodTasteScore(taste: Taste, genreId: string, mood: string): number {
+  return taste.genres[genreId]?.moods?.[mood] ?? 0;
+}
+
 export function tasteCount(taste: Taste): number {
   return Object.values(taste.genres).reduce((a, g) => a + g.likes + g.dislikes, 0);
 }

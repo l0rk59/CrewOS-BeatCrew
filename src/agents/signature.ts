@@ -12,6 +12,7 @@
 
 import type { ChannelSettings, FxReturns, MasterSettings, Project } from '../core/types';
 import { clamp } from '../core/theory';
+import { round3 } from '../core/util';
 
 export interface SignatureProfile {
   enabled: boolean;
@@ -99,7 +100,6 @@ export interface SignatureResult {
   lines: string[];
 }
 
-const round3 = (v: number): number => Math.round(v * 1000) / 1000;
 
 /**
  * Applique le profil au projet. Deltas bornés et dosés par `amount` ;
