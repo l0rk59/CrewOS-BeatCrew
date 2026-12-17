@@ -148,7 +148,16 @@ const INITIAL_MAX = 485_000, INITIAL_GZIP_MAX = 148_000;
 // rien, seul l'embarqué grossit (+2,6 Ko de duplication des modules
 // légers dans les chunks paresseux, prix du split). Aucune dépendance
 // ajoutée. Ratchet ensuite.
-const TOTAL_MAX = 4_000_000, TOTAL_GZIP_MAX = 1_280_000;
+// Lot B modules vague infinité (2026-12-17) : total 4 000 -> 4 040 Ko,
+// gzip 1 280 -> 1 295 Ko, mesurés 4 026 886 o / gzip 1 289 691 o.
+// Justifié par du code fonctionnel réel en chunks paresseux : moteurs
+// LivePad/JamRoom/PromoClipLab/VisualLab (panneau lazy ~26 Ko, derniers
+// modules « aperçu » transformés), série A/B multi-rounds, export album
+// complet ZIP. Split cherché d'abord : panneaux en lazy, grille de pads
+// factorisée, anciens panneaux figés supprimés (PhaseModules -2,4 Ko,
+// ExecutorPanels -1,8 Ko) ; graphe initial inchangé (466 Ko / gzip
+// 138 Ko), entrée inchangée. Aucune dépendance ajoutée. Ratchet ensuite.
+const TOTAL_MAX = 4_040_000, TOTAL_GZIP_MAX = 1_295_000;
 // WASM ONNX assumé et affiché : +~27 Mo dans l'APK/installateur
 // (ort-wasm-simd-threaded.asyncify.wasm 26,86 Mo + factory .mjs
 // 53 Ko), asyncify seul — le .jsep.wasm n'est pas requis en
