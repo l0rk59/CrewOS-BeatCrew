@@ -419,3 +419,11 @@ legend { font-weight: 700; padding: 0 0.4rem; }
 .crew-proposal{background:#171b2e;color:#eef1f6;border:1px solid #39406b}
 .crew-proposal .muted{color:#c6cbe0}
 .crew-proposal .btn{min-height:40px}
+
+/* Lot modules : LivePad/JamRoom/PromoClipLab/VisualLab */
+.pad.playing{outline:2px solid var(--accent);outline-offset:1px;background:#33265e}
+.pad{min-height:64px;touch-action:manipulation}
+.promo-canvas.promo-square{width:min(420px,100%);aspect-ratio:1}
+.promo-canvas.promo-wide{width:min(560px,100%);aspect-ratio:16/9}
+.promo-canvas.promo-vertical{width:min(270px,100%);aspect-ratio:9/16}
+@media(max-width:760px){.pad{min-height:58px}.promo-canvas.promo-wide{width:100%}}

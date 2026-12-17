@@ -19,7 +19,6 @@ const PARTIAL: Partial<Record<AppId, string>> = {
   collabroom: 'retours asynchrones locaux ; pas de temps réel sans relais',
   beatstore: 'catalogue et licences réels ; aucun paiement dans l’app',
   referencedna: 'structure de référence déclarée, jamais copiée',
-  versionbattle: 'A/B sur aperçus sonores ; versions du projet à comparer dans le Studio',
   pluginvault: 'registre et licences ; plugins externes non hébergés (suite interne à la place)',
   repairlab: 'normalisation/gate réels ; pas de restauration professionnelle',
   metadataforge: 'métadonnées depuis la release réelle',
@@ -49,13 +48,14 @@ const PARTIAL: Partial<Record<AppId, string>> = {
   vinyllab: 'DSP vinyle réel sur le rendu, WAV ; approché étiqueté',
   listeningworlds: 'rendu filtré + mesures ; approximation étiquetée',
   aibandmates: 'contre-chant réel en réponse à ta mélodie ; pas de jam temps réel',
+  livepad: 'scènes dérivées de ta grille et prise quantifiée réelles sur cet appareil ; contrôle distant à valider Xiaomi/PC',
+  jamroom: 'réponse agents en tonalité générée en direct, rounds densifiants ; jam multi-appareils non branchée',
+  promocliplab: 'clip depuis l’extrait réel du morceau, WebM avec audio si l’appareil le supporte, GIF animé sinon',
 };
 const PREVIEW: Partial<Record<AppId, string>> = {
   // Fiches/aperçus génériques : le dire, pas les vendre comme moteurs.
-  livepad: 'aperçu pads ; les pads jouables sont dans le Studio',
-  jamroom: 'aperçu de session ; pas d’improvisation temps réel branchée ici',
-  promocliplab: 'fiche clips ; aucun rendu vidéo dans l’app',
-  visuallab: 'aperçu visuels ; aucun rendu vidéo exporté',
+  // (LivePad/JamRoom/PromoClipLab/VisualLab ont gagné leur moteur réel
+  // au lot modules vague infinité : étiquettes montées en conséquence.)
 };
 // Réel = prouvé branché sur le projet/les données. Tout le reste est
 // partiel/aperçu par défaut : une étiquette se gagne, elle ne se suppose pas.
@@ -81,6 +81,8 @@ const REAL: Partial<Record<AppId, string>> = {
   genreatlas: 'atlas des 15 genres, direction applicable au projet',
   coverforge: 'pochette déterministe dérivée du projet, export PNG carré',
   texturelab: 'textures pad/drone/grain écrites en notes réelles sur les accords',
+  visuallab: 'partition visuelle comptée sur les notes réelles, export PNG 1080 et WebM animé',
+  versionbattle: 'A/B aveugle réel sur extraits rendus + série multi-rounds champion-challenger (Versions & Live)',
 };
 const d = (id: AppId, collection: ModuleCollection, emoji: string, family: string, tagline: string, phase: 2|3|4|5|6|7, agentId='production'): ModuleDef =>
   ({
