@@ -11,6 +11,7 @@
 
 import { useEffect, useRef, useState, type ReactNode } from 'react';
 import { GENRES, MOODS } from '../../agents/genres';
+import { FAMILIES, familyOfGenre, subgenreById, subgenresOf, type FamilyId } from '../../agents/subgenres';
 import { CREW, type AgentEvent, type Brief, type SamplingChoice, type Structure } from '../../agents/types';
 import { NOTE_NAMES_FR, SCALE_LABELS, keyLabel } from '../../core/theory';
 import type { ReferenceTrack, ScaleName } from '../../core/types';
@@ -26,7 +27,10 @@ import { AgentAvatar, CrewPresence, CrewStrip } from './CrewPresence';
 import './agents-crew.css';
 import { PlayerB } from './PlayerB';
 import { AutoCrewBanner } from './AutoCrewBanner';
+import { RadioPanel } from './RadioPanel';
+import { LessonsPanel } from './LessonsPanel';
 import { CrewChat } from './CrewChat';
+import { Pts2Panel } from '../Pts2Panel';
 
 const QUICK: Array<{ id: Parameters<typeof quickAction>[0]; label: string }> = [
   { id: 'drums', label: 'Nouvelle batterie' },
@@ -187,9 +191,44 @@ export function AgentsView() {
   }, [pending]);
   // Défauts choisis par la crew (goût + rotation musique du monde), pas
   // trap/sombre en dur : même logique que la création automatique.
-  const [crewChoice] = useState(() => (pending ? null : chooseAutoBrief(loadTaste(), Date.now())));
+  const [crewChoice] = useState(() => (pending ? null : chooseAutoBrief(loadTaste(), Date.now(), useStore.getState().settings.styleLock)));
   const [genre, setGenre] = useState(pending?.genre && GENRES.some((x) => x.id === pending.genre) ? pending.genre : crewChoice?.brief.genre ?? project.genre ?? 'trap');
   const [mood, setMood] = useState(pending?.mood && MOODS.some((m) => m.id === pending.mood) ? pending.mood : crewChoice?.brief.mood ?? project.mood ?? 'sombre');
+  // Sous-genre réglable (demande Lorenzo : « je veux juste rap, les
+  // sous-domaines on devrait pouvoir les régler à notre guise »).
+  // Défaut automatique (crew/goût/rotation, ou ton verrou) ; 1 tap
+  // règle la couleur, intensité dosable, verrou persistant optionnel.
+  const initialSub = pending?.subgenre ?? settings.styleLock?.subgenre ?? crewChoice?.brief.subgenre ?? '';
+  const [subgenreId, setSubgenreId] = useState(initialSub && subgenreById(initialSub) ? initialSub : '');
+  const [family, setFamily] = useState<FamilyId>(() => subgenreById(initialSub)?.family ?? familyOfGenre(pending?.genre ?? crewChoice?.brief.genre ?? project.genre ?? 'trap'));
+  const [subIntensity, setSubIntensity] = useState(pending?.subgenreIntensity ?? settings.styleLock?.intensity ?? crewChoice?.brief.subgenreIntensity ?? 0.7);
+  const [styleLocked, setStyleLocked] = useState(!!settings.styleLock && settings.styleLock.subgenre === initialSub);
+  const sub = subgenreById(subgenreId);
+  const pickSubgenre = (id: string) => {
+    setSubgenreId(id);
+    const next = subgenreById(id);
+    if (next) {
+      setFamily(next.family);
+      setGenre(next.genre);
+      setMood(next.mood);
+      if (styleLocked) useStore.getState().setSettings({ styleLock: { subgenre: id, intensity: subIntensity } });
+    } else if (styleLocked) {
+      setStyleLocked(false);
+      useStore.getState().setSettings({ styleLock: undefined });
+    }
+  };
+  const pickFamily = (f: FamilyId) => {
+    setFamily(f);
+    // 1 tap sur l'univers = sa base neutre (« juste rap »), couleurs ensuite
+    const base = FAMILIES.find((x) => x.id === f)?.defaultSubgenre ?? '';
+    pickSubgenre(base);
+  };
+  const toggleLock = () => {
+    if (!sub) return;
+    const next = !styleLocked;
+    setStyleLocked(next);
+    useStore.getState().setSettings({ styleLock: next ? { subgenre: sub.id, intensity: subIntensity } : undefined });
+  };
   const [structure, setStructure] = useState<Structure>(pending?.structure ?? 'song');
   const [sampling, setSampling] = useState<SamplingChoice>(pending?.sampling ?? 'auto');
   const [energy, setEnergy] = useState(pending?.energy ?? crewChoice?.brief.energy ?? 0.6);
@@ -231,7 +270,9 @@ export function AgentsView() {
 
   useEffect(() => {
     const el = feedRef.current;
-    if (el) el.scrollTop = el.scrollHeight;
+    // suivi doux en JS seulement : un scroll-behavior:smooth en CSS
+    // rendrait aussi scrollIntoView asynchrone (contraste axe, CI #16)
+    if (el) el.scrollTo({ top: el.scrollHeight, behavior: 'smooth' });
   }, [log.length, feedFilter]);
 
   // Rail des styles (mobile) : amener le style choisi dans le champ, sans
@@ -278,6 +319,9 @@ export function AgentsView() {
       bpm: autoBpm ? undefined : bpm,
       key: autoKey ? undefined : { root: keyRoot, scale: keyScale },
       reference: reference ?? undefined,
+      subgenre: subgenreId || undefined,
+      subgenreIntensity: subgenreId ? subIntensity : undefined,
+      styleLocked: subgenreId ? styleLocked : undefined,
       worldBlueprintId: worldBlueprintId || undefined,
       worldDeep: !!worldBlueprintId,
     };
@@ -294,6 +338,7 @@ export function AgentsView() {
   return (
     <div className="view cv">
       <AutoCrewBanner />
+      <RadioPanel />
       <div className="cv-layout">
         {/* ---------- Brief : primaire visible, secondaire en accordéons ---------- */}
         <section className="card cv-brief">
@@ -321,10 +366,47 @@ export function AgentsView() {
           </div>
 
           <div className="field">
+            <label>Univers et sous-genre</label>
+            <div className="row wrap" role="group" aria-label="Univers">
+              {FAMILIES.map((f) => (
+                <button key={f.id} className={`chip ${family === f.id && sub ? 'on' : ''}`} aria-pressed={family === f.id && !!sub} onClick={() => pickFamily(f.id)}>{f.label}</button>
+              ))}
+              <button className={`chip ${!sub ? 'on' : ''}`} aria-pressed={!sub} onClick={() => pickSubgenre('')}>Auto (la crew choisit)</button>
+            </div>
+            <div className="row wrap" role="group" aria-label="Sous-genre" style={{ marginTop: 8 }}>
+              {subgenresOf(family).map((x) => (
+                <button key={x.id} className={`chip ${subgenreId === x.id ? 'on' : ''}`} aria-pressed={subgenreId === x.id} onClick={() => pickSubgenre(x.id)} title={x.description}>{x.label}</button>
+              ))}
+            </div>
+            {sub ? (
+              <>
+                <p className="cv-genre-desc">{sub.description} Batterie, basse, harmonie, mélodie et mix suivent cette grammaire.</p>
+                <div className="slider">
+                  <span id="lbl-subintensity">Intensité</span>
+                  <input type="range" min={0} max={1} step={0.05} value={subIntensity} aria-labelledby="lbl-subintensity" aria-valuetext={`${Math.round(subIntensity * 100)} %`}
+                    onChange={(e) => {
+                      const v = +e.target.value;
+                      setSubIntensity(v);
+                      if (styleLocked) useStore.getState().setSettings({ styleLock: { subgenre: sub.id, intensity: v } });
+                    }} />
+                  <span className="val">{Math.round(subIntensity * 100)} %</span>
+                </div>
+                <div className="row wrap">
+                  <button className={`chip ${styleLocked ? 'on' : ''}`} aria-pressed={styleLocked} onClick={toggleLock}>
+                    {styleLocked ? 'Verrouillé : la crew autonome respecte ce sous-genre' : 'Verrouiller ce sous-genre'}
+                  </button>
+                </div>
+              </>
+            ) : (
+              <p className="cv-genre-desc">Automatique : rotation musique du monde et ton goût décident. Tape un univers pour sa base neutre, puis règle la couleur à ta guise.</p>
+            )}
+          </div>
+
+          <div className="field">
             <label>Style</label>
             <div className="genres" ref={genresRef}>
               {GENRES.map((x) => (
-                <button key={x.id} className={`genre ${genre === x.id ? 'on' : ''}`} aria-pressed={genre === x.id} onClick={() => setGenre(x.id)} title={x.description}>
+                <button key={x.id} className={`genre ${genre === x.id ? 'on' : ''}`} aria-pressed={genre === x.id} onClick={() => { setGenre(x.id); if (sub && sub.genre !== x.id) pickSubgenre(''); }} title={x.description}>
                   <b>{x.name}</b>
                   <span>{x.bpm[0]}–{x.bpm[1]} BPM</span>
                 </button>
@@ -471,7 +553,7 @@ export function AgentsView() {
                   <p className="tiny">{describeReference(reference)}</p>
                   <EnergyStrip energy={reference.profile.energy} sections={reference.profile.sections} />
                   <p className="tiny muted">
-                    {autoBpm || autoKey ? 'L’équipe en reprend le tempo, la tonalité, le swing et la couleur du mix' : 'L’équipe en reprend la couleur du mix'} : aucune note ni aucun son n’est copié.
+                    {autoBpm || autoKey ? 'L’équipe en reprend le tempo, la tonalité, le swing, la structure, l’énergie et la couleur du mix' : 'L’équipe en reprend la structure, l’énergie et la couleur du mix'} : inspiration seulement, aucune note, aucun accord ni aucun son n’est copié. Analyse 100 % sur l’appareil, audio jamais envoyé ni conservé.
                   </p>
                 </div>
               ) : (
@@ -603,6 +685,8 @@ export function AgentsView() {
             </div>
           )}
 
+          <LessonsPanel />
+
           <div className="field">
             <label>Retouches rapides</label>
             <div className="cv-quick">
@@ -615,6 +699,10 @@ export function AgentsView() {
           <CrewChat />
         </section>
       </div>
+
+      {/* Album, fusion au curseur, téléphone-instrument, fredonné/tapé :
+          mêmes réglages de style/ambiance que le brief ci-dessus. */}
+      <Pts2Panel genre={genre} mood={mood} energy={energy} complexity={complexity} />
     </div>
   );
 }

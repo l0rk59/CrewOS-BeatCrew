@@ -117,6 +117,13 @@ export interface AgentCardProps {
 }
 
 /** Carte agent unitaire : avatar, nom, rôle, état, dernier message. Bouton si onSelect. */
+/** Aperçu tronqué DANS le DOM (texte visible = texte mesuré par axe) ;
+ *  le message complet est dans le détail au tap. Un line-clamp CSS
+ *  clippe le texte et axe classe le contraste « incomplete » (CI #16). */
+export function shortPreview(text: string, max = 140): string {
+  return text.length > max ? `${text.slice(0, max - 1).trimEnd()}…` : text;
+}
+
 export function AgentCard({ id, state = 'idle', last, selected, onSelect }: AgentCardProps) {
   const a = CREW[id];
   const inner = (
@@ -128,7 +135,7 @@ export function AgentCard({ id, state = 'idle', last, selected, onSelect }: Agen
           <span className={`cp-pill is-${state}`}>{CREW_STATE_LABEL[state]}</span>
         </span>
         <span className="cp-card-role">{a.role}</span>
-        <span className="cp-card-last">{last ? crewEventText(last) : a.skills}</span>
+        <span className="cp-card-last">{shortPreview(last ? crewEventText(last) : a.skills)}</span>
       </span>
     </>
   );
@@ -305,7 +312,7 @@ export function CrewPresence(props: CrewPresenceProps) {
       )}
       {busy && last && (
         <p className="cp-now">
-          <b style={{ color: CREW[last.agent].color }}>{CREW[last.agent].name}</b> · {crewEventText(last)}
+          <b style={{ color: CREW[last.agent].color }}>{CREW[last.agent].name}</b> · {shortPreview(crewEventText(last), 160)}
         </p>
       )}
       <div className="cp-grid">
