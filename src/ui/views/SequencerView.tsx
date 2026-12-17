@@ -8,23 +8,8 @@ import { useStore, currentPattern } from '../../state/store';
 import { usePlayhead, useSamples } from '../hooks';
 import { Icon } from '../Icon';
 import { TrackEditor } from '../TrackEditor';
-import { CREW, type AgentId } from '../../agents/types';
+import { StudioHero } from '../StudioHero';
 
-
-/** Mini-présence agents (direction C discrète, locale à cette vue ;
- *  données CREW, sans dépendre de CrewPresence créé en parallèle). */
-function CrewMini({ ids }: { ids: AgentId[] }) {
-  return (
-    <ul className="sb-crew" aria-label="Agents présents sur cet écran">
-      {ids.map((id) => (
-        <li key={id}>
-          <span className="sb-avatar" style={{ ['--agent' as string]: CREW[id].color }} aria-hidden="true">{CREW[id].name.charAt(0)}</span>
-          <span className="sb-crew-who"><b>{CREW[id].name}</b><span>{CREW[id].role}</span></span>
-        </li>
-      ))}
-    </ul>
-  );
-}
 
 type Tool = 'note' | 'accent' | 'ghost' | 'roll2' | 'roll3' | 'trip';
 
@@ -340,17 +325,10 @@ export function SequencerView() {
 
   return (
     <div className="view sb-view sb-seq">
-      <header className="sb-hero">
-        <div className="sb-hero-main">
-          <span className="sb-eyebrow">Studio · Étape 1 — le groove</span>
-          <h2 className="sb-title">Séquenceur</h2>
-          <p className="sb-guide">Touche un pas pour poser ou retirer un coup. Les pistes mélodiques s’ouvrent dans le piano roll d’un tap.</p>
-          <CrewMini ids={['drums', 'bass']} />
-        </div>
-        <div className="sb-hero-side">
-          <span className="sb-stats">{pattern.length} pas · {project.tracks.length} piste{project.tracks.length > 1 ? 's' : ''}{cycle ? ` · cycle ${cycle.name}` : ''}</span>
-        </div>
-      </header>
+      <StudioHero eyebrow="Studio · Étape 1 — le groove" title="Séquenceur"
+        guide="Touche un pas pour poser ou retirer un coup. Les pistes mélodiques s’ouvrent dans le piano roll d’un tap." crew={['drums', 'bass']}>
+        <span className="sb-stats">{pattern.length} pas · {project.tracks.length} piste{project.tracks.length > 1 ? 's' : ''}{cycle ? ` · cycle ${cycle.name}` : ''}</span>
+      </StudioHero>
       <section className="sb-panel sb-seq-tools" aria-label="Pattern et outils">
       <div className="row seq-toolbar sb-primary-row">
         <input className="input" value={pattern.name} onChange={(e) => renamePattern(e.target.value)} style={{ width: 150 }} aria-label="Nom du pattern" />

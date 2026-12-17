@@ -19,22 +19,8 @@ import { pickFile, confirmAction } from '../../platform';
 import { useFrame, useSamples } from '../hooks';
 import { setSelectionBound } from '../a11y';
 import { Icon } from '../Icon';
-import { CREW, type AgentId } from '../../agents/types';
+import { StudioHero } from '../StudioHero';
 
-
-/** Mini-présence agents (direction C discrète, locale à cette vue). */
-function CrewMini({ ids }: { ids: AgentId[] }) {
-  return (
-    <ul className="sb-crew" aria-label="Agents présents sur cet écran">
-      {ids.map((id) => (
-        <li key={id}>
-          <span className="sb-avatar" style={{ ['--agent' as string]: CREW[id].color }} aria-hidden="true">{CREW[id].name.charAt(0)}</span>
-          <span className="sb-crew-who"><b>{CREW[id].name}</b><span>{CREW[id].role}</span></span>
-        </li>
-      ))}
-    </ul>
-  );
-}
 
 const DIG: Array<{ id: DigStyle; label: string }> = [
   { id: 'soul', label: 'Soul' },
@@ -342,31 +328,24 @@ export function SamplerView() {
 
   return (
     <div className="view sb-view sb-sampler-view">
-      <header className="sb-hero">
-        <div className="sb-hero-main">
-          <span className="sb-eyebrow">Studio · Étape 4 — la matière</span>
-          <h2 className="sb-title">Sampler</h2>
-          <p className="sb-guide">Écoute la forme d’onde, découpe en chops, puis crée la piste : pads ou piano roll la jouent aussitôt.</p>
-          <CrewMini ids={['digger']} />
+      <StudioHero eyebrow="Studio · Étape 4 — la matière" title="Sampler"
+        guide="Écoute la forme d’onde, découpe en chops, puis crée la piste : pads ou piano roll la jouent aussitôt." crew={['digger']}>
+        <span className="sb-stats">{list.length} sample{list.length > 1 ? 's' : ''} dans la bibliothèque</span>
+        <div className="sb-hero-actions">
+          <button className="btn accent sb-cta" onClick={() => void pickFile('audio/*,.wav,.mp3,.ogg,.flac,.m4a,.aac', true).then((f) => void (f.length > 0 && work('Import…', async () => {
+            const metas = await importAudio(f);
+            if (metas[0]) useStore.getState().selectSample(metas[0].id);
+          })))}>
+            <Icon name="upload" /> Importer
+          </button>
+          {recording ? (
+            <button className="btn danger sb-cta" onClick={() => void stopRec()}><Icon name="stop" /> Stop ({Math.round(recLevel * 100)} %)</button>
+          ) : (
+            <button className="btn sb-cta" onClick={() => void startRec()}><Icon name="mic" /> Micro</button>
+          )}
+          <button className="btn sb-cta" onClick={bounce}><Icon name="layers" /> Bounce</button>
         </div>
-        <div className="sb-hero-side">
-          <span className="sb-stats">{list.length} sample{list.length > 1 ? 's' : ''} dans la bibliothèque</span>
-          <div className="sb-hero-actions">
-            <button className="btn accent sb-cta" onClick={() => void pickFile('audio/*,.wav,.mp3,.ogg,.flac,.m4a,.aac', true).then((f) => void (f.length > 0 && work('Import…', async () => {
-              const metas = await importAudio(f);
-              if (metas[0]) useStore.getState().selectSample(metas[0].id);
-            })))}>
-              <Icon name="upload" /> Importer
-            </button>
-            {recording ? (
-              <button className="btn danger sb-cta" onClick={() => void stopRec()}><Icon name="stop" /> Stop ({Math.round(recLevel * 100)} %)</button>
-            ) : (
-              <button className="btn sb-cta" onClick={() => void startRec()}><Icon name="mic" /> Micro</button>
-            )}
-            <button className="btn sb-cta" onClick={bounce}><Icon name="layers" /> Bounce</button>
-          </div>
-        </div>
-      </header>
+      </StudioHero>
       <div className={`sampler sb-sampler ${list.length ? 'has-samples' : ''}`}>
         <div className="col sb-sampler-side">
           <div className="card tight col sb-card">
