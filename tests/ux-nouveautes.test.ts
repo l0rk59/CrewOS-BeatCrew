@@ -29,17 +29,10 @@ describe('ancres nouveautés présentes dans les panneaux', () => {
       expect(sources).toContain(`id="${anchor}"`);
     });
   }
-  it('les nouveautés accueil résolvent vers des ancres connues', () => {
+  it('les nouveautés vivent dans les listes groupées (plus de tuiles accueil)', () => {
     const chrome = readFileSync(join(process.cwd(), 'src/unified/MobileChrome.tsx'), 'utf8');
-    const block = chrome.slice(chrome.indexOf('DAW_NOUVEAUTES'), chrome.indexOf('interface RecentProject'));
-    const rows = [...block.matchAll(/\['(\w+)', '([^']+)',/g)];
-    expect(rows.length).toBeGreaterThanOrEqual(12);
-    for (const [, dest, label] of rows) {
-      const found = DESTINATIONS.find((d) => d.id === dest)?.surfaces.find((x) => x.label === label);
-      expect(found, `nouveauté accueil introuvable : ${dest}/${label}`).toBeTruthy();
-      expect(found!.surface.kind).not.toBe('unified');
-      if (found!.surface.kind !== 'unified') expect(anchors).toContain(found!.surface.anchor);
-    }
+    expect(chrome).not.toContain('DAW_NOUVEAUTES');
+    expect(chrome).toContain('TabList');
     expect(sources).toContain('id="panneau-gouts"');
   });
 });
