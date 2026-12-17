@@ -91,6 +91,8 @@ export interface EvalReport {
     bySubgenre: Record<string, Stats>;
     byFusion: Record<string, Stats>;
     byRole: Record<AgentId, Stats>;
+    /** médianes par rôle dans chaque groupe : les zones faibles se voient */
+    byGroupRole: Record<string, Record<AgentId, Stats>>;
     coverage: Stats;
     confidence: Stats;
     /** part des scores globaux ≥ 95 (indicateur de saturation) */
@@ -211,7 +213,14 @@ export async function runEval(opts: RunOptions = {}): Promise<EvalReport> {
     if (mutantBriefIds.has(brief.id)) {
       for (const spec of MUTANTS) {
         if (!spec.groups.includes(brief.group)) continue;
-        const mutantCard = scoreProject(applyMutant(project, spec.id), {
+        const mutantProject = applyMutant(project, spec.id);
+        // Mutant sans effet sur ce brief (pas de break dans cette
+        // forme, pas de mélodie…) : non applicable, pas un delta 0
+        // qui dilue la discrimination mesurée.
+        if (JSON.stringify(mutantProject.patterns) === JSON.stringify(project.patterns)
+          && mutantProject.bpm === project.bpm
+          && JSON.stringify(mutantProject.sections) === JSON.stringify(project.sections)) continue;
+        const mutantCard = scoreProject(mutantProject, {
           energy: brief.brief.energy,
           complexity: brief.brief.complexity,
         });
@@ -244,6 +253,14 @@ export async function runEval(opts: RunOptions = {}): Promise<EvalReport> {
   };
   const byRole = {} as Record<AgentId, Stats>;
   for (const agent of AGENT_IDS) byRole[agent] = stats(rows.map((r) => r.roles[agent]));
+  const byGroupRole: Record<string, Record<AgentId, Stats>> = {};
+  for (const group of [...new Set(rows.map((r) => r.group))].sort()) {
+    const groupRows = rows.filter((r) => r.group === group);
+    byGroupRole[group] = {} as Record<AgentId, Stats>;
+    for (const agent of AGENT_IDS) {
+      byGroupRole[group][agent] = stats(groupRows.map((r) => r.roles[agent]));
+    }
+  }
 
   const globals = rows.map((r) => r.global).filter((v): v is number => v !== null);
   const roleScores = rows.flatMap((r) => AGENT_IDS.map((a) => r.roles[a]))
@@ -292,6 +309,7 @@ export async function runEval(opts: RunOptions = {}): Promise<EvalReport> {
       bySubgenre: byKey((r) => (r.group === 'subgenre' ? r.subgenre : null)),
       byFusion: byKey((r) => (r.group === 'fusion' ? r.fusion : null)),
       byRole,
+      byGroupRole,
       coverage: stats(rows.map((r) => r.coverage)),
       confidence: stats(rows.map((r) => r.confidence)),
       saturationShare: globals.length
@@ -351,6 +369,18 @@ export function reportMarkdown(report: EvalReport): string {
     '',
     ...statsTable('Par groupe', s.byGroup),
     ...statsTable('Par rôle (12 agents)', s.byRole),
+    '### Rôles faibles par groupe (3 médianes les plus basses)', '',
+    '| Groupe | Rôles faibles (médiane) |', '|---|---|',
+    ...Object.entries(s.byGroupRole).map(([group, roles]) => {
+      const weak = Object.entries(roles)
+        .filter(([, v]) => v.median !== null)
+        .sort((a, b) => (a[1].median ?? 0) - (b[1].median ?? 0))
+        .slice(0, 3)
+        .map(([role, v]) => `${role} ${fmt(v.median)}`)
+        .join(' · ');
+      return `| ${group} | ${weak} |`;
+    }),
+    '',
     ...statsTable('Par genre (15 × graines)', s.byGenre),
     ...statsTable('Par blueprint monde (16 × graines)', s.byBlueprint),
     ...statsTable('Par sous-genre réglable (33 × graines)', s.bySubgenre),
