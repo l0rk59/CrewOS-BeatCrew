@@ -78,8 +78,9 @@ export default tseslint.config(
     },
   },
   {
-    // La coquille Electron est en CommonJS : require() y est la norme.
-    files: ['electron/**/*.cjs'],
+    // La coquille Electron et les stubs de dépendances (onnxruntime-node,
+    // sharp : voir package.json overrides) sont en CommonJS.
+    files: ['electron/**/*.cjs', 'tools/stubs/**/*.js'],
     languageOptions: {
       sourceType: 'commonjs',
       globals: { ...globals.node },

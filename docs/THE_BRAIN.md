@@ -38,7 +38,7 @@ mémoire par niveaux.
 
 - CPU coopératif : 8 ms par tranche.
 - RAM intelligence : 64 Mo.
-- Modèle embarqué éventuel : 25 Mo maximum, seulement si mesuré.
+- Poids livrés dans le bundle : 25 Mo maximum (actuel : 0). Runtime ONNX WASM ~27 Mo embarqué ; modèles e5/Qwen opt-in téléchargés en OPFS sur activation explicite, fallback lexical/règles.
 - RAG : 2 000 documents indexés.
 - Cache distillé : 512 entrées.
 - Précalcul : idle seulement, suspendu batterie faible non branchée.

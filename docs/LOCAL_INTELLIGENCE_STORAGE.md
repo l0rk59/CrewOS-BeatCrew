@@ -21,8 +21,12 @@ la mémoire et la connaissance, pas la puissance de calcul.
 - Cache et distillation des réponses cloud gratuites utiles.
 - Précalcul incrémental uniquement en idle, par tranches bornées.
 - WebAssembly/WebGPU seulement optionnels, avec fallback CPU obligatoire.
-- Minuscules classifieurs/embeddings embarqués seulement s'ils sont
-  mesurés, supérieurs au lexical et dans les budgets.
+- Runtime ONNX embarqué dans l'app (Transformers.js + WASM local
+  ~27 Mo dans le bundle, ligne explicite du budget bundle), modèles
+  opt-in téléchargés seulement sur activation explicite vers OPFS
+  (`src/localai` : e5-small q8 135 Mo MIT en WASM, Qwen2.5 0.5B
+  q4f16 490 Mo Apache-2.0 en WebGPU shader-f16), fallback
+  lexical/règles obligatoire. Aucun poids livré dans l'APK.
 
 Le cloud gratuit est un renfort ponctuel pour le raisonnement lourd non
 sensible ou autorisé. Ses résultats utiles sont distillés dans le cache
@@ -35,7 +39,9 @@ avancées désactivées par défaut, jamais requises.
 |---|---:|
 | CPU coopératif | 8 ms par tranche |
 | RAM intelligence | 64 Mo |
-| Modèle/classifieur embarqué éventuel | 25 Mo |
+| Poids de modèle livrés dans le bundle | 25 Mo max (actuel : 0) |
+| Runtime ONNX WASM embarqué | ~27 Mo, ligne budget bundle |
+| Modèles opt-in téléchargés (OPFS) | hors bundle, consentement explicite |
 | Documents RAG indexés | 2 000 |
 | Entrées de cache distillé | 512 |
 | Précalcul | idle seulement |
