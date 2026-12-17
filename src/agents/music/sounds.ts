@@ -187,6 +187,13 @@ export function presetFamily(preset: string): string {
   return 'synth';
 }
 
+/** Force « jouet » d'un preset (lames aiguës) : 1 = boîte à musique. */
+const TOY_PRESETS: Record<string, number> = {
+  musicbox: 1, glockenspiel: 0.95, celesta: 0.85, bells: 0.8, xylophone: 0.8,
+  kalimba: 0.65, marimba: 0.55, steelpan: 0.5, balafon: 0.45, mbira: 0.45,
+  squarelead: 0.7, whistle: 0.5,
+};
+
 export interface PresetScore {
   preset: string;
   total: number;
@@ -208,10 +215,15 @@ export function scorePresetChoices(
   opts: {
     role: TrackRole; mood: string; chosen?: string[];
     tasteWeights?: Record<string, number>;
+    genreId?: GenreId;
   },
 ): PresetScore[] {
-  const target = opts.role === 'melody' || opts.role === 'arp' ? 74
-    : opts.role === 'counter' ? 68 : opts.role === 'chords' || opts.role === 'pad' ? 62 : 66;
+  // anti-cartoon : la mélodie chante dans le registre d'une voix adulte
+  // (~62-79), pas dans les aigus de boîte à musique où vivaient cloches
+  // et célesta (registres confortables 64-96 / 60-96)
+  const darkMood = ['sombre', 'mélancolique', 'agressif'].includes(opts.mood);
+  const target = opts.role === 'melody' || opts.role === 'arp' ? (darkMood ? 69 : 71)
+    : opts.role === 'counter' ? 66 : opts.role === 'chords' || opts.role === 'pad' ? 60 : 64;
   const moodTagSet = moodTags(opts.mood);
   const chosen = (opts.chosen ?? []).filter((c) => SYNTH_PRESETS[c]);
   const brightnessOf = (preset: string) => {
@@ -238,10 +250,23 @@ export function scorePresetChoices(
     const diversity = chosen.some((c) => presetFamily(c) === family) ? -0.55 : 0.35;
     const taste = Math.log(Math.max(0.05, opts.tasteWeights?.[preset] ?? 1));
     const mood = info ? info.tags.filter((t) => moodTagSet.includes(t)).length * 0.3 : 0;
-    const total = register + masking + diversity + taste + mood;
+    // presets « jouet » : lames aiguës qui sonnent enfantin/cartoon dès
+    // qu'elles portent la mélodie. Pénalisés selon l'ambiance sombre et
+    // le genre (trap/drill/phonk sombres surtout ; afro/amapiano gardent
+    // marimba/kalimba, c'est leur matière, mais pas en registre aigu).
+    const toy = TOY_PRESETS[preset] ?? 0;
+    // arpège/doublure : la pénalité jouet vaut aussi en afro/amapiano
+    // (arpège cloches aigu mesuré en v3) — marimba/kalimba en mélodie
+    // y restent la matière, pas en doublure octave aiguë.
+    const genreToy = opts.genreId && ['trap', 'drill', 'phonk', 'rage'].includes(opts.genreId) ? 1
+      : opts.genreId && ['afrobeats', 'amapiano', 'afrotrap'].includes(opts.genreId)
+        ? (opts.role === 'arp' ? 0.9 : 0.35) : 0.6;
+    const toyPenalty = -toy * (darkMood ? 1.15 : 0.45) * genreToy
+      - (info && info.range[0] >= 64 && (opts.role === 'melody' || opts.role === 'arp') ? 0.35 : 0);
+    const total = register + masking + diversity + taste + mood + toyPenalty;
     return {
       preset, total, register, masking, diversity, taste, mood,
-      reason: `${preset} (${family}) registre ${register.toFixed(2)}, masquage ${masking.toFixed(2)}, diversité ${diversity.toFixed(2)}, goût ${taste.toFixed(2)}, ambiance ${mood.toFixed(2)}`,
+      reason: `${preset} (${family}) registre ${register.toFixed(2)}, masquage ${masking.toFixed(2)}, diversité ${diversity.toFixed(2)}, goût ${taste.toFixed(2)}, ambiance ${mood.toFixed(2)}${toyPenalty < -0.05 ? `, jouet ${toyPenalty.toFixed(2)}` : ''}`,
     };
   }).sort((a, b) => b.total - a.total);
 }
@@ -315,6 +340,32 @@ export function recordedInstrument(inst: InstrumentTrack | undefined, preset: st
 }
 
 /**
+ * Basse enregistrée (pack SFZ/SF2) pour les presets acoustiques :
+ * contrebasse/finger/pick/muted. Les 808/log/synth restent BeatCrew —
+ * c'est leur son, pas un pis-aller. Priorité SFZ via le finder.
+ */
+const RECORDED_BASS_PROGRAMS: Record<string, number[]> = {
+  upright: [32, 43],
+  finger: [33],
+  pickbass: [34],
+  mutedbass: [35, 33],
+};
+
+export function recordedBass(track: Track | null | undefined, banks: BankFinder | undefined, rng: Rng): string | null {
+  if (!banks || !track?.bass) return null;
+  const programs = RECORDED_BASS_PROGRAMS[track.bass.preset];
+  if (!programs || !rng.chance(0.85)) return null;
+  for (const program of programs) {
+    const ref = banks.program(program);
+    if (ref) {
+      track.bass.bank = ref;
+      return ref.name;
+    }
+  }
+  return null;
+}
+
+/**
  * The acoustic drums of a kit (kick, snare, hats, cymbals, toms, hand
  * percussion) played from a recorded kit of the user's banks. Returns the
  * kit's name, or null when there is none or nothing acoustic to replace.
@@ -359,11 +410,14 @@ export function makeInstrument(role: TrackRole, preset: string, mood: string, rn
   applyMacros(track, {
     brightness: dark ? 0.42 : bright ? 0.72 : 0.58,
     body: role === 'pad' || role === 'chords' ? 0.68 : 0.52,
-    attack: info.patch.attack !== undefined && info.patch.attack > 0.1 ? 0.25 : 0.78,
+    // macros relatives : 0,5 = attaque du preset intacte (pad lent reste
+    // lent), 0,65 = un peu plus mordant sans écraser l'enveloppe
+    attack: info.patch.attack !== undefined && info.patch.attack > 0.1 ? 0.5 : 0.65,
     buzz: info.tags.includes('world') ? 0.45 : 0.28,
   }, 'agent');
-  // le cutoff varié par varySynth reste la référence si macro neutre :
-  // applyMacros a posé un cutoff cohérent avec la brillance choisie.
+  // macros relatives au preset (voir applyMacros) : la variation
+  // varySynth du cutoff est la référence, la brillance la déplace
+  // d'au plus ~une octave — un piano mélancolique reste un piano.
   return { track, range: info.range };
 }
 

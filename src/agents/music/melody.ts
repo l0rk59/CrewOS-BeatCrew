@@ -63,7 +63,7 @@ const DEGREES: Record<string, Record<number, number>> = {
 const MOOD_EXPRESSION: Record<string, Omit<Expression, 'degrees'> & { degrees: keyof typeof DEGREES }> = {
   sombre: { lean: 0.35, modal: 0.6, degrees: 'dark', register: -4, contours: [['fall', 3], ['wave', 2], ['arch', 1]], sigh: 0.6 },
   agressif: { lean: 0.2, modal: 0.7, degrees: 'dark', register: -3, contours: [['wave', 2], ['fall', 2], ['arch', 1]], sigh: 0.3 },
-  'mélancolique': { lean: 0.45, modal: 0.35, degrees: 'sad', register: -1, contours: [['fall', 3], ['arch', 2], ['wave', 1]], sigh: 0.8 },
+  'mélancolique': { lean: 0.45, modal: 0.35, degrees: 'sad', register: -5, contours: [['fall', 3], ['arch', 2], ['wave', 1]], sigh: 0.8 },
   'épique': { lean: 0.25, modal: 0.4, degrees: 'epic', register: 1, contours: [['rise', 3], ['arch', 2], ['wave', 1]], sigh: 0.2 },
   planant: { lean: 0.35, modal: 0.3, degrees: 'dreamy', register: 2, contours: [['wave', 3], ['arch', 1], ['fall', 1]], sigh: 0.3 },
   chill: { lean: 0.3, modal: 0.25, degrees: 'warm', register: 0, contours: [['arch', 2], ['wave', 2], ['fall', 1]], sigh: 0.3 },
@@ -137,14 +137,21 @@ const HOOK_CELLS = [
   'x..x...x..x.x...',
   'x...x..x..x.....',
   '..x.x..x..x...x.',
+  // cellules adultes éparses (3-4 notes) : le hook trap mélancolique
+  // respire, il ne babille pas en croches de jeu vidéo
+  'x..x......x.....',
+  'x.....x...x.....',
+  '..x...x.....x...',
+  'x...x.....x.x...',
 ];
 
+// riff afro : 4-6 notes par mesure (avant jusqu'à 9, effet comptine)
 const RIFF_CELLS = [
   'x..x..x...x.x...',
-  'x.xx.x.xx.x.x.x.',
+  'x.xx..x...x.....',
   'x..x..x.x..x..x.',
   'x.x..x.x..x.x...',
-  '..x..x.x..x..x.x',
+  '..x..x.x..x..x..',
   'x..x.x..x..x.x..',
 ];
 
@@ -186,10 +193,11 @@ function makeCell(style: MelodyStyle, density: number, triplets: number, rng: Rn
     for (let s = 0; s < 16; s += grid) out.push({ step: s, len: grid * 0.9 });
     return { rhythm: out, cellBars: 1 };
   }
-  // hook: fewer notes when the brief is calm
+  // hook : 3-5 notes/mesure en densité normale (trap mélancolique),
+  // 4 max au calme, 5-7 seulement quand l'énergie le demande vraiment
   const pool = HOOK_CELLS.filter((c) => {
     const n = c.split('x').length - 1;
-    return density < 0.35 ? n <= 5 : density > 0.65 ? n >= 5 : true;
+    return density < 0.35 ? n <= 4 : density > 0.65 ? n >= 5 : n >= 3 && n <= 5;
   });
   let rhythm = cellFromString(rng.pick(pool.length ? pool : HOOK_CELLS), 0.55, rng);
   if (rng.chance(triplets)) {
@@ -416,7 +424,8 @@ function pitchHits(c: Ctx, hits: Hit[], contour: Contour, phraseStart: number, p
     step: Math.round(h.step * 1000) / 1000,
     len: Math.round(h.len * 100) / 100,
     pitch: pitches[i],
-    vel: Math.round(Math.max(0.4, Math.min(1, (isStrong(h, h.step) ? 0.86 : 0.72) + c.rng.gauss() * 0.04)) * 100) / 100,
+    // vélocités dynamiques : accents francs, notes faibles vraiment faibles
+    vel: Math.round(Math.max(0.35, Math.min(1, (isStrong(h, h.step) ? 0.88 : 0.62) + c.rng.gauss() * 0.07)) * 100) / 100,
   }));
 }
 
@@ -524,7 +533,7 @@ function arpDraft(c: Ctx, motif: Motif, bars: number, rng: Rng): Note[] {
       const idx = shape[i % shape.length] % tones.length;
       const step = b * 16 + h.step;
       if (step >= (b + chord.bars) * 16 + 16) return;
-      out.push({ step: Math.round(step * 1000) / 1000, len: Math.round(h.len * 100) / 100, pitch: tones[idx], vel: Math.round((i % 4 === 0 ? 0.84 : 0.66) * 100) / 100 });
+      out.push({ step: Math.round(step * 1000) / 1000, len: Math.round(h.len * 100) / 100, pitch: tones[idx], vel: Math.round(Math.max(0.35, Math.min(1, (i % 4 === 0 ? 0.85 : 0.58) + rng.gauss() * 0.04)) * 100) / 100 });
     });
   }
   return out;
@@ -621,8 +630,8 @@ function dedupe(notes: Note[]): Note[] {
 function targetPerBar(style: MelodyStyle, density: number): number {
   if (style === 'arp') return 8;
   if (style === 'sparse') return 1.5 + density * 2;
-  if (style === 'riff') return 4 + density * 3;
-  return 3 + density * 4;
+  if (style === 'riff') return 3.5 + density * 2.5;
+  return 2.5 + density * 3;
 }
 
 export function generateMelody(key: KeySignature, chords: ChordInfo[], p: MelodyParams, rng: Rng): MelodyResult {
