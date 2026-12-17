@@ -20,6 +20,7 @@ import {
   INSERT_PARAM_DEFAULTS, INSERT_WORKLET_PARAMS, createInsertNode,
   ensureInsertWorklet, insertWorkletReady,
 } from '../plugins/worklet';
+import { clamp } from '../../core/util';
 
 /** Poids mémoire d'un AudioData, en octets (échantillons float32). */
 function audioBytes(data: AudioData): number {
@@ -358,7 +359,52 @@ export function bindInsertParams(
     });
   }
 }
-const clamp = (v: number, lo: number, hi: number) => Math.max(lo, Math.min(hi, v));
+
+/**
+ * Fabrique de bindings partagée par les chaînes piste et master :
+ * priorité explicite vague 4 (un AudioParam partagé appartient au
+ * PREMIER plugin attaché qui le réclame, les suivants sont ignorés et
+ * le conflit journalisé), valeurs courantes appliquées sauf lanes
+ * automatisées planifiées par le scheduler, verrous gelés.
+ */
+function createPluginBinder(c: BaseAudioContext, step: number, skipAutomated?: boolean) {
+  const bindings: PluginBinding[] = [];
+  const conflicts: string[] = [];
+  const claimed = new Map<AudioParam, InternalPluginInstance>();
+  const automated = (inst: InternalPluginInstance, param: string) =>
+    !inst.locked.includes(param) && inst.automation.some((a) => a.param === param && a.points.length);
+  const value = (inst: InternalPluginInstance, param: string, fallback: number) => {
+    const v = pluginParamAt(inst, param, step);
+    return Number.isFinite(v) ? v : fallback;
+  };
+  const bind = (
+    inst: InternalPluginInstance, param: string, audioParam: AudioParam,
+    transform: (value: number) => number, fallback: number, exponential = false,
+  ) => {
+    const owner = claimed.get(audioParam);
+    if (owner && owner !== inst) {
+      conflicts.push(`${inst.pluginId}.${param} ignoré : nœud déjà piloté par ${owner.pluginId} (premier attaché gagne)`);
+      return;
+    }
+    claimed.set(audioParam, inst);
+    bindings.push({ inst, param, audioParam, transform, exponential });
+    if (!(skipAutomated && automated(inst, param))) {
+      setSmooth(audioParam, transform(value(inst, param, fallback)), c, false);
+    }
+  };
+  /** Lie un insert worklet et applique ses valeurs courantes. */
+  const applyInsert = (inst: InternalPluginInstance, node: AudioWorkletNode) => {
+    const before = bindings.length;
+    bindInsertParams(bindings, inst, node);
+    for (const binding of bindings.slice(before)) {
+      if (!(skipAutomated && automated(inst, binding.param))) {
+        const fallback = INSERT_PARAM_DEFAULTS[inst.pluginId as InsertPluginId][binding.param] ?? 0;
+        setSmooth(binding.audioParam, binding.transform(value(inst, binding.param, fallback)), c, false);
+      }
+    }
+  };
+  return { bindings, conflicts, bind, applyInsert, value };
+}
 
 export class ChannelStrip {
   readonly input: GainNode;
@@ -785,48 +831,13 @@ export class ChannelStrip {
       ...this.inserts.sync(list.filter((inst) => inst.position !== 'post')),
       ...this.postInserts.sync(list.filter((inst) => inst.position === 'post')),
     ]);
-    const bindings: PluginBinding[] = [];
-    // Priorité explicite vague 4 : un AudioParam partagé appartient au
-    // PREMIER plugin attaché qui le réclame ; les suivants sont ignorés
-    // et le conflit est journalisé (jamais d'écrasement silencieux).
-    const claimed = new Map<AudioParam, InternalPluginInstance>();
-    const conflicts: string[] = [];
-    const bind = (
-      inst: InternalPluginInstance, param: string, audioParam: AudioParam,
-      transform: (value: number) => number, fallback: number, exponential = false,
-    ) => {
-      const owner = claimed.get(audioParam);
-      if (owner && owner !== inst) {
-        conflicts.push(`${inst.pluginId}.${param} ignoré : nœud déjà piloté par ${owner.pluginId} (premier attaché gagne)`);
-        return;
-      }
-      claimed.set(audioParam, inst);
-      bindings.push({ inst, param, audioParam, transform, exponential });
-      const automated = !inst.locked.includes(param)
-        && inst.automation.some((a) => a.param === param && a.points.length);
-      if (!(opts.skipAutomated && automated)) {
-        const value = pluginParamAt(inst, param, step);
-        setSmooth(audioParam, transform(Number.isFinite(value) ? value : fallback), c, false);
-      }
-    };
+    const { bindings, conflicts, bind, applyInsert, value } =
+      createPluginBinder(c, step, opts.skipAutomated);
     for (const inst of list) {
-      const v = (param: string, fallback: number) => {
-        const value = pluginParamAt(inst, param, step);
-        return Number.isFinite(value) ? value : fallback;
-      };
+      const v = (param: string, fallback: number) => value(inst, param, fallback);
       const insertNode = insertNodes.get(inst);
       if (insertNode) {
-        const before = bindings.length;
-        bindInsertParams(bindings, inst, insertNode);
-        // applique les valeurs courantes (sauf lanes planifiées par le scheduler)
-        for (const binding of bindings.slice(before)) {
-          const automated = !inst.locked.includes(binding.param)
-            && inst.automation.some((a) => a.param === binding.param && a.points.length);
-          if (!(opts.skipAutomated && automated)) {
-            const fallback = INSERT_PARAM_DEFAULTS[inst.pluginId as InsertPluginId][binding.param] ?? 0;
-            setSmooth(binding.audioParam, binding.transform(v(binding.param, fallback)), c, false);
-          }
-        }
+        applyInsert(inst, insertNode);
         continue;
       }
       switch (inst.pluginId) {
@@ -1355,47 +1366,13 @@ export class MasterBus {
     const list = (instances ?? []).filter((inst) => !inst.bypass);
     const has = (id: string) => list.some((inst) => inst.pluginId === id);
     const insertNodes = this.inserts.sync(list);
-    const bindings: PluginBinding[] = [];
-    // Priorité explicite vague 4 : un AudioParam partagé appartient au
-    // PREMIER plugin attaché qui le réclame ; les suivants sont ignorés
-    // et le conflit est journalisé (jamais d'écrasement silencieux).
-    const claimed = new Map<AudioParam, InternalPluginInstance>();
-    const conflicts: string[] = [];
-    const bind = (
-      inst: InternalPluginInstance, param: string, audioParam: AudioParam,
-      transform: (value: number) => number, fallback: number, exponential = false,
-    ) => {
-      const owner = claimed.get(audioParam);
-      if (owner && owner !== inst) {
-        conflicts.push(`${inst.pluginId}.${param} ignoré : nœud déjà piloté par ${owner.pluginId} (premier attaché gagne)`);
-        return;
-      }
-      claimed.set(audioParam, inst);
-      bindings.push({ inst, param, audioParam, transform, exponential });
-      const automated = !inst.locked.includes(param)
-        && inst.automation.some((a) => a.param === param && a.points.length);
-      if (!(opts.skipAutomated && automated)) {
-        const value = pluginParamAt(inst, param, step);
-        setSmooth(audioParam, transform(Number.isFinite(value) ? value : fallback), c, false);
-      }
-    };
+    const { bindings, conflicts, bind, applyInsert, value } =
+      createPluginBinder(c, step, opts.skipAutomated);
     for (const inst of list) {
-      const v = (param: string, fallback: number) => {
-        const value = pluginParamAt(inst, param, step);
-        return Number.isFinite(value) ? value : fallback;
-      };
+      const v = (param: string, fallback: number) => value(inst, param, fallback);
       const insertNode = insertNodes.get(inst);
       if (insertNode) {
-        const before = bindings.length;
-        bindInsertParams(bindings, inst, insertNode);
-        for (const binding of bindings.slice(before)) {
-          const automated = !inst.locked.includes(binding.param)
-            && inst.automation.some((a) => a.param === binding.param && a.points.length);
-          if (!(opts.skipAutomated && automated)) {
-            const fallback = INSERT_PARAM_DEFAULTS[inst.pluginId as InsertPluginId][binding.param] ?? 0;
-            setSmooth(binding.audioParam, binding.transform(v(binding.param, fallback)), c, false);
-          }
-        }
+        applyInsert(inst, insertNode);
         continue;
       }
       switch (inst.pluginId) {
