@@ -10,9 +10,14 @@
 export const SUBGENRE_IDS = [
   'rap-neutre', 'rap-melancolique', 'rap-sombre', 'rap-drill', 'rap-cloud',
   'rap-boombap', 'rap-festif', 'rap-epique',
+  'rap-phonk-drift', 'rap-phonk-memphis', 'rap-rage',
   'afro-neutre', 'afro-solaire', 'afro-love', 'afro-amapiano', 'afro-trap',
+  'afro-private',
   'club-neutre', 'club-deep', 'club-garage', 'club-liquid', 'club-dark-dnb',
-  'latin-neutre', 'latin-romantico', 'latin-perreo',
+  'club-jersey',
+  'latin-neutre', 'latin-romantico', 'latin-perreo', 'latin-sombre',
+  'soul-neutre', 'soul-nocturne', 'soul-trap-soul',
+  'soul-lofi-neutre', 'soul-lofi-jazzy', 'soul-lofi-pluie',
 ] as const;
 
 export type SubgenreId = (typeof SUBGENRE_IDS)[number];
