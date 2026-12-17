@@ -563,12 +563,14 @@ export function bandmatesCounter(input: Project, opts: { seed?: number; patternI
   };
 }
 
-/** Presets d'écoute : filtres réels appliqués en prévisualisation, étiquetés approximations. */
-export const LISTENING_WORLDS: Record<string, { label: string; lowpassHz: number; highpassHz: number; note: string }> = {
-  voiture: { label: 'Voiture', lowpassHz: 9000, highpassHz: 60, note: 'approximation : graves gonflés, aigus voilés' },
-  telephone: { label: 'Téléphone', lowpassHz: 6500, highpassHz: 400, note: 'approximation : pas de sub, médiums en avant' },
-  club: { label: 'Club', lowpassHz: 16000, highpassHz: 30, note: 'approximation : sub présent, aigus ouverts' },
-  casque: { label: 'Casque', lowpassHz: 20000, highpassHz: 20, note: 'référence quasi neutre' },
+/** Presets d'écoute : filtres réels sur le rendu (module-engines), approximations étiquetées. */
+export const LISTENING_WORLDS: Record<string, {
+  label: string; lowpassHz: number; highpassHz: number; mono: boolean; bassBoostDb: number; note: string;
+}> = {
+  voiture: { label: 'Voiture', lowpassHz: 9000, highpassHz: 60, mono: false, bassBoostDb: 4, note: 'approximation : graves gonflés, aigus voilés' },
+  telephone: { label: 'Téléphone', lowpassHz: 6500, highpassHz: 400, mono: true, bassBoostDb: 0, note: 'approximation : mono, pas de sub, médiums en avant' },
+  club: { label: 'Club', lowpassHz: 16000, highpassHz: 30, mono: false, bassBoostDb: 3, note: 'approximation : sub présent, aigus ouverts' },
+  casque: { label: 'Casque', lowpassHz: 20000, highpassHz: 20, mono: false, bassBoostDb: 0, note: 'référence quasi neutre' },
 };
 
 /** Parse un CSV de stats audience importé (colonnes libres, totaux réels). */
