@@ -51,4 +51,11 @@
 }
 .pts2-tappad:active { transform: scale(0.99); }
 .pts2-tappad span { font-weight: 450; opacity: 0.75; }
-.pts2-message { margin-top: 10px; }
+.pts2-message {
+  margin-top: 10px; position: sticky; bottom: 8px; z-index: 5;
+  background: var(--panel); border: 1px solid var(--line);
+  border-radius: 12px; padding: 10px 12px;
+}
+.pts2-track-row { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
+.pts2-track-open { flex: 1 1 180px; justify-content: flex-start; text-align: left; }
+.pts2-verdicts { display: inline-flex; gap: 6px; flex: none; }

@@ -17,3 +17,10 @@ export function barsLabel(lengthSteps: number): string {
     : bars.toFixed(2).replace(/0$/, '').replace('.', ',');
   return `${text} mes.`;
 }
+
+/** Taille en unités décimales FR (ko/Mo/Go), virgule décimale. */
+export function formatBytesFr(bytes: number, moDecimals = 0): string {
+  if (bytes >= 1e9) return `${(bytes / 1e9).toFixed(2).replace('.', ',')} Go`;
+  if (bytes >= 1e6) return `${(bytes / 1e6).toFixed(moDecimals).replace('.', ',')} Mo`;
+  return `${Math.max(1, Math.round(bytes / 1e3))} ko`;
+}
