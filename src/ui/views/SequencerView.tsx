@@ -130,7 +130,9 @@ const Row = memo(function Row({ track, notes, start, count, tool, selected, low,
                 className={`step ${beat ? 'beat' : ''} ${on ? 'on' : ''}`}
                 style={{ ['--c' as string]: track.color }}
                 onClick={() => toggleDrum(track.id, c, tool)}
-                aria-label={`${track.name}, pas ${c + 1}${cycle && beat ? `, accent du cycle ${cycle.name}` : ''}`}
+                // le texte visible « ×N » du roll doit être DANS le nom
+                // accessible (WCAG 2.5.3 label-content-name-mismatch, CI #16)
+                aria-label={`${track.name}, pas ${c + 1}${list.length > 1 ? `, roll ×${list.length}` : ''}${cycle && beat ? `, accent du cycle ${cycle.name}` : ''}`}
                 aria-pressed={on}
                 data-r={rowIndex}
                 data-c={c}
@@ -147,7 +149,7 @@ const Row = memo(function Row({ track, notes, start, count, tool, selected, low,
               key={c}
               className={`melodic-cell ${beat ? 'beat' : ''}`}
               style={{ ['--c' as string]: track.color, background: beat ? 'var(--panel3)' : undefined }}
-              aria-label={`${track.name}, pas ${c + 1}${list.length ? `, ${list.length} note${list.length > 1 ? 's' : ''}` : ''} : ouvrir dans le piano roll`}
+              aria-label={`${track.name}, pas ${c + 1}${list.length ? `, ${list.length} note${list.length > 1 ? 's' : ''}` : ''}${list.some((n) => n.slide) ? ', glissé ↗' : ''} : ouvrir dans le piano roll`}
               data-r={rowIndex}
               data-c={c}
               tabIndex={tabStop && c === start ? 0 : -1}

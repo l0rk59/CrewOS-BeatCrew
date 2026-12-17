@@ -157,10 +157,16 @@ export function SongView() {
             )}
             <div className="spacer" />
             <button className="btn small" onClick={() => playFrom(project.sections.indexOf(sel))}><Icon name="play" /> Jouer d’ici</button>
-            <button className="btn icon small" onClick={() => move(-1)} aria-label={`Déplacer la section ${sel.name} vers la gauche`}><Icon name="chevronL" /></button>
-            <button className="btn icon small" onClick={() => move(1)} aria-label={`Déplacer la section ${sel.name} vers la droite`}><Icon name="chevronR" /></button>
+            <button className="btn icon small" onClick={() => move(-1)} disabled={project.sections.indexOf(sel) <= 0}
+              title={project.sections.indexOf(sel) <= 0 ? 'Déjà la première section' : undefined}
+              aria-label={`Déplacer la section ${sel.name} vers la gauche`}><Icon name="chevronL" /></button>
+            <button className="btn icon small" onClick={() => move(1)} disabled={project.sections.indexOf(sel) >= project.sections.length - 1}
+              title={project.sections.indexOf(sel) >= project.sections.length - 1 ? 'Déjà la dernière section' : undefined}
+              aria-label={`Déplacer la section ${sel.name} vers la droite`}><Icon name="chevronR" /></button>
             <button className="btn icon small" onClick={duplicate} aria-label={`Dupliquer la section ${sel.name}`}><Icon name="copy" /></button>
-            <button className="btn icon small danger" onClick={remove} aria-label={`Supprimer la section ${sel.name}`}><Icon name="trash" /></button>
+            <button className="btn icon small danger" onClick={remove} disabled={project.sections.length <= 1}
+              title={project.sections.length <= 1 ? 'Un morceau garde au moins une section' : undefined}
+              aria-label={`Supprimer la section ${sel.name}`}><Icon name="trash" /></button>
           </div>
           <div className="field" role="group" aria-label="Pistes jouées dans cette section">
             <label>Pistes jouées dans cette section</label>

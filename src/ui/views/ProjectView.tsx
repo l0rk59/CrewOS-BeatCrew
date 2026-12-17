@@ -4,8 +4,8 @@ import { keyLabel } from '../../core/theory';
 import { formatClock, songDurationSeconds } from '../../core/project';
 import { useStore } from '../../state/store';
 import { db, type ProjectInfo } from '../../state/db';
-import { assertImportSize, checkWatermark, exportLossless, exportMidi, exportMp3, exportProjectFile, exportStems, exportWav, importAudio, MAX_PROJECT_FILE_BYTES, STEMS_EXPORT_NOTE } from '../../state/files';
-import { LOUDNESS_PRESETS, type LoudnessPresetId } from '../../audio/loudness-presets';
+import { assertImportSize, checkWatermark, exportLossless, exportMidi, exportMp3, exportOneTap, exportProRelease, exportProjectFile, exportStems, exportWav, exportDawBundle, exportMusicXml, importAudio, MAX_PROJECT_FILE_BYTES, STEMS_EXPORT_NOTE } from '../../state/files';
+import { LOUDNESS_PRESETS, PLATFORM_PRESETS, type AnyLoudnessPresetId, type LoudnessPresetId } from '../../audio/loudness-presets';
 import { importMidiToProject } from '../../audio/midi-import';
 import { deleteStoredProject, importProject, newEmptyProject, openStoredProject, recoverProjectConflict, saveNow } from '../../state/session';
 import { pickFile, platform, confirmAction } from '../../platform';
@@ -35,6 +35,8 @@ export function ProjectView() {
   const [busy, setBusy] = useState('');
   const [progress, setProgress] = useState<number | null>(null);
   const [loudness, setLoudness] = useState<LoudnessPresetId | ''>('streaming');
+  const [platformPreset, setPlatformPreset] = useState<AnyLoudnessPresetId>('spotify');
+  const [oneTapReport, setOneTapReport] = useState<string[]>([]);
   const [midiReport, setMidiReport] = useState<string[]>([]);
   const toast = useStore.getState().toast;
 
@@ -95,14 +97,54 @@ export function ProjectView() {
           <h2 className="h3">Exporter</h2>
           <p className="small muted">Le rendu se fait sur l’appareil{platform.isAndroid ? ', puis Android propose de l’enregistrer ou de l’envoyer' : ''}.</p>
           <div className="row wrap sb-export-grid" style={{ gap: 8 }}>
-            <button className="btn primary" style={{ flex: '1 1 160px', minHeight: 48 }} disabled={!!busy} onClick={() => void run('Rendu du morceau…', () => exportWav(project, 'song', undefined, 24, (m) => toast(m, 'error'), (m) => toast(m)))}><Icon name="download" /> WAV du morceau</button>
+            <button className="btn primary" style={{ flex: '1 1 100%', minHeight: 56 }} disabled={!!busy} onClick={() => void run('Export un tap vérifié…', async () => {
+              const { where, report } = await exportOneTap(project, platformPreset, (m) => toast(m, 'error'), (m) => toast(m));
+              setOneTapReport([
+                report.message,
+                report.sourceNote,
+                ...report.files.map((f) => `${f.name} (${Math.round(f.bytes / 1024)} Ko) : ${f.checks.join(' · ')}`),
+              ]);
+              return where;
+            })}><Icon name="download" /> Export un tap : WAV + MP3 + FLAC + pochette (vérifié)</button>
+            <button className="btn primary" style={{ flex: '1 1 100%', minHeight: 56 }} disabled={!!busy} onClick={() => void run('Sortie pro prête à publier…', async () => {
+              const { where, bundle } = await exportProRelease(project, platformPreset, (m) => toast(m, 'error'), (m) => toast(m));
+              setOneTapReport([
+                bundle.message,
+                ...bundle.readiness.checks.map((c) => `${c.status === 'ok' ? '✅' : c.status === 'warning' ? '⚠️' : '⛔'} ${c.label} : ${c.detail}`),
+              ]);
+              return where;
+            })}><Icon name="download" /> Sortie pro : prêt à publier (pochette 3000, promo, droits, checklist)</button>
+            <button className="btn" style={{ flex: '1 1 160px', minHeight: 48 }} disabled={!!busy} onClick={() => void run('Rendu du morceau…', () => exportWav(project, 'song', undefined, 24, (m) => toast(m, 'error'), (m) => toast(m)))}><Icon name="download" /> WAV du morceau</button>
             <button className="btn" style={{ flex: '1 1 160px', minHeight: 48 }} disabled={!!busy} onClick={() => void run('Rendu et encodage MP3…', () => exportMp3(project, 'song', undefined, (m) => toast(m, 'error'), (m) => toast(m)))}><Icon name="download" /> MP3 du morceau</button>
             <button className="btn" style={{ flex: '1 1 160px', minHeight: 48 }} disabled={!!busy} onClick={() => void run('Rendu du pattern (×2 + queue)…', () => exportWav(project, 'pattern', patternId, 24, (m) => toast(m, 'error'), (m) => toast(m)))}><Icon name="download" /> WAV pattern ×2 + queue</button>
             <button className="btn" style={{ flex: '1 1 160px', minHeight: 48 }} disabled={!!busy} onClick={() => void run('Rendu des stems…', () => exportStems(project, playMode, patternId, (d, t) => setProgress(t ? d / t : 0), (m) => toast(m, 'error')))}><Icon name="layers" /> Stems (ZIP)</button>
             <button className="btn" style={{ flex: '1 1 160px', minHeight: 48 }} disabled={!!busy} onClick={() => void run('MIDI…', () => exportMidi(project, playMode, patternId))}><Icon name="piano" /> MIDI</button>
+            <button className="btn" style={{ flex: '1 1 160px', minHeight: 48 }} disabled={!!busy} onClick={() => void run('Partition…', () => exportMusicXml(project, playMode, patternId))}><Icon name="piano" /> Partition (MusicXML)</button>
+            <button className="btn primary" style={{ flex: '1 1 100%', minHeight: 52 }} disabled={!!busy} onClick={() => void run('Bundle DAW pro (stems + MIDI + partition)…', () => exportDawBundle(project, playMode, patternId, (d, t) => setProgress(t ? d / t : 0), (m) => toast(m, 'error')))}><Icon name="layers" /> Mode studio pro : bundle DAW (stems + MIDI global/par piste + partition + projet)</button>
             <button className="btn" style={{ flex: '1 1 160px', minHeight: 48 }} disabled={!!busy} onClick={() => void run('Rendu et encodage FLAC…', () => exportLossless(project, 'song', 'flac', undefined, { loudness: loudness || null }, (m) => toast(m, 'error'), (m) => toast(m)))}><Icon name="download" /> FLAC du morceau</button>
             <button className="btn" style={{ flex: '1 1 160px', minHeight: 48 }} disabled={!!busy} onClick={() => void run('Rendu et encodage Ogg FLAC…', () => exportLossless(project, 'song', 'ogg', undefined, { loudness: loudness || null }, (m) => toast(m, 'error'), (m) => toast(m)))}><Icon name="download" /> Ogg (FLAC) du morceau</button>
             <button className="btn" style={{ flex: '1 1 160px', minHeight: 48 }} disabled={!!busy} onClick={() => void run('Projet…', () => exportProjectFile(project))}><Icon name="folder" /> Fichier projet (.beatcrew)</button>
+          </div>
+          <div className="field">
+            <label htmlFor="platform-preset">Plateforme (export un tap)</label>
+            <select id="platform-preset" value={platformPreset} onChange={(e) => setPlatformPreset(e.target.value as AnyLoudnessPresetId)}>
+              <optgroup label="Plateformes">
+                {PLATFORM_PRESETS.map((preset) => <option key={preset.id} value={preset.id}>{preset.label} — {preset.source}</option>)}
+              </optgroup>
+              <optgroup label="Destinations génériques">
+                {LOUDNESS_PRESETS.map((preset) => <option key={preset.id} value={preset.id}>{preset.label}</option>)}
+              </optgroup>
+            </select>
+            <p className="tiny muted">
+              Un tap = WAV 24 bits, MP3 320, FLAC, pochette générée et manifeste, au niveau
+              LUFS/true-peak de la plateforme, métadonnées embarquées, sans paroles.
+              Chaque fichier est relu et mesuré avant livraison ; le rapport ci-dessous dit ce qui a été vérifié.
+            </p>
+            {oneTapReport.length > 0 && (
+              <ul className="feed mono" aria-label="Rapport d’export un tap">
+                {oneTapReport.map((line, i) => <li key={i}><div className="feed-item static"><span>{line}</span></div></li>)}
+              </ul>
+            )}
           </div>
           <div className="field">
             <label htmlFor="loudness-preset">Loudness de destination (FLAC / Ogg)</label>
@@ -122,7 +164,7 @@ export function ProjectView() {
               {progress !== null && <div className="progress"><i style={{ width: `${Math.round(progress * 100)}%` }} /></div>}
             </div>
           )}
-          <p className="tiny muted">Stems et MIDI suivent le mode de lecture choisi en haut ({playMode === 'song' ? 'morceau' : 'pattern'}). MP3 à 320 kbit/s (encodeur LAME). L’export pattern joue le pattern 2 fois puis laisse 2 s de queue d’effets : ce n’est pas une boucle seamless à reboucler telle quelle dans un DAW. {STEMS_EXPORT_NOTE}</p>
+          <p className="tiny muted">Stems, MIDI, partition et bundle DAW suivent le mode de lecture choisi en haut ({playMode === 'song' ? 'morceau' : 'pattern'}). MP3 à 320 kbit/s (encodeur LAME). L’export pattern joue le pattern 2 fois puis laisse 2 s de queue d’effets : ce n’est pas une boucle seamless à reboucler telle quelle dans un DAW. {STEMS_EXPORT_NOTE}</p>
           <p className="tiny muted">
             Chaque fichier audio exporté porte un filigrane inaudible et ses métadonnées indiquent qu’il a été créé avec des agents d’IA (règlement européen sur l’IA, art. 50). Le filigrane résiste au MP3, aux coupes et au changement de volume.{' '}
             <button className="link" disabled={!!busy} onClick={() => void pickFile('audio/*,.wav,.mp3,.ogg,.flac,.m4a').then((f) => void (f[0] && run('Recherche du filigrane…', async () => {
