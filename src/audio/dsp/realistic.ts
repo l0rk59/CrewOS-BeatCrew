@@ -11,21 +11,12 @@
 
 import type { AudioData, Project, Track } from '../../core/types';
 import { audioQc } from './excellence';
+import { clamp, finiteOr as finite } from '../../core/util';
+import { mulberry32 as seededRandom } from '../../core/random';
 
-const clamp = (v: number, lo: number, hi: number) => Math.max(lo, Math.min(hi, v));
-const finite = (v: number, fallback: number) => (Number.isFinite(v) ? v : fallback);
 
 /** PRNG déterministe (mulberry32) : rendus reproductibles, A/B honnêtes. */
-export function seededRandom(seed: number): () => number {
-  let a = seed >>> 0 || 1;
-  return () => {
-    a = (a + 0x6d2b79f5) >>> 0;
-    let t = a;
-    t = Math.imul(t ^ (t >>> 15), t | 1);
-    t ^= t + Math.imul(t ^ (t >>> 7), t | 61);
-    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
-  };
-}
+export { seededRandom };
 
 export const midiToFreq = (midi: number) => 440 * 2 ** ((clamp(midi, 0, 127) - 69) / 12);
 

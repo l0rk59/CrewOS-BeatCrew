@@ -12,16 +12,14 @@ import type { AudioData, DrumGrid, ProductionProfile } from '../../core/types';
 
 export type { DrumGrid, ProductionProfile };
 import { fft, measureLoudness } from './analysis';
+import { percentile as percentileSorted } from '../../core/util';
 import { Biquad } from './filters';
 
 const THIRD_OCTAVES = [31.5, 40, 50, 63, 80, 100, 125, 160, 200, 250, 315, 400, 500, 630, 800, 1000, 1250, 1600, 2000, 2500, 3150, 4000, 5000, 6300, 8000, 10000];
 const NOTE = ['C', 'C#', 'D', 'D#', 'E', 'F', 'F#', 'G', 'G#', 'A', 'A#', 'B'];
 
-function percentile(values: number[], p: number): number {
-  if (values.length === 0) return 0;
-  const s = [...values].sort((a, b) => a - b);
-  return s[Math.min(s.length - 1, Math.max(0, Math.floor(p * (s.length - 1))))];
-}
+const percentile = (values: number[], p: number): number =>
+  percentileSorted([...values].sort((a, b) => a - b), p);
 
 /** What the spectrum pass gives: energy, chroma and the mean spectrum (46 ms frames). */
 interface Frames {
