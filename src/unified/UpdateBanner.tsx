@@ -68,10 +68,10 @@ export function UpdateBanner() {
       <span style={{ flex: 1 }}>
         {msg || `${check.message}${check.manifest?.notes ? ` ${check.manifest.notes}` : ''}`}
       </span>
-      <button type="button" className="btn small primary" disabled={busy} onClick={() => void install()}>
+      <button className="btn small primary" disabled={busy} onClick={() => void install()}>
         Mettre à jour
       </button>
-      <button type="button" className="btn small ghost" onClick={() => setDismissed(true)}>Plus tard</button>
+      <button className="btn small ghost" onClick={() => setDismissed(true)}>Plus tard</button>
     </div>
   );
 }

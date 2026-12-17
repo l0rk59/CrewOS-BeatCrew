@@ -161,7 +161,7 @@ export function InternalPlugins() {
       {/* group, pas list : les enfants sont des boutons de sélection, pas des listitem (axe aria-required-children, CI #16) */}
       <div className="row wrap" role="group" aria-label="Plugins">
         {INTERNAL_PLUGINS.map((p) => (
-          <button key={p.id} type="button" className={p.id === selectedId ? 'chip on' : 'chip'}
+          <button key={p.id} className={p.id === selectedId ? 'chip on' : 'chip'}
             aria-pressed={p.id === selectedId} onClick={() => setSelectedId(p.id)}>
             {p.name}
           </button>
@@ -188,13 +188,13 @@ export function InternalPlugins() {
         <p role="status">Placement : {placement.note} {PLUGIN_CONFLICT_RULE}</p>
         <div className="row wrap" style={{ alignItems: 'center', gap: 8 }}>
           <span>Destination</span>
-          <button type="button" className={target === 'track' ? 'chip on' : 'chip'}
+          <button className={target === 'track' ? 'chip on' : 'chip'}
             aria-pressed={target === 'track'} disabled={!placement.track}
             title={placement.track ? undefined : placement.note}
             onClick={() => setTargetChoice('track')}>
             Piste{placement.track ? '' : ' (impossible)'}
           </button>
-          <button type="button" className={target === 'master' ? 'chip on' : 'chip'}
+          <button className={target === 'master' ? 'chip on' : 'chip'}
             aria-pressed={target === 'master'} disabled={!placement.master}
             title={placement.master ? undefined : placement.note}
             onClick={() => setTargetChoice('master')}>
@@ -217,29 +217,29 @@ export function InternalPlugins() {
         )}
         <div className="row wrap">
           {attached
-            ? <button type="button" className="chip" onClick={detach}>Détacher</button>
-            : <button type="button" className="chip on" onClick={attach} disabled={!compat.ok}
+            ? <button className="chip" onClick={detach}>Détacher</button>
+            : <button className="chip on" onClick={attach} disabled={!compat.ok}
                 title={compat.ok ? undefined : compat.warning}>
                 {plugin.kind === 'instrument' ? `Attacher l’instrument à ${track?.name ?? 'la piste'}` : 'Attacher en temps réel'}
               </button>}
         </div>
         <p role={workletStatus === 'unavailable' ? 'alert' : 'status'}>
           Worklet d’inserts : {WORKLET_LABELS[workletStatus]}.
-          {' '}<button type="button" className="chip" onClick={() => void checkWorklet()}>Vérifier / préparer</button>
+          {' '}<button className="chip" onClick={() => void checkWorklet()}>Vérifier / préparer</button>
         </p>
         <div className="row wrap">
           {(['auto', 'assisté', 'manuel'] as const).map((m) => (
-            <button key={m} type="button" className={inst.mode === m ? 'chip on' : 'chip'}
+            <button key={m} className={inst.mode === m ? 'chip on' : 'chip'}
               aria-pressed={inst.mode === m} onClick={() => update({ ...inst, mode: m })}>{m}</button>
           ))}
-          <button type="button" className={inst.bypass ? 'chip on' : 'chip'} aria-pressed={inst.bypass}
+          <button className={inst.bypass ? 'chip on' : 'chip'} aria-pressed={inst.bypass}
             onClick={() => update({ ...inst, bypass: !inst.bypass })}>Bypass</button>
-          <button type="button" className="chip" onClick={() => update({ ...inst, snapshotA: { ...inst.params } })}>Snapshot A</button>
-          <button type="button" className="chip" disabled={!inst.snapshotA}
+          <button className="chip" onClick={() => update({ ...inst, snapshotA: { ...inst.params } })}>Snapshot A</button>
+          <button className="chip" disabled={!inst.snapshotA}
             title={inst.snapshotA ? 'Réappliquer les paramètres du snapshot A (verrouillés)' : 'Aucun snapshot A enregistré'}
             onClick={() => update(recallPluginSnapshot(inst, 'A'))}>Rappeler A</button>
-          <button type="button" className="chip" onClick={() => update({ ...inst, snapshotB: { ...inst.params } })}>Snapshot B</button>
-          <button type="button" className="chip" disabled={!inst.snapshotB}
+          <button className="chip" onClick={() => update({ ...inst, snapshotB: { ...inst.params } })}>Snapshot B</button>
+          <button className="chip" disabled={!inst.snapshotB}
             title={inst.snapshotB ? 'Réappliquer les paramètres du snapshot B (verrouillés)' : 'Aucun snapshot B enregistré'}
             onClick={() => update(recallPluginSnapshot(inst, 'B'))}>Rappeler B</button>
         </div>
@@ -256,7 +256,7 @@ export function InternalPlugins() {
                 title={wired ? undefined : 'Paramètre non branché sur le moteur : conservé, sans effet sonore'}
                 onChange={(e) => update(setPluginParam(inst, spec.id, Number(e.target.value), 'manuel'), `plugin:${stateKey}:${spec.id}`)} />
             </label>
-            <button type="button" className={inst.locked.includes(spec.id) ? 'chip on' : 'chip'}
+            <button className={inst.locked.includes(spec.id) ? 'chip on' : 'chip'}
               aria-pressed={inst.locked.includes(spec.id)}
               aria-label={`${inst.locked.includes(spec.id) ? 'Déverrouiller' : 'Verrouiller'} ${spec.label}`}
               title={inst.locked.includes(spec.id)
@@ -265,7 +265,7 @@ export function InternalPlugins() {
               onClick={() => update(togglePluginLock(inst, spec.id))}>
               {inst.locked.includes(spec.id) ? '🔒 déverrouiller' : '🔓 verrouiller'}
             </button>
-            <button type="button" className={learnArmed === spec.id ? 'chip on' : 'chip'}
+            <button className={learnArmed === spec.id ? 'chip on' : 'chip'}
               aria-pressed={learnArmed === spec.id}
               aria-label={learnArmed === spec.id
                 ? `MIDI Learn… bouge un CC — MIDI Learn pour ${spec.label}`
@@ -277,7 +277,7 @@ export function InternalPlugins() {
               {learnArmed === spec.id ? 'MIDI Learn… bouge un CC' : inst.midiLearn[spec.id] !== undefined ? `MIDI CC ${inst.midiLearn[spec.id]}` : 'MIDI Learn'}
             </button>
             {inst.midiLearn[spec.id] !== undefined && (
-              <button type="button" className="chip" aria-label={`✕ CC — Effacer l’assignation MIDI de ${spec.label}`}
+              <button className="chip" aria-label={`✕ CC — Effacer l’assignation MIDI de ${spec.label}`}
                 onClick={() => {
                   const midiLearn = { ...inst.midiLearn };
                   delete midiLearn[spec.id];

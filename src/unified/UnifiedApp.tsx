@@ -6,7 +6,7 @@ import { StoreProvider, useStore as useCrewStore } from '../crewos/core/store';
 // n'en a pas besoin pour peindre. Chargé dès le premier rendu, en parallèle.
 const AiProvider = lazy(() => import('../crewos/core/aiStore').then((m) => ({ default: m.AiProvider })));
 import { newId } from '../crewos/core/workspace';
-import { DESTINATIONS, PRIMARY_MOBILE, unifiedSearch, type SearchHit, type Surface } from './navigation';
+import { TABS, locateSurface, resolveTabId, tabSurfaces, unifiedSearch, type SearchHit, type Surface } from './navigation';
 import { altDestinationIndex, isTypingTarget, parseQuickIdea } from './shortcuts';
 import type { A11yPrefs } from './MobileChrome';
 const MiniTransport = lazy(() => import('./MobileChrome').then((m) => ({ default: m.MiniTransport })));
@@ -15,7 +15,7 @@ const HearingBanner = lazy(() => import('./HearingBanner').then((m) => ({ defaul
 const UpdateBanner = lazy(() => import('./UpdateBanner').then((m) => ({ default: m.UpdateBanner })));
 const AutoCrewBanner = lazy(() => import('../ui/views/AutoCrewBanner').then((m) => ({ default: m.AutoCrewBanner })));
 const MenuPanel = lazy(() => import('./MobileChrome').then((m) => ({ default: m.MenuPanel })));
-const PlusPanel = lazy(() => import('./MobileChrome').then((m) => ({ default: m.PlusPanel })));
+const TabList = lazy(() => import('./MobileChrome').then((m) => ({ default: m.TabList })));
 const DawHome = lazy(() => import('./MobileChrome').then((m) => ({ default: m.DawHome })));
 import { setSettingsSaveErrorHandler } from '../state/settings';
 import {
@@ -87,13 +87,13 @@ function Loading({ label }: { label: string }) {
 }
 
 function Shell() {
-  const [destId, setDestId] = useState('accueil');
-  const [surface, setSurface] = useState<Surface>(DESTINATIONS[0]!.surfaces[0]!.surface);
+  const [tabId, setTabId] = useState('ecouter');
+  const [surface, setSurface] = useState<Surface>({ kind: 'unified', id: 'ecoute' });
+  const [listOpen, setListOpen] = useState(false);
   const [query, setQuery] = useState('');
   const [activeHit, setActiveHit] = useState(0);
   const [showHelp, setShowHelp] = useState(false);
   const [menuOpen, setMenuOpen] = useState(false);
-  const [plusOpen, setPlusOpen] = useState(false);
   const [captureOpen, setCaptureOpen] = useState(false);
   const [captureText, setCaptureText] = useState('');
   const [captureError, setCaptureError] = useState('');
@@ -109,8 +109,8 @@ function Shell() {
   const searchRef = useRef<HTMLInputElement>(null);
   const captureRef = useRef<HTMLInputElement>(null);
   const mainRef = useRef<HTMLElement>(null);
-  const subnavRef = useRef<HTMLElement>(null);
   const goRef = useRef<(s: Surface, d?: string, hit?: SearchHit) => boolean>(() => false);
+  const openTabRef = useRef<(id: string) => void>(() => {});
   const openCaptureRef = useRef<() => void>(() => {});
   const crew = useCrewStore();
   const project = useBeatCrewStore((s) => s.project);
@@ -119,7 +119,15 @@ function Shell() {
   const setBeatView = useBeatCrewStore((s) => s.setView);
   const setPendingBrief = useBeatCrewStore((s) => s.setPendingBrief);
   const selectTrack = useBeatCrewStore((s) => s.selectTrack);
-  const dest = DESTINATIONS.find((d) => d.id === destId) ?? DESTINATIONS[0]!;
+  const tab = TABS.find((t) => t.id === tabId) ?? TABS[0]!;
+  const located = locateSurface(surface);
+  const screenLabel = listOpen ? tab.label : located.entry?.label ?? tab.label;
+  const playing = useBeatCrewStore((s) => s.playing);
+  const paused = useBeatCrewStore((s) => s.paused);
+  // Transport mobile : seulement quand il sert (lecture en cours ou
+  // écran d'édition) ; sur Écouter le lecteur plein fait foi, sur les
+  // listes il ne mange plus l'écran. PC : toujours présent (CSS).
+  const showTransport = playing || paused || (surface.kind === 'beatcrew' && !listOpen);
   const hits = useMemo(() => unifiedSearch(query, crew.state, project), [query, crew.state, project]);
   const searching = query.trim().length > 0;
 
@@ -143,7 +151,7 @@ function Shell() {
       }
       if (e.key === 'Escape') {
         const inSearch = searchRef.current?.contains(e.target as Node) || (e.target as HTMLElement)?.closest?.('#unified-search-results');
-        if (plusOpen) { setPlusOpen(false); document.getElementById('unified-plus-btn')?.focus(); }
+        if (listOpen && tab.home) { setListOpen(false); }
         else if (menuOpen) { setMenuOpen(false); document.getElementById('unified-menu-btn')?.focus(); }
         else if (captureOpen) { setCaptureOpen(false); setCaptureError(''); document.getElementById('unified-capture-btn')?.focus(); }
         else if (showHelp) { setShowHelp(false); document.getElementById('unified-help-btn')?.focus(); }
@@ -152,13 +160,13 @@ function Shell() {
       }
       if (e.altKey && !mod && !isTypingTarget(e.target)) {
         const idx = altDestinationIndex(e.code);
-        const d = idx === null ? undefined : DESTINATIONS[idx];
-        if (d) { e.preventDefault(); goRef.current(d.surfaces[0]!.surface, d.id); }
+        const t = idx === null ? undefined : TABS[idx];
+        if (t) { e.preventDefault(); openTabRef.current(t.id); }
       }
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, [captureOpen, showHelp, query, menuOpen, plusOpen]);
+  }, [captureOpen, showHelp, query, menuOpen, listOpen, tab]);
 
   const dismissOnboarding = () => {
     setOnboarded(true);
@@ -173,11 +181,8 @@ function Shell() {
       setNotice('Restauration de ton dernier projet en cours : le Studio s’ouvre dès qu’il est prêt.');
       return false;
     }
-    if (nextDest) setDestId(nextDest);
-    else {
-      const owner = DESTINATIONS.find((d) => d.surfaces.some((s) => JSON.stringify(s.surface) === JSON.stringify(next)));
-      if (owner) setDestId(owner.id);
-    }
+    setTabId(nextDest ? resolveTabId(nextDest) : locateSurface(next).tab.id);
+    setListOpen(false);
     setSurface(next);
     if (next.kind === 'beatcrew') {
       setBeatView(next.view);
@@ -186,7 +191,6 @@ function Shell() {
     setQuery('');
     setNotice('');
     setMenuOpen(false);
-    setPlusOpen(false);
     // Ancre profonde : arriver directement sur le panneau demandé
     // (album en bas des Agents, relais en bas de SyncBridge…), pas en
     // haut d'écran à chercher. La surface peut être un chunk paresseux
@@ -213,18 +217,19 @@ function Shell() {
     return true;
   };
 
-  // Chip de sous-navigation active toujours visible (mobile surtout) :
-  // ajustement du scroll horizontal du conteneur, sans faire défiler
-  // le contenu vertical ni la page.
-  useEffect(() => {
-    const nav = subnavRef.current;
-    const active = nav?.querySelector<HTMLElement>('button.on');
-    if (!nav || !active) return;
-    const left = active.offsetLeft;
-    const right = left + active.offsetWidth;
-    if (left < nav.scrollLeft + 8) nav.scrollLeft = Math.max(0, left - 8);
-    else if (right > nav.scrollLeft + nav.clientWidth - 8) nav.scrollLeft = right - nav.clientWidth + 8;
-  }, [destId, surface]);
+  // Onglet : Écouter/Créer ouvrent leur écran, Studio/Bibliothèque/
+  // Plus ouvrent leur liste groupée. Re-taper l'onglet actif ouvre sa
+  // liste (tous les écrans du groupe, profondeur 2, zéro chip).
+  const openTab = (id: string) => {
+    const t = TABS.find((x) => x.id === id) ?? TABS[0]!;
+    setMenuOpen(false);
+    if (t.id === tabId && !listOpen && t.home) { setListOpen(true); mainRef.current?.scrollTo(0, 0); return; }
+    if (t.home) { go(t.home, t.id); return; }
+    setTabId(t.id);
+    setListOpen(true);
+    mainRef.current?.scrollTo(0, 0);
+  };
+  useEffect(() => { openTabRef.current = openTab; });
 
   // Destination demandée pendant la restauration : l'ouvrir dès que prêt.
   useEffect(() => {
@@ -248,10 +253,14 @@ function Shell() {
           { kind: 'beatcrew', view: detail.beatView as View },
           detail.destId ?? destForBeatView(detail.beatView),
         );
-      } else if (detail.destId) {
-        const d = DESTINATIONS.find((x) => x.id === detail.destId);
-        const target = d?.surfaces.find((x) => x.surface.kind !== 'unified' && x.surface.anchor === detail.anchor);
-        if (d) goRef.current(target?.surface ?? d.surfaces[0]!.surface, d.id);
+      } else if (detail.destId || detail.anchor) {
+        // Ancre d'abord (elle désigne l'écran exact, quel que soit
+        // l'onglet A qui l'héberge), sinon l'onglet remappé.
+        const byAnchor = detail.anchor
+          ? TABS.flatMap(tabSurfaces).find((x) => x.surface.kind !== 'unified' && x.surface.anchor === detail.anchor)
+          : undefined;
+        if (byAnchor) goRef.current(byAnchor.surface);
+        else openTabRef.current(resolveTabId(detail.destId));
       }
     };
     window.addEventListener(UNIFIED_NAVIGATE_EVENT, onNavigate);
@@ -267,7 +276,10 @@ function Shell() {
     setSurface((prev) => {
       if (prev.kind !== 'crewos' || prev.app === app) return prev;
       mainRef.current?.scrollTo(0, 0);
-      return { kind: 'crewos', app: app as typeof prev.app };
+      const next = { kind: 'crewos', app } as Surface;
+      setTabId(locateSurface(next).tab.id);
+      setListOpen(false);
+      return next;
     });
   }, []);
 
@@ -338,19 +350,27 @@ function Shell() {
   };
 
   return (
-    <div className={`unified-shell${plusOpen ? ' plus-open' : ''}${a11y.large ? ' a11y-large' : ''}${a11y.motion ? ' a11y-reduce-motion' : ''}${a11y.contrast ? ' a11y-contrast' : ''}`}>
+    <div className={`unified-shell${showTransport ? ' transport-on' : ''}${a11y.large ? ' a11y-large' : ''}${a11y.motion ? ' a11y-reduce-motion' : ''}${a11y.contrast ? ' a11y-contrast' : ''}`}>
       <a className="unified-skip" href="#unified-main">Aller au contenu</a>
       <div className="unified-top" role="region" aria-label="Barre CrewOS BeatCrew">
         <div className="unified-mobile-brand">
-          <span aria-hidden="true">🎛️</span>
-          <strong>{plusOpen ? 'Plus' : PRIMARY_MOBILE.find((p) => p.id === dest.id)?.label ?? dest.label}</strong>
+          {!listOpen && (
+            <button type="button" className="unified-list-btn" aria-label={`Tous les écrans : ${tab.label}`}
+              onClick={() => { setListOpen(true); mainRef.current?.scrollTo(0, 0); }}>
+              <span aria-hidden="true">☰</span>
+            </button>
+          )}
+          <span className="unified-brand-text">
+            <strong>{screenLabel}</strong>
+            <small>{tab.label}</small>
+          </span>
         </div>
         <div className="unified-search">
           <label className="unified-sr" htmlFor="unified-search">Recherche globale</label>
           <input ref={searchRef} id="unified-search" type="search" autoComplete="off" role="combobox"
             aria-expanded={searching} aria-controls={searching ? 'unified-search-results' : undefined}
             aria-activedescendant={searching && hits.length > 0 ? `unified-hit-${activeHit}` : undefined}
-            placeholder="Rechercher sample, idée, piste…"
+            placeholder="Rechercher un écran, un sample…"
             value={query} onChange={(e) => { setQuery(e.target.value); setActiveHit(0); }} onKeyDown={onSearchKey} />
           <span className="unified-sr" role="status" aria-live="polite">
             {searching ? `${hits.length} résultat${hits.length > 1 ? 's' : ''}` : ''}
@@ -400,7 +420,7 @@ function Shell() {
         <button type="button" id="unified-help-btn" className="unified-help-btn unified-desktop-only" aria-expanded={showHelp}
           onClick={toggleHelp}>Aide</button>
         <button type="button" id="unified-menu-btn" className="unified-menu-btn" aria-label="Menu"
-          aria-expanded={menuOpen} onClick={() => { setPlusOpen(false); setMenuOpen((v) => !v); }}>
+          aria-expanded={menuOpen} onClick={() => setMenuOpen((v) => !v)}>
           <span aria-hidden="true">⋯</span>
         </button>
       </div>
@@ -409,7 +429,8 @@ function Shell() {
         <Suspense fallback={null}>
           <MenuPanel captureOpen={captureOpen}
             onCapture={() => (captureOpen ? setCaptureOpen(false) : openCapture())}
-            a11y={a11y} onA11y={updateA11y} showHelp={showHelp} onHelp={toggleHelp} />
+            a11y={a11y} onA11y={updateA11y} showHelp={showHelp} onHelp={toggleHelp}
+            onSettings={() => go({ kind: 'beatcrew', view: 'settings' }, 'plus')} />
         </Suspense>
       )}
 
@@ -420,68 +441,50 @@ function Shell() {
         </p>
       )}
 
-      {/* Navigation unique PC : rail latéral hiérarchisé (destinations
-          FR + sous-écrans de la destination active, dépliés dans le
-          rail). Fini l'empilement nav 10 pills + subnav 5 pills +
-          transport interne (retour terrain PC). En mobile le rail est
-          masqué : bottom nav + chips de sous-écrans ci-dessous. */}
-      <nav className="unified-nav" aria-label="Navigation unifiée CrewOS BeatCrew">
+      {/* Rail PC : mêmes 5 onglets que le mobile, groupes dépliés sous
+          l'actif. Mobile : bottom nav 5 onglets + listes groupées.
+          Zéro chip de navigation, une seule hiérarchie. */}
+      <nav className="unified-nav" aria-label="Navigation principale">
         <div className="unified-rail-brand">
           <span aria-hidden="true">🎛️</span>
           <span className="unified-rail-brand-text">
             <strong>CrewOS BeatCrew</strong>
-            <small>Studio + crew, en local</small>
+            <small>Écouter, créer, en local</small>
           </span>
         </div>
-        {DESTINATIONS.map((d, i) => {
-          const blocked = !sessionReady && d.surfaces[0]!.surface.kind === 'beatcrew';
-          const active = d.id === destId;
+        {TABS.map((t, i) => {
+          const active = t.id === tabId;
           return (
-            <div key={d.id} className="unified-rail-group">
+            <div key={t.id} className="unified-rail-group">
               <button type="button" className={active ? 'on' : ''}
                 aria-current={active ? 'page' : undefined}
                 aria-expanded={active}
-                disabled={blocked}
-                title={blocked ? 'Restauration du dernier projet en cours…' : `${d.label} (Alt+${i === 9 ? 0 : i + 1})`}
-                onClick={() => go(d.surfaces[0]!.surface, d.id)}>
-                <span className="unified-rail-icon" aria-hidden="true">{d.icon}</span>
+                title={`${t.label} (Alt+${i + 1})`}
+                onClick={() => openTab(t.id)}>
+                <span className="unified-rail-icon" aria-hidden="true">{t.icon}</span>
                 <span className="unified-rail-text">
-                  <span className="unified-rail-label">{d.label}</span>
-                  <small>{d.sub}</small>
+                  <span className="unified-rail-label">{t.label}</span>
+                  <small>{t.sub}</small>
                 </span>
               </button>
-              {active && (
-                <div className="unified-subnav unified-subnav-rail" role="group" aria-label={d.label}>
-                  {d.surfaces.map((sf) => {
-                    const on = JSON.stringify(sf.surface) === JSON.stringify(surface);
+              {active && t.groups.map((g) => (
+                <div key={g.label} className="unified-subnav-rail" role="group" aria-label={`${t.label} : ${g.label}`}>
+                  <p className="unified-rail-group-label">{g.label}</p>
+                  {g.surfaces.map((sf) => {
+                    const on = !listOpen && JSON.stringify(sf.surface) === JSON.stringify(surface);
                     return (
                       <button key={sf.label} type="button" className={on ? 'on' : ''}
                         aria-current={on ? 'page' : undefined}
                         disabled={!sessionReady && sf.surface.kind === 'beatcrew'}
-                        onClick={() => go(sf.surface, d.id)}>
+                        onClick={() => go(sf.surface, t.id)}>
                         <span className="unified-sub-label">{sf.label}</span>
                         <small>{sf.sub}</small>
                       </button>
                     );
                   })}
                 </div>
-              )}
+              ))}
             </div>
-          );
-        })}
-      </nav>
-
-      {/* Mobile : chips de sous-écrans (le rail PC porte les mêmes
-          boutons ; un seul des deux est visible selon la largeur). */}
-      <nav className="unified-subnav unified-subnav-chips" aria-label={dest.label} ref={subnavRef}>
-        {dest.surfaces.map((sf) => {
-          const active = JSON.stringify(sf.surface) === JSON.stringify(surface);
-          return (
-            <button key={sf.label} type="button" className={active ? 'on' : ''}
-              aria-label={`${sf.label} — ${sf.sub}`}
-              aria-current={active ? 'page' : undefined} disabled={!sessionReady && sf.surface.kind === 'beatcrew'} onClick={() => go(sf.surface, dest.id)}>
-              {sf.label}
-            </button>
           );
         })}
       </nav>
@@ -512,23 +515,22 @@ function Shell() {
         <section className="unified-help" aria-label="Aide rapide">
           <h2>Aide rapide</h2>
           <ul>
-            <li className="unified-help-touch"><strong>Au doigt</strong> : barre du bas pour Accueil, Agents, Studio et Mix ; « Plus » pour Bibliothèque, Idées, Sorties et droits, Spotify, Modèles et appareils et Réglages. Recherche en haut, « ⋯ » pour l’idée express et l’accessibilité, lecture/stop et BPM dans le transport au-dessus de la barre du bas.</li>
-            <li className="unified-help-keys"><strong>Ctrl+K</strong> : recherche globale (↑/↓ + Entrée pour ouvrir). <strong>Alt+I</strong> : capture express d’idée. <strong>Alt+1…9, Alt+0</strong> : changer de section. <strong>Échap</strong> : fermer recherche/aide/capture.</li>
+            <li className="unified-help-touch"><strong>Au doigt</strong> : 5 onglets en bas : Écouter (lecteur, garder/retoucher/jeter), Créer (brief + discussion crew), Studio, Bibliothèque, Plus (sorties, appareils, réglages). Chaque onglet ouvre une liste groupée ou son écran ; re-tape l’onglet actif pour sa liste. Recherche en haut, « ⋯ » pour l’idée express, les réglages et l’accessibilité.</li>
+            <li className="unified-help-keys"><strong>Ctrl+K</strong> : recherche globale (↑/↓ + Entrée pour ouvrir). <strong>Alt+I</strong> : capture express d’idée. <strong>Alt+1…5</strong> : changer d’onglet. <strong>Échap</strong> : fermer recherche/aide/capture.</li>
             <li className="unified-help-keys"><strong>Dans le Studio</strong> : Espace = lecture/pause, Ctrl+Z / Ctrl+Shift+Z = annuler/rétablir le projet. <strong>Dans CrewOS</strong> : Ctrl+Z = annuler la dernière action du workspace.</li>
-            <li><strong>Zéro geste</strong> : ouvre l’app, la crew a déjà créé un morceau complet toute seule (composition, effets, mix, mastering). Écoute-le depuis la bannière 🤖 de l’accueil, garde-le ou jette-le. Pause auto à tout moment, réglage dans Réglages → Autonomie des agents.</li>
-            <li><strong>Studio</strong> : composer, séquenceur, piano roll, pads, sampler.</li>
-            <li><strong>Agents</strong> : créer avec la crew, missions autonomes, cerveau et modèles (THE Brain).</li>
-            <li><strong>Mix et effets</strong> : auto, assisté ou manuel ; tes verrous ne sont jamais écrasés.</li>
+            <li><strong>Zéro geste</strong> : ouvre l’app, la crew a déjà créé un morceau complet toute seule (composition, effets, mix, mastering). Écoute-le dans Écouter, garde-le, retouche-le ou jette-le. Pause auto à tout moment, réglage dans Plus → Réglages de l’app.</li>
+            <li><strong>Créer</strong> : brief, discussion crew, album, fusion, radio, agents et cerveau.</li>
+            <li><strong>Studio</strong> : séquenceur, piano roll, pads, sampler, morceau, mix et effets (auto, assisté ou manuel ; tes verrous ne sont jamais écrasés).</li>
             <li><strong>Bibliothèque → Voix et tags</strong> : voix originales, micro, découpe et droits.</li>
-            <li><strong>Modèles et appareils</strong> : modèles locaux, PC + téléphones même réseau (cluster), cloud gratuit consenti.</li>
+            <li><strong>Plus</strong> : sorties et droits, modèles et appareils (PC + téléphones même réseau), réglages et sauvegardes.</li>
           </ul>
           <h3>Où trouver quoi</h3>
           <ul>
             <li><strong>Un son</strong> : Bibliothèque → Samples. <strong>Une voix</strong> : Bibliothèque → Voix et tags.</li>
-            <li><strong>Publier</strong> : Sorties et droits → Préparer une sortie, puis Droits et licences.</li>
-            <li><strong>Ton goût</strong> : Spotify et ressources → Ton goût Spotify.</li>
-            <li><strong>Sauvegarder</strong> : Réglages → Sauvegardes, ou Accueil → Projet et exports.</li>
-            <li><strong>Nouveautés</strong> : album, fusion, radio, discussion, cours, sous-genres (Agents), A/B + série (Studio), relais, scellée, sortie pro, santé, téléchargements auto — Ctrl+K.</li>
+            <li><strong>Publier</strong> : Plus → Préparer une sortie, puis Droits et licences.</li>
+            <li><strong>Ton goût</strong> : Bibliothèque → Ton goût Spotify.</li>
+            <li><strong>Sauvegarder</strong> : Plus → Sauvegardes, ou Écouter → Projet et exports.</li>
+            <li><strong>Discussion crew</strong> : Créer → Discussion avec la crew. <strong>Album, fusion, radio</strong> : Créer. <strong>Relais, scellée, sortie pro</strong> : Plus. Ou Ctrl+K.</li>
           </ul>
           <button type="button" onClick={() => setShowHelp(false)}>Fermer l’aide</button>
         </section>
@@ -542,11 +544,11 @@ function Shell() {
             <ol className="unified-onboarding-steps">
               <li><strong>1 · Ouvre</strong> l’app : la crew crée un morceau complet toute seule (composition, effets, mix, mastering).</li>
               <li><strong>2 · Écoute</strong> depuis la bannière 🤖, puis garde, retouche ou jette.</li>
-              <li><strong>3 · Exporte</strong> en WAV/MP3 quand il te plaît — ou décris ton propre morceau dans Agents.</li>
+              <li><strong>3 · Exporte</strong> en WAV/MP3 quand il te plaît — ou décris ton propre morceau dans Créer.</li>
             </ol>
           </div>
           <div className="unified-onboarding-actions">
-            <button type="button" onClick={() => { if (go({ kind: 'beatcrew', view: 'agents' }, 'agents')) dismissOnboarding(); }}>Créer mon premier morceau</button>
+            <button type="button" onClick={() => { if (go({ kind: 'beatcrew', view: 'agents' }, 'creer')) dismissOnboarding(); }}>Créer mon premier morceau</button>
             <button type="button" onClick={() => { dismissOnboarding(); openCapture(); }}>Capturer une idée</button>
             <button type="button" onClick={() => { if (go({ kind: 'beatcrew', view: 'sequencer' }, 'studio')) dismissOnboarding(); }}>Ouvrir le studio</button>
             <button type="button" onClick={dismissOnboarding}>J’ai compris</button>
@@ -555,32 +557,39 @@ function Shell() {
       )}
 
       {!sessionReady && <p className="unified-state" role="status" aria-live="polite">Restauration de ton dernier projet… les surfaces Studio s’ouvrent dès qu’il est prêt.</p>}
-      {destId === 'accueil' && <Suspense fallback={null}><AutoCrewBanner /></Suspense>}
-      {destId === 'accueil' && surface.kind === 'crewos' && surface.app === 'hub' && (
-        <Suspense fallback={<p className="unified-state" role="status">Chargement de l’accueil studio…</p>}>
-        <DawHome sessionReady={sessionReady}
-          onGo={(s, d) => go(s, d)}
-          onCreate={() => go({ kind: 'beatcrew', view: 'agents' }, 'agents')}
-          onCapture={openCapture}
-          onPickBlueprint={(name, bpm, worldBlueprintId) => { setPendingBrief({ prompt: name, bpm, worldBlueprintId }); go({ kind: 'beatcrew', view: 'agents' }, 'agents'); }}
-          onTemplate={(t) => {
-            // templates + blueprints hors chunk d'entrée : chargés au
-            // clic (déjà en cache via DawHome), pas au premier écran.
-            void import('./templates')
-              .then(({ templatePendingBrief }) => { setPendingBrief(templatePendingBrief(t)); go({ kind: 'beatcrew', view: 'agents' }, 'agents'); })
-              .catch(() => setNotice('Modèle non chargé : réessaie, ton projet actuel est intact.'));
-          }}
-          onOpenRecent={(id) => {
-            void import('../state/session')
-              .then((m) => m.openStoredProject(id))
-              .then(() => go({ kind: 'beatcrew', view: 'sequencer' }, 'studio'))
-              .catch((e: unknown) => setNotice(`Projet non ouvert : ${e instanceof Error ? e.message : 'erreur inconnue'}. Tes autres projets locaux sont intacts.`));
-          }} />
+      {/* Bannières dans le flux : elles poussent le contenu, ne le recouvrent plus. */}
+      <Suspense fallback={null}><AutoDownloadBanner /></Suspense>
+      <Suspense fallback={null}><HearingBanner /></Suspense>
+      <Suspense fallback={null}><UpdateBanner /></Suspense>
+      {listOpen ? (
+        <Suspense fallback={<Loading label={tab.label} />}>
+          <TabList tab={tab} current={surface} sessionReady={sessionReady} onGo={(s, id) => go(s, id)} />
         </Suspense>
-      )}
-
+      ) : surface.kind === 'unified' && surface.id === 'ecoute' ? (
+        <>
+          <Suspense fallback={null}><AutoCrewBanner /></Suspense>
+          <Suspense fallback={<p className="unified-state" role="status">Chargement du lecteur…</p>}>
+            <DawHome sessionReady={sessionReady}
+              onGo={(s, d) => go(s, d)}
+              onCreate={() => go({ kind: 'beatcrew', view: 'agents' }, 'creer')}
+              onCapture={openCapture}
+              onPickBlueprint={(name, bpm, worldBlueprintId) => { setPendingBrief({ prompt: name, bpm, worldBlueprintId }); go({ kind: 'beatcrew', view: 'agents' }, 'creer'); }}
+              onTemplate={(t) => {
+                void import('./templates')
+                  .then(({ templatePendingBrief }) => { setPendingBrief(templatePendingBrief(t)); go({ kind: 'beatcrew', view: 'agents' }, 'creer'); })
+                  .catch(() => setNotice('Modèle non chargé : réessaie, ton projet actuel est intact.'));
+              }}
+              onOpenRecent={(id) => {
+                void import('../state/session')
+                  .then((m) => m.openStoredProject(id))
+                  .then(() => go({ kind: 'beatcrew', view: 'song' }, 'studio'))
+                  .catch((e: unknown) => setNotice(`Projet non ouvert : ${e instanceof Error ? e.message : 'erreur inconnue'}. Tes autres projets locaux sont intacts.`));
+              }} />
+          </Suspense>
+        </>
+      ) : (
         <SurfaceBoundary key={surface.kind === 'crewos' ? 'crewos' : JSON.stringify(surface)} onRetry={() => setSurfaces(makeSurfaces())}>
-          <Suspense fallback={<Loading label={dest.label} />}>
+          <Suspense fallback={<Loading label={tab.label} />}>
             {surface.kind === 'unified'
               ? (surface.id === 'plugin-suite' ? <surfaces.InternalPlugins /> : <surfaces.VoiceSampleLab />)
               : surface.kind === 'beatcrew'
@@ -592,17 +601,9 @@ function Shell() {
               )}
           </Suspense>
         </SurfaceBoundary>
+      )}
       </main>
 
-      {plusOpen && (
-        <Suspense fallback={null}>
-          <PlusPanel destId={destId} sessionReady={sessionReady} onGo={(surface, id) => go(surface, id)} />
-        </Suspense>
-      )}
-
-      {/* Toasts dans la coquille : visibles sur TOUTES les surfaces,
-          accueil compris — avant, ils ne vivaient que dans la surface
-          BeatCrew et chaque échec sur l'accueil était muet. */}
       <div className="toasts" role="region" aria-label="Messages" aria-live="polite">
         {toasts.map((t) => (
           <div key={t.id} className={`toast ${t.kind}`} role={t.kind === 'error' ? 'alert' : undefined}>
@@ -612,32 +613,16 @@ function Shell() {
         ))}
       </div>
 
-      <Suspense fallback={null}><AutoDownloadBanner /></Suspense>
-      <Suspense fallback={null}><HearingBanner /></Suspense>
-      <Suspense fallback={null}><UpdateBanner /></Suspense>
-
-      <Suspense fallback={null}><MiniTransport onAgents={() => go({ kind: 'beatcrew', view: 'agents' }, 'agents')} /></Suspense>
+      <Suspense fallback={null}><MiniTransport onAgents={() => go({ kind: 'beatcrew', view: 'agents' }, 'creer')} /></Suspense>
 
       <nav className="unified-bottom-nav" aria-label="Navigation principale">
-        {PRIMARY_MOBILE.map((p) => {
-          const d = DESTINATIONS.find((x) => x.id === p.id)!;
-          const blocked = !sessionReady && d.surfaces[0]!.surface.kind === 'beatcrew';
-          return (
-            <button key={p.id} type="button" className={destId === p.id && !plusOpen ? 'on' : ''}
-              aria-current={destId === p.id ? 'page' : undefined} disabled={blocked}
-              title={blocked ? 'Restauration du dernier projet en cours…' : undefined}
-              onClick={() => go(d.surfaces[0]!.surface, d.id)}>
-              <span aria-hidden="true">{d.icon}</span>{p.label}
-            </button>
-          );
-        })}
-        <button type="button" id="unified-plus-btn"
-          className={!PRIMARY_MOBILE.some((p) => p.id === destId) || plusOpen ? 'on' : ''}
-          aria-current={!PRIMARY_MOBILE.some((p) => p.id === destId) ? 'page' : undefined}
-          aria-expanded={plusOpen}
-          onClick={() => { setMenuOpen(false); setPlusOpen((v) => !v); }}>
-          <span aria-hidden="true">⋯</span>Plus
-        </button>
+        {TABS.map((t) => (
+          <button key={t.id} type="button" className={tabId === t.id ? 'on' : ''}
+            aria-current={tabId === t.id ? 'page' : undefined}
+            onClick={() => openTab(t.id)}>
+            <span aria-hidden="true">{t.icon}</span>{t.label}
+          </button>
+        ))}
       </nav>
     </div>
   );
