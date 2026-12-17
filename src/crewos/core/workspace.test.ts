@@ -3,6 +3,17 @@ import {
   backlinks, createInitialState, exportBundle, extractWikiLinks,
   globalSearch, reducer, validateBundle,
 } from './workspace';
+import { MODULE_COLLECTION_APPS, MODULE_COLLECTIONS, appIdForCollection } from './module-collections';
+import { PHASE_MODULES } from './modules';
+
+describe('collections légères (chunk d’entrée) = catalogue modules, sans dérive', () => {
+  it('même mapping collection → app, même ordre', () => {
+    expect(MODULE_COLLECTION_APPS.map(([c, id]) => [c, id]))
+      .toEqual(PHASE_MODULES.map((m) => [m.collection, m.id]));
+    expect(MODULE_COLLECTIONS).toEqual(PHASE_MODULES.map((m) => m.collection));
+    for (const m of PHASE_MODULES) expect(appIdForCollection(m.collection)).toBe(m.id);
+  });
+});
 
 describe('état initial', () => {
   it('contient des samples de démo jouables et des relations', () => {
