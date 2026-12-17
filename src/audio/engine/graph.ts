@@ -964,6 +964,7 @@ export class MasterBus {
   private pluginBindings: PluginBinding[] = [];
   private lastMaster: MasterSettings | null = null;
   private satTone: BiquadFilterNode;
+  private satBlend: GainNode;
   private satOut: GainNode;
   private excOut: GainNode;
   private dynEq: { bp: BiquadFilterNode; comp: DynamicsCompressorNode; inv: GainNode } | null = null;
@@ -997,8 +998,12 @@ export class MasterBus {
     this.satIn = c.createGain();
     this.satTone = c.createBiquadFilter();
     this.satTone.type = 'lowpass';
-    this.satTone.frequency.value = 20000;
+    // saturation master PARALLÈLE passe-bas ~6,5 kHz : le sec garde son
+    // air, la copie saturée apporte le corps sans dureté métallique
+    this.satTone.frequency.value = 6500;
     this.satOut = c.createGain();
+    this.satBlend = c.createGain();
+    this.satBlend.gain.value = 0;
     this.excOut = c.createGain();
     this.sweep = c.createBiquadFilter();
     this.sweep.type = 'lowpass';
@@ -1038,8 +1043,26 @@ export class MasterBus {
     this.vinylGain = c.createGain();
     this.vinylGain.gain.value = 0;
 
-    this.input.connect(this.glue).connect(this.glueMakeup).connect(this.low).connect(this.lowMid).connect(this.presence).connect(this.high).connect(this.satIn).connect(this.sat)
-      .connect(this.satTone).connect(this.sweep).connect(this.lofiLp).connect(split);
+    this.input.connect(this.glue).connect(this.glueMakeup).connect(this.low).connect(this.lowMid).connect(this.presence).connect(this.high);
+    // sec + saturation parallèle (satBlend piloté par apply/applyPlugins)
+    this.high.connect(this.sweep);
+    this.high.connect(this.satIn).connect(this.sat).connect(this.satTone).connect(this.satBlend).connect(this.sweep);
+    this.sweep.connect(this.lofiLp);
+    // mono sous 120 Hz (crossover Linkwitz-Riley 2×12 dB/oct) : la largeur
+    // ne s'applique qu'au-dessus, le grave reste centré et mono-compatible
+    const hp1 = c.createBiquadFilter(); hp1.type = 'highpass'; hp1.frequency.value = 120; hp1.Q.value = 0.707;
+    const hp2 = c.createBiquadFilter(); hp2.type = 'highpass'; hp2.frequency.value = 120; hp2.Q.value = 0.707;
+    const lp1 = c.createBiquadFilter(); lp1.type = 'lowpass'; lp1.frequency.value = 120; lp1.Q.value = 0.707;
+    const lp2 = c.createBiquadFilter(); lp2.type = 'lowpass'; lp2.frequency.value = 120; lp2.Q.value = 0.707;
+    this.lofiLp.connect(hp1).connect(hp2).connect(split);
+    const splitLow = c.createChannelSplitter(2);
+    this.lofiLp.connect(lp1).connect(lp2).connect(splitLow);
+    const monoL = c.createGain(); monoL.gain.value = 0.5;
+    const monoR = c.createGain(); monoR.gain.value = 0.5;
+    splitLow.connect(monoL, 0);
+    splitLow.connect(monoR, 1);
+    monoL.connect(merge, 0, 0); monoL.connect(merge, 0, 1);
+    monoR.connect(merge, 0, 0); monoR.connect(merge, 0, 1);
     split.connect(this.widthLL, 0);
     split.connect(this.widthLR, 0);
     split.connect(this.widthRL, 1);
@@ -1073,6 +1096,8 @@ export class MasterBus {
       this.sat.curve = m.saturation > 0.001 ? tapeCurve(m.saturation) : null;
       this.sat.oversample = m.saturation > 0.001 ? '2x' : 'none';
       this.satIn.gain.value = m.saturation > 0.001 ? 0.5 : 1;
+      // copie parallèle douce : ~0,35× la saturation demandée
+      this.satBlend.gain.value = m.saturation > 0.001 ? 0.12 + m.saturation * 0.5 : 0;
       this.lastSat = m.saturation;
     }
     setSmooth(this.lofiLp.frequency, m.lofi > 0.001 ? 16000 - m.lofi * 11500 : 20000, c, immediate);
@@ -1210,6 +1235,7 @@ export class MasterBus {
           this.sat.curve = tapeCurve(0.5);
           this.sat.oversample = '4x';
           this.lastSat = -1;
+          this.satBlend.gain.value = 0.45;
           const satMix = clamp(v('mix', 0.3), 0, 1);
           const satDrive = clamp(v('drive', 0.3), 0, 1);
           bind(inst, 'drive', this.satIn.gain, (x) => 0.15 + clamp(x, 0, 1) * satMix * 1.6, 0.3);
@@ -1286,11 +1312,12 @@ export class MasterBus {
         setSmooth(this.excOut.gain, 1, c, false);
       }
       if (!has('saturation')) {
-        setSmooth(this.satTone.frequency, 20000, c, false);
+        setSmooth(this.satTone.frequency, 6500, c, false);
         setSmooth(this.satOut.gain, 1, c, false);
         this.sat.curve = m.saturation > 0.001 ? tapeCurve(m.saturation) : null;
         this.sat.oversample = m.saturation > 0.001 ? '2x' : 'none';
         this.satIn.gain.value = m.saturation > 0.001 ? 0.5 : 1;
+        this.satBlend.gain.value = m.saturation > 0.001 ? 0.12 + m.saturation * 0.5 : 0;
         this.lastSat = m.saturation;
       }
       if (!has('mastering')) setSmooth(this.pre.gain, dbToGain(m.drive), c, false);
