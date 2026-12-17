@@ -11,7 +11,7 @@ import {
   probeModelState,
   testLocalModel,
 } from '../src/localai/runtime';
-import { localBriefToJson } from '../src/localai/tasks';
+import { localBriefToJson, localCrewChat, localShortCritique } from '../src/localai/tasks';
 import { routeAiTask } from '../src/integration/ai-gateway';
 import { searchRag, searchRagHybrid, type RagDocument } from '../src/integration/local-intelligence';
 
@@ -210,7 +210,7 @@ describe('store OPFS', () => {
     storageMap.set('crewos-beatcrew:localai-state', JSON.stringify({
       downloaded: { 'qwen25-05b': { at: 1, bytes: 123 } },
     }));
-    const { state, verifications } = await resyncLocalAiState();
+    const { state, verifications } = await resyncLocalAiState(LOCAL_MODELS);
     expect(verifications['e5-small'].ok).toBe(true);
     expect(state.downloaded['e5-small']).toBeDefined();
     expect(state.downloaded['qwen25-05b']).toBeUndefined();
@@ -218,11 +218,11 @@ describe('store OPFS', () => {
 
   it('parseCacheKey : clés Transformers.js locales et distantes, rien d’autre', () => {
     const e5 = localModelById('e5-small')!;
-    expect(parseCacheKey(`/models/${e5.repoId}/config.json`)?.path).toBe('config.json');
-    expect(parseCacheKey(`https://huggingface.co/${e5.repoId}/resolve/${e5.revision}/onnx/model_quantized.onnx`)?.path)
+    expect(parseCacheKey(`/models/${e5.repoId}/config.json`, LOCAL_MODELS)?.path).toBe('config.json');
+    expect(parseCacheKey(`https://huggingface.co/${e5.repoId}/resolve/${e5.revision}/onnx/model_quantized.onnx`, LOCAL_MODELS)?.path)
       .toBe('onnx/model_quantized.onnx');
-    expect(parseCacheKey(`/models/${e5.repoId}/preprocessor_config.json`)).toBeUndefined();
-    expect(parseCacheKey('https://cdn.jsdelivr.net/npm/onnxruntime-web/dist/ort.wasm')).toBeUndefined();
+    expect(parseCacheKey(`/models/${e5.repoId}/preprocessor_config.json`, LOCAL_MODELS)).toBeUndefined();
+    expect(parseCacheKey('https://cdn.jsdelivr.net/npm/onnxruntime-web/dist/ort.wasm', LOCAL_MODELS)).toBeUndefined();
   });
 });
 
@@ -278,18 +278,46 @@ describe('façade runtime', () => {
 
   it('generate borné + provenance locale ; test panneau avec latence', async () => {
     await seedModel('qwen25-05b');
-    installFakeWorker((req) => ({
+    const workers = installFakeWorker((req) => ({
       ok: true,
       kind: 'generate',
       text: req.maxNewTokens === 16 ? 'prêt' : 'critique courte',
       loadMs: 42,
     }));
-    const result = await generateLocal([{ role: 'user', content: 'salut' }], { maxNewTokens: 9999 });
+    const result = await generateLocal([{ role: 'user', content: 'salut' }], {
+      maxNewTokens: 9999, temperature: 5, topP: 2, repetitionPenalty: 9, noRepeatNgramSize: 99,
+    });
     expect(result.provenance).toBe('local');
+    // Bornes dures anti-boucle, quoi que demande l’appelant.
+    expect(workers[0].received[0]).toMatchObject({
+      maxNewTokens: 160, temperature: 0.7, topP: 0.95,
+      repetitionPenalty: 1.3, noRepeatNgramSize: 6,
+    });
     const test = await testLocalModel('qwen25-05b');
     expect(test.ok).toBe(true);
     expect(test.loadMs).toBe(42);
     expect(test.detail).toMatch(/prêt/);
+  });
+
+  it('repli palier : 1.5B en échec → 0.5B sert, palier mis en pause', async () => {
+    await seedModel('qwen25-15b');
+    await seedModel('qwen25-05b');
+    const seen: string[] = [];
+    installFakeWorker((req) => {
+      const id = (req.model as { id: string }).id;
+      seen.push(id);
+      return id === 'qwen25-15b'
+        ? { ok: false, error: 'WebGPU OOM (test)' }
+        : { ok: true, kind: 'generate', text: 'repli ok', loadMs: 0 };
+    });
+    const result = await generateLocal([{ role: 'user', content: 'salut' }]);
+    expect(seen).toEqual(['qwen25-15b', 'qwen25-05b']);
+    expect(result.modelId).toBe('qwen25-05b');
+    expect(result.text).toBe('repli ok');
+    // Appel suivant : palier en pause, direct sur le 0.5B.
+    seen.length = 0;
+    await generateLocal([{ role: 'user', content: 'encore' }]);
+    expect(seen).toEqual(['qwen25-05b']);
   });
 
   it('erreur worker : état error sondé avec la raison', async () => {
@@ -355,5 +383,103 @@ describe('consommateurs avec fallback', () => {
     expect(result.provenance).toBe('local');
     installFakeWorker(() => ({ ok: true, kind: 'generate', text: 'pas de json', loadMs: 0 }));
     await expect(localBriefToJson('x')).rejects.toMatchObject({ kind: 'runtime' });
+  });
+});
+
+/* ------------------------------------------- garde anti-boucle Qwen */
+
+describe('garde anti-boucle Qwen (bug terrain 2026-12-17)', () => {
+  const LOOP = 'Le morceau est sombre et la batterie est lourde. '.repeat(8);
+  const HEALTHY = 'Ton morceau tient bien : le piano sombre colle au BPM et les sections '
+    + 'respirent avant le refrain. Le point faible, c’est la basse qui écrase un peu les hats. '
+    + 'Je baisserais légèrement la 808 et je laisserais le swing faire le reste.';
+  const FACTS = '« Orage » · genre rap · sous-genre Drill sombre (rap, intensité 80 %) · 134 BPM '
+    + '· tonalité Ré mineur · scores agents sur 100 : groove 82, harmonie 74';
+
+  it('discussion bouclée type capture : écartée, jamais affichée', async () => {
+    await seedModel('qwen25-05b');
+    const workers = installFakeWorker(() => ({ ok: true, kind: 'generate', text: LOOP, loadMs: 0 }));
+    await expect(localCrewChat(
+      [
+        { role: 'crew', text: LOOP },
+        { role: 'user', text: 'que penses-tu du morceau ?' },
+      ],
+      FACTS,
+    )).rejects.toMatchObject({ kind: 'runtime', message: expect.stringMatching(/boucl/) });
+    const req = workers[0].received[0];
+    expect(req).toMatchObject({
+      maxNewTokens: 160, temperature: 0.4, topP: 0.85,
+      repetitionPenalty: 1.15, noRepeatNgramSize: 4,
+    });
+    const messages = req.messages as Array<{ role: string; content: string }>;
+    expect(messages[0].content).toContain('UNIQUEMENT les faits');
+    expect(messages[0].content).toContain('Drill sombre');
+    expect(messages[0].content).toContain('groove 82');
+    // L’ancienne boucle n’est pas réinjectée dans le contexte.
+    expect(messages.some((m) => m.content.includes('la batterie est lourde. Le morceau'))).toBe(false);
+    expect(messages).toHaveLength(2);
+  });
+
+  it('discussion saine : conservée telle quelle, stop texte coupé', async () => {
+    await seedModel('qwen25-05b');
+    installFakeWorker(() => ({
+      ok: true, kind: 'generate', loadMs: 0,
+      text: `${HEALTHY}\nLorenzo : et ensuite ?`,
+    }));
+    const reply = await localCrewChat([{ role: 'user', text: 'ton avis ?' }], FACTS);
+    expect(reply.text).toBe(HEALTHY);
+    expect(reply.provenance).toBe('local');
+  });
+
+  it('critique courte : même garde, mêmes bornes', async () => {
+    await seedModel('qwen25-05b');
+    const workers = installFakeWorker(() => ({ ok: true, kind: 'generate', text: LOOP, loadMs: 0 }));
+    await expect(localShortCritique(FACTS)).rejects.toMatchObject({
+      kind: 'runtime', message: expect.stringMatching(/boucl/),
+    });
+    expect(workers[0].received[0]).toMatchObject({
+      maxNewTokens: 128, temperature: 0.4, topP: 0.85,
+      repetitionPenalty: 1.15, noRepeatNgramSize: 4,
+    });
+    installFakeWorker(() => ({ ok: true, kind: 'generate', text: HEALTHY, loadMs: 0 }));
+    expect((await localShortCritique(FACTS)).text).toBe(HEALTHY);
+  });
+
+  it('brief JSON : no-repeat coupé pour la syntaxe, bornes gardées', async () => {
+    await seedModel('qwen25-05b');
+    const workers = installFakeWorker(() => ({
+      ok: true, kind: 'generate', loadMs: 0,
+      text: '{"genre":"rap","ambiance":"sombre"}',
+    }));
+    await localBriefToJson('beat rap sombre');
+    expect(workers[0].received[0]).toMatchObject({
+      maxNewTokens: 160, temperature: 0.1, topP: 0.85,
+      repetitionPenalty: 1.05, noRepeatNgramSize: 0,
+    });
+  });
+});
+
+describe('défense thinking (recherche 2026-12-17)', () => {
+  it('bloc <think> fermé retiré, réflexion non fermée = repli', async () => {
+    await seedModel('qwen25-05b');
+    installFakeWorker(() => ({
+      ok: true, kind: 'generate', loadMs: 0,
+      text: '<think>je réfléchis en boucle sur le morceau, encore et encore</think>'
+        + 'Ton morceau tient bien, le piano sombre colle au BPM et les sections respirent.',
+    }));
+    const reply = await localCrewChat(
+      [{ role: 'user', text: 'ton avis ?' }],
+      '« Orage » · genre rap · 134 BPM',
+    );
+    expect(reply.text).not.toContain('think');
+    expect(reply.text).toContain('piano sombre');
+    installFakeWorker(() => ({
+      ok: true, kind: 'generate', loadMs: 0,
+      text: '<think>réflexion qui ne se termine jamais, je tourne en rond',
+    }));
+    await expect(localCrewChat(
+      [{ role: 'user', text: 'ton avis ?' }],
+      '« Orage » · genre rap · 134 BPM',
+    )).rejects.toMatchObject({ kind: 'runtime' });
   });
 });
