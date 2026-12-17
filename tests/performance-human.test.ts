@@ -110,6 +110,45 @@ describe('interprétation humaine', () => {
   });
 });
 
+describe('interprétation et fins de notes (régression harmonie v6)', () => {
+  it('une attaque décalée en retard ne prolonge jamais la note au-delà de sa fin écrite', () => {
+    // Cas mesuré : trap joyeux graine 1004, nappe tenant F#m(add9)
+    // jusqu'à 15,9 ; le pocket pad v6 (+0,17 pas à énergie 0) faisait
+    // déborder le Do# sur la mesure en Ré → 5 frottements en demi-ton,
+    // harmonie 63/100 alors que 100 % des notes fortes étaient justes.
+    const p = newProject('test');
+    const pad = makeSynthTrack('pad', 'pad');
+    const chords = makeSynthTrack('chords', 'pluck');
+    const melody = makeSynthTrack('melody', 'pluck');
+    pad.id = 'pad1'; chords.id = 'chords1'; melody.id = 'melody1';
+    p.tracks = [pad, chords, melody];
+    const written: Record<string, Note[]> = {
+      // nappe écrite comme padPart : tenue jusqu'à 0,1 pas avant la barre
+      [pad.id]: [0, 16].flatMap((step) => [57, 61, 66].map((pitch) => ({ step, len: 15.9, pitch, vel: 0.55 }))),
+      [chords.id]: [0, 16].flatMap((step) => [62, 66, 69].map((pitch) => ({ step, len: 15.85, pitch, vel: 0.68 }))),
+      [melody.id]: [{ step: 12, len: 4, pitch: 73, vel: 0.8 }, { step: 28, len: 4, pitch: 74, vel: 0.8 }],
+    };
+    p.patterns = [{ id: 'pat1', name: 'A', length: 32, notes: written }];
+    p.sections = [{ id: 's1', name: 'Boucle', patternId: 'pat1', bars: 2, muted: [], fx: {} } as Project['sections'][number]];
+    for (const seed of [1, 7, 42, 1004]) {
+      // énergie 0 = laid-back maximal, le pire cas du pocket
+      const { project } = applyPerformance(p, new Rng(seed), { energy: 0 });
+      for (const track of p.tracks) {
+        const ends = written[track.id].map((n) => n.step + n.len).sort((a, b) => a - b);
+        const played = [...project.patterns[0].notes[track.id]].sort((a, b) => a.step - b.step || a.pitch - b.pitch);
+        expect(played.length).toBe(ends.length);
+        played.forEach((n, i) => {
+          expect(n.len).toBeGreaterThan(0);
+          expect(n.step + n.len).toBeLessThanOrEqual(ends[i] + 1e-9);
+        });
+      }
+      // le pocket reste audible : la nappe entre bien en retard
+      const padNotes = project.patterns[0].notes[pad.id];
+      expect(Math.max(...padNotes.map((n) => n.step - Math.floor(n.step / 16) * 16))).toBeGreaterThan(0.05);
+    }
+  });
+});
+
 describe('interprétation v4 (ajouts)', () => {
   it('respirations comptées et corrélation placement/dynamique négative', () => {
     const { stats } = applyPerformance(fixture(), new Rng(11), { energy: 0.5 });
@@ -118,7 +157,7 @@ describe('interprétation v4 (ajouts)', () => {
     expect(Math.abs(stats.timingVelocityCorrelation)).toBeLessThanOrEqual(1);
   });
 
-  it('boucles variées mais bornées (±6 % vélocité, ±0,014 pas)', () => {
+  it('boucles variées mais bornées (±10 % vélocité, ±0,032 pas, v6)', () => {
     const p = fixture();
     const melody = p.tracks.find((t) => t.role === 'melody')!;
     const events = collectEvents(p, { mode: 'song', from: 0, to: 32 * 6 })
@@ -126,10 +165,10 @@ describe('interprétation v4 (ajouts)', () => {
     const base = new Map(p.patterns[0].notes[melody.id].map((n) => [n.pitch, n]));
     for (const e of events) {
       const n = base.get(e.pitch)!;
-      expect(Math.abs(e.vel / n.vel - 1)).toBeLessThanOrEqual(0.061);
+      expect(Math.abs(e.vel / n.vel - 1)).toBeLessThanOrEqual(0.101);
       const local = ((e.step % 32) + 32) % 32;
       const dist = Math.min(Math.abs(local - n.step), 32 - Math.abs(local - n.step));
-      expect(dist).toBeLessThanOrEqual(0.015);
+      expect(dist).toBeLessThanOrEqual(0.033);
     }
   });
 });
