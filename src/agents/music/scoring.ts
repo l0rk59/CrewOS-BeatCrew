@@ -1194,8 +1194,9 @@ function scoreDrumsRole(ctx: Ctx): MetricScore[] {
       { target: [0.55, 0.95], detail: `pocket attendu du style ${expectedPocketOf(feelOf(ctx.genre.id)).toFixed(2)}, dispersion ±${(spread ?? 0).toFixed(3)} pas` }));
   }
   const vels = drumNotes.map((n) => n.vel);
+  const velMean = vels.length ? vels.reduce((x, y) => x + y, 0) / vels.length : 0;
   const velSpread = vels.length
-    ? Math.sqrt(vels.reduce((a, v) => a + (v - vels.reduce((x, y) => x + y, 0) / vels.length) ** 2, 0) / vels.length)
+    ? Math.sqrt(vels.reduce((a, v) => a + (v - velMean) ** 2, 0) / vels.length)
     : 0;
   out.push(metric('dynamique', 'Dynamique des frappes (écart-type des vélocités)', velSpread,
     bandScore(velSpread, 0.08, 0.3, 0.12, 0.25), 0.6, 'notes', { target: [0.08, 0.3] }));
