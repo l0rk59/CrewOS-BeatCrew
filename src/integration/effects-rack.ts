@@ -9,6 +9,7 @@
 import type { ChannelSettings, FxReturns, InternalPluginInstance, MasterSettings, Project, Track, TrackRole } from '../core/types';
 import { genreById, isGenreId, type GenreProfile } from '../agents/genres';
 import { applySubgenre, subgenreById } from '../agents/subgenres';
+import { fuseGenreProfiles } from '../agents/music/fusion';
 import { blueprintById, type WorldBlueprint } from '../crewos/core/worldMusic';
 
 export type EffectsMode = 'auto' | 'assisted' | 'manual';
@@ -269,10 +270,17 @@ export function fxContextOf(project: Project): { genre?: GenreProfile; blueprint
   // sous-genre avec les valeurs du genre de base.
   const sub = subgenreById(project.crew?.subgenre?.id);
   const base = isGenreId(project.genre) ? genreById(project.genre) : undefined;
+  // Lot A : même reconstruction pour la fusion genre×genre — avant, le
+  // rack écrasait reverb/delay/glue interpolés par les valeurs du genre
+  // pur A (fusion trap×afro : reverb figée à 2,2 s quel que soit le mix).
+  const fusion = project.crew?.fusion;
+  const withSub = base && sub
+    ? applySubgenre(base, sub, project.crew?.subgenre?.intensity ?? 0.7).profile
+    : base;
   return {
-    genre: base && sub
-      ? applySubgenre(base, sub, project.crew?.subgenre?.intensity ?? 0.7).profile
-      : base,
+    genre: withSub && fusion?.genreB && isGenreId(fusion.genreB)
+      ? fuseGenreProfiles(withSub, genreById(fusion.genreB), fusion.mix)
+      : withSub,
     blueprint: project.crew?.worldDeep?.blueprintId
       ? blueprintById(project.crew.worldDeep.blueprintId)
       : undefined,
