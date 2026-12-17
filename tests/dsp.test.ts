@@ -252,7 +252,7 @@ describe('sound palette', () => {
         expect(far).toBeGreaterThanOrEqual(3);
       }
     }
-  }, 60000);
+  }, 180000); // 84 rendus + empreintes timbre : ~31 s seul, >60 s sous workers parallèles
 
   it('spectral timbres have the harmonics of their instrument', async () => {
     const { timbreHarmonics } = await import('../src/audio/dsp/timbres');
