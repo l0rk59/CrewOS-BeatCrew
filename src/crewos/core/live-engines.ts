@@ -495,6 +495,7 @@ export function visualScore(project: Project): VisualScore {
     }
   }
   const maxStep = Math.max(1, ...stepCounts);
+  const pitched = pitchHistogram.reduce((a, b) => a + b, 0);
   const dominant = pitchHistogram.indexOf(Math.max(...pitchHistogram));
   return {
     title: project.name,
@@ -504,7 +505,7 @@ export function visualScore(project: Project): VisualScore {
     stepDensity: stepCounts.map((c) => Math.round((c / maxStep) * 100) / 100),
     pitchHistogram,
     totalNotes,
-    dominantPitchClass: NOTE_FR[dominant] ?? 'Do',
+    dominantPitchClass: pitched > 0 ? (NOTE_FR[dominant] ?? '—') : '—',
     baseHue,
   };
 }

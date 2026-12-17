@@ -1,0 +1,61 @@
+/* Panneau relais E2EE + scellé + sortie pro : mobile d'abord, PC ensuite.
+   Cibles tactiles ≥ 44px, aucun débordement horizontal, codes longs
+   coupés proprement (jetons, empreintes, codes d'appairage). */
+
+.relay-status {
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  padding: 0.8rem 1rem;
+  display: flex;
+  flex-direction: column;
+  gap: 0.25rem;
+}
+.relay-status[data-tone='ok'] { border-color: #2e7d5b; }
+.relay-status[data-tone='attention'] { border-color: #a67c2e; }
+.relay-status[data-tone='erreur'] { border-color: #8a2e42; }
+.relay-status strong { font-size: 1rem; }
+
+.relay-grid {
+  display: grid;
+  grid-template-columns: 1fr;
+  gap: 0.9rem;
+}
+@media (min-width: 860px) {
+  .relay-grid { grid-template-columns: 1fr 1fr; }
+  .relay-grid > .relay-wide { grid-column: 1 / -1; }
+}
+
+.relay-code {
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 0.85rem;
+  word-break: break-all;
+  overflow-wrap: anywhere;
+}
+.relay-fingerprint {
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 1.15rem;
+  letter-spacing: 0.08em;
+  font-weight: 700;
+}
+
+.relay-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.5rem;
+  align-items: center;
+}
+.relay-actions .btn { min-height: 44px; }
+@media (max-width: 560px) {
+  .relay-actions .btn { flex: 1 1 100%; }
+}
+
+.relay-lines { margin: 0; padding-left: 1.1rem; display: flex; flex-direction: column; gap: 0.3rem; }
+.relay-checks { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 0.35rem; }
+.relay-checks li { display: flex; gap: 0.5rem; align-items: baseline; flex-wrap: wrap; }
+.relay-checks .pill {
+  border: 1px solid var(--border); border-radius: 999px;
+  padding: 0.05rem 0.55rem; font-size: 0.78rem; font-weight: 700; white-space: nowrap;
+}
+.relay-checks .pill[data-status='ok'] { border-color: #2e7d5b; }
+.relay-checks .pill[data-status='warning'] { border-color: #a67c2e; }
+.relay-checks .pill[data-status='blocker'] { border-color: #8a2e42; }

@@ -1,5 +1,5 @@
 /** SyncBridge — fichiers partagés, bundle workspace, pont BeatCrew (CrewLink). */
-import { useEffect, useRef, useState } from 'react';
+import { Suspense, lazy, useEffect, useRef, useState } from 'react';
 import { analyzeAudioFile } from '../core/audio';
 import {
   BEATCREW_MAX_BYTES, CREWLINK_MAX_BYTES,
@@ -21,6 +21,9 @@ import {
   buildTotalBackup, decryptTotalBackup, encryptTotalBackup, TOTAL_BACKUP_MAX_CHARS,
 } from '../../sync/total-backup';
 import CollabPanel from './CollabPanel';
+// Panneaux relais/scellé en lazy : le premier écran ne les paie pas.
+const RelayPanel = lazy(() => import('./RelayPanel'));
+const SealedBackupPanel = lazy(() => import('./SealedBackupPanel'));
 
 /**
  * Refuse un import trop gros AVANT de le lire en mémoire (vague 2) : les
@@ -708,6 +711,14 @@ export default function SyncBridge() {
       </section>
 
       <CollabPanel projects={syncProjects} onImported={refreshSync} />
+
+      <Suspense fallback={<p className="muted">Chargement du relais chiffré…</p>}>
+        <RelayPanel projects={syncProjects} onSynced={refreshSync} />
+      </Suspense>
+
+      <Suspense fallback={<p className="muted">Chargement de la sauvegarde scellée…</p>}>
+        <SealedBackupPanel onRestored={refreshSync} />
+      </Suspense>
 
       <section className="panel" aria-label="Bundle du workspace">
         <h2>📦 Bundle du workspace CrewOS</h2>
