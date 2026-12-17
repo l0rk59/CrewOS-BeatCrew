@@ -21,7 +21,6 @@ const PARTIAL: Partial<Record<AppId, string>> = {
   referencedna: 'structure de référence déclarée, jamais copiée',
   versionbattle: 'A/B sur aperçus sonores ; versions du projet à comparer dans le Studio',
   pluginvault: 'registre et licences ; plugins externes non hébergés (suite interne à la place)',
-  texturelab: 'patchs auditionnés et sauvegardés ; génération de textures par agents dans Créer',
   repairlab: 'normalisation/gate réels ; pas de restauration professionnelle',
   metadataforge: 'métadonnées depuis la release réelle',
   agentos: 'missions locales bornées ; pas un LLM frontière',
@@ -47,23 +46,16 @@ const PARTIAL: Partial<Record<AppId, string>> = {
   controllerlab: 'MIDI Learn réel si Web MIDI disponible',
   opencrew: 'manifeste et checklist ; aucune contribution envoyée automatiquement',
   modellab: 'routage et benchmarks mesurés ; modèles externes opt-in seulement',
+  vinyllab: 'DSP vinyle réel sur le rendu, WAV ; approché étiqueté',
+  listeningworlds: 'rendu filtré + mesures ; approximation étiquetée',
+  aibandmates: 'contre-chant réel en réponse à ta mélodie ; pas de jam temps réel',
 };
 const PREVIEW: Partial<Record<AppId, string>> = {
-  vinyllab: 'caractère vinyle approché en prévisualisation',
-  listeningworlds: 'filtres d’écoute approchés (voiture/téléphone/club), étiquetés',
   // Fiches/aperçus génériques : le dire, pas les vendre comme moteurs.
-  genreatlas: 'atlas de fiches styles ; la génération réelle vit dans Créer/Agents',
-  groovedna: 'fiche groove ; le pocket réel est appliqué par les agents batterie',
   livepad: 'aperçu pads ; les pads jouables sont dans le Studio',
-  midiforge: 'fiche patterns ; import/export MIDI réels dans Projet/Studio',
   jamroom: 'aperçu de session ; pas d’improvisation temps réel branchée ici',
-  transitionlab: 'fiche transitions ; risers/impacts générés par l’arrangeur',
-  patchvault: 'registre de presets ; les presets jouables sont dans le Studio',
   promocliplab: 'fiche clips ; aucun rendu vidéo dans l’app',
-  coverforge: 'aperçu pochette ; la pochette du lecteur est générée du projet',
-  smartsearch: 'fiche recherche ; la recherche réelle est dans Bibliothèque/Hub',
   visuallab: 'aperçu visuels ; aucun rendu vidéo exporté',
-  aibandmates: 'aperçu ; les agents jouent dans Créer, pas en jam temps réel ici',
 };
 // Réel = prouvé branché sur le projet/les données. Tout le reste est
 // partiel/aperçu par défaut : une étiquette se gagne, elle ne se suppose pas.
@@ -81,6 +73,14 @@ const REAL: Partial<Record<AppId, string>> = {
   backupmesh: 'sauvegarde chiffrée et restauration réelles',
   melodylab: 'motifs appliqués réellement au projet',
   resourcehunter: 'recherche Openverse/Wikimedia CC0/CC-BY, quarantaine puis approbation',
+  groovedna: 'pocket mesuré + priors Groove MIDI applicables au pattern',
+  midiforge: 'import .mid réel, transformations, export MIDI du pattern',
+  transitionlab: 'transitions en notes FX + automation filtre',
+  patchvault: 'presets applicables, patch capturable/réapplicable',
+  smartsearch: 'recherche locale classée workspace + projet, doublons détectés',
+  genreatlas: 'atlas des 15 genres, direction applicable au projet',
+  coverforge: 'pochette déterministe dérivée du projet, export PNG carré',
+  texturelab: 'textures pad/drone/grain écrites en notes réelles sur les accords',
 };
 const d = (id: AppId, collection: ModuleCollection, emoji: string, family: string, tagline: string, phase: 2|3|4|5|6|7, agentId='production'): ModuleDef =>
   ({
@@ -152,4 +152,7 @@ export const PHASE_MODULES: ModuleDef[] = [
 ];
 export const moduleById = (id: AppId) => PHASE_MODULES.find((m) => m.id === id);
 export const moduleByCollection = (c: ModuleCollection) => PHASE_MODULES.find((m) => m.collection === c);
-export const MODULE_COLLECTIONS = PHASE_MODULES.map((m) => m.collection);
+// Liste légère partagée avec le reducer d'entrée (module-collections.ts,
+// égalité avec PHASE_MODULES vérifiée par test) : ne pas redériver ici,
+// sinon le catalogue UI regrossirait le premier écran via workspace.ts.
+export { MODULE_COLLECTIONS } from './module-collections';

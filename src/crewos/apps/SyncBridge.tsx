@@ -1,5 +1,5 @@
 /** SyncBridge — fichiers partagés, bundle workspace, pont BeatCrew (CrewLink). */
-import { useRef, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { analyzeAudioFile } from '../core/audio';
 import {
   BEATCREW_MAX_BYTES, CREWLINK_MAX_BYTES,
@@ -15,6 +15,12 @@ import { BUNDLE_MAX_BYTES, exportBundle, newId, validateBundle } from '../core/w
 import type { Sample } from '../core/types';
 import { EmptyState, downloadFile, formatBytes, formatDate } from './shared';
 import { confirmAction } from '../../platform';
+import { db, deviceId, type ProjectInfo } from '../../state/db';
+import { SYNC_BUNDLE_MAX_CHARS, type SyncVersion } from '../../sync/engine';
+import {
+  buildTotalBackup, decryptTotalBackup, encryptTotalBackup, TOTAL_BACKUP_MAX_CHARS,
+} from '../../sync/total-backup';
+import CollabPanel from './CollabPanel';
 
 /**
  * Refuse un import trop gros AVANT de le lire en mémoire (vague 2) : les
@@ -43,6 +49,161 @@ export default function SyncBridge() {
   const beatcrewRef = useRef<HTMLInputElement>(null);
   const backupRef = useRef<HTMLInputElement>(null);
   const [quotaInfo, setQuotaInfo] = useState('');
+  const syncRef = useRef<HTMLInputElement>(null);
+  const [syncProjects, setSyncProjects] = useState<ProjectInfo[]>([]);
+  const [syncVersions, setSyncVersions] = useState<Record<string, SyncVersion[]>>({});
+  const [openHistory, setOpenHistory] = useState('');
+  const [totalPass, setTotalPass] = useState('');
+  const totalRef = useRef<HTMLInputElement>(null);
+  const [lastTotalBackup, setLastTotalBackup] = useState<string>(() => {
+    try { return localStorage.getItem('crewos.last-total-backup') ?? ''; } catch { return ''; }
+  });
+
+  const refreshSync = async () => {
+    if (!db.available()) return;
+    try {
+      const projects = await db.listProjects();
+      setSyncProjects(projects);
+      const map: Record<string, SyncVersion[]> = {};
+      for (const proj of projects) map[proj.id] = await db.listProjectVersions(proj.id);
+      setSyncVersions(map);
+    } catch { /* historique indisponible : le reste de SyncBridge marche */ }
+  };
+  // Chargement initial de l'historique (système externe : IndexedDB).
+  // eslint-disable-next-line react-hooks/set-state-in-effect
+  useEffect(() => { void refreshSync(); }, []);
+
+  const exportSync = async () => {
+    try {
+      downloadFile('crewos-synchro.bundle.json', await db.exportSyncBundle());
+      setMsg('Bundle de synchro exporté : historique complet des projets + samples. Importe-le sur l’autre appareil (Xiaomi ↔ PC) : fusion sans écrasement, conflits conservés.');
+    } catch (e) {
+      setMsg(`Export de synchro impossible : ${e instanceof Error ? e.message : String(e)}`);
+    }
+  };
+
+  const importSync = async (file: File) => {
+    const tooLarge = importTooLarge(file, SYNC_BUNDLE_MAX_CHARS, 'un bundle de synchro');
+    if (tooLarge) { setMsg(tooLarge); return; }
+    try {
+      const result = await db.importSyncBundle(await file.text());
+      const { report } = result;
+      setMsg(
+        `Synchro fusionnée depuis ${result.fromDevice} : ${report.added} version(s) ajoutée(s), `
+        + `${report.duplicates} déjà connue(s), ${result.appliedProjects.length} projet(s) mis à jour, `
+        + `${result.appliedSamples} sample(s), ${result.deletedProjects.length} suppression(s) propagée(s)`
+        + (report.conflicts.length
+          ? ` — ⚠️ ${report.conflicts.length} conflit(s) conservé(s) dans l’historique (rien perdu, tête déterministe affichée).`
+          : ', aucun conflit.')
+        + (report.rejected.length ? ` ${report.rejected.length} version(s) rejetée(s) à l’intégrité.` : ''),
+      );
+      await refreshSync();
+    } catch (e) {
+      setMsg(`Import de synchro refusé : ${e instanceof Error ? e.message : String(e)}`);
+    }
+  };
+
+  const restoreVersion = async (projectId: string, version: SyncVersion) => {
+    if (!confirmAction('Restaurer cette version ? Elle devient une nouvelle version (l’historique complet est conservé, rien n’est réécrit).')) return;
+    try {
+      const project = await db.restoreProjectVersion(projectId, version.id);
+      setMsg(`Version restaurée pour « ${project.name} » (nouvelle version créée). Rouvre le projet dans BeatCrew pour l’écouter.`);
+      await refreshSync();
+    } catch (e) {
+      setMsg(`Restauration impossible : ${e instanceof Error ? e.message : String(e)}`);
+    }
+  };
+
+
+  // Sécurité totale (point 8) : historique DAG + samples + workspace,
+  // un seul fichier chiffré AES-GCM. La passphrase n'est jamais stockée.
+  const exportTotalBackup = async () => {
+    if (totalPass.length < 8) { setMsg('Passphrase trop courte : 8 caractères minimum pour la sauvegarde totale chiffrée.'); return; }
+    try {
+      const syncBundle = await db.exportSyncBundle();
+      const workspace = await createFullBackup(state, getBlob);
+      const backup = buildTotalBackup({
+        syncBundle, workspaceBackup: workspace.json, deviceId: deviceId(),
+      });
+      const encrypted = await encryptTotalBackup(backup, totalPass);
+      downloadFile('crewos-sauvegarde-totale.encrypted.json', encrypted);
+      const stamp = new Date().toISOString();
+      try { localStorage.setItem('crewos.last-total-backup', stamp); } catch { /* confort */ }
+      setLastTotalBackup(stamp);
+      setMsg(
+        `Sauvegarde totale chiffrée exportée : ${backup.manifest.projects} projet(s), `
+        + `${backup.manifest.versions} version(s) d’historique, ${backup.manifest.samples} sample(s), `
+        + `workspace + ${workspace.includedBlobKeys.length} fichier(s) audio`
+        + (workspace.missingBlobKeys.length
+          ? ` — ⚠️ ${workspace.missingBlobKeys.length} audio référencé(s) introuvable(s), listés dans la sauvegarde.`
+          : '.')
+        + ' Garde la passphrase ailleurs : sans elle, le fichier est irrécupérable (elle n’est stockée nulle part).',
+      );
+    } catch (e) {
+      setMsg(`Export de la sauvegarde totale impossible : ${e instanceof Error ? e.message : String(e)}`);
+    }
+  };
+
+  const readTotalBackup = async (file: File) => {
+    const tooLarge = importTooLarge(file, TOTAL_BACKUP_MAX_CHARS, 'une sauvegarde totale chiffrée');
+    if (tooLarge) { setMsg(tooLarge); return null; }
+    if (totalPass.length < 8) { setMsg('Entre d’abord la passphrase de la sauvegarde (8 caractères minimum).'); return null; }
+    const parsed = await decryptTotalBackup(await file.text(), totalPass);
+    if (!parsed.ok) { setMsg(`Sauvegarde totale refusée : ${parsed.error}`); return null; }
+    // Workspace validé aussi AVANT toute écriture.
+    if (parsed.backup.workspaceBackup !== null) {
+      const ws = parseFullBackup(parsed.backup.workspaceBackup);
+      if (!ws.ok) { setMsg(`Sauvegarde totale refusée : workspace invalide (${ws.error}) Rien n’a été appliqué.`); return null; }
+    }
+    return parsed;
+  };
+
+  const verifyTotalBackup = async (file: File) => {
+    const parsed = await readTotalBackup(file);
+    if (parsed) setMsg(`✓ Sauvegarde totale vérifiée sans rien restaurer : ${parsed.summary} Déchiffrement, hashes et historique valides.`);
+  };
+
+  const restoreTotalBackup = async (file: File) => {
+    const parsed = await readTotalBackup(file);
+    if (!parsed) return;
+    if (!persistence && parsed.backup.workspaceBackup !== null) {
+      setMsg('Persistance pas encore prête : restauration refusée plutôt que risquer une perte sans snapshot.');
+      return;
+    }
+    if (!confirmAction(
+      `Restaurer cette sauvegarde totale ?\nContenu : ${parsed.summary}\n`
+      + 'L’historique des projets sera FUSIONNÉ (union, rien perdu, conflits conservés) '
+      + 'et un snapshot du workspace actuel sera conservé avant restauration.',
+    )) return;
+    try {
+      const result = await db.importSyncBundle(parsed.backup.syncBundle);
+      let workspaceMsg = 'workspace absent de la sauvegarde (historique seul restauré)';
+      if (parsed.backup.workspaceBackup !== null && persistence) {
+        const out = await restoreFullBackup(parsed.backup.workspaceBackup, {
+          currentState: state, persistence, putBlobFn: putBlob,
+        });
+        if (!out.ok) {
+          setMsg(`Historique fusionné (${result.report.added} version(s) ajoutée(s)), mais workspace non restauré : ${out.error}`);
+          await refreshSync();
+          return;
+        }
+        dispatch({ type: 'workspace/replace', state: out.state, message: 'Sauvegarde totale restaurée.' });
+        workspaceMsg = `workspace restauré (${out.summary})`;
+      }
+      setMsg(
+        `Sauvegarde totale restaurée : ${result.report.added} version(s) d’historique ajoutée(s), `
+        + `${result.report.duplicates} déjà connue(s), ${result.appliedProjects.length} projet(s) mis à jour, `
+        + `${result.appliedSamples} sample(s), ${workspaceMsg}`
+        + (result.report.conflicts.length
+          ? ` — ⚠️ ${result.report.conflicts.length} conflit(s) conservé(s) dans l’historique (rien perdu).`
+          : ', aucun conflit.')
+        + (result.report.rejected.length ? ` ${result.report.rejected.length} version(s) rejetée(s) à l’intégrité.` : ''),
+      );
+      await refreshSync();
+    } catch (e) {
+      setMsg(`Restauration de la sauvegarde totale interrompue : ${e instanceof Error ? e.message : String(e)}`);
+    }
+  };
 
   const exportFullBackup = async () => {
     try {
@@ -301,9 +462,10 @@ export default function SyncBridge() {
       <header className="page-head">
         <h1>🔗 SyncBridge</h1>
         <p className="subtitle">
-          Le pont entre tes applis et tes appareils. Aujourd’hui : transfert par fichier
-          validé. Demain : synchro LAN chiffrée PC ↔ Android (voir la roadmap) — elle
-          n’est pas encore active, et on ne prétendra pas le contraire.
+          Le pont entre tes applis et tes appareils. L’historique de versions est
+          automatique et la fusion Xiaomi ↔ PC ne perd rien (conflits conservés) ;
+          le transport d’aujourd’hui est le bundle fichier ci-dessous — la synchro
+          LAN sans geste branchera le même moteur, elle n’est pas encore active.
         </p>
       </header>
 
@@ -358,6 +520,126 @@ export default function SyncBridge() {
           Chaque fiche (sample, idée, note, tâche, release) a aussi son bouton
           « Envoyer à BeatCrew » pour un export ciblé.
         </p>
+      </section>
+
+      <section className="panel" aria-label="Synchro appareils et historique de versions">
+        <h2>📱💻 Synchro Xiaomi ↔ PC + historique de versions</h2>
+        <p>
+          Chaque sauvegarde enregistre automatiquement une version (au plus une
+          toutes les 30 s, conflits et snapshots toujours). Exporter le bundle sur
+          un appareil et l’importer sur l’autre fusionne les historiques : union
+          vérifiée SHA-256, suppressions propagées sans résurrection, conflits
+          conservés des deux côtés avec tête déterministe identique partout.
+        </p>
+        <div className="card-actions">
+          <button type="button" className="btn primary" onClick={() => void exportSync()}>
+            ⬆ Exporter le bundle de synchro
+          </button>
+          <button type="button" className="btn" onClick={() => syncRef.current?.click()}>
+            ⬇ Importer / fusionner un bundle
+          </button>
+          <button type="button" className="btn" onClick={() => void refreshSync()}>⟳ Historique</button>
+          <input
+            ref={syncRef} type="file" accept=".json,.bundle.json,application/json" className="sr-only"
+            aria-label="Choisir un bundle de synchro à fusionner"
+            onChange={(e) => { const f = e.target.files?.[0]; if (f) void importSync(f); e.target.value = ''; }}
+          />
+        </div>
+        {syncProjects.length === 0 && <p className="muted small">Aucun projet BeatCrew sur cet appareil pour le moment.</p>}
+        <ul className="feed">
+          {syncProjects.map((proj) => {
+            const versions = syncVersions[proj.id] ?? [];
+            const heads = versions.filter((v) => !versions.some((o) => o.parents.includes(v.id)));
+            return (
+              <li key={proj.id}>
+                <div className="feed-item static">
+                  <strong>{proj.name}</strong>
+                  <span className="muted">
+                    {versions.length} version(s) d’historique
+                    {heads.length > 1 ? ` · ⚠️ ${heads.length} têtes en conflit (conservées)` : ''}
+                  </span>
+                  <span className="card-actions">
+                    <button type="button" className="btn small ghost"
+                      onClick={() => setOpenHistory(openHistory === proj.id ? '' : proj.id)}>
+                      {openHistory === proj.id ? 'Masquer' : 'Versions'}
+                    </button>
+                  </span>
+                  {openHistory === proj.id && (
+                    <ul className="feed mono">
+                      {[...versions].reverse().slice(0, 12).map((v) => (
+                        <li key={v.id}>
+                          <div className="feed-item static">
+                            <span>
+                              {new Date(v.createdAt).toLocaleString('fr-FR')} · {v.deviceId}
+                              {v.deleted ? ' · suppression' : ''}
+                              {v.meta?.conflict ? ' · branche conflit' : ''}
+                              {v.meta?.restoredFrom ? ` · restaurée de ${String(v.meta.restoredFrom)}` : ''}
+                              {' · '}{v.id.slice(0, 8)}
+                            </span>
+                            {!v.deleted && (
+                              <button type="button" className="btn small"
+                                onClick={() => void restoreVersion(proj.id, v)}>
+                                Restaurer
+                              </button>
+                            )}
+                          </div>
+                        </li>
+                      ))}
+                    </ul>
+                  )}
+                </div>
+              </li>
+            );
+          })}
+        </ul>
+      </section>
+
+
+      <section className="panel" aria-label="Sécurité totale : sauvegarde chiffrée complète">
+        <h2>🛡️ Sécurité totale — sauvegarde chiffrée complète</h2>
+        <p>
+          Un seul fichier chiffré (AES-256-GCM, passphrase PBKDF2) pour tout :
+          historique complet des projets BeatCrew (toutes les versions, conflits
+          compris), samples, et workspace CrewOS avec audio. La restauration
+          fusionne l’historique sans rien écraser et conserve un snapshot du
+          workspace actuel. La passphrase n’est stockée nulle part : perdue,
+          le fichier est irrécupérable.
+        </p>
+        <p className="muted small" role="status">
+          {lastTotalBackup
+            ? `Dernière sauvegarde totale exportée depuis cet appareil : ${new Date(lastTotalBackup).toLocaleString('fr-FR')}.`
+            : 'Aucune sauvegarde totale exportée depuis cet appareil pour le moment.'}
+          {' '}L’export ne peut pas être automatique : il lui faut ta passphrase et un endroit où ranger le fichier.
+        </p>
+        <label>
+          Passphrase de la sauvegarde (8+ caractères)
+          <input
+            type="password" value={totalPass} autoComplete="new-password"
+            onChange={(e) => setTotalPass(e.target.value)}
+            aria-label="Passphrase de la sauvegarde totale"
+          />
+        </label>
+        <div className="card-actions">
+          <button type="button" className="btn primary" disabled={totalPass.length < 8} onClick={() => void exportTotalBackup()}>
+            ⬆ Exporter la sauvegarde totale chiffrée
+          </button>
+          <button type="button" className="btn" disabled={totalPass.length < 8} onClick={() => totalRef.current?.click()}>
+            ⬇ Restaurer une sauvegarde totale
+          </button>
+          <input
+            ref={totalRef} type="file" accept=".json,.encrypted.json,application/json" className="sr-only"
+            aria-label="Choisir une sauvegarde totale chiffrée à restaurer"
+            onChange={(e) => { const f = e.target.files?.[0]; if (f) void restoreTotalBackup(f); e.target.value = ''; }}
+          />
+          <label className="btn">
+            ✓ Vérifier sans restaurer
+            <input
+              type="file" accept=".json,.encrypted.json,application/json" className="sr-only"
+              aria-label="Choisir une sauvegarde totale chiffrée à vérifier"
+              onChange={(e) => { const f = e.target.files?.[0]; if (f) void verifyTotalBackup(f); e.target.value = ''; }}
+            />
+          </label>
+        </div>
       </section>
 
       <section className="panel" aria-label="Backup complet et stockage">
@@ -424,6 +706,8 @@ export default function SyncBridge() {
           )}
         </div>
       </section>
+
+      <CollabPanel projects={syncProjects} onImported={refreshSync} />
 
       <section className="panel" aria-label="Bundle du workspace">
         <h2>📦 Bundle du workspace CrewOS</h2>
