@@ -497,13 +497,13 @@ export default function SyncBridge() {
           <li><strong>AI Gateway hybride commun</strong> : même politique local/cloud des deux côtés.</li>
         </ul>
         <div className="card-actions">
-          <button type="button" className="btn primary" onClick={exportToBeatCrew}>
+          <button className="btn primary" onClick={exportToBeatCrew}>
             ⬆ Exporter vers BeatCrew (.crewlink.json)
           </button>
-          <button type="button" className="btn" onClick={() => crewlinkRef.current?.click()}>
+          <button className="btn" onClick={() => crewlinkRef.current?.click()}>
             ⬇ Importer un .crewlink.json
           </button>
-          <button type="button" className="btn" onClick={() => beatcrewRef.current?.click()}>
+          <button className="btn" onClick={() => beatcrewRef.current?.click()}>
             ⬇ Importer un projet .beatcrew
           </button>
           <input
@@ -533,13 +533,13 @@ export default function SyncBridge() {
           conservés des deux côtés avec tête déterministe identique partout.
         </p>
         <div className="card-actions">
-          <button type="button" className="btn primary" onClick={() => void exportSync()}>
+          <button className="btn primary" onClick={() => void exportSync()}>
             ⬆ Exporter le bundle de synchro
           </button>
-          <button type="button" className="btn" onClick={() => syncRef.current?.click()}>
+          <button className="btn" onClick={() => syncRef.current?.click()}>
             ⬇ Importer / fusionner un bundle
           </button>
-          <button type="button" className="btn" onClick={() => void refreshSync()}>⟳ Historique</button>
+          <button className="btn" onClick={() => void refreshSync()}>⟳ Historique</button>
           <input
             ref={syncRef} type="file" accept=".json,.bundle.json,application/json" className="sr-only"
             aria-label="Choisir un bundle de synchro à fusionner"
@@ -560,7 +560,7 @@ export default function SyncBridge() {
                     {heads.length > 1 ? ` · ⚠️ ${heads.length} têtes en conflit (conservées)` : ''}
                   </span>
                   <span className="card-actions">
-                    <button type="button" className="btn small ghost"
+                    <button className="btn small ghost"
                       onClick={() => setOpenHistory(openHistory === proj.id ? '' : proj.id)}>
                       {openHistory === proj.id ? 'Masquer' : 'Versions'}
                     </button>
@@ -578,7 +578,7 @@ export default function SyncBridge() {
                               {' · '}{v.id.slice(0, 8)}
                             </span>
                             {!v.deleted && (
-                              <button type="button" className="btn small"
+                              <button className="btn small"
                                 onClick={() => void restoreVersion(proj.id, v)}>
                                 Restaurer
                               </button>
@@ -621,10 +621,10 @@ export default function SyncBridge() {
           />
         </label>
         <div className="card-actions">
-          <button type="button" className="btn primary" disabled={totalPass.length < 8} onClick={() => void exportTotalBackup()}>
+          <button className="btn primary" disabled={totalPass.length < 8} onClick={() => void exportTotalBackup()}>
             ⬆ Exporter la sauvegarde totale chiffrée
           </button>
-          <button type="button" className="btn" disabled={totalPass.length < 8} onClick={() => totalRef.current?.click()}>
+          <button className="btn" disabled={totalPass.length < 8} onClick={() => totalRef.current?.click()}>
             ⬇ Restaurer une sauvegarde totale
           </button>
           <input
@@ -663,10 +663,10 @@ export default function SyncBridge() {
         )}
         {quotaInfo && <p className="muted small">{quotaInfo}</p>}
         <div className="card-actions">
-          <button type="button" className="btn primary" onClick={() => void exportFullBackup()}>
+          <button className="btn primary" onClick={() => void exportFullBackup()}>
             ⬆ Exporter le backup complet
           </button>
-          <button type="button" className="btn" onClick={() => backupRef.current?.click()}>
+          <button className="btn" onClick={() => backupRef.current?.click()}>
             ⬇ Restaurer un backup
           </button>
           <input
@@ -674,27 +674,27 @@ export default function SyncBridge() {
             aria-label="Choisir un backup complet à restaurer"
             onChange={(e) => { const f = e.target.files?.[0]; if (f) void importFullBackup(f); e.target.value = ''; }}
           />
-          <button type="button" className="btn" onClick={() => void showQuota()}>Quota de stockage</button>
-          <button type="button" className="btn" onClick={() => void restorePreRestoreSnapshot()}>
+          <button className="btn" onClick={() => void showQuota()}>Quota de stockage</button>
+          <button className="btn" onClick={() => void restorePreRestoreSnapshot()}>
             ↩ Restaurer le snapshot pré-restauration
           </button>
-          <button type="button" className="btn" onClick={() => void reloadFromStorage()}>
+          <button className="btn" onClick={() => void reloadFromStorage()}>
             ⟳ Recharger depuis le stockage
           </button>
           {persistenceStatus?.phase === 'conflict' && (
-            <button type="button" className="btn" onClick={() => void exportConflictState()}>
+            <button className="btn" onClick={() => void exportConflictState()}>
               ⬆ Exporter l’état en conflit
             </button>
           )}
           {(persistenceStatus?.quarantineCount ?? 0) > 0 && (
             <>
-              <button type="button" className="btn" onClick={() => void exportQuarantine()}>Exporter la quarantaine</button>
-              <button type="button" className="btn danger" onClick={() => void purgeQuarantine()}>Purger la quarantaine</button>
+              <button className="btn" onClick={() => void exportQuarantine()}>Exporter la quarantaine</button>
+              <button className="btn danger" onClick={() => void purgeQuarantine()}>Purger la quarantaine</button>
             </>
           )}
           {persistenceStatus?.phase === 'readonly-future' && (
             <button
-              type="button" className="btn danger"
+              className="btn danger"
               onClick={async () => {
                 if (!persistence) return;
                 if (!confirmAction('Les données stockées viennent d’une version plus récente. Les écraser définitivement (copie en quarantaine d’abord) ?')) return;
@@ -726,15 +726,15 @@ export default function SyncBridge() {
           d’origine ; les clés API ne sont jamais incluses.
         </p>
         <div className="card-actions">
-          <button type="button" className="btn primary" onClick={exportWorkspace}>⬆ Exporter le bundle</button>
-          <button type="button" className="btn" onClick={() => bundleRef.current?.click()}>⬇ Importer un bundle</button>
+          <button className="btn primary" onClick={exportWorkspace}>⬆ Exporter le bundle</button>
+          <button className="btn" onClick={() => bundleRef.current?.click()}>⬇ Importer un bundle</button>
           <input
             ref={bundleRef} type="file" accept=".json,application/json" className="sr-only"
             aria-label="Choisir un bundle CrewOS à importer"
             onChange={(e) => { const f = e.target.files?.[0]; if (f) void importWorkspace(f); e.target.value = ''; }}
           />
           <button
-            type="button" className="btn danger"
+            className="btn danger"
             onClick={async () => {
               if (confirmAction('Réinitialiser le workspace avec les données de démo ? Un snapshot de tes données actuelles sera conservé avant (restaurable depuis le backup ci-dessus).')) {
                 if (!(await snapshotBeforeReplace())) return;
@@ -765,12 +765,12 @@ export default function SyncBridge() {
                 </span>
                 <span className="card-actions">
                   {f.refKind === 'sample' && f.refId && (
-                    <button type="button" className="btn small ghost" onClick={() => navigate('samplevault', f.refId)}>
+                    <button className="btn small ghost" onClick={() => navigate('samplevault', f.refId)}>
                       Voir le sample
                     </button>
                   )}
                   <button
-                    type="button" className="btn small danger"
+                    className="btn small danger"
                     onClick={() => dispatch({ type: 'file/delete', id: f.id })}
                   >
                     Retirer du registre

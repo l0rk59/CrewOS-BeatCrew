@@ -136,7 +136,7 @@ export default function SealedBackupPanel({ onRestored }: { onRestored: () => vo
             </p>
           )}
           <div className="relay-actions">
-            <button type="button" className="btn primary" disabled={busy || passphrase.length < 10}
+            <button className="btn primary" disabled={busy || passphrase.length < 10}
               onClick={() => void exportSealed()}>
               Sceller et exporter la sauvegarde
             </button>
@@ -151,7 +151,7 @@ export default function SealedBackupPanel({ onRestored }: { onRestored: () => vo
         <div>
           <h3>Restaurer</h3>
           <div className="relay-actions">
-            <button type="button" className="btn" disabled={busy} onClick={() => fileRef.current?.click()}>
+            <button className="btn" disabled={busy} onClick={() => fileRef.current?.click()}>
               Choisir un fichier .scelle.json
             </button>
             <input ref={fileRef} type="file" accept=".json,application/json" className="sr-only"
@@ -172,11 +172,11 @@ export default function SealedBackupPanel({ onRestored }: { onRestored: () => vo
             </label>
           </div>
           <div className="relay-actions">
-            <button type="button" className="btn" disabled={busy || !pendingSealed || !secret}
+            <button className="btn" disabled={busy || !pendingSealed || !secret}
               onClick={() => void dryRun()}>
               Restauration à blanc (sans écrire)
             </button>
-            <button type="button" className="btn primary" disabled={busy || !pendingSealed || !secret}
+            <button className="btn primary" disabled={busy || !pendingSealed || !secret}
               onClick={() => void restore()}>
               Restaurer pour de vrai
             </button>
@@ -193,7 +193,7 @@ export default function SealedBackupPanel({ onRestored }: { onRestored: () => vo
             <label>Où as-tu mis une copie ? (ex. clé USB, cloud chiffré, PC)
               <input value={copyWhere} onChange={(e) => setCopyWhere(e.target.value)} />
             </label>
-            <button type="button" className="btn" disabled={!copyWhere.trim()} onClick={addCopy}>
+            <button className="btn" disabled={!copyWhere.trim()} onClick={addCopy}>
               Noter cette copie
             </button>
           </div>
