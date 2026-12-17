@@ -103,6 +103,18 @@ export function targetFor(role: TrackRole, genre: GenreProfile): number {
     // re-booste). La cible -2 reste, le corps en excès est coupé
     // par le garde-fou spectral (bodyCut) là où il est mesuré.
     if (role === 'bass') t = -2;
+    // v8 mesuré WAV : les harmoniques étaient enterrées par la mesure
+    // solo (accords piano amapiano fader -20,8, contre -24,3, accords
+    // eguitar afro -13,7 : soutenus donc « forts » seuls, masqués par
+    // kick/log drum en mix) — 500-2 kHz amapiano tombé à 6,3 % de
+    // l'énergie (28,1 % en v6), centroïde 826→195 Hz, side/mid
+    // 0,041→0,032. Cibles relevées : le haut du spectre revient par
+    // les pistes qui le portent, pas en coupant encore la basse
+    // (revert v7 : baisser la basse a fait monter la part de sub).
+    if (role === 'chords') t = -6;
+    if (role === 'counter') t = -8;
+    if (role === 'melody') t = -6.5;
+    if (role === 'arp') t = -7.5;
     if (role === 'hat') t = -8.5;
     if (role === 'openhat') t = -8.5;
     if (role === 'perc') t = -8;
@@ -292,8 +304,14 @@ export async function measuredMix(
   // then the whole mix against the references: the faders and filters that cause a gap move
   // Flamenco : pas de référence trap sur guitare/palmas/cajón (elle
   // remontait la basse vers un grave de 808, corps 60-120 à 64 %).
+  // v8 : même exemption maqâm/raga mesurée — la référence trap
+  // (genre de base du brief) voyait un « grave -16,8 dB » sur le
+  // raga et remontait la basse, présence/aigu ouverts de force sur
+  // oud/sitar ; la palette du blueprint gouverne, le garde-fou
+  // spectral corrige sur mesure. Afro/amapiano gardent leurs
+  // références afro (mesurées utiles : grave/aigu du genre).
   const ref = reference ? referenceFromTrack(reference)
-    : p.crew?.worldDeep?.blueprintId === 'flamenco-celtique-balkan' ? undefined
+    : ['flamenco-celtique-balkan', 'maghreb-levant', 'inde'].includes(p.crew?.worldDeep?.blueprintId ?? '') ? undefined
       : referenceFor(genre.id);
   if (ref) {
     checkAborted(ctx.signal);
@@ -452,7 +470,13 @@ export function spectralTargetsFor(genreId: string, blueprint: boolean | string 
   if (blueprint === 'afrobeat' || blueprint === 'amapiano') {
     return { sub: [0.25, 0.4], body: [0.14, 0.32], air: [0.003, 0.014], width: [0.04, 0.08] };
   }
-  if (blueprint) return { sub: [0.08, 0.45], body: [0.03, 0.35], air: [0, 0.012], width: [0.025, 0.09] };
+  // v8 : plafond d'air 1,2→1,6 % (maqâm mesuré 1,54 % sur reps :
+  // l'airCut éteignait riq/hat alors que le morceau finissait à
+  // 0,93 % — les cymbalettes du riq sont la signature, pas un excès)
+  // et plancher de largeur 0,025→0,04 (raga reps 0,040/0,029 jugés
+  // « dans la cible », morceau quasi mono à 0,014 : les sections
+  // éparses alap/jor diluent l'image que les reps ne voient pas).
+  if (blueprint) return { sub: [0.08, 0.45], body: [0.03, 0.35], air: [0, 0.016], width: [0.04, 0.09] };
   if (TRAP_FAMILY.includes(genreId)) return { sub: [0.45, 0.55], body: [0.16, 0.32], air: [0, 0.012], width: [0.04, 0.08] };
   if (genreId === 'afrobeats' || genreId === 'amapiano') return { sub: [0.25, 0.4], body: [0.14, 0.32], air: [0.003, 0.014], width: [0.04, 0.08] };
   return { sub: [0.25, 0.55], body: [0.1, 0.34], air: [0, 0.015], width: [0.03, 0.08] };
@@ -514,15 +538,24 @@ export function spectralGuardrail(
   // coupe plus qu'au voisinage du plafond ; la visée basse ne sert
   // qu'à dimensionner la coupe quand elle a lieu.
   if (shares.sub > (opts.blueprint ? targets.sub[1] : targets.sub[1] - 0.015)) subCut = Math.min(7, -shareDb(shares.sub, subAim) * strength);
-  else if (shares.sub < targets.sub[0] - 0.04) subBoost = Math.min(3, shareDb(shares.sub, subAim) * strength);
+  // v8 : pas de subBoost quand le corps ou la boue sont déjà en
+  // excès — amapiano reps sub 18,9 % mais corps 51,6 % : remonter
+  // la basse (×2 passes) a poussé le morceau à 44,6 % de sub ;
+  // raga sub 0 % reps mais boue 69 % : la basse remontée nourrit
+  // le 120-500. L'énergie grave est là, elle est juste plus haut.
+  else if (shares.sub < targets.sub[0] - 0.04 && shares.low <= targets.body[1] && shares.lowMid <= 0.4) subBoost = Math.min(3, shareDb(shares.sub, subAim) * strength);
   // Corps 60-120 sous le plancher (trap v3 : 9,8 % pour 16 visés)
   const bodyAim = Math.min(targets.body[1] - 0.02, targets.body[0] + 0.04);
   const bodyBoost = shares.low < targets.body[0]
     ? Math.min(4, shareDb(shares.low, bodyAim) * strength) : 0;
   // v7 : corps en excès jamais coupé avant (seul le boost existait) —
   // amapiano mesuré 36 % en 60-120 Hz pour une cible ≤32, afro 33 %.
+  // v8 : bodyCut renforcé (facteur 0,6→0,85) — amapiano reps corps
+  // 50,0→41,2 % en deux passes pour une cible ≤32, afro 43,8 %.
+  // Ne se déclenche que hors cible : rap (26,6 %) et flamenco
+  // (plafond 65 %) intacts.
   const bodyCut = shares.low > targets.body[1] + 0.02
-    ? Math.min(3, -shareDb(shares.low, Math.max(0.05, targets.body[1] - 0.04)) * 0.6 * strength) : 0;
+    ? Math.min(3.5, -shareDb(shares.low, Math.max(0.05, targets.body[1] - 0.04)) * 0.85 * strength) : 0;
   let airCut = 0;
   if (shares.air > targets.air[1] || shares.air > airAim * 1.6) airCut = Math.min(9, -shareDb(shares.air, airAim) * strength);
   const airBoost = shares.air < targets.air[0] ? 1 : 0;
@@ -533,6 +566,11 @@ export function spectralGuardrail(
   const sparseAirCut = genre.id === 'amapiano' && opts.sparseAir !== undefined
     && opts.sparseAir > targets.air[1] && shares.air > 0.008
     ? Math.min(3, -shareDb(opts.sparseAir, 0.011) * 0.5 * strength) : 0;
+  // v8 : présence 2-6 kHz effondrée sans garde-fou bas (amapiano
+  // morceau 7,1→1,1 % v6→v7, afro 13,9→6,1) : sous 2 % en
+  // afro/amapiano, les rôles qui portent la présence s'ouvrent.
+  const presenceBoost = (genre.id === 'afrobeats' || genre.id === 'amapiano')
+    && shares.presence < 0.02 ? 1 : 0;
   // Largeur : avant, side/mid <0,05 « élargissait » l'amapiano déjà
   // dans la cible (0,040) en remontant mélodie/accords de +1 dB.
   // On n'ouvre que sous le plancher, on ne resserre qu'au-dessus
@@ -559,9 +597,9 @@ export function spectralGuardrail(
     if (bodyCut > 0.15 && !locked?.has('eqLow')) {
       if (t.role === 'bass') {
         m.eqLow = r1(clamp(m.eqLow - bodyCut, -6, 6));
-        if (!locked?.has('volume')) m.volume = r1(clamp(m.volume - Math.min(2, 0.5 * bodyCut), -40, 6));
+        if (!locked?.has('volume')) m.volume = r1(clamp(m.volume - Math.min(2.5, 0.7 * bodyCut), -40, 6));
       }
-      if (t.role === 'kick') m.eqLow = r1(clamp(m.eqLow - Math.min(2, 0.6 * bodyCut), -6, 6));
+      if (t.role === 'kick') m.eqLow = r1(clamp(m.eqLow - Math.min(2.5, 0.8 * bodyCut), -6, 6));
     }
     if (subBoost > 0.15 && t.role === 'bass' && !locked?.has('volume')) {
       m.volume = r1(clamp(m.volume + Math.min(2, 0.5 * subBoost), -40, 6));
@@ -600,8 +638,29 @@ export function spectralGuardrail(
         if (airCut > 1.5 && !locked?.has('highCut')) m.highCut = Math.min(m.highCut, 10000);
       }
     }
-    if (airBoost && ['hat', 'openhat'].includes(t.role) && !locked?.has('eqHigh')) {
-      m.eqHigh = r1(clamp(m.eqHigh + 2, -7, 6));
+    if (airBoost) {
+      // v8 : l'air afro/amapiano est porté par le shekere (perc,
+      // 274-295 notes, eqHigh resté à +0,5 en v7 pendant que le hat
+      // shaker épars saturait à +6) — perc éclaircie et niveaux
+      // hat/perc relevés, verrous respectés paramètre par paramètre.
+      if (['hat', 'openhat', 'perc'].includes(t.role) && !locked?.has('eqHigh')) {
+        m.eqHigh = r1(clamp(m.eqHigh + 2, -7, 6));
+      }
+      if (['hat', 'openhat', 'perc'].includes(t.role) && !locked?.has('volume')) {
+        m.volume = r1(clamp(m.volume + 1.5, -40, 6));
+      }
+    }
+    // v8 boue forte (>40 % en 120-500, hors flamenco) : le coupe-bas
+    // des harmoniques remonte (qanun accords lowCut 110 en v7, fader
+    // -3,8, fondamentale ~370 Hz : tout passe) et leur eqLow recule,
+    // en plus du peaking master. Verrous respectés.
+    if (shares.lowMid > 0.4 && opts.blueprint !== 'flamenco-celtique-balkan'
+      && ['chords', 'pad', 'counter'].includes(t.role)) {
+      if (!locked?.has('lowCut')) m.lowCut = Math.round(Math.min(220, m.lowCut * 1.5));
+      if (!locked?.has('eqLow')) m.eqLow = r1(clamp(m.eqLow - 1, -6, 6));
+    }
+    if (presenceBoost && ['melody', 'chords', 'counter', 'arp'].includes(t.role) && !locked?.has('eqHigh')) {
+      m.eqHigh = r1(clamp(m.eqHigh + 1.5, -6, 6));
     }
     if (widthLow) {
       // les rôles larges remontent un peu : dans l'intro amapiano le
@@ -615,11 +674,20 @@ export function spectralGuardrail(
       if (wTarget !== undefined && !locked?.has('width')) {
         m.width = Math.round(Math.max(m.width ?? 0, wTarget) * 100) / 100;
       }
-      // pans du blueprint = palette documentée, jamais écrasés ici
+      // pans du blueprint = palette documentée, jamais écrasés ici ;
+      // v8 : mais quand la largeur mesurée est sous le plancher, un
+      // pan quasi central (raga mélodie -0,1, accords 0,2) s'ouvre à
+      // mi-chemin vers la cible, signe du blueprint conservé —
+      // sinon le garde-fou ne peut rien pour l'image monde.
       const panBase = PAN_TARGET[t.role];
-      if (panBase !== undefined && !opts.blueprint && !locked?.has('pan')) {
+      if (panBase !== undefined && !locked?.has('pan')) {
         const target = (k % 2 === 1 ? -panBase : panBase);
-        if (Math.abs(m.pan) < Math.abs(target)) m.pan = target;
+        if (!opts.blueprint) {
+          if (Math.abs(m.pan) < Math.abs(target)) m.pan = target;
+        } else if (Math.abs(m.pan) < Math.abs(target)) {
+          const signed = (m.pan < 0 ? -1 : 1) * Math.abs(target);
+          m.pan = Math.round((m.pan + signed) / 2 * 100) / 100;
+        }
       }
     }
     if (widthHigh && WIDTH_TARGET[t.role] !== undefined && !locked?.has('width')) {
@@ -688,6 +756,11 @@ export function spectralGuardrail(
       lines.push(`présence 2-6 kHz à ${(shares.presence * 100).toFixed(1)} % de l’énergie → eqPresence master ${master.eqPresence >= 0 ? '+' : ''}${master.eqPresence.toFixed(1)} dB (dureté reculée, air intact).`);
     }
   }
+  if (presenceBoost) {
+    master.eqPresence = r1(clamp((master.eqPresence ?? 0) + 0.8, -4, 4));
+    moved = true;
+    lines.push(`présence 2-6 kHz à ${(shares.presence * 100).toFixed(1)} % de l’énergie (plancher afro/amapiano 2 %) → eqHigh mélodie/accords/contre/arpège +1,5 dB, eqPresence master ${master.eqPresence >= 0 ? '+' : ''}${master.eqPresence.toFixed(1)} dB.`);
+  }
   if (bodyCut > 0.15) {
     moved = true;
     lines.push(`corps 60-120 Hz en excès à ${(shares.low * 100).toFixed(1)} % (cible ${Math.round(targets.body[0] * 100)}-${Math.round(targets.body[1] * 100)} %) → eqLow basse/kick et fader basse reculés (le grave ne masque plus le reste).`);
@@ -741,13 +814,23 @@ export function spectralGuardrail(
  * 2 passes. La correction appliquée est identique, seule la
  * re-mesure est économisée.
  */
-export function spectralClose(shares: BandShares, targets: SpectralTargets): boolean {
+export function spectralClose(shares: BandShares, targets: SpectralTargets, blueprint?: boolean | string): boolean {
   return shares.sub <= targets.sub[1] + 0.06
     && shares.sub >= targets.sub[0] - 0.06
     && shares.low >= targets.body[0] - 0.04
+    // v8 : l'excès de corps compte aussi — afro reps corps 43,8 %
+    // (cible ≤32) jugé « écarts petits », une seule passe de bodyCut,
+    // morceau resté grave/étroit. Rap 26,6 % et flamenco (plafond
+    // 65 %) inchangés.
+    && shares.low <= targets.body[1] + 0.06
     && shares.air <= targets.air[1] * 1.6 + 0.002
     && shares.sideMid <= targets.width[1] + 0.03
-    && shares.sideMid >= targets.width[0] - 0.02;
+    && shares.sideMid >= targets.width[0] - 0.02
+    // v8 : la boue 120-500 compte dans les « écarts petits » — maqâm
+    // reps 54,8 % coupé de -2 dB puis re-mesure sautée, morceau
+    // resté à 53,6 %. Flamenco exempté (corps de guitare, bulerías
+    // reps 63 % : comportement v7 conservé, non-régression).
+    && (blueprint === 'flamenco-celtique-balkan' || shares.lowMid <= 0.42);
 }
 
 /** Signature des notes d'un pattern : deux patterns identiques
@@ -899,7 +982,7 @@ export async function autoMaster(project: Project, genre: GenreProfile, ctx: Age
       const shares = combineBandShares(parts);
       const sparseAir = measured.find(({ rep }) => rep.sparse)?.shares.air;
       lines.push(
-        `Garde-fou spectral (patterns représentatifs mesurés) : sub 20-60 ${(shares.sub * 100).toFixed(1)} % (cible ${Math.round(targets.sub[0] * 100)}-${Math.round(targets.sub[1] * 100)}), corps 60-120 ${(shares.low * 100).toFixed(1)} % (cible ${Math.round(targets.body[0] * 100)}-${Math.round(targets.body[1] * 100)}), 120-500 ${(shares.lowMid * 100).toFixed(1)} %, >6 kHz ${(shares.air * 100).toFixed(2)} % (cible ≤${(targets.air[1] * 100).toFixed(1)}${sparseAir !== undefined ? `, intro seule ${(sparseAir * 100).toFixed(2)} %` : ''}), side/mid ${shares.sideMid.toFixed(3)} (cible ${targets.width[0]}-${targets.width[1]}).`,
+        `Garde-fou spectral (patterns représentatifs mesurés) : sub 20-60 ${(shares.sub * 100).toFixed(1)} % (cible ${Math.round(targets.sub[0] * 100)}-${Math.round(targets.sub[1] * 100)}), corps 60-120 ${(shares.low * 100).toFixed(1)} % (cible ${Math.round(targets.body[0] * 100)}-${Math.round(targets.body[1] * 100)}), 120-500 ${(shares.lowMid * 100).toFixed(1)} %, 500-2k ${(shares.mid * 100).toFixed(1)} %, présence 2-6k ${(shares.presence * 100).toFixed(1)} %, >6 kHz ${(shares.air * 100).toFixed(2)} % (cible ≤${(targets.air[1] * 100).toFixed(1)}${sparseAir !== undefined ? `, intro seule ${(sparseAir * 100).toFixed(2)} %` : ''}), side/mid ${shares.sideMid.toFixed(3)} (cible ${targets.width[0]}-${targets.width[1]}).`,
       );
       const g = spectralGuardrail(p, genre, shares, {
         blueprint: blueprint?.id ?? false, lockedOf, strength: 0.95, sparseAir,
@@ -911,7 +994,7 @@ export async function autoMaster(project: Project, genre: GenreProfile, ctx: Age
       p = g.project;
       Object.assign(master, p.master);
       lines.push(...g.lines);
-      if (pass === 0 && spectralClose(shares, targets)) {
+      if (pass === 0 && spectralClose(shares, targets, blueprint?.id ?? false)) {
         lines.push('Écarts petits : une passe de correction suffit, re-mesure du garde-fou sautée (rendus économisés).');
         break;
       }
