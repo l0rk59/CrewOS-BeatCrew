@@ -33,10 +33,40 @@ export interface LoudnessApplyReport {
   message: string;
 }
 
+/**
+ * Cibles par plateforme (recherche 2026-12) : Spotify publie −14 LUFS /
+ * −1 dBTP (−2 si master plus fort) ; Apple Music (~−16, Sound Check) et
+ * YouTube (~−14, baisse seulement) ne publient pas de chiffre — valeurs
+ * mesurées par les ingénieurs, étiquetées comme telles, jamais présentées
+ * comme officielles. Deezer/Tidal/Amazon : valeurs rapportées.
+ */
+export type PlatformPresetId = 'spotify' | 'apple' | 'youtube' | 'deezer' | 'tidal' | 'amazon';
+export interface PlatformPreset extends Omit<LoudnessPreset, 'id'> {
+  id: PlatformPresetId;
+  /** d'où vient le chiffre, en toute honnêteté */
+  source: 'publié par la plateforme' | 'mesuré/rapporté, non publié';
+}
+export const PLATFORM_PRESETS: PlatformPreset[] = [
+  { id: 'spotify', label: 'Spotify (−14 LUFS, −1 dBTP)', targetLufs: -14, ceilingDbTp: -1, source: 'publié par la plateforme', note: 'Normalisation Spotify publiée : −14 LUFS, true-peak sous −1 dBTP.' },
+  { id: 'apple', label: 'Apple Music (~−16 LUFS, −1 dBTP)', targetLufs: -16, ceilingDbTp: -1, source: 'mesuré/rapporté, non publié', note: 'Sound Check mesuré autour de −16 LUFS ; Apple ne publie pas de cible.' },
+  { id: 'youtube', label: 'YouTube (~−14 LUFS, −1 dBTP)', targetLufs: -14, ceilingDbTp: -1, source: 'mesuré/rapporté, non publié', note: 'Référence mesurée ~−14 LUFS, baisse seulement ; YouTube ne publie pas de cible.' },
+  { id: 'deezer', label: 'Deezer (−15 LUFS rapporté, −1 dBTP)', targetLufs: -15, ceilingDbTp: -1, source: 'mesuré/rapporté, non publié', note: 'Valeur rapportée −15 LUFS.' },
+  { id: 'tidal', label: 'Tidal (−14 LUFS rapporté, −1 dBTP)', targetLufs: -14, ceilingDbTp: -1, source: 'mesuré/rapporté, non publié', note: 'Valeur rapportée −14 LUFS.' },
+  { id: 'amazon', label: 'Amazon Music (−14 LUFS rapporté, −2 dBTP)', targetLufs: -14, ceilingDbTp: -2, source: 'mesuré/rapporté, non publié', note: 'Valeurs rapportées −14 LUFS, plafond −2 dBTP.' },
+];
+
+export type AnyLoudnessPresetId = LoudnessPresetId | PlatformPresetId;
+
+export function findLoudnessPreset(id: AnyLoudnessPresetId): LoudnessPreset {
+  return (LOUDNESS_PRESETS.find((p) => p.id === id)
+    ?? PLATFORM_PRESETS.find((p) => p.id === id)
+    ?? LOUDNESS_PRESETS[0]!) as LoudnessPreset;
+}
+
 export function applyLoudnessPreset(
-  audio: AudioData, presetId: LoudnessPresetId,
+  audio: AudioData, presetId: AnyLoudnessPresetId,
 ): { audio: AudioData; report: LoudnessApplyReport } {
-  const preset = LOUDNESS_PRESETS.find((p) => p.id === presetId) ?? LOUDNESS_PRESETS[0]!;
+  const preset = findLoudnessPreset(presetId);
   const before = measureLoudness(audio);
   if (!audio.channels.length || before.lufs <= -69) {
     throw new Error('Loudness impossible : le rendu est silencieux ou vide.');
