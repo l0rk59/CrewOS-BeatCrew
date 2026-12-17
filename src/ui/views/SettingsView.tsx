@@ -83,37 +83,16 @@ function Banks() {
   const [busy, setBusy] = useState(false);
   const input = useRef<HTMLInputElement>(null);
   const toast = (text: string, kind?: 'info' | 'error') => useStore.getState().toast(text, kind);
-  const onFile = async (f: File | undefined) => {
-    if (!f) return;
+  // Import universel 1 tap (section packs) : zip SFZ, dossier,
+  // SFZ+WAV en vrac, samples seuls, SF2/SF3 — détection automatique
+  // du contenu, mapping avec confiance, calibration mesurée.
+  const onFiles = async (files: File[]) => {
+    if (!files.length) return;
     setBusy(true);
     try {
-      if (/\.zip$/i.test(f.name)) {
-        // zip SFZ (VSCO2/VCSL/Karoryfer ou autre banque libre) :
-        // installeur OPFS en flux, chargé en chunk paresseux
-        const store = await banks.packStore();
-        if (!store) throw new Error('Stockage OPFS indisponible sur cet appareil : le pack ne peut pas être gardé proprement ici.');
-        const { installZipPack, slugPackId } = await import('../../packs/install');
-        const manifest = await installZipPack(
-          (async function* () {
-            const reader = f.stream().getReader();
-            for (;;) {
-              const { done, value } = await reader.read();
-              if (done) return;
-              if (value?.byteLength) yield value;
-            }
-          })(),
-          {
-            store, packId: slugPackId(f.name), name: f.name.replace(/\.zip$/i, ''),
-            licence: 'à vérifier (pack importé par toi)', attribution: 'Pack importé par l’utilisateur',
-            source: f.name,
-          },
-        );
-        const info = banks.registerSfzPack(manifest);
-        toast(`${info.name} : ${manifest.report.playable} instruments SFZ jouables${manifest.report.missingSamples ? `, ${manifest.report.missingSamples} samples manquants` : ''}. Les agents s’en servent.`);
-      } else {
-        const { info, stored } = await banks.import(f);
-        toast(`${info.name} : ${info.presets.length} instruments ajoutés${stored ? '' : ' pour cette session (l’appareil n’a pas pu garder le fichier)'}.`);
-      }
+      const { importAnything, summarizeImport } = await import('../../packs/download');
+      const result = await importAnything(files, () => undefined);
+      toast(summarizeImport(result), result.errors.length && !result.installed.length ? 'error' : undefined);
     } catch (e) {
       toast(`Import impossible : ${e instanceof Error ? e.message : String(e)}`, 'error');
     } finally {
@@ -130,11 +109,11 @@ function Banks() {
     <div className="card col" style={{ gap: 12 }} id="set-banks">
       <h2 className="h3">Banques de sons enregistrés</h2>
       <p className="small muted">
-        BeatCrew calcule lui-même tous ses sons (batteries, instruments, basses) : c’est pour ça que l’app pèse quelques Mo, là où les autres logiciels embarquent des gigaoctets d’instruments enregistrés. Tu peux ajouter les tiens : une banque SoundFont (.sf2 ou .sf3) ou un pack SFZ en .zip (VSCO2, VCSL, Karoryfer…) apporte des pianos, des cordes, des cuivres, des guitares et des kits de batterie enregistrés par de vrais musiciens. Elle reste sur cet appareil, les agents choisissent dedans en priorité.
+        BeatCrew calcule lui-même tous ses sons (batteries, instruments, basses) : c’est pour ça que l’app pèse quelques Mo, là où les autres logiciels embarquent des gigaoctets d’instruments enregistrés. Tu peux ajouter les tiens : une banque SoundFont (.sf2 ou .sf3) ou un pack SFZ en .zip (VSCO2, VCSL, Karoryfer…) apporte des pianos, des cordes, des cuivres, des guitares et des kits de batterie enregistrés par de vrais musiciens. Elle reste sur cet appareil, les agents choisissent dedans en priorité. L’import détecte tout seul le contenu (zip, fichiers en vrac, samples seuls), reconnaît les instruments et calibre les niveaux en mesurant les samples : tu n’as rien à régler.
       </p>
       <div className="row wrap">
-        <button className="btn small" disabled={busy} onClick={() => input.current?.click()}>{busy ? <span className="spinner" /> : <Icon name="plus" />} Importer une banque (.sf2, .sf3, .zip SFZ)</button>
-        <input ref={input} type="file" accept=".sf2,.sf3,.zip" hidden onChange={(e) => void onFile(e.target.files?.[0])} aria-label="Fichier SoundFont" />
+        <button className="btn small" disabled={busy} onClick={() => input.current?.click()}>{busy ? <span className="spinner" /> : <Icon name="plus" />} Importer en 1 tap (zip, SFZ+WAV, samples, .sf2/.sf3)</button>
+        <input ref={input} type="file" multiple accept=".zip,.sfz,.sf2,.sf3,.wav,.flac,.ogg,.mp3,.aif,.aiff" hidden onChange={(e) => void onFiles([...(e.target.files ?? [])])} aria-label="Importer un pack ou des samples" />
         <button className={`chip ${s.useBanks ? 'on' : ''}`} aria-pressed={s.useBanks} onClick={() => set({ useBanks: !s.useBanks })} title="Sona choisit alors les instruments acoustiques et les kits acoustiques dans tes banques">Les agents s’en servent</button>
       </div>
       {list.length > 0 && (
