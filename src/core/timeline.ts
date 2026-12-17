@@ -8,21 +8,30 @@ import { resolveClipSegments, type ClipSegment } from './audio-track';
 export type PlayMode = 'pattern' | 'song';
 
 /**
- * Variation boucle à boucle (« vécu réel ») : une boucle rejouée à
- * l'identique sonne comme une machine, pas comme des musiciens.
- * À partir de la 2e boucle, chaque note reçoit une micro-variation
- * déterministe (même projet = même lecture, live = render = MIDI) :
- * vélocité ±6 %, placement ±0,014 pas, et les notes fantômes des
- * couches légères sautent parfois. Le premier temps kick/basse et
- * la première boucle restent intacts : c'est l'ancre.
+ * Variation boucle à boucle (« vécu réel », corrélée en v4) : une
+ * boucle rejouée à l'identique sonne comme une machine, pas comme des
+ * musiciens — mais un jitter indépendant note à note sonne comme du
+ * hasard, pas comme un jeu. À partir de la 2e boucle, chaque piste
+ * reçoit donc une dérive lente propre à la boucle (phase déterministe
+ * par pattern/piste/boucle) : le placement glisse en sinus sur la
+ * boucle, la dynamique suit le même arc et répond au placement
+ * (devant = un cheveu plus porté), plus un micro-jitter résiduel.
+ * Bornes inchangées : vélocité ±6 %, placement ±0,014 pas, notes
+ * fantômes des couches légères parfois sautées. Déterministe (même
+ * projet = même lecture, live = render = MIDI, notes en slide
+ * comprises). Le premier temps kick/basse et la première boucle
+ * restent intacts : c'est l'ancre.
  */
+export const LOOP_VEL_MAX = 0.06;
+export const LOOP_OFFSET_MAX = 0.014;
+
 function loopHash(seed: string): number {
   let h = 2166136261;
   for (let i = 0; i < seed.length; i++) { h ^= seed.charCodeAt(i); h = Math.imul(h, 16777619); }
   return ((h >>> 0) % 10000) / 10000;
 }
 
-function loopVariation(
+export function loopVariation(
   pattern: Pattern, track: Track, loop: number, index: number, note: Note,
 ): { vel: number; offset: number; drop: boolean } {
   if (loop < 1) return { vel: note.vel, offset: 0, drop: false };
@@ -30,9 +39,24 @@ function loopVariation(
   const r2 = loopHash(`${track.id}|${loop}|${index}|${note.step}|vel`);
   const anchor = Math.round(note.step) % 16 === 0 && (track.role === 'kick' || track.role === 'bass');
   const ghost = ['hat', 'openhat', 'perc', 'counter', 'arp'].includes(track.role) && note.vel < 0.45;
+  // Dérive corrélée de la boucle : une phase par piste et par boucle,
+  // un arc complet sur la longueur du pattern.
+  const phase = loopHash(`${pattern.id}|${track.id}|${loop}|drift`) * Math.PI * 2;
+  const arc = Math.sin(phase + (note.step / Math.max(16, pattern.length)) * Math.PI * 2);
+  // Arc positif = segment porté : un cheveu devant ET plus dynamique
+  // (signe opposé placement/dynamique, corrélation négative mesurée).
+  const offset = anchor
+    ? 0
+    : Math.max(-LOOP_OFFSET_MAX, Math.min(LOOP_OFFSET_MAX, -arc * 0.009 + (r1 - 0.5) * 0.008));
+  // Dynamique : même arc (la boucle respire d'un bloc), réponse au
+  // placement, résidu indépendant réduit de moitié.
+  const velFactor = Math.max(
+    1 - LOOP_VEL_MAX,
+    Math.min(1 + LOOP_VEL_MAX, 1 + arc * 0.03 - offset * 1.6 + (r2 - 0.5) * 0.03),
+  );
   return {
-    vel: Math.max(0.03, Math.min(1, note.vel * (0.94 + r2 * 0.12))),
-    offset: anchor ? 0 : (r1 - 0.5) * 0.028,
+    vel: Math.max(0.03, Math.min(1, note.vel * velFactor)),
+    offset,
     drop: loop >= 2 && ghost && r1 < 0.08,
   };
 }
@@ -167,6 +191,9 @@ function emitPattern(
     if (!notes || notes.length === 0) continue;
     const chains = !flat && usesChains(track) ? chainInfo(notes) : null;
     const list = chains ? chains.sorted : notes;
+    // Index stable de chaque note pour la variation de boucle des
+    // notes en slide (même variation qu'en export plat/MIDI).
+    const indexOf = chains ? new Map(list.map((n, i) => [n, i] as const)) : null;
     for (let k = Math.floor(localFrom / L); k * L < localTo; k++) {
       for (let i = 0; i < list.length; i++) {
         const n = list[i];
@@ -197,13 +224,20 @@ function emitPattern(
         if (follow) {
           ev.chain = follow
             .filter((f) => f.step >= 0 && f.step < L && k * L + f.step < limit)
-            .map((f) => ({
-              step: offset + k * L + swingStep(f.step, project.swing, project.swingUnit),
-              end: offset + Math.min(k * L + f.step + f.len, limit),
-              pitch: f.pitch,
-              vel: f.vel,
-              ...(f.cents ? { cents: f.cents } : {}),
-            }));
+            .flatMap((f) => {
+              // Même variation de boucle qu'en plat : avant, la note en
+              // slide gardait vélocité/placement bruts en lecture alors
+              // que le MIDI exporté la variait (live ≠ MIDI).
+              const v = loopVariation(pattern, track, k, indexOf?.get(f) ?? i, f);
+              if (v.drop) return [];
+              return [{
+                step: offset + k * L + swingStep(f.step, project.swing, project.swingUnit) + v.offset,
+                end: offset + Math.min(k * L + f.step + f.len, limit) + v.offset,
+                pitch: f.pitch,
+                vel: v.vel,
+                ...(f.cents ? { cents: f.cents } : {}),
+              }];
+            });
           if (ev.chain.length) ev.end = ev.chain[ev.chain.length - 1].end;
         }
         out.push(ev);

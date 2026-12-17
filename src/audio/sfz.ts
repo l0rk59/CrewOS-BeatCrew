@@ -437,24 +437,98 @@ const GM_KEYWORDS: Array<[RegExp, number]> = [
 
 const KIT_RE = /drum|kit|percussion|snare|kick|hi.?hat|cymbal|tom|shaker|tambourine|conga|bongo|djembe|cajon|clap|rimshot|cowbell|woodblock|bata|surdo|pandeiro|frame.?drum|bodhran|tabla|mridangam|ghatam|kanjira/;
 
-/** Programme GM approché d'un preset SFZ, d'après son chemin/nom. */
-export function guessGmProgram(pathOrName: string): { bank: number; program: number; kit: boolean } {
+/** Rôle musical d'un preset, pour les agents et la calibration. */
+export type SfzRole = 'batterie' | 'percussions' | 'basse' | 'melodie' | 'harmonie' | 'texture';
+
+export interface GmGuess {
+  bank: number;
+  program: number;
+  kit: boolean;
+  role: SfzRole;
+  /**
+   * Confiance du mapping automatique 0..1. Affichée à l'import :
+   * un instrument reconnu à 95 % et un inconnu rangé en programme 0
+   * à 25 % ne doivent pas se ressembler dans le rapport, et les
+   * agents ne laissent pas un inconnu voler la place du piano SF3.
+   */
+  confidence: number;
+  /** raison lisible du mapping, en français, pour le rapport d'import */
+  reason: string;
+}
+
+export function roleOfProgram(program: number, kit: boolean): SfzRole {
+  if (kit) return 'batterie';
+  if (program >= 32 && program <= 39) return 'basse';
+  if (program >= 88 && program <= 95) return 'texture';
+  if (program >= 48 && program <= 63) return 'harmonie';
+  if (program >= 112 && program <= 119) return 'percussions';
+  return 'melodie';
+}
+
+/**
+ * Programme GM approché d'un preset SFZ, d'après son chemin/nom, avec
+ * confiance et raison. Le nom de fichier prime sur le chemin : un
+ * violon dans un pack qui contient aussi des drums reste un violon.
+ */
+export function guessGmProgramDetailed(pathOrName: string): GmGuess {
   const s = pathOrName.toLowerCase().replace(/[_-]+/g, ' ');
   const base = s.split('/').pop() ?? s;
-  // un fichier « ...drums.sfz » ou un dossier drums/ = kit ; un violon
-  // dans un pack qui contient aussi des drums reste mélodique si son
-  // propre nom dit violon (on teste le nom de fichier d'abord)
   for (const [re, program] of GM_KEYWORDS) {
-    if (re.test(base)) return { bank: 1, program, kit: false };
+    if (re.test(base)) {
+      return {
+        bank: 1, program, kit: false, role: roleOfProgram(program, false),
+        confidence: 0.95, reason: 'instrument reconnu dans le nom du fichier',
+      };
+    }
   }
-  if (KIT_RE.test(base) || /(^|\/)drums?\//.test(s) || /percussion/.test(s)) {
-    return { bank: 128, program: 0, kit: true };
+  if (KIT_RE.test(base)) {
+    return {
+      bank: 128, program: 0, kit: true, role: 'batterie',
+      confidence: 0.9, reason: 'kit/percussions reconnu dans le nom du fichier',
+    };
+  }
+  if (/(^|\/)drums?\//.test(s) || /percussion/.test(s)) {
+    return {
+      bank: 128, program: 0, kit: true, role: 'batterie',
+      confidence: 0.75, reason: 'dossier batterie/percussions du pack',
+    };
   }
   for (const [re, program] of GM_KEYWORDS) {
-    if (re.test(s)) return { bank: 1, program, kit: false };
+    if (re.test(s)) {
+      return {
+        bank: 1, program, kit: false, role: roleOfProgram(program, false),
+        confidence: 0.8, reason: 'instrument reconnu dans le chemin du pack',
+      };
+    }
   }
-  // inconnu : programme 0 mélodique, trouvable par nom via finder.find
-  return { bank: 1, program: 0, kit: false };
+  // inconnu : programme 0 mélodique à faible confiance, trouvable par
+  // nom via finder.find ; les agents préfèrent le SF3 pour le piano
+  return {
+    bank: 1, program: 0, kit: false, role: 'melodie',
+    confidence: 0.25, reason: 'instrument non reconnu : rangé en mélodie générique, jouable par son nom',
+  };
+}
+
+/** Programme GM approché d'un preset SFZ, d'après son chemin/nom. */
+export function guessGmProgram(pathOrName: string): { bank: number; program: number; kit: boolean } {
+  const g = guessGmProgramDetailed(pathOrName);
+  return { bank: g.bank, program: g.program, kit: g.kit };
+}
+
+/**
+ * Signal de contenu : des zones une touche par zone, clés dans la
+ * tessiture batterie GM, racines = touches. Un kit au nom obscur
+ * (« Session A.sfz ») est ainsi reconnu comme kit même sans mot-clé.
+ * Rend la confiance, ou 0 si le contenu ne ressemble pas à un kit.
+ */
+export function kitContentConfidence(
+  zones: Array<{ lo: number; hi: number; root: number }>,
+): number {
+  if (zones.length < 8) return 0;
+  const single = zones.filter((z) => z.lo === z.hi && z.lo >= 27 && z.lo <= 87);
+  const distinct = new Set(single.map((z) => z.lo)).size;
+  if (single.length / zones.length >= 0.8 && distinct >= 6) return 0.7;
+  return 0;
 }
 
 /**
