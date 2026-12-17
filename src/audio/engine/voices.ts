@@ -43,6 +43,24 @@ function timbreWave(ctx: BaseAudioContext, timbre: Timbre, pitch: number): { wav
 export const BASS_808 = { gritHighpassHz: 150, tauMin: 0.25, tauMax: 0.36, fund: 0.8, harm2: 0.36, harm3: 0.18 } as const;
 export const LOG_DRUM = { dropSemitones: 4, dropTau: 0.035, knockHz: 580, knockGain: 0.45, bodyHz: 250 } as const;
 
+/**
+ * Brillance continue selon la vélocité (v4) : un instrument réel
+ * s'ouvre quand on le joue plus fort, sans saut de couche. Facteur de
+ * cutoff borné 0,62 (vel 0, sombre) → 1,37 (vel 1, ouvert), ≈1,0 à
+ * vel 0,65 (le niveau de jeu habituel garde l'équilibre v3). Même
+ * courbe pour synthé, zones échantillonnées et modèles : la dynamique
+ * de phrase posée par l'interprétation devient timbre, en continu.
+ */
+export function velocityBrightness(vel: number): number {
+  const v = Math.max(0, Math.min(1, Number.isFinite(vel) ? vel : 0.6));
+  return 0.62 + 0.75 * Math.pow(v, 1.6);
+}
+
+/** Cutoff effectif : patch × suivi de clavier doux × brillance vélocité. */
+export function brightnessCutoff(cutoff: number, pitch: number, vel: number): number {
+  return Math.min(18000, cutoff * Math.pow(midiToFreq(pitch) / 261.6, 0.3) * velocityBrightness(vel));
+}
+
 export interface Voice {
   /** scheduled end of the sound (context time) */
   end: number;
@@ -248,14 +266,15 @@ export function playBuffer(ctx: BaseAudioContext, dest: AudioNode, buffer: Audio
 export type ZoneTone = Pick<SynthPatch, 'cutoff' | 'filterType' | 'reso' | 'gain' | 'attack' | 'release'>;
 
 export function playZone(ctx: BaseAudioContext, dest: AudioNode, patch: ZoneTone, n: NotePlay, buffer: AudioBuffer, z: SfZone, keyTrack = true): Voice {
-  const f = midiToFreq(n.pitch);
   const nodes: AudioNode[] = [];
   let input: AudioNode = dest;
   if (patch.cutoff < 17000) {
     const filt = ctx.createBiquadFilter();
     filt.type = patch.filterType;
     filt.Q.value = patch.reso;
-    filt.frequency.value = Math.min(18000, patch.cutoff * (keyTrack ? Math.pow(f / 261.6, 0.3) : 1) * (0.65 + 0.7 * Math.pow(n.vel, 1.5)));
+    filt.frequency.value = keyTrack
+      ? brightnessCutoff(patch.cutoff, n.pitch, n.vel)
+      : Math.min(18000, patch.cutoff * velocityBrightness(n.vel));
     filt.connect(dest);
     input = filt;
     nodes.push(filt);
@@ -335,7 +354,6 @@ export function playZone(ctx: BaseAudioContext, dest: AudioNode, patch: ZoneTone
 }
 
 export function playModel(ctx: BaseAudioContext, dest: AudioNode, patch: SynthPatch, n: NotePlay, buffer: AudioBuffer, root: number): Voice {
-  const f = midiToFreq(n.pitch);
   const nodes: AudioNode[] = [];
   let input: AudioNode = dest;
   if (patch.cutoff < 17000) {
@@ -343,7 +361,7 @@ export function playModel(ctx: BaseAudioContext, dest: AudioNode, patch: SynthPa
     filt.type = patch.filterType;
     filt.Q.value = patch.reso;
     // brillance continue selon la vélocité (pas de saut de couche)
-    filt.frequency.value = Math.min(18000, patch.cutoff * Math.pow(f / 261.6, 0.3) * (0.65 + 0.7 * Math.pow(n.vel, 1.5)));
+    filt.frequency.value = brightnessCutoff(patch.cutoff, n.pitch, n.vel);
     filt.connect(dest);
     input = filt;
     nodes.push(filt);
@@ -505,9 +523,10 @@ export function playSynth(ctx: BaseAudioContext, dest: AudioNode, patch: SynthPa
     sources.push(lfo);
   }
 
-  // amplitude envelope
+  // amplitude envelope ; l'attaque se resserre quand on joue fort,
+  // s'adoucit quand on joue doux (borné 0,82–1,12×, neutre ~vel 0,4)
   const peak = (0.25 + 0.75 * n.vel) * 0.5;
-  const attack = Math.max(0.001, patch.attack);
+  const attack = Math.max(0.001, patch.attack * (1.12 - 0.3 * Math.max(0, Math.min(1, n.vel))));
   const attEnd = Math.min(when + attack, end - 0.002);
   const attPeak = peak * Math.min(1, (attEnd - when) / attack);
   env.gain.setValueAtTime(0, when);
@@ -516,12 +535,15 @@ export function playSynth(ctx: BaseAudioContext, dest: AudioNode, patch: SynthPa
   const relTau = Math.max(0.004, patch.release / 3);
   env.gain.setTargetAtTime(0, end, relTau);
 
-  // filter envelope (key tracking keeps high notes bright)
-  const base = Math.min(18000, patch.cutoff * Math.pow(f / 261.6, 0.3) * (0.8 + 0.4 * n.vel));
+  // filter envelope : base et ouverture suivent la vélocité en continu
+  // (avant, le synthé ne bougeait que de 0,8→1,2× pendant que les
+  // zones bougeaient de 0,65→1,35× : deux instruments, deux logiques)
+  const base = brightnessCutoff(patch.cutoff, n.pitch, n.vel);
   filt.frequency.setValueAtTime(base, when);
   if (patch.envAmt > 0.01) {
-    const top = Math.min(19000, base * Math.pow(2, patch.envAmt));
-    const sus = Math.min(19000, base * Math.pow(2, patch.envAmt * patch.fSustain));
+    const envScale = 0.7 + 0.5 * Math.max(0, Math.min(1, n.vel));
+    const top = Math.min(19000, base * Math.pow(2, patch.envAmt * envScale));
+    const sus = Math.min(19000, base * Math.pow(2, patch.envAmt * patch.fSustain * envScale));
     const fa = Math.max(0.001, patch.fAttack);
     filt.frequency.linearRampToValueAtTime(top, when + fa);
     filt.frequency.setTargetAtTime(sus, when + fa, Math.max(0.003, patch.fDecay / 3));
@@ -599,6 +621,8 @@ export function playBass(ctx: BaseAudioContext, dest: AudioNode, patch: BassPatc
     return o;
   };
   const peak = 0.3 + 0.7 * n.vel;
+  // brillance basse selon la vélocité : neutre à vel 0,5, bornée ±15 %
+  const bassBright = 0.85 + 0.3 * Math.max(0, Math.min(1, n.vel));
   let relTau = 0.02;
 
   switch (patch.type) {
@@ -625,12 +649,12 @@ export function playBass(ctx: BaseAudioContext, dest: AudioNode, patch: BassPatc
       gritHp.type = 'highpass';
       gritHp.frequency.value = BASS_808.gritHighpassHz;
       const gritGain = ctx.createGain();
-      gritGain.gain.value = (patch.type === '808par' ? 0.16 : 0.08) + patch.drive * 0.32;
+      gritGain.gain.value = ((patch.type === '808par' ? 0.16 : 0.08) + patch.drive * 0.32) * (0.7 + 0.5 * Math.max(0, Math.min(1, n.vel)));
       grit.connect(shaper).connect(gritHp).connect(gritGain).connect(mix);
       nodes.push(grit, shaper, gritHp, gritGain);
       oscs.push({ node: grit, mult: 1 });
       sources.push(grit);
-      lp.frequency.value = 900 + patch.tone * 5000;
+      lp.frequency.value = (900 + patch.tone * 5000) * bassBright;
       env.gain.setValueAtTime(0, when);
       env.gain.linearRampToValueAtTime(peak, when + 0.004);
       env.gain.setTargetAtTime(0, when + 0.06, Math.max(BASS_808.tauMin, Math.min(BASS_808.tauMax, patch.decay / 4.2)));
@@ -667,7 +691,7 @@ export function playBass(ctx: BaseAudioContext, dest: AudioNode, patch: BassPatc
       sources.push(body);
       o.frequency.setValueAtTime(f * Math.pow(2, LOG_DRUM.dropSemitones / 12), when);
       o.frequency.setTargetAtTime(f, when, LOG_DRUM.dropTau);
-      lp.frequency.value = 1100 + patch.tone * 2600;
+      lp.frequency.value = (1100 + patch.tone * 2600) * bassBright;
       env.gain.setValueAtTime(0, when);
       env.gain.linearRampToValueAtTime(peak, when + 0.002);
       env.gain.setTargetAtTime(0, when + 0.01, Math.max(0.03, patch.decay / 3.5));
@@ -676,7 +700,7 @@ export function playBass(ctx: BaseAudioContext, dest: AudioNode, patch: BassPatc
     }
     case 'sub': {
       addOsc('sine', 1, 1);
-      lp.frequency.value = 400 + patch.tone * 1500;
+      lp.frequency.value = (400 + patch.tone * 1500) * bassBright;
       env.gain.setValueAtTime(0, when);
       env.gain.linearRampToValueAtTime(peak, when + 0.008);
       relTau = 0.03;
@@ -805,7 +829,7 @@ export function playBass(ctx: BaseAudioContext, dest: AudioNode, patch: BassPatc
     case 'upright': {
       addOsc('triangle', 1, 0.9);
       addOsc('sine', 2, 0.2);
-      lp.frequency.value = 600 + patch.tone * 1400;
+      lp.frequency.value = (600 + patch.tone * 1400) * bassBright;
       env.gain.setValueAtTime(0, when);
       env.gain.linearRampToValueAtTime(peak, when + 0.006);
       env.gain.setTargetAtTime(peak * 0.25, when + 0.006, Math.max(0.03, patch.decay / 3));
@@ -859,7 +883,7 @@ export function playBass(ctx: BaseAudioContext, dest: AudioNode, patch: BassPatc
       addOsc('triangle', 1, 0.3);
       addOsc('sine', 2, 0.32);
       addOsc('sine', 3, 0.13);
-      lp.frequency.value = 320 + patch.tone * 700;
+      lp.frequency.value = (320 + patch.tone * 700) * bassBright;
       const thump = ctx.createBufferSource();
       thump.buffer = noise;
       const bp = ctx.createBiquadFilter();
@@ -894,7 +918,7 @@ export function playBass(ctx: BaseAudioContext, dest: AudioNode, patch: BassPatc
       sources.push(mod);
       carrier.frequency.setValueAtTime(f * Math.pow(2, 4.5 / 12), when);
       carrier.frequency.setTargetAtTime(f, when, 0.032);
-      lp.frequency.value = 1500 + patch.tone * 3200;
+      lp.frequency.value = (1500 + patch.tone * 3200) * bassBright;
       env.gain.setValueAtTime(0, when);
       env.gain.linearRampToValueAtTime(peak, when + 0.002);
       env.gain.setTargetAtTime(0, when + 0.01, Math.max(0.03, patch.decay / 3.4));
