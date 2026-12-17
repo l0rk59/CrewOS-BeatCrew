@@ -339,7 +339,8 @@ export function fitOf(key: KeySignature, chords: ChordInfo[], notes: Note[], i: 
   return 'clash';
 }
 
-const STRUM_PATTERNS = ['x.xx.x.xx.x.x.x.', 'x..x..x.x..x..x.', 'x.x..xx.x.x..xx.', 'x..x.xx..x.x.xx.'];
+// strum adulte : 5-6 frappes/mesure (avant 7-8, effet ukulélé comptine)
+const STRUM_PATTERNS = ['x..x..x.x..x..x.', 'x..x...x..x.x...', 'x.x..x..x.x.....', 'x..x.x..x..x....'];
 const SYNC_PATTERNS = ['x..x..x...x..x..', 'x..x..x.x..x..x.', '..x..x....x..x..', 'x.....x...x..x..'];
 const STAB_PATTERNS = ['..x...x...x...x.', '..x..x....x..x..', 'x..x..x...x...x.', '..x...x..x....x.'];
 const COMP_PATTERNS: Array<Array<[number, number, number]>> = [

@@ -340,12 +340,13 @@ const DARK = new Set(['sombre', 'agressif', 'mélancolique', 'épique']);
 function pickFrom(
   list: string[] | undefined, fallback: string[] | undefined, rng: Rng,
   taste?: TasteBias, mood = '', role: TrackRole = 'melody', chosen: string[] = [],
+  genreId?: GenreId,
 ): string | undefined {
   const pool = list && list.length ? list : fallback;
   if (!pool || pool.length === 0) return undefined;
   // choix scoré vague 4 : registre/masquage/diversité/goût/ambiance,
   // tirage pondéré par le score (variété gardée, raisons journalisées)
-  const scored = scorePresetChoices(pool, { role, mood, chosen, tasteWeights: taste?.presets });
+  const scored = scorePresetChoices(pool, { role, mood, chosen, tasteWeights: taste?.presets, genreId });
   const moodWeight = (x: string) => (BRIGHT_TIMBRES.has(x) ? (DARK.has(mood) ? 0.2 : mood === 'joyeux' ? 1.6 : 1) : 1);
   return rng.weighted(scored.map((sc) => [
     sc.preset,
@@ -413,10 +414,10 @@ function shapeContrast(form: Form, ref: StyleReference | null): string | null {
 /** Visio writes the art direction of a new beat. */
 export function planDirection(genre: GenreProfile, mood: string, rng: Rng, o: DirectionOptions): Direction {
   const lane = pickLane(genre, mood, rng, o.taste);
-  const melody = o.melodyPreset ?? pickFrom(lane.palette.melody, genre.melody?.presets, rng, o.taste, mood, 'melody');
-  const chords = pickFrom(lane.palette.chords, genre.chords?.presets, rng, o.taste, mood, 'chords', melody ? [melody] : []);
+  const melody = o.melodyPreset ?? pickFrom(lane.palette.melody, genre.melody?.presets, rng, o.taste, mood, 'melody', [], genre.id);
+  const chords = pickFrom(lane.palette.chords, genre.chords?.presets, rng, o.taste, mood, 'chords', melody ? [melody] : [], genre.id);
   const counterPreset = pickFrom(lane.palette.counter, genre.counter?.presets, rng, o.taste, mood, 'counter',
-    [melody, chords].filter((x): x is string => !!x));
+    [melody, chords].filter((x): x is string => !!x), genre.id);
   const feel = { ...feelOf(genre.id) };
   // a busier, more adventurous brief loosens the drummer a little
   feel.loose = Math.min(1, feel.loose * (0.8 + o.complexity * 0.4));
@@ -431,7 +432,12 @@ export function planDirection(genre: GenreProfile, mood: string, rng: Rng, o: Di
   const contrastNote = o.structure === 'song' ? shapeContrast(form, referenceFor(genre.id)) : null;
   const melodyStyle = lane.melodyStyle ?? genre.melody?.style ?? 'hook';
   const chordRhythm = lane.chordRhythm ?? genre.chords?.rhythm ?? 'sustain';
-  const harmonicRhythm = lane.harmonicRhythm ?? 1;
+  // anti-cartoon : trap mélancolique et amapiano respirent sur un accord
+  // toutes les deux mesures (rythme harmonique 0,5) quand la lane ne
+  // l'impose pas déjà — moins de changements = moins d'agitation enfantine
+  const harmonicRhythm = (genre.id === 'amapiano' || (genre.id === 'trap' && mood === 'mélancolique'))
+    ? Math.min(lane.harmonicRhythm ?? 1, 0.5)
+    : lane.harmonicRhythm ?? 1;
   const fam = grooveFamily(feel.family);
 
   const palette: Partial<Record<TrackRole, string>> = {};
@@ -446,7 +452,7 @@ export function planDirection(genre: GenreProfile, mood: string, rng: Rng, o: Di
       [melody, chords].filter((x): x is string => !!x)],
   ] as const).flatMap(([label, preset, pool, role, chosen]) => {
     if (!preset || !pool?.length) return [];
-    const sc = scorePresetChoices(pool, { role, mood, chosen: [...chosen], tasteWeights: o.taste?.presets })
+    const sc = scorePresetChoices(pool, { role, mood, chosen: [...chosen], tasteWeights: o.taste?.presets, genreId: genre.id })
       .find((x) => x.preset === preset);
     return sc ? [`Choix ${label} scoré : ${sc.reason} (total ${sc.total.toFixed(2)}).`] : [];
   });

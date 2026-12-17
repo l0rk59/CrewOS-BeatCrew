@@ -21,6 +21,7 @@ import { generateDrums, type DrumTrackRef } from './drums';
 import { generateBass } from './bass';
 import { counterRange, fitMelody, generateCounter, generateMelody, thinMelody, type MelodyResult } from './melody';
 import { reviewNotes } from './critic';
+import { melodicCapFor } from './register';
 import type { InstrumentTrack } from './sounds';
 
 export interface ComposeTracks {
@@ -146,9 +147,17 @@ export function composeSong(input: ComposeInput): ComposeResult {
   // the melody sings above the chords (an octave over their floor), as a pianist's right hand
   // over the left: two parts in the same register rub and blur
   const chordFloor = tracks.chords ? Math.max(tracks.chords.range[0], genre.chords?.low ?? 52) : null;
-  const melRange: [number, number] = mel
+  const rawMelRange: [number, number] = mel
     ? [chordFloor !== null ? Math.max(mel.range[0], Math.min(mel.range[1] - 14, chordFloor + 12)) : mel.range[0], mel.range[1]]
     : [60, 84];
+  // anti-cartoon : registre mélodique borné comme une voix adulte —
+  // trap sombre/mélancolique MIDI 60-79, afro/amapiano 62-81. Avant, une
+  // cloche (range 64-96) chantait jusqu'à 96 : comptine garantie.
+  const melCap = melodicCapFor(genre.id, mood);
+  const melRange: [number, number] = melCap
+    ? [Math.min(Math.max(rawMelRange[0], melCap[0]), melCap[1] - 14), Math.min(rawMelRange[1], melCap[1])]
+    : rawMelRange;
+  if (melRange[1] - melRange[0] < 14) melRange[0] = Math.max(melCap?.[0] ?? 48, melRange[1] - 14);
   const melodyStyle = dir.melodyStyle;
   const density = Math.max(0.1, Math.min(1, (genre.melody?.density ?? 0.45) + (input.energy - 0.5) * 0.3));
   const hookChordsOf = (h: Harmony, k: KeySignature): ChordInfo[] => {
@@ -290,13 +299,23 @@ export function composeSong(input: ComposeInput): ComposeResult {
       // the hook stated in full gets its octave double: the same line, another colour
       const dbl = tracks.double;
       if (dbl && part.melody === 'full' && (part.kind === 'hook' || part.kind === 'drop' || part.kind === 'loop') && melodyNotes.length) {
-        // an octave above (a sparkle over the line), or below only if it stays above the chords
+        // doublure discrète (vélocité ×0,45) ; jamais +12 en cloches/
+        // célesta/boîte à musique sur ambiance sombre (effet comptine) :
+        // elle descend d'une octave ou se tait
         const top = Math.max(...melodyNotes.map((n) => n.pitch));
         const bottom = Math.min(...melodyNotes.map((n) => n.pitch));
-        const shift = top + 12 <= dbl.range[1] + 2 ? 12 : bottom - 12 >= melRange[0] ? -12 : 0;
+        const toyDouble = ['bells', 'celesta', 'musicbox', 'glockenspiel'].includes(dbl.track.synth?.preset ?? '');
+        const darkMood = ['sombre', 'mélancolique', 'agressif'].includes(mood);
+        // le plafond mélodique vaut aussi pour la doublure : +12
+        // seulement s'il reste sous le cap (arpège cloches amapiano
+        // mesuré 86-93 en v3, cap 81), sinon octave basse ou silence
+        const ceiling = melCap ? melCap[1] : dbl.range[1] + 2;
+        const shift = toyDouble && darkMood
+          ? (bottom - 12 >= melRange[0] - 5 ? -12 : 0)
+          : top + 12 <= Math.min(dbl.range[1] + 2, ceiling) ? 12 : bottom - 12 >= melRange[0] ? -12 : 0;
         if (shift) {
           notes[dbl.track.id] = melodyNotes
-            .map((n) => ({ ...n, pitch: n.pitch + shift, vel: Math.round(Math.max(0.3, n.vel * 0.82) * 100) / 100 }))
+            .map((n) => ({ ...n, pitch: n.pitch + shift, vel: Math.round(Math.max(0.25, n.vel * 0.45) * 100) / 100 }))
             .filter((n) => n.pitch >= dbl.range[0] - 2 && n.pitch <= dbl.range[1] + 2);
         }
       }
@@ -305,7 +324,11 @@ export function composeSong(input: ComposeInput): ComposeResult {
     // counter-melody in the gaps of the melody (or a pad when there is no melody)
     if (tracks.counter && part.counter) {
       const c = tracks.counter;
-      const [cl, ch] = counterRange(melodyNotes, c.range);
+      const [cl0, ch0] = counterRange(melodyNotes, c.range);
+      // voicing sombre borné 50-72 aussi pour le contre-chant
+      const dark = ['sombre', 'mélancolique', 'agressif'].includes(mood);
+      const cl = dark ? Math.max(cl0, 50) : cl0;
+      const ch = dark ? Math.max(cl + 7, Math.min(ch0, 72)) : ch0;
       notes[c.track.id] = melodyNotes.length
         ? generateCounter(key, chords, melodyNotes, { bars, low: cl, high: ch }, prng)
         : padPart(chords, Math.max(57, c.range[0]), Math.min(81, c.range[1]));
@@ -314,9 +337,12 @@ export function composeSong(input: ComposeInput): ComposeResult {
     // chords, leaving the melody room and staying under it
     if (tracks.chords && part.chords !== 'none') {
       const ch = tracks.chords;
-      const low = Math.max(ch.range[0], genre.chords?.low ?? 52);
-      const high = Math.min(ch.range[1] + 4, genre.chords?.high ?? 76);
-      notes[ch.track.id] = chordPart(chords, { rhythm: part.chords === 'sustain' ? 'sustain' : chordRhythmFor(ch.track.synth?.preset, dir.chordRhythm), low, high, bars, avoid: melodyNotes }, prng);
+      // voicings sombres bornés 50-72 : des accords graves et serrés,
+      // pas des arpèges aigus de piano jouet
+      const darkVoicing = ['sombre', 'mélancolique', 'agressif'].includes(mood);
+      const low = Math.max(ch.range[0], genre.chords?.low ?? 52, darkVoicing ? 50 : 0);
+      const high = Math.min(ch.range[1] + 4, genre.chords?.high ?? 76, darkVoicing ? 72 : 96);
+      notes[ch.track.id] = chordPart(chords, { rhythm: part.chords === 'sustain' ? 'sustain' : chordRhythmFor(ch.track.synth?.preset, dir.chordRhythm), low, high: Math.max(low + 9, high), bars, avoid: melodyNotes }, prng);
     }
 
     // the atmosphere: a quiet pad holding the chords high, breathing with a slow filter,
@@ -339,6 +365,17 @@ export function composeSong(input: ComposeInput): ComposeResult {
       );
       const L = bars * 16;
       setLane(pattern, amb.track.id, 'filter', L >= 32 ? [{ step: 0, value: 0.55 }, { step: L / 2, value: 0.82 }, { step: L - 1, value: 0.6 }] : [{ step: 0, value: 0.6 }, { step: L - 1, value: 0.8 }]);
+    }
+
+    // budget de couches au refrain : mélodie + doublure + contre-chant +
+    // ambiance = 3 maximum, sinon bouillie cartoon. L'ambiance part
+    // d'abord, puis la doublure.
+    if (part.kind === 'hook' || part.kind === 'drop' || part.kind === 'loop') {
+      const layerIds = [mel?.track.id, tracks.double?.track.id, tracks.counter?.track.id, amb?.track.id]
+        .filter((id): id is string => !!id && (notes[id]?.length ?? 0) > 0);
+      if (layerIds.length > 3 && amb) notes[amb.track.id] = [];
+      const still = layerIds.filter((id) => (notes[id]?.length ?? 0) > 0);
+      if (still.length > 3 && tracks.double) notes[tracks.double.track.id] = [];
     }
 
     // the sample keeps playing (except in build-ups)

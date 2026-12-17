@@ -233,7 +233,9 @@ function addRolls(notes: Note[], bars: number, genre: GenreProfile, amount: numb
     for (let r = 0; r < repeats; r++) {
       for (const off of shape.offsets) {
         const t = k / Math.max(1, total - 1);
-        const vel = up ? 0.5 + t * 0.4 : 0.9 - t * 0.35;
+        // rolls adoucis (audit v3 : aigus trap en excès) : un roll
+        // répond, il ne crie pas au-dessus du hat principal
+        const vel = up ? 0.42 + t * 0.32 : 0.74 - t * 0.3;
         notes.push({ step: pos + r * shape.span + off, len: 0.25, pitch: pitched ? 60 + dir * k * (kind === '64' ? 1 : 2) : 60, vel: Math.round(vel * 100) / 100 });
         k++;
       }
