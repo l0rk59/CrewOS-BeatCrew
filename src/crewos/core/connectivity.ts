@@ -254,15 +254,6 @@ export function dashboardInsights(state: WorkspaceState, now = Date.now()) {
   };
 }
 
-export const INTENTIONS: { id: string; label: string; apps: AppId[] }[] = [
-  { id: 'creer', label: 'Créer', apps: ['ideacatcher', 'drumlab', 'chordforge', 'basslab', 'melodylab', 'jamroom'] },
-  { id: 'chercher-son', label: 'Chercher un son', apps: ['samplevault', 'smartsearch', 'resourcehunter', 'samplechoplab', 'patchvault'] },
-  { id: 'finir', label: 'Finir un morceau', apps: ['arrangementmap', 'mixcheck', 'versionbattle', 'stemvault', 'listeningworlds'] },
-  { id: 'publier', label: 'Publier', apps: ['releasedeck', 'rightsledger', 'metadataforge', 'coverforge', 'promocliplab'] },
-  { id: 'vendre', label: 'Vendre / placer', apps: ['beatstore', 'synclicensing', 'careeros', 'audiencelab'] },
-  { id: 'apprendre', label: 'Apprendre', apps: ['earlab', 'genreatlas', 'referencedna', 'signaturelab', 'agentos'] },
-];
-
 export interface WorkflowTemplate {
   id: string;
   title: string;
