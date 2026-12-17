@@ -4,6 +4,7 @@ import type { AudioData, KeySignature, Project, ReferenceTrack, BankRef } from '
 import type { RenderOptions } from '../audio/engine/render';
 import type { SampleStore } from '../audio/samples';
 import type { TasteBias } from './taste';
+import type { SignatureProfile } from './signature';
 import type { EffectsRackState } from '../integration/effects-rack';
 import { CREW_ROSTER, type CrewAgentId } from '../crew-roster';
 
@@ -72,6 +73,8 @@ export interface AgentContext {
   onTournamentVariant?: (variant: import('../core/types').Project, info: {
     seed: string; global: number | null; strengths: string[];
   }) => void;
+  /** signature sonore personnelle de Lorenzo, appliquée avant le mix mesuré */
+  signature?: SignatureProfile;
 }
 
 export type Structure = 'loop' | 'song';
@@ -100,10 +103,28 @@ export interface Brief {
   reference?: ReferenceTrack;
   /** progressions of the last beats of this style: the next one takes another */
   recentProgressions?: string[];
+  /**
+   * Sous-genre réglé par Lorenzo (src/agents/subgenres.ts) : 'rap-neutre'
+   * par défaut quand il choisit « Rap », jamais mélancolique figé.
+   * Absent = automatique (rotation/goût/prompt), comportement inchangé.
+   */
+  subgenre?: string;
+  /** intensité de la grammaire du sous-genre, 0..1 (défaut 0,7) */
+  subgenreIntensity?: number;
+  /**
+   * Verrou de style : le sous-genre/genre/ambiance du brief priment sur
+   * les mots du prompt, le goût et la rotation automatique.
+   */
+  styleLocked?: boolean;
   /** explicit deep world-music blueprint id (maqâm, raga, clave…) */
   worldBlueprintId?: string;
   /** force the deep world-music overlay even without a keyword in the prompt */
   worldDeep?: boolean;
+  /**
+   * Fusion de genres au curseur : source B (genre ou blueprint monde) et
+   * son dosage mix 0..1. Voir agents/music/fusion.ts.
+   */
+  fusion?: import('./music/fusion').FusionSpec;
   /**
    * Tournoi/itération borné au stade notes (défaut : actif, 3 candidats,
    * 2 rounds de réparation, budget 3 s). false = première prise livrée.
@@ -111,6 +132,8 @@ export interface Brief {
   tournament?: false | {
     maxCandidates?: number; maxRounds?: number; budgetMs?: number; threshold?: number;
   };
+  /** signature personnelle explicite du brief (sinon celle du contexte) */
+  signature?: SignatureProfile;
 }
 
 export type { ReferenceTrack };

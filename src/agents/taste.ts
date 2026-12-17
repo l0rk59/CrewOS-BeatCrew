@@ -5,6 +5,9 @@
 
 import type { Project } from '../core/types';
 import { clamp } from '../core/theory';
+import { normalizeSignature, type SignatureProfile } from './signature';
+
+export type { SignatureProfile };
 
 export interface GenreTaste {
   likes: number;
@@ -31,6 +34,13 @@ export interface GenreTaste {
    *  revient vers l'ambiance apprise au lieu d'imposer « mélancolique » */
   moods?: Record<string, number>;
   /**
+   * Scores par sous-genre réglable (rap-neutre, rap-cloud…) : les
+   * verdicts apprennent le sous-domaine aimé, pas seulement le genre.
+   * L'auto-crew et le défaut de l'écran Créer reviennent vers lui —
+   * jamais contre un verrou de Lorenzo.
+   */
+  subgenres?: Record<string, number>;
+  /**
    * Bandit léger (vague 3) : bras lane:/preset:/energy:/complexity:/
    * structure:/world:, tirages et récompense cumulée décayée.
    * L'exploration UCB propose parfois un bras sous-exploré au lieu de
@@ -42,6 +52,8 @@ export interface GenreTaste {
 export interface TasteVerdict {
   genre: string;
   mood?: string;
+  /** sous-genre réellement appliqué au beat jugé (crew.subgenre) */
+  subgenre?: string;
   lane?: string;
   presets: string[];
   bpm: number;
@@ -106,6 +118,14 @@ export interface Taste {
   moodAffinities?: Record<string, number>;
   /** provenance des affinités (seed Spotify, learning.taste CrewOS…) */
   affinitySource?: string;
+  /**
+   * Préférences par paire apprises en A/B aveugle (point 1) : scores
+   * bornés ±6 par dimension mesurée, tous styles confondus (l'oreille
+   * de Lorenzo, pas un genre). Appliquées via biasFor.
+   */
+  blind?: { battles: number; energy: number; complexity: number; density: number; swing: number; bpm: number };
+  /** signature sonore personnelle dosable/verrouillable (point 2) */
+  signature?: SignatureProfile;
 }
 
 export function tasteVerdictKey(p: Project): string {
@@ -120,6 +140,8 @@ export interface TasteBias {
   /** décalages bornés (±0,24) appris des retouches, appliqués au brief */
   energyLean?: number;
   complexityLean?: number;
+  /** décalage de swing appris en A/B aveugle, borné ±3 points */
+  swingLean?: number;
   /** cibles d'envoi apprises des verrous manuels (0..1) */
   fx?: { reverb?: number; delay?: number };
   /** exploration bandit UCB : petit décalage borné vers un bras sous-exploré */
@@ -151,7 +173,8 @@ export function recordFeedback(taste: Taste, p: Project, liked: boolean): Taste 
     const copy: GenreTaste = current
       ? {
           ...current, lanes: { ...current.lanes }, presets: { ...current.presets },
-          ...(current.moods ? { moods: { ...current.moods } } : {}),
+          ...(current.moods ? { moods: { ...current.moods } } : {}), ...(current.subgenres ? { subgenres: { ...current.subgenres } } : {}),
+          ...(current.subgenres ? { subgenres: { ...current.subgenres } } : {}),
           ...(current.bandit ? { bandit: Object.fromEntries(Object.entries(current.bandit).map(([k, v]) => [k, { ...v }])) } : {}),
         }
       : { likes: 0, dislikes: 0, lanes: {}, presets: {}, bpm: null };
@@ -173,6 +196,10 @@ export function recordFeedback(taste: Taste, p: Project, liked: boolean): Taste 
     if (verdict.liked) g.likes = Math.max(0, g.likes + sign);
     else g.dislikes = Math.max(0, g.dislikes + sign);
     if (verdict.lane) g.lanes[verdict.lane] = clamp((g.lanes[verdict.lane] ?? 0) + d, -4, 6);
+    if (verdict.subgenre) {
+      g.subgenres = { ...(g.subgenres ?? {}), [verdict.subgenre]: clamp((g.subgenres?.[verdict.subgenre] ?? 0) + d, -4, 6) };
+      if (!g.subgenres[verdict.subgenre]) delete g.subgenres[verdict.subgenre];
+    }
     if (verdict.mood && verdict.liked) {
       g.moods = { ...(g.moods ?? {}), [verdict.mood]: clamp((g.moods?.[verdict.mood] ?? 0) + sign, 0, 12) };
       if (!g.moods[verdict.mood]) delete g.moods[verdict.mood];
@@ -198,6 +225,7 @@ export function recordFeedback(taste: Taste, p: Project, liked: boolean): Taste 
   const verdict: TasteVerdict = {
     genre,
     mood: p.mood,
+    subgenre: p.crew?.subgenre?.id,
     lane: p.crew?.vision?.lane,
     presets: Object.values(p.crew?.vision?.palette ?? {}).filter(Boolean),
     bpm: p.bpm,
@@ -234,7 +262,21 @@ export function verdictFor(taste: Taste, p: Project): boolean | undefined {
 /** The leanings for a style: exp(score × 0.45) per lane and per preset. */
 export function biasFor(taste: Taste, genreId: string): TasteBias | undefined {
   const g = taste.genres[genreId];
-  if (!g) return undefined;
+  if (!g) {
+    // A/B aveugle seul (aucun verdict sur ce style) : les penchants
+    // d'oreille s'appliquent quand même, bornés comme les autres.
+    if (!taste.blind?.battles) return undefined;
+    const leanOnly = (score: number) => {
+      const v = clamp(score * 0.03, -0.18, 0.18);
+      return v !== 0 ? Math.round(v * 100) / 100 : undefined;
+    };
+    return {
+      lanes: {}, presets: {},
+      energyLean: leanOnly(taste.blind.energy),
+      complexityLean: leanOnly(taste.blind.complexity + taste.blind.density * 0.5),
+      swingLean: Math.round(clamp(taste.blind.swing * 0.6, -3, 3) * 10) / 10 || undefined,
+    };
+  }
   const hasSignal = g.likes + g.dislikes > 0
     || (g.leans && (g.leans.energy !== 0 || g.leans.complexity !== 0))
     || (g.fx && g.fx.samples > 0)
@@ -249,8 +291,9 @@ export function biasFor(taste: Taste, genreId: string): TasteBias | undefined {
     lanes: map(g.lanes),
     presets: map(g.presets),
     bpm: g.likes >= 2 && g.bpm !== null ? g.bpm : undefined,
-    energyLean: lean(g.leans?.energy),
-    complexityLean: lean(g.leans?.complexity),
+    energyLean: (() => { const v = clamp((lean(g.leans?.energy) ?? 0) + clamp((taste.blind?.energy ?? 0) * 0.03, -0.18, 0.18), -0.24, 0.24); return v !== 0 ? Math.round(v * 100) / 100 : undefined; })(),
+    complexityLean: (() => { const v = clamp((lean(g.leans?.complexity) ?? 0) + clamp(((taste.blind?.complexity ?? 0) + (taste.blind?.density ?? 0) * 0.5) * 0.03, -0.18, 0.18), -0.24, 0.24); return v !== 0 ? Math.round(v * 100) / 100 : undefined; })(),
+    swingLean: taste.blind?.swing ? Math.round(clamp(taste.blind.swing * 0.6, -3, 3) * 10) / 10 : undefined,
     fx: g.fx && g.fx.samples > 0 ? { reverb: g.fx.reverb, delay: g.fx.delay } : undefined,
     explore: exploreArm(g),
     reward: rewardModelFor(taste, genreId),
@@ -488,6 +531,8 @@ export function crewTastePrompt(taste: Taste, genreId: string): string {
     'Aucune fonction liée aux paroles.',
   ];
   if (lanes.length) parts.push(`Directions aimées par Lorenzo dans ce style : ${lanes.join(', ')}.`);
+  const subs = top(g?.subgenres);
+  if (subs.length) parts.push(`Sous-genres aimés par Lorenzo : ${subs.join(', ')} (le rap de base reste neutre, les couleurs se règlent).`);
   if (presets.length) parts.push(`Instruments aimés : ${presets.join(', ')}.`);
   if (g?.leans?.complexity) parts.push(g.leans.complexity < 0 ? 'Ses retouches demandent plus simple/épuré.' : 'Ses retouches demandent plus chargé/riche.');
   if (g?.leans?.energy) parts.push(g.leans.energy < 0 ? 'Ses retouches demandent plus calme.' : 'Ses retouches demandent plus énergique.');
@@ -513,6 +558,22 @@ export function favouriteMood(taste: Taste, genreId: string): string | null {
   const bridged = Object.entries(taste.moodAffinities ?? {})
     .filter(([, v]) => v > 0).sort((a, b) => b[1] - a[1])[0];
   return bridged ? bridged[0] : null;
+}
+
+/**
+ * Sous-genre le plus aimé (score ≥ 2, tous genres confondus, famille
+ * optionnelle par préfixe d'id) : le défaut intelligent de l'auto-crew
+ * et de l'écran Créer. Un verrou de Lorenzo prime toujours dessus.
+ */
+export function favouriteSubgenre(taste: Taste, family?: string): { id: string; score: number } | null {
+  let best: { id: string; score: number } | null = null;
+  for (const g of Object.values(taste.genres)) {
+    for (const [id, score] of Object.entries(g.subgenres ?? {})) {
+      if (family && !id.startsWith(`${family}-`)) continue;
+      if (score >= 2 && (!best || score > best.score)) best = { id, score };
+    }
+  }
+  return best;
 }
 
 /** Genre d'affinité maximale du pont goût (hors verdicts), sinon null. */
@@ -621,6 +682,9 @@ export function normalizeTaste(raw: unknown): Taste {
       ...(typeof g.moods === 'object' && g.moods !== null && !Array.isArray(g.moods)
         && Object.keys(cleanScores(g.moods)).length
         ? { moods: Object.fromEntries(Object.entries(cleanScores(g.moods)).map(([k, v]) => [k, clamp(v, 0, 12)])) } : {}),
+      ...(typeof g.subgenres === 'object' && g.subgenres !== null && !Array.isArray(g.subgenres)
+        && Object.keys(cleanScores(g.subgenres)).length
+        ? { subgenres: cleanScores(g.subgenres) } : {}),
       ...(cleanBandit(g.bandit) ? { bandit: cleanBandit(g.bandit) } : {}),
     };
   }
@@ -636,6 +700,7 @@ export function normalizeTaste(raw: unknown): Taste {
       verdicts[key] = {
         genre: v.genre,
         mood: typeof v.mood === 'string' && v.mood.length <= 40 ? v.mood : undefined,
+        subgenre: typeof v.subgenre === 'string' && v.subgenre.length <= 60 ? v.subgenre : undefined,
         lane: typeof v.lane === 'string' && v.lane.length <= 120 ? v.lane : undefined,
         presets: Array.isArray(v.presets)
           ? v.presets.filter((x): x is string => typeof x === 'string' && x.length <= 120).slice(0, 16)
@@ -659,6 +724,16 @@ export function normalizeTaste(raw: unknown): Taste {
     return out;
   };
   const root = raw as Record<string, unknown>;
+  const rawBlind = typeof root.blind === 'object' && root.blind !== null && !Array.isArray(root.blind)
+    ? root.blind as Record<string, unknown> : null;
+  const blindNum = (v: unknown) => typeof v === 'number' && Number.isFinite(v) ? clamp(v, -6, 6) : 0;
+  const blind = rawBlind && typeof rawBlind.battles === 'number' && rawBlind.battles > 0
+    ? {
+        battles: Math.min(100000, Math.round(rawBlind.battles)),
+        energy: blindNum(rawBlind.energy), complexity: blindNum(rawBlind.complexity),
+        density: blindNum(rawBlind.density), swing: blindNum(rawBlind.swing), bpm: blindNum(rawBlind.bpm),
+      }
+    : undefined;
   const affinities = cleanAffinities(root.affinities);
   const moodAffinities = cleanAffinities(root.moodAffinities);
   return {
@@ -668,6 +743,8 @@ export function normalizeTaste(raw: unknown): Taste {
     ...(Object.keys(moodAffinities).length ? { moodAffinities } : {}),
     ...(typeof root.affinitySource === 'string' && root.affinitySource.length <= 120
       ? { affinitySource: root.affinitySource } : {}),
+    ...(blind ? { blind } : {}),
+    ...(normalizeSignature(root.signature) ? { signature: normalizeSignature(root.signature) } : {}),
   };
 }
 
@@ -731,10 +808,23 @@ export function mergeTaste(local: Taste, imported: Taste): Taste {
       fx: mergeFx(),
     };
   }
+  const blind = (a.blind || b.blind)
+    ? {
+        battles: (a.blind?.battles ?? 0) + (b.blind?.battles ?? 0),
+        energy: clamp((a.blind?.energy ?? 0) + (b.blind?.energy ?? 0), -6, 6),
+        complexity: clamp((a.blind?.complexity ?? 0) + (b.blind?.complexity ?? 0), -6, 6),
+        density: clamp((a.blind?.density ?? 0) + (b.blind?.density ?? 0), -6, 6),
+        swing: clamp((a.blind?.swing ?? 0) + (b.blind?.swing ?? 0), -6, 6),
+        bpm: clamp((a.blind?.bpm ?? 0) + (b.blind?.bpm ?? 0), -6, 6),
+      }
+    : undefined;
   return normalizeTaste({
     version: 1, genres, verdicts: a.verdicts,
     affinities: a.affinities, moodAffinities: a.moodAffinities,
     affinitySource: a.affinitySource,
+    ...(blind ? { blind } : {}),
+    // signature : le profil local prime, l'importé ne remplit qu'un vide
+    ...(a.signature ?? b.signature ? { signature: a.signature ?? b.signature } : {}),
   });
 }
 
@@ -773,6 +863,18 @@ export function tasteRecap(taste: Taste): string[] {
         : null,
     ].filter(Boolean);
     lines.push(parts.join(' · '));
+  }
+  if (taste.blind?.battles) {
+    const b = taste.blind;
+    const dims = [
+      Math.abs(b.energy) > 0.4 ? (b.energy > 0 ? 'plus énergique' : 'plus calme') : null,
+      Math.abs(b.complexity) > 0.4 ? (b.complexity > 0 ? 'plus chargé' : 'plus simple') : null,
+      Math.abs(b.swing) > 0.4 ? (b.swing > 0 ? 'plus swingué' : 'plus droit') : null,
+    ].filter(Boolean);
+    lines.push(`A/B aveugle : ${b.battles} duel(s) tranché(s) à l'oreille${dims.length ? `, ton oreille penche ${dims.join(', ')}` : ''}.`);
+  }
+  if (taste.signature?.enabled) {
+    lines.push(`Signature sonore ${taste.signature.locked ? 'verrouillée' : 'active'} à ${Math.round(taste.signature.amount * 100)} % : appliquée partout par les agents.`);
   }
   if (taste.affinitySource) {
     lines.push(`Affinités de départ : ${taste.affinitySource} (tes verdicts priment toujours).`);
