@@ -38,9 +38,12 @@ import {
 import { drumReference } from './drums';
 import { expectedPocketOf } from './groove';
 import { feelOf } from './direction';
-import { earTarget, musicalEar, type EarReport } from './ear';
+import { earTarget, earTargetBlend, musicalEar, type EarReport } from './ear';
+import { applySubgenre, subgenreById } from '../subgenres';
+import { clampMix, fuseGenreProfiles } from './fusion';
 import { chordAtStep } from './harmony';
 import type { MasterReport } from './mixing';
+import { analyzeInstrumentRealism } from './instrument';
 import { clamp } from '../../core/util';
 
 export const SCORING_VERSION = 'scorecard-v1';
@@ -172,6 +175,23 @@ export function audioEvidenceFromMaster(
     ...(report.target !== undefined ? { targetLufs: report.target } : {}),
     ...measured,
   };
+}
+
+/**
+ * Profil effectif d'un projet livré, reconstruit depuis crew.subgenre
+ * + crew.fusion (même ordre que producer.ts) : scorer autonome et
+ * challengers A/B jugent/refont sur la grammaire réellement appliquée,
+ * pas le genre pur A. Monde×genre : profil du genre de base.
+ */
+export function effectiveGenreProfile(project: Project): GenreProfile {
+  const fusion = project.crew?.fusion;
+  const sub = subgenreById(project.crew?.subgenre?.id);
+  const base: GenreProfile = sub
+    ? applySubgenre(genreById(sub.genre), sub, project.crew?.subgenre?.intensity ?? 0.7).profile
+    : genreById(fusion && isGenreId(fusion.genreA) ? fusion.genreA : project.genre);
+  return fusion?.genreB && !fusion.worldBlueprintId && isGenreId(fusion.genreB)
+    ? fuseGenreProfiles(base, genreById(fusion.genreB), clampMix(fusion.mix))
+    : base;
 }
 
 // ------------------------------------------------------------------ notation
@@ -396,7 +416,9 @@ function effectiveBpmBand(ctx: Ctx): { band: [number, number]; fused: boolean } 
     return { band: lerpBand(genreA.bpm, ctx.blueprint.bpm), fused: true };
   }
   if (fusion.genreB && isGenreId(fusion.genreB)) {
-    return { band: lerpBand(genreA.bpm, genreById(fusion.genreB).bpm), fused: true };
+    // ctx.genre est le profil effectif (sous-genre + fusion) : sa plage
+    // est déjà interpolée au dosage, biais de tempo du sous-genre compris.
+    return { band: ctx.genre.bpm, fused: true };
   }
   return { band: ctx.blueprint ? ctx.blueprint.bpm : ctx.genre.bpm, fused: false };
 }
@@ -420,15 +442,10 @@ function scoreDirector(ctx: Ctx): MetricScore[] {
     const [lo, hi] = bpmBand.band;
     out.push(metric('bpm-genre', bpmBand.fused ? 'Tempo dans la plage fusionnée des deux styles' : 'Tempo dans la plage du style', p.bpm,
       bandScore(p.bpm, lo, hi, 20), 1, bpmBand.fused ? 'crew.fusion + profils de genre' : 'profil de genre', { unit: 'BPM', target: [lo, hi] }));
-    // Swing fusionné de même : interpolation des plages au dosage.
-    const fusion = p.crew?.fusion;
-    const swingBand: [number, number] = bpmBand.fused && fusion?.genreB && isGenreId(fusion.genreB)
-      ? [
-        Math.round(ctx.genre.swing[0] + (genreById(fusion.genreB).swing[0] - ctx.genre.swing[0]) * clamp(fusion.mix)),
-        Math.round(ctx.genre.swing[1] + (genreById(fusion.genreB).swing[1] - ctx.genre.swing[1]) * clamp(fusion.mix)),
-      ]
-      : ctx.genre.swing;
-    const [slo, shi] = swingBand;
+    // Swing du profil effectif : déjà interpolé au dosage de fusion et
+    // décalé par la grammaire du sous-genre (avant inf4, double
+    // interpolation quand le tournoi passait le profil fusionné).
+    const [slo, shi] = ctx.genre.swing;
     out.push(metric('swing-genre', 'Swing dans la plage du style', p.swing,
       bandScore(p.swing, slo, shi, 8), 0.7, 'profil de genre', { unit: '%', target: [slo, shi] }));
     if (ctx.ear) {
@@ -527,6 +544,29 @@ function meanPitch(ctx: Ctx, roles: TrackRole[]): number | null {
   const notes = allNotes(ctx, roles);
   if (!notes.length) return null;
   return notes.reduce((a, n) => a + n.pitch, 0) / notes.length;
+}
+
+/**
+ * Pénalité « faux instrument » (lot D, verdict 2026-12-17) : ce qu'un
+ * musicien ne pourrait pas jouer — polyphonie impossible, registre
+ * injouable, voicing de piano sur guitare, vents sans respiration,
+ * mitraillette, vélocités plates. Avant : le mutant sans-respiration
+ * ne coûtait rien au scoring (+0,6 sur sound, mesuré), la polyphonie
+ * impossible à peine −3,7. Bande calibrée sur les projets générés
+ * (réalisme médian ~95-99 après interprétation, min ~73 avant lot D).
+ */
+function instrumentMetric(ctx: Ctx, roles: string[], weight: number): MetricScore {
+  const realism = analyzeInstrumentRealism(ctx.project, {
+    roles, patterns: ctx.uses.map((u) => u.pattern),
+  });
+  if (realism.score === null) {
+    return missingMetric('instrument-jouable', 'Jeu instrumental jouable (pas de faux instrument)',
+      weight, 'instrument.analyzeInstrumentRealism', 'aucune piste pitchée jugeable');
+  }
+  return metric('instrument-jouable', 'Jeu instrumental jouable (pas de faux instrument)',
+    realism.score, bandScore(realism.score, 82, 99, 12, 6), weight,
+    'instrument.analyzeInstrumentRealism',
+    { target: [82, 99], detail: realism.lines.join(' ; ') });
 }
 
 function scoreSound(ctx: Ctx): MetricScore[] {
@@ -691,6 +731,7 @@ function scoreSound(ctx: Ctx): MetricScore[] {
     out.push(missingMetric('placement', 'Ouverture stéréo des réglages', 0.6,
       'réglages symboliques (pas audio)', 'moins de trois pistes jouées'));
   }
+  out.push(instrumentMetric(ctx, ['melody', 'counter', 'chords', 'pad', 'arp', 'bass'], 1.3));
   return out;
 }
 
@@ -959,6 +1000,7 @@ function scoreMelodyRole(ctx: Ctx): MetricScore[] {
         'blueprint monde (cycle + degrés)', 'moins de trois notes de mélodie sur les accents'));
     }
     out.push(...contourMetricScores(ctx));
+    out.push(instrumentMetric(ctx, ['melody', 'counter'], 1.1));
     return out;
   }
   // Hors monde : sous-métriques de critic.scoreMelody, re-notées par bande
@@ -1036,6 +1078,7 @@ function scoreMelodyRole(ctx: Ctx): MetricScore[] {
       'ear.musicalEar', 'oreille non mesurable sur la partie principale'));
   }
   out.push(...contourMetricScores(ctx));
+  out.push(instrumentMetric(ctx, ['melody', 'counter'], 1.1));
   return out;
 }
 
@@ -1154,7 +1197,7 @@ function scoreBass(ctx: Ctx): MetricScore[] {
   const glideShare = bass.filter((n) => n.slide).length / bass.length;
   out.push(metric('glides', 'Part de glides vs style', glideShare,
     bandScore(glideShare, Math.max(0, ctx.genre.bass.glide - 0.25), ctx.genre.bass.glide + 0.3, 0.4, 0.4),
-    0.5, 'profil de genre', { detail: `glide du style ${ctx.genre.bass.glide}` }));
+    0.5, 'profil de genre', { detail: `glide du style ${Math.round(ctx.genre.bass.glide * 100) / 100}` }));
   const distinct = new Set(bass.map((n) => mod(n.pitch, 12))).size;
   out.push(metric('mouvement', 'Classes de hauteur distinctes de la basse', distinct,
     bandScore(distinct, 2, 7, 1.8, 5), 0.6, 'notes', { target: [2, 7] }));
@@ -1658,7 +1701,9 @@ function hardGates(ctx: Ctx, roles: Record<AgentId, RoleScore>): HardGate[] {
  * notes + mêmes options = même ScoreCard.
  */
 export function scoreProject(project: Project, opts: ScoringOptions = {}): ScoreCard {
-  const genre = opts.genre ?? genreById(project.genre);
+  // Profil effectif reconstruit (sous-genre + fusion journalisés) :
+  // même jugement que le tournoi, pas le genre pur A.
+  const genre = opts.genre ?? effectiveGenreProfile(project);
   const world = project.crew?.worldDeep;
   const blueprint = world ? blueprintById(world.blueprintId) ?? null : null;
   const uses = patternUses(project);
@@ -1682,7 +1727,10 @@ export function scoreProject(project: Project, opts: ScoringOptions = {}): Score
   // chose (grille + mélodie) et hors monde (jugé sur son blueprint).
   if (!blueprint && primary && (project.chords[primary.id]?.length ?? 0) > 0) {
     try {
-      ctx.ear = musicalEar(project, earTarget(genre.id, ctx.mood));
+      const fusion = project.crew?.fusion;
+      ctx.ear = musicalEar(project, fusion?.genreB && !fusion.worldBlueprintId
+        ? earTargetBlend(fusion.genreA, fusion.genreB, fusion.mix, ctx.mood)
+        : earTarget(genre.id, ctx.mood));
     } catch {
       ctx.ear = null;
     }
