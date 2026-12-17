@@ -702,6 +702,17 @@ export interface CrewMeta {
   };
   /** the hook's progression in numerals ("i bVI iv V") */
   progression?: string;
+  /**
+   * Mélange libre réellement joué (libre par défaut) : sources internes
+   * et dosages, étiquette descriptive sans nom de genre. `genre` du
+   * projet reste l'ancre interne du mélange (compatibilité des
+   * systèmes existants), pas une étiquette imposée à Lorenzo.
+   */
+  free?: {
+    sources: Array<{ kind: 'genre' | 'subgenre' | 'world'; id: string; share: number }>;
+    label: string;
+    mood: string;
+  };
   /** fusion de genres au curseur réellement appliquée (dosage de B) */
   fusion?: {
     genreA: string;

@@ -1,7 +1,6 @@
 /** CrewOS — coquille commune : navigation entre modules de l'écosystème. */
 import { useStore } from './core/store';
 import type { AppId } from './core/types';
-import { APP_LABELS } from './core/types';
 import Hub from './apps/Hub';
 import { AutonomyOptions } from './apps/shared';
 import SampleVault from './apps/SampleVault';
@@ -16,24 +15,12 @@ import { lazy, Suspense } from 'react';
 const PhaseModule = lazy(() => import('./apps/PhaseModules'));
 import { PHASE_MODULES } from './core/modules';
 import { useEffect, useRef, useState } from 'react';
-import { INTENTIONS, runAutonomousStudio, type AutonomyLevel } from './core/connectivity';
-import { altDestinationIndex, foldSearchText, isTypingTarget } from '../unified/shortcuts';
+import { runAutonomousStudio, type AutonomyLevel } from './core/connectivity';
+import { isTypingTarget } from '../unified/shortcuts';
 import { loadLocalJson, persistLocalJson } from '../state/storage-alerts';
 import { useStore as useBeatStore } from '../state/store';
 import { crewosLabelFromLevel, levelFromCrewosLabel, readAutonomyFlags, writeAutonomyFlags } from '../integration/autonomy-source';
 import { CrewMini } from '../unified/CrewMini';
-
-const NAV: { id: AppId; emoji: string }[] = [
-  { id: 'hub', emoji: '🎛️' },
-  { id: 'samplevault', emoji: '🎚️' },
-  { id: 'ideacatcher', emoji: '💡' },
-  { id: 'mindcrew', emoji: '🧠' },
-  { id: 'agenthub', emoji: '🤖' },
-  { id: 'releasedeck', emoji: '🚀' },
-  { id: 'earlab', emoji: '👂' },
-  { id: 'syncbridge', emoji: '🔗' },
-  { id: 'aigateway', emoji: '✨' },
-];
 
 export default function App({ embeddedRoute, hideSidebar = false, onRouteChange }: {
   embeddedRoute?: AppId;
@@ -89,19 +76,11 @@ export default function App({ embeddedRoute, hideSidebar = false, onRouteChange 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       const mod = e.ctrlKey || e.metaKey;
-      if (mod && e.code === 'KeyZ' && !e.shiftKey && !isTypingTarget(e.target)) { e.preventDefault(); undo(); return; }
-      if (hideSidebar) return;
-      if (mod && e.code === 'KeyK') { e.preventDefault(); document.getElementById('nav-search')?.focus(); return; }
-      if (e.altKey && !mod && !isTypingTarget(e.target)) {
-        const idx = altDestinationIndex(e.code);
-        if (idx === 0) navigate('hub');
-        else if (idx === 1) navigate('samplevault');
-        else if (idx === 2) navigate('agentos');
-      }
+      if (mod && e.code === 'KeyZ' && !e.shiftKey && !isTypingTarget(e.target)) { e.preventDefault(); undo(); }
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, [undo, navigate, hideSidebar]);
+  }, [undo]);
   useEffect(() => {
     if (autonomy !== 'autonome créatif' && autonomy !== 'autonome studio') return;
     if (killSwitch || paused) return;
@@ -112,7 +91,6 @@ export default function App({ embeddedRoute, hideSidebar = false, onRouteChange 
     }, 60000);
     return () => window.clearInterval(timer);
   }, [autonomy, killSwitch, paused, state, dispatch]);
-  const [navQuery, setNavQuery] = useState('');
   const unread = state.inbox.filter((m) => !m.read).length;
 
   // Contrôles CrewOS partagés sidebar / barre embarquée : en fusionné, la
@@ -131,9 +109,9 @@ export default function App({ embeddedRoute, hideSidebar = false, onRouteChange 
           </select>
         </label>
         <label className="check"><input type="checkbox" checked={killSwitch} onChange={(e) => setKillSwitch(e.target.checked)} /> Coupe-circuit autonomie{killSwitch ? ' (actif : autonomie coupée)' : ''}</label>
-        <p className="muted small">Arrière-plan web : minuteur au premier plan seulement. Android/Windows natifs à valider sur appareils. {hideSidebar ? 'Raccourci CrewOS : Ctrl+Z (annuler). Recherche et sections : Ctrl+K, Alt+1…9/0.' : 'Raccourcis Ctrl+K, Ctrl+Z, Alt+1/2/3.'}</p>
+        <p className="muted small">Arrière-plan web : minuteur au premier plan seulement. Android/Windows natifs à valider sur appareils. 'Raccourci CrewOS : Ctrl+Z (annuler). Recherche et sections : Ctrl+K, Alt+1…9/0.'</p>
       </details>
-      <button type="button" className="btn small ghost" disabled={!canUndo} onClick={undo}
+      <button className="btn small ghost" disabled={!canUndo} onClick={undo}
         title={canUndo ? 'Annuler la dernière action CrewOS (Ctrl+Z)' : 'Rien à annuler'}>↩ Annuler</button>
     </>
   );
@@ -152,60 +130,8 @@ export default function App({ embeddedRoute, hideSidebar = false, onRouteChange 
       </>);
   return (
     <div className={`shell${hideSidebar ? ' shell-embedded' : ''}${a11y.large ? ' a11y-large' : ''}${a11y.motion ? ' a11y-reduce-motion' : ''}${a11y.contrast ? ' a11y-contrast' : ''}`}>
-      {!hideSidebar && (<nav className="sidebar" aria-label="Modules CrewOS">
-        <div className="brand">
-          <span className="brand-mark" aria-hidden="true">🎛️</span>
-          <span className="brand-name">CrewOS</span>
-          <span className="brand-sub">studio interconnecté</span>
-        </div>
-        <ul className="nav-list">
-          {NAV.map((item) => (
-            <li key={item.id}>
-              <button
-                type="button"
-                className={`nav-item${route.app === item.id ? ' active' : ''}`}
-                aria-current={route.app === item.id ? 'page' : undefined}
-                onClick={() => navigate(item.id)}
-              >
-                <span aria-hidden="true">{item.emoji}</span>
-                <span className="nav-label">{APP_LABELS[item.id]}</span>
-                {item.id === 'hub' && unread > 0 && (
-                  <span className="badge" aria-label={`${unread} messages non lus`}>{unread}</span>
-                )}
-              </button>
-            </li>
-          ))}
-        </ul>
-        <div className="intentions" aria-label="Navigation par intention">
-          {INTENTIONS.map((intent) => (
-            <button key={intent.id} type="button" className="btn small ghost" onClick={() => navigate(intent.apps[0]!)}>
-              {intent.label}
-            </button>
-          ))}
-        </div>
-        <label className="sr-only" htmlFor="nav-search">Filtrer les modules</label>
-        <input id="nav-search" type="search" placeholder="Filtrer les modules…" value={navQuery} onChange={(e) => setNavQuery(e.target.value)} />
-        <div className="nav-groups">
-          {[...new Set(PHASE_MODULES.map((m) => m.family))].map((family) => (
-            <section key={family} aria-label={family}><h2>{family}</h2><ul className="nav-list">
-              {PHASE_MODULES.filter((m) => m.family === family && foldSearchText(APP_LABELS[m.id]).includes(foldSearchText(navQuery.trim()))).map((m) => (
-                <li key={m.id}><button type="button" className={`nav-item${route.app === m.id ? ' active' : ''}`}
-                  aria-current={route.app === m.id ? 'page' : undefined} onClick={() => navigate(m.id)}>
-                  <span aria-hidden="true">{m.emoji}</span><span className="nav-label">{APP_LABELS[m.id]}</span>
-                </button></li>))}
-            </ul></section>))}
-        </div>
-        {controls}
-        <p className="sidebar-foot">
-          Local-first · hybride IA
-          <br />
-          Pont BeatCrew : CrewLink v1
-        </p>
-      </nav>)}
-
-      {hideSidebar && (
+      {(
         <div className="embedded-bar" role="region" aria-label="Contrôles CrewOS">
-          <strong className="embedded-title">{APP_LABELS[route.app]}</strong>
           {unread > 0 && <span className="badge" aria-label={`${unread} messages non lus`}>{unread} non lu{unread > 1 ? 's' : ''}</span>}
           {killSwitch && <span className="badge" role="status">Coupe-circuit actif</span>}
           <CrewMini onOpen={() => navigate('agenthub')} />

@@ -211,7 +211,7 @@ export default function AiGateway() {
                     />
                   </label>
                   <span className="slot-test">
-                    <button type="button" className="btn small" onClick={() => void runTest(cap, which)}>
+                    <button className="btn small" onClick={() => void runTest(cap, which)}>
                       Tester la connexion
                     </button>
                   </span>
@@ -260,7 +260,7 @@ export default function AiGateway() {
               />
             </label>
             {ai.hasKey(preset.id) && (
-              <button type="button" className="btn small" onClick={() => ai.setKey(preset.id, '')}>
+              <button className="btn small" onClick={() => ai.setKey(preset.id, '')}>
                 Effacer la clé (vérifié)
               </button>
             )}
@@ -300,7 +300,7 @@ export default function AiGateway() {
         )}
         <div className="card-actions">
           <button
-            type="button" className="btn"
+            className="btn"
             onClick={() => {
               const records = buildDataset(state);
               downloadFile(
