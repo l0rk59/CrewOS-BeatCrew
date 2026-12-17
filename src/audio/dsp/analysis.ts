@@ -632,6 +632,10 @@ export function classifyHit(audio: AudioData): HitClass {
   const body = b.sub + b.low + b.mid;
   if (b.sub + b.low > 0.55 && b.centroid < 900) return 'kick';
   if (body < 0.05 && b.air > 0.6) return 'hat';
+  // hat à chick : beaucoup de 2-6 kHz mais aucun corps grave (< 250 Hz),
+  // là où une vraie snare a toujours sa membrane — surtout à 22,05 kHz
+  // où l'air est tronqué par Nyquist
+  if (b.sub + b.low < 0.02 && b.high + b.air > 0.85) return 'hat';
   if (b.high + b.air > 0.25 && b.low + b.mid > 0.06) return 'snare';
   if (b.mid + b.high > 0.6 && b.centroid > 1500) return 'snare';
   return 'other';

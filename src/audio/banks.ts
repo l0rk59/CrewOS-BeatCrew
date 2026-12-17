@@ -461,6 +461,37 @@ class BankLibrary {
     };
   }
 
+  /**
+   * Étiquette honnête de la source sonore d'une piste, pour l'UI :
+   * enregistré (quel preset, quelle banque), synthèse, sample, ou
+   * repli synthèse quand la banque référencée n'est pas sur cet
+   * appareil (le scheduler joue alors le son propre de la piste —
+   * l'étiquette doit dire la même chose, pas « enregistré »).
+   * « Chargement » = banque installée pas encore parsée/décodée :
+   * les premières notes peuvent encore sonner en synthèse.
+   */
+  soundSource(project: Project, trackId: string): TrackSoundSource {
+    const t = project.tracks.find((x) => x.id === trackId);
+    if (!t) return { kind: 'synthese', label: 'Synthèse BeatCrew' };
+    if (t.sampleId) return { kind: 'sample', label: 'Sample de la piste' };
+    const ref = bankOf(project, trackId);
+    if (!ref) return { kind: 'synthese', label: 'Synthèse BeatCrew' };
+    const info = this.infos.find((b) => b.id === ref.id);
+    if (!info) {
+      return {
+        kind: 'repli-synthese',
+        label: `Synthèse (repli : banque « ${ref.name} » absente de cet appareil)`,
+      };
+    }
+    if (!this.loaded.has(ref.id)) {
+      return {
+        kind: 'enregistre-chargement',
+        label: `Enregistré — ${ref.name} (chargement, synthèse en attendant)`,
+      };
+    }
+    return { kind: 'enregistre', label: `Enregistré — ${ref.name}` };
+  }
+
   /** The crew's view of what is installed. */
   finder(): BankFinder {
     const ref = (b: BankInfo, p: { name: string; bank: number; program: number; preset?: string }): BankRef => ({
@@ -481,10 +512,32 @@ class BankLibrary {
       if (!presetPath) return null;
       return manifests.get(b.id)?.presets.find((x) => x.path === presetPath) ?? null;
     };
-    const scoreOf = (b: BankInfo, p: { preset?: string }): number => {
+    const scoreOf = (b: BankInfo, p: { preset?: string; program?: number; bank?: number; name?: string }): number => {
       const meta = metaOf(b, p.preset);
       if (!meta) return 50;
-      return meta.articulation + (1 - (meta.confidence ?? 0.5)) * 40;
+      let score = meta.articulation + (1 - (meta.confidence ?? 0.5)) * 40;
+      // à articulation/confiance égales, l'instrument le plus échantillonné
+      // (zones = notes x vélocités x round-robin) sonne le moins faux
+      score -= Math.min(12, Math.log2(Math.max(1, meta.zones)) * 1.5);
+      const label = `${p.name ?? ''} ${p.preset ?? ''}`.toLowerCase();
+      if (p.bank === 128) {
+        // Kit : un vrai kit (drums/kit au nom, beaucoup de zones) devant
+        // une percussion seule rangée en bank 128 (conga, shaker, caisse
+        // seule de VCSL/Frankensnare) — sinon chaque piste de batterie
+        // demandait ses notes à un djembé. La percussion seule passe
+        // même derrière le kit SF3 (score 50).
+        if (/drums|drum kit|\bkit\b/.test(label)) score -= 30;
+        if (/conga|bongo|djembe|cajon|shaker|tambourine|cowbell|woodblock|tabla|agogo|guiro|claves|frankensnare|snare(?! drum kit)|kick|hi.?hat|cymbal|clap|rimshot|timbale|surdo|pandeiro|frame drum|bodhran|darabuka|darbuka/.test(label)
+          && !/drums|drum kit|\bkit\b/.test(label)) score += 55;
+      }
+      if (p.program !== undefined && p.program >= 32 && p.program <= 39) {
+        // Rôle basse : pizzicato/pluck/finger devant arco. Sans ça, la
+        // Meatbass arco (sustain, score 0) écrasait sa pizzicato (90)
+        // et la ligne de basse sonnait en nappes d'archet.
+        if (/pizz|pluck|finger/.test(label)) score -= 60;
+        if (/arco|bowed|bowing/.test(label)) score += 60;
+      }
+      return score;
     };
     const bestOf = (
       candidates: Array<{ b: BankInfo; p: BankInfo['presets'][number] }>,
@@ -550,6 +603,12 @@ class BankLibrary {
       list: () => this.infos.map((b) => ({ name: b.name, presets: b.presets })),
     };
   }
+}
+
+export interface TrackSoundSource {
+  kind: 'enregistre' | 'enregistre-chargement' | 'repli-synthese' | 'synthese' | 'sample';
+  /** étiquette affichable, honnête sur ce qui sonne vraiment */
+  label: string;
 }
 
 export const banks = new BankLibrary();
