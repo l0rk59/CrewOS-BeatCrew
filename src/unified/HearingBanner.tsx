@@ -21,11 +21,11 @@ export function HearingBanner() {
     }}>
       <span aria-hidden="true">🦻</span>
       <span style={{ flex: 1 }}>{message}</span>
-      <button type="button" className="btn small" style={{ minHeight: 40 }} onClick={() => {
+      <button className="btn small" style={{ minHeight: 40 }} onClick={() => {
         setMessage('');
-        requestUnifiedNavigate({ destId: 'mix', anchor: 'panneau-sante' });
+        requestUnifiedNavigate({ destId: 'studio', anchor: 'panneau-sante' });
       }}>Voir ma dose</button>
-      <button type="button" className="btn small" style={{ minHeight: 40 }} onClick={() => setMessage('')}>OK, je fais une pause</button>
+      <button className="btn small" style={{ minHeight: 40 }} onClick={() => setMessage('')}>OK, je fais une pause</button>
     </div>
   );
 }

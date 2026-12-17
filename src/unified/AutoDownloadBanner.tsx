@@ -51,18 +51,18 @@ export function AutoDownloadBanner() {
         </span>
       )}
       {state.phase === 'waiting-network' && (
-        <button type="button" className="btn small accent" onClick={() => act((m) => m.continueOnMobileData())}>
+        <button className="btn small accent" onClick={() => act((m) => m.continueOnMobileData())}>
           Continuer quand même
         </button>
       )}
       {state.phase === 'running' && (
-        <button type="button" className="btn small ghost" onClick={() => act((m) => m.pauseAutoDownloads())}>Pause</button>
+        <button className="btn small ghost" onClick={() => act((m) => m.pauseAutoDownloads())}>Pause</button>
       )}
       {state.phase === 'paused' && (
-        <button type="button" className="btn small accent" onClick={() => act((m) => m.resumeAutoDownloads())}>Reprendre</button>
+        <button className="btn small accent" onClick={() => act((m) => m.resumeAutoDownloads())}>Reprendre</button>
       )}
-      <button type="button" className="btn small ghost" onClick={() => act((m) => m.cancelAutoDownloads())}>Annuler</button>
-      <button type="button" className="btn small ghost" aria-label="Masquer la bannière" onClick={() => setHiddenKey(phaseKey)}>✕</button>
+      <button className="btn small ghost" onClick={() => act((m) => m.cancelAutoDownloads())}>Annuler</button>
+      <button className="btn small ghost" aria-label="Masquer la bannière" onClick={() => setHiddenKey(phaseKey)}>✕</button>
     </div>
   );
 }

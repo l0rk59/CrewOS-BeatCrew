@@ -23,7 +23,7 @@ export function CrewMini({ onOpen }: { onOpen?: () => void }) {
   );
   if (onOpen) {
     return (
-      <button type="button" className={`crew-mini${busy ? ' working' : ''}`} onClick={onOpen}
+      <button className={`crew-mini${busy ? ' working' : ''}`} onClick={onOpen}
         title="Ouvrir les agents">
         {inner}
       </button>
