@@ -4,7 +4,7 @@
 
 import type { BassPatch, InternalPluginInstance, SynthPatch, Timbre } from '../../core/types';
 import { automationSegments, effectiveParamValue, INSTRUMENT_PLUGIN_FAMILIES } from '../plugins/realtime';
-import { TIMBRES, timbreHarmonics } from '../dsp/timbres';
+import { TIMBRES, timbrePerformance, timbreWaveform } from '../dsp/timbres';
 import { zoneRate, type SfZone } from '../soundfont';
 import { dbToGain, midiToFreq } from '../../core/theory';
 import { driveCurve, holdAt } from './graph';
@@ -15,19 +15,28 @@ export { disconnectNodes, disconnectWhenEnded, type DisconnectableNode, type End
 /** Custom waveforms of the spectral timbres, per audio context, timbre and root (every three semitones). */
 const timbreWaves = new WeakMap<BaseAudioContext, Map<string, PeriodicWave>>();
 
-function timbreWave(ctx: BaseAudioContext, timbre: Timbre, pitch: number): { wave: PeriodicWave; ratio: number } {
+function timbreWave(
+  ctx: BaseAudioContext, timbre: Timbre, pitch: number, vel = 0.65, seed = 0,
+): { wave: PeriodicWave; ratio: number } {
   const root = Math.round(pitch / 3) * 3;
+  // vélocité spectrale quantifiée en 5 couches + phases seedées en
+  // pool de 4 prises : doux et fort n'ont plus le même spectre, et
+  // deux répétitions ne rejouent pas la même forme d'onde en phase.
+  const layer = Math.round(Math.max(0, Math.min(1, vel)) * 4) / 4;
+  const take = ((Math.floor(seed) % 4) + 4) % 4;
   let byKey = timbreWaves.get(ctx);
   if (!byKey) {
     byKey = new Map();
     timbreWaves.set(ctx, byKey);
   }
-  const key = `${timbre}|${root}`;
+  const key = `${timbre}|${root}|${layer}|${take}`;
   let wave = byKey.get(key);
   if (!wave) {
-    const amps = timbreHarmonics(timbre, midiToFreq(root), ctx.sampleRate);
-    const real = new Float32Array(amps.length);
-    wave = ctx.createPeriodicWave(real, amps);
+    const { real, imag } = timbreWaveform(timbre, midiToFreq(root), ctx.sampleRate, {
+      velocity: layer, seed: take * 2654435761 + root,
+    });
+    wave = ctx.createPeriodicWave(real, imag);
+    if (byKey.size >= 384) byKey.delete(byKey.keys().next().value!);
     byKey.set(key, wave);
   }
   return { wave, ratio: TIMBRES[timbre].ratio };
@@ -89,7 +98,7 @@ export interface NotePlay {
    * des instruments modélisés/synthé, qui rejouaient le même buffer
    * ou la même phase d'oscillateur à l'identique.
    */
-  variant?: { cents: number; bright: number; gain: number; attack: number };
+  variant?: { cents: number; bright: number; gain: number; attack: number; seed?: number };
 }
 
 /** Variante déterministe d'une note : hash piste/pas/hauteur. */
@@ -107,6 +116,7 @@ export function noteVariant(trackId: string, step: number, pitch: number): NonNu
     bright: 0.9 + u(2) * 0.22,
     gain: 0.96 + u(3) * 0.08,
     attack: 0.8 + u(4) * 0.5,
+    seed: h >>> 0,
   };
 }
 
@@ -152,6 +162,20 @@ function ornamentLfos(
   }
 }
 
+/** Passe-haut de choke (aigus d'abord) inséré entre voix et sortie. */
+function chokeFilter(ctx: BaseAudioContext, dest: AudioNode): BiquadFilterNode {
+  const hp = ctx.createBiquadFilter();
+  hp.type = 'highpass';
+  hp.frequency.value = 120;
+  hp.Q.value = 0.5;
+  hp.connect(dest);
+  return hp;
+}
+function chokeRamp(hp: BiquadFilterNode, t: number, fade: number): void {
+  hp.frequency.setValueAtTime(Math.max(120, hp.frequency.value), t);
+  hp.frequency.exponentialRampToValueAtTime(9000, t + fade);
+}
+
 function safeStop(node: AudioScheduledSourceNode, t: number): void {
   try {
     node.stop(t);
@@ -185,6 +209,17 @@ export interface BufferPlay {
   fadeInSec?: number;
   /** fondu sortant égal-puissance finissant à endAt, secondes */
   fadeOutSec?: number;
+  /**
+   * Choke musical (hat fermé qui étouffe l'ouvert) : fondu de cette
+   * durée, aigus d'abord (passe-haut qui monte pendant le fondu),
+   * au lieu de la coupure 5 ms qui cliquait et sonnait « gate ».
+   */
+  chokeFadeSec?: number;
+  /** panoramique de cette prise (section de cordes étalée) */
+  pan?: number;
+  /** glide de chaîne : taux de lecture visés aux temps donnés */
+  chainRates?: Array<{ when: number; rate: number }>;
+  glideSec?: number;
 }
 
 export function playBuffer(ctx: BaseAudioContext, dest: AudioNode, buffer: AudioBuffer, p: BufferPlay): Voice {
@@ -196,6 +231,15 @@ export function playBuffer(ctx: BaseAudioContext, dest: AudioNode, buffer: Audio
     src.playbackRate.setValueAtTime(rate * Math.pow(2, p.pitchCurve[0].cents / 1200), p.when);
     for (const pt of p.pitchCurve.slice(1)) {
       src.playbackRate.linearRampToValueAtTime(rate * Math.pow(2, pt.cents / 1200), p.when + pt.t);
+    }
+  }
+  if (p.chainRates?.length) {
+    let prev = rate;
+    for (const c of p.chainRates) {
+      src.playbackRate.setValueAtTime(prev, c.when);
+      src.playbackRate.exponentialRampToValueAtTime(
+        Math.max(0.05, Math.min(16, c.rate)), c.when + Math.max(0.01, p.glideSec ?? 0.05));
+      prev = c.rate;
     }
   }
   const offset = Math.max(0, Math.min(buffer.duration - 0.001, p.offset ?? 0));
@@ -238,6 +282,19 @@ export function playBuffer(ctx: BaseAudioContext, dest: AudioNode, buffer: Audio
     g.gain.linearRampToValueAtTime(0, endAt + rel);
     stopAt = endAt + rel + 0.01;
   }
+  // choke aigus d'abord : passe-haut inséré seulement si demandé
+  let chokeHp: BiquadFilterNode | null = null;
+  let outNode: AudioNode = dest;
+  if (p.chokeFadeSec) {
+    chokeHp = chokeFilter(ctx, dest);
+    outNode = chokeHp;
+  }
+  if (p.pan) {
+    const panner = ctx.createStereoPanner();
+    panner.pan.value = Math.max(-1, Math.min(1, p.pan));
+    panner.connect(outNode);
+    outNode = panner;
+  }
   let tremNode: GainNode | null = null;
   if (p.tremolo) {
     tremNode = ctx.createGain();
@@ -247,26 +304,36 @@ export function playBuffer(ctx: BaseAudioContext, dest: AudioNode, buffer: Audio
     depth.gain.value = p.tremolo.depth * 0.5;
     tremNode.gain.value = 1 - p.tremolo.depth * 0.5;
     lfo.connect(depth).connect(tremNode.gain);
-    g.connect(tremNode).connect(dest);
+    g.connect(tremNode).connect(outNode);
     lfo.start(p.when);
     lfo.stop((p.endAt ?? p.when + 8) + 0.1);
-    src.addEventListener('ended', () => disconnectNodes([tremNode!, lfo, depth]));
+    src.addEventListener('ended', () => disconnectNodes(chokeHp ? [tremNode!, lfo, depth, chokeHp] : [tremNode!, lfo, depth]));
   } else {
-    g.connect(dest);
+    g.connect(outNode);
   }
   src.connect(g);
   src.start(p.when, offset);
   src.stop(stopAt + 0.01);
   if (p.onEnded) src.onended = () => p.onEnded?.();
-  disconnectWhenEnded([src], [src, g]);
+  disconnectWhenEnded([src], chokeHp ? [src, g, chokeHp] : [src, g]);
   const voice: Voice = {
     end: stopAt,
     choke(t: number) {
       if (t >= voice.end) return;
       holdAt(g.gain, t);
-      g.gain.setTargetAtTime(0, t, 0.005);
-      safeStop(src, t + 0.04);
-      voice.end = t + 0.04;
+      const fade = p.chokeFadeSec ?? 0;
+      if (fade > 0.008 && chokeHp) {
+        // les aigus partent d'abord (la cymbale s'étouffe sous la main),
+        // le corps suit en fondu 20-40 ms : pas de clic, pas de gate
+        chokeRamp(chokeHp, t, fade);
+        g.gain.setTargetAtTime(0, t, fade / 3);
+        safeStop(src, t + fade * 2.4 + 0.01);
+        voice.end = t + fade * 2.4 + 0.01;
+      } else {
+        g.gain.setTargetAtTime(0, t, 0.005);
+        safeStop(src, t + 0.04);
+        voice.end = t + 0.04;
+      }
     },
     release(t: number) {
       if (t >= voice.end) return;
@@ -291,9 +358,15 @@ export function playBuffer(ctx: BaseAudioContext, dest: AudioNode, buffer: Audio
 /** What a track sets on top of a recorded zone: brightness, level, release. */
 export type ZoneTone = Pick<SynthPatch, 'cutoff' | 'filterType' | 'reso' | 'gain' | 'attack' | 'release'>;
 
-export function playZone(ctx: BaseAudioContext, dest: AudioNode, patch: ZoneTone, n: NotePlay, buffer: AudioBuffer, z: SfZone, keyTrack = true): Voice {
+export function playZone(ctx: BaseAudioContext, dest: AudioNode, patch: ZoneTone, n: NotePlay, buffer: AudioBuffer, z: SfZone, keyTrack = true, chokeFadeSec = 0): Voice {
   const nodes: AudioNode[] = [];
   let input: AudioNode = dest;
+  let chokeHp: BiquadFilterNode | null = null;
+  if (chokeFadeSec > 0.008) {
+    chokeHp = chokeFilter(ctx, dest);
+    input = chokeHp;
+    nodes.push(chokeHp);
+  }
   if (patch.cutoff < 17000) {
     const filt = ctx.createBiquadFilter();
     filt.type = patch.filterType;
@@ -301,7 +374,7 @@ export function playZone(ctx: BaseAudioContext, dest: AudioNode, patch: ZoneTone
     filt.frequency.value = keyTrack
       ? brightnessCutoff(patch.cutoff, n.pitch, n.vel)
       : Math.min(18000, patch.cutoff * velocityBrightness(n.vel));
-    filt.connect(dest);
+    filt.connect(input);
     input = filt;
     nodes.push(filt);
   }
@@ -364,9 +437,16 @@ export function playZone(ctx: BaseAudioContext, dest: AudioNode, patch: ZoneTone
     choke(t: number) {
       if (t >= voice.end) return;
       holdAt(env.gain, t);
-      env.gain.setTargetAtTime(0, t, 0.006);
-      safeStop(src, t + 0.05);
-      voice.end = t + 0.05;
+      if (chokeHp) {
+        chokeRamp(chokeHp, t, chokeFadeSec);
+        env.gain.setTargetAtTime(0, t, chokeFadeSec / 3);
+        safeStop(src, t + chokeFadeSec * 2.4 + 0.01);
+        voice.end = t + chokeFadeSec * 2.4 + 0.01;
+      } else {
+        env.gain.setTargetAtTime(0, t, 0.006);
+        safeStop(src, t + 0.05);
+        voice.end = t + 0.05;
+      }
     },
     release(t: number) {
       if (t >= voice.end) return;
@@ -379,7 +459,21 @@ export function playZone(ctx: BaseAudioContext, dest: AudioNode, patch: ZoneTone
   return voice;
 }
 
-export function playModel(ctx: BaseAudioContext, dest: AudioNode, patch: SynthPatch, n: NotePlay, buffer: AudioBuffer, root: number): Voice {
+export interface ModelPlayOptions {
+  loopStart?: number;
+  loopEnd?: number;
+  detuneCents?: number;
+  gainScale?: number;
+  attackSec?: number;
+  releaseSec?: number;
+  chainRates?: Array<{ when: number; rate: number }>;
+  glideSec?: number;
+}
+
+export function playModel(
+  ctx: BaseAudioContext, dest: AudioNode, patch: SynthPatch, n: NotePlay,
+  buffer: AudioBuffer, root: number, opts: ModelPlayOptions = {},
+): Voice {
   const nodes: AudioNode[] = [];
   let input: AudioNode = dest;
   if (patch.cutoff < 17000) {
@@ -398,15 +492,103 @@ export function playModel(ctx: BaseAudioContext, dest: AudioNode, patch: SynthPa
   nodes.push(out);
   return playBuffer(ctx, out, buffer, {
     when: n.when,
-    rate: Math.pow(2, (n.pitch - root) / 12 + (n.variant?.cents ?? 0) / 1200),
-    gain: (0.25 + 0.75 * n.vel) * 0.62 * (n.variant?.gain ?? 1),
+    rate: Math.pow(2, (n.pitch - root) / 12 + ((n.variant?.cents ?? 0) + (opts.detuneCents ?? 0)) / 1200),
+    gain: (0.25 + 0.75 * n.vel) * 0.62 * (n.variant?.gain ?? 1) * (opts.gainScale ?? 1),
     endAt: Math.max(n.when + 0.01, n.end),
-    attack: Math.max(0.0008, patch.attack * (n.variant?.attack ?? 1)),
-    release: Math.max(0.02, patch.release),
+    attack: Math.max(0.0008, (opts.attackSec ?? patch.attack) * (n.variant?.attack ?? 1)),
+    release: Math.max(0.02, opts.releaseSec ?? patch.release),
+    loop: opts.loopEnd !== undefined,
+    loopStart: opts.loopStart,
+    loopEnd: opts.loopEnd,
+    chainRates: opts.chainRates,
+    glideSec: opts.glideSec,
     pitchCurve: n.pitchCurve,
     tremolo: n.tremolo,
     onEnded: () => disconnectNodes(nodes),
   });
+}
+
+/**
+ * Calibration de niveau des buffers soutenus (archet/vent) face aux
+ * wavetables qu'ils remplacent, mesurée sur démos A/B mêmes partitions
+ * (2026-12-17) : cordes/violoncelle sortaient 5,1 dB sous l'ancien
+ * rendu, vents à +0,4 dB — corrigé ici plutôt que dans le modèle
+ * (le mix/ear a été calibré sur l'ancien niveau).
+ */
+export const SUSTAINED_GAIN: Partial<Record<Timbre, number>> = {
+  strings: 1.9, cello: 1.75, flute: 0.95, sax: 0.9, clarinet: 0.95, brass: 0.85, horn: 0.9,
+};
+
+export interface SustainedPart {
+  buffer: AudioBuffer;
+  loopStart: number;
+  loopEnd: number;
+  detuneCents: number;
+}
+
+/**
+ * Note soutenue physique : 1 à 3 prises bouclées désaccordées
+ * (section de cordes / pupitre) à travers le filtre du patch, avec
+ * son enveloppe de filtre (le cuivre s'ouvre à l'attaque) et le
+ * glide de chaîne des vents mono en taux de lecture.
+ */
+export function playSustained(
+  ctx: BaseAudioContext, dest: AudioNode, patch: SynthPatch, n: NotePlay,
+  parts: SustainedPart[], root: number,
+): Voice {
+  const perf = patch.timbre ? timbrePerformance(patch.timbre) : null;
+  const nodes: AudioNode[] = [];
+  let input: AudioNode = dest;
+  if (patch.cutoff < 17000) {
+    const filt = ctx.createBiquadFilter();
+    filt.type = patch.filterType;
+    filt.Q.value = patch.reso;
+    const base = Math.min(18000, brightnessCutoff(patch.cutoff, n.pitch, n.vel) * (n.variant?.bright ?? 1));
+    if (patch.envAmt > 0.01) {
+      const top = Math.min(19000, base * Math.pow(2, patch.envAmt));
+      const sus = Math.min(19000, base * Math.pow(2, patch.envAmt * patch.fSustain));
+      filt.frequency.setValueAtTime(base, n.when);
+      filt.frequency.linearRampToValueAtTime(top, n.when + Math.max(0.001, patch.fAttack));
+      filt.frequency.setTargetAtTime(sus, n.when + Math.max(0.001, patch.fAttack), Math.max(0.003, patch.fDecay / 3));
+    } else {
+      filt.frequency.value = base;
+    }
+    filt.connect(dest);
+    input = filt;
+    nodes.push(filt);
+  }
+  const out = ctx.createGain();
+  out.gain.value = dbToGain(patch.gain);
+  out.connect(input);
+  nodes.push(out);
+  const baseRate = Math.pow(2, (n.pitch - root) / 12);
+  const chainRates = n.chain?.map((c) => ({
+    when: c.when, rate: baseRate * Math.pow(2, (c.pitch - n.pitch) / 12),
+  }));
+  let remaining = parts.length;
+  const voices = parts.map((part, i) => playBuffer(ctx, out, part.buffer, {
+    when: n.when,
+    rate: baseRate * Math.pow(2, ((n.variant?.cents ?? 0) + part.detuneCents) / 1200),
+    gain: (0.25 + 0.75 * n.vel) * 0.62 * (n.variant?.gain ?? 1)
+      * (patch.timbre ? SUSTAINED_GAIN[patch.timbre] ?? 1 : 1) / Math.sqrt(parts.length),
+    endAt: Math.max(n.when + 0.01, n.end),
+    // l'attaque du geste est dans le buffer ; le patch garde son swell
+    attack: Math.max(0.001, Math.min(patch.attack, Math.max(patch.attack * 0.6, (perf?.attackMs ?? 30) / 1000))),
+    release: Math.max(0.03, patch.release, (perf?.releaseMs ?? 0) / 1000),
+    loop: true, loopStart: part.loopStart, loopEnd: part.loopEnd,
+    chainRates, glideSec: Math.max(0.015, patch.glide || 0.05),
+    pitchCurve: n.pitchCurve, tremolo: n.tremolo,
+    // section étalée comme l'unison wavetable qu'elle remplace
+    // (side/mid mesuré effondré 0,112 -> 0,008 sans panoramique)
+    pan: parts.length > 1 ? (i / (parts.length - 1) - 0.5) * 1.1 : 0,
+    onEnded: () => { if (--remaining <= 0) disconnectNodes(nodes); },
+  }));
+  const voice: Voice = {
+    end: Math.max(...voices.map((v) => v.end)),
+    choke(t: number) { for (const v of voices) v.choke(t); voice.end = Math.min(voice.end, t + 0.06); },
+    release(t: number) { for (const v of voices) v.release(t); },
+  };
+  return voice;
 }
 
 interface Osc {
@@ -418,13 +600,27 @@ interface Osc {
 function glideChain(oscs: Osc[], n: NotePlay, glide: number): void {
   if (!n.chain) return;
   let prev = midiToFreq(n.pitch);
+  let prevPitch = n.pitch;
   for (const c of n.chain) {
     const f = midiToFreq(c.pitch);
+    // glide réaliste : un grand saut prend plus de temps qu'un pas
+    // conjoint, et la hauteur dépasse légèrement puis se pose
+    // (doigt/archet qui arrive), au lieu d'une exponentielle de synthé
+    const semis = Math.abs(c.pitch - prevPitch);
+    const time = glide * Math.min(2.2, 0.65 + semis * 0.16);
+    const overshoot = Math.sign(c.pitch - prevPitch) * Math.min(28, semis * 3.5);
     for (const o of oscs) {
       o.node.frequency.setValueAtTime(prev * o.mult, c.when);
-      o.node.frequency.exponentialRampToValueAtTime(Math.max(1, f * o.mult), c.when + glide);
+      if (semis > 1.5) {
+        o.node.frequency.exponentialRampToValueAtTime(
+          Math.max(1, f * Math.pow(2, overshoot / 1200) * o.mult), c.when + time * 0.78);
+        o.node.frequency.exponentialRampToValueAtTime(Math.max(1, f * o.mult), c.when + time * 1.25);
+      } else {
+        o.node.frequency.exponentialRampToValueAtTime(Math.max(1, f * o.mult), c.when + time);
+      }
     }
     prev = f;
+    prevPitch = c.pitch;
   }
 }
 
@@ -449,19 +645,20 @@ export function playSynth(ctx: BaseAudioContext, dest: AudioNode, patch: SynthPa
   const unisonGain = 1 / Math.sqrt(u);
   const osc1s: OscillatorNode[] = [];
   // a spectral timbre: the instrument's own harmonics (an organ sounds from its 16' foot)
-  const timbre = patch.timbre ? timbreWave(ctx, patch.timbre, n.pitch) : null;
+  const perf = patch.timbre ? timbrePerformance(patch.timbre) : null;
+  const timbre = patch.timbre ? timbreWave(ctx, patch.timbre, n.pitch, n.vel, n.variant?.seed ?? 0) : null;
   const ratio = timbre ? timbre.ratio : 1;
   // morphing de voyelle (choirmorph) : ah -> ou (morph<0.5) -> ee, fondu
   // temps réel entre deux jeux de formants, posé par les agents/macros
   const morph = patch.timbre?.startsWith('choir') ? Math.max(0, Math.min(1, patch.morph ?? 0)) : 0;
   const morphTimbre = morph > 0.01
-    ? timbreWave(ctx, morph < 0.5 ? 'choir-oo' : 'choir-ee', n.pitch) : null;
+    ? timbreWave(ctx, morph < 0.5 ? 'choir-oo' : 'choir-ee', n.pitch, n.vel, n.variant?.seed ?? 0) : null;
   for (let i = 0; i < u; i++) {
     const o = ctx.createOscillator();
     if (timbre) o.setPeriodicWave(timbre.wave);
     else o.type = patch.wave1;
     o.frequency.value = f * ratio;
-    o.detune.value = (n.variant?.cents ?? 0) + (u > 1 ? (i / (u - 1) - 0.5) * 2 * patch.spread : 0);
+    o.detune.value = (n.variant?.cents ?? 0) + (u > 1 ? (i / (u - 1) - 0.5) * 2 * Math.max(patch.spread, perf?.ensembleDetuneCents ?? 0) : 0);
     const g = ctx.createGain();
     g.gain.value = unisonGain * (morphTimbre ? 1 - morph * 0.75 : 1);
     if (morphTimbre) {
@@ -527,10 +724,32 @@ export function playSynth(ctx: BaseAudioContext, dest: AudioNode, patch: SynthPa
     sources.push(s);
   }
 
-  if (patch.noise > 0.001) {
+  // bruit de jeu du timbre (archet, souffle, anche, mécanique) :
+  // bandpass sur la bande du geste, niveau suivant la vélocité,
+  // départ seedé — remplace le bruit blanc générique du patch
+  const startOffsets = new Map<AudioScheduledSourceNode, number>();
+  if (perf && perf.noise.level > 0.001) {
     const ns = ctx.createBufferSource();
     ns.buffer = noise;
     ns.loop = true;
+    startOffsets.set(ns, ((n.variant?.seed ?? 0) % 997) / 997 * Math.max(0, noise.duration - 0.05));
+    const bp = ctx.createBiquadFilter();
+    bp.type = 'bandpass';
+    bp.frequency.value = Math.sqrt(perf.noise.bandHz[0] * perf.noise.bandHz[1]);
+    bp.Q.value = Math.max(0.4, Math.min(1.6, bp.frequency.value / (perf.noise.bandHz[1] - perf.noise.bandHz[0])));
+    const g = ctx.createGain();
+    const level = perf.noise.level * 0.16 * (0.35 + 0.65 * Math.max(0, Math.min(1, n.vel)));
+    g.gain.setValueAtTime(0, when);
+    g.gain.linearRampToValueAtTime(level, when + Math.max(0.005, perf.attackMs / 1000));
+    if (perf.noise.kind === 'key') g.gain.setTargetAtTime(level * 0.15, when + perf.attackMs / 1000, 0.03);
+    ns.connect(bp).connect(g).connect(mixer);
+    nodes.push(ns, bp, g);
+    sources.push(ns);
+  } else if (patch.noise > 0.001) {
+    const ns = ctx.createBufferSource();
+    ns.buffer = noise;
+    ns.loop = true;
+    startOffsets.set(ns, ((n.variant?.seed ?? 0) % 997) / 997 * Math.max(0, noise.duration - 0.05));
     const g = ctx.createGain();
     g.gain.value = patch.noise * 0.6;
     ns.connect(g).connect(mixer);
@@ -538,11 +757,20 @@ export function playSynth(ctx: BaseAudioContext, dest: AudioNode, patch: SynthPa
     sources.push(ns);
   }
 
-  if (patch.vibDepth > 0.01) {
+  // vibrato retardé du geste (cordes/vents/choeur) ; orgue/string
+  // machine gardent le vibrato immédiat du patch (Leslie/ensemble)
+  const vibTarget = perf && perf.vibrato.cents > 0
+    ? Math.max(patch.vibDepth, perf.vibrato.cents * 0.75) : patch.vibDepth;
+  if (vibTarget > 0.01) {
     const lfo = ctx.createOscillator();
-    lfo.frequency.value = patch.vibRate;
+    lfo.frequency.value = perf && perf.vibrato.cents > 0 ? perf.vibrato.hz : patch.vibRate;
     const depth = ctx.createGain();
-    depth.gain.value = patch.vibDepth;
+    if (perf && perf.vibrato.cents > 0) {
+      depth.gain.setValueAtTime(0, when);
+      depth.gain.linearRampToValueAtTime(vibTarget, when + perf.vibrato.delayMs / 1000 + 0.3);
+    } else {
+      depth.gain.value = vibTarget;
+    }
     lfo.connect(depth);
     for (const o of oscs) depth.connect(o.node.detune);
     nodes.push(lfo, depth);
@@ -552,37 +780,48 @@ export function playSynth(ctx: BaseAudioContext, dest: AudioNode, patch: SynthPa
   // amplitude envelope ; l'attaque se resserre quand on joue fort,
   // s'adoucit quand on joue doux (borné 0,82–1,12×, neutre ~vel 0,4)
   const peak = (0.25 + 0.75 * n.vel) * 0.5 * (n.variant?.gain ?? 1);
-  const attack = Math.max(0.001, patch.attack * (n.variant?.attack ?? 1) * (1.12 - 0.3 * Math.max(0, Math.min(1, n.vel))));
+  const attack = Math.max(0.001,
+    patch.attack * (n.variant?.attack ?? 1) * (1.12 - 0.3 * Math.max(0, Math.min(1, n.vel))),
+    perf ? Math.min(0.09, (perf.attackMs / 1000) * (1.15 - 0.35 * Math.max(0, Math.min(1, n.vel)))) : 0);
   const attEnd = Math.min(when + attack, end - 0.002);
   const attPeak = peak * Math.min(1, (attEnd - when) / attack);
   env.gain.setValueAtTime(0, when);
   env.gain.linearRampToValueAtTime(Math.max(0, attPeak), Math.max(when + 0.0005, attEnd));
   env.gain.setTargetAtTime(attPeak * patch.sustain, Math.max(when + 0.0005, attEnd), Math.max(0.003, patch.decay / 3));
-  const relTau = Math.max(0.004, patch.release / 3);
+  const releaseSec = Math.max(patch.release, (perf?.releaseMs ?? 0) / 1000);
+  const relTau = Math.max(0.004, releaseSec / 3);
   env.gain.setTargetAtTime(0, end, relTau);
 
   // filter envelope : base et ouverture suivent la vélocité en continu
   // (avant, le synthé ne bougeait que de 0,8→1,2× pendant que les
   // zones bougeaient de 0,65→1,35× : deux instruments, deux logiques)
   const base = Math.min(18000, brightnessCutoff(patch.cutoff, n.pitch, n.vel) * (n.variant?.bright ?? 1));
-  filt.frequency.setValueAtTime(base, when);
+  // évolution spectrale du geste : l'archet mord puis se pose, le
+  // cuivre brille à l'attaque puis rentre — le filtre la joue
+  const evo = perf?.spectralEvolution;
+  filt.frequency.setValueAtTime(Math.min(19000, base * (evo?.attackBright ?? 1)), when);
   if (patch.envAmt > 0.01) {
     const envScale = 0.7 + 0.5 * Math.max(0, Math.min(1, n.vel));
-    const top = Math.min(19000, base * Math.pow(2, patch.envAmt * envScale));
-    const sus = Math.min(19000, base * Math.pow(2, patch.envAmt * patch.fSustain * envScale));
+    const top = Math.min(19000, base * Math.pow(2, patch.envAmt * envScale) * (evo?.attackBright ?? 1));
+    const sus = Math.min(19000, base * Math.pow(2, patch.envAmt * patch.fSustain * envScale) * (evo?.sustainBright ?? 1));
     const fa = Math.max(0.001, patch.fAttack);
     filt.frequency.linearRampToValueAtTime(top, when + fa);
     filt.frequency.setTargetAtTime(sus, when + fa, Math.max(0.003, patch.fDecay / 3));
     filt.frequency.setTargetAtTime(base, end, Math.max(0.004, patch.fRelease / 3));
+  } else if (evo) {
+    filt.frequency.setTargetAtTime(
+      Math.min(19000, base * evo.sustainBright), when, Math.max(0.01, evo.tauMs / 1000));
   }
 
   glideChain(oscs, n, Math.max(0.01, patch.glide || 0.06));
   applyOrnamentDetune(oscs, n);
   ornamentLfos(ctx, n, oscs.map((o) => o.node), trem, nodes, sources);
 
-  const stopAt = end + patch.release * 2.3 + 0.05;
+  const stopAt = end + releaseSec * 2.3 + 0.05;
   for (const s of sources) {
-    s.start(when);
+    const offset = startOffsets.get(s);
+    if (offset !== undefined) (s as AudioBufferSourceNode).start(when, offset);
+    else s.start(when);
     s.stop(stopAt);
   }
   disconnectWhenEnded(sources, nodes);
@@ -599,7 +838,7 @@ export function playSynth(ctx: BaseAudioContext, dest: AudioNode, patch: SynthPa
       if (t >= voice.end) return;
       holdAt(env.gain, t);
       env.gain.setTargetAtTime(0, t, relTau);
-      const st = t + patch.release * 2.3 + 0.05;
+      const st = t + releaseSec * 2.3 + 0.05;
       for (const s of sources) safeStop(s, st);
       voice.end = st;
     },
@@ -633,11 +872,40 @@ export function playBass(ctx: BaseAudioContext, dest: AudioNode, patch: BassPatc
 
   const oscs: Osc[] = [];
   const sources: AudioScheduledSourceNode[] = [];
+  const startOffsets = new Map<AudioScheduledSourceNode, number>();
+  // variation seedée par note (round-robin basse) : même projet = même
+  // prise, deux répétitions = doigt/médiator/clic légèrement autres
+  const seed = n.variant?.seed ?? 0;
+  const u = (salt: number) => {
+    let x = (seed ^ Math.imul(salt, 2654435761)) >>> 0;
+    x ^= x >> 13; x = Math.imul(x, 1274126177); x ^= x >> 16;
+    return (x >>> 0) / 4294967295;
+  };
+  const jit = (salt: number, amount: number) => 1 + (u(salt) - 0.5) * 2 * amount;
+  /** Bruit de geste (doigt, médiator, paume, knock) seedé par note. */
+  const gesture = (
+    type: BiquadFilterType, freq: number, gain: number, tau: number,
+    salt: number, destNode: AudioNode = mix, q = 0.9,
+  ) => {
+    const ns = ctx.createBufferSource();
+    ns.buffer = noise;
+    startOffsets.set(ns, u(salt + 50) * Math.max(0, noise.duration - 0.05));
+    const bp = ctx.createBiquadFilter();
+    bp.type = type;
+    bp.frequency.value = freq * jit(salt, 0.16);
+    bp.Q.value = q;
+    const g = ctx.createGain();
+    g.gain.setValueAtTime(gain * jit(salt + 1, 0.28), when);
+    g.gain.setTargetAtTime(0, when, tau * jit(salt + 2, 0.2));
+    ns.connect(bp).connect(g).connect(destNode);
+    nodes.push(ns, bp, g);
+    sources.push(ns);
+  };
   const addOsc = (type: OscillatorType, mult: number, level: number, detune = 0) => {
     const o = ctx.createOscillator();
     o.type = type;
     o.frequency.value = f * mult;
-    o.detune.value = detune;
+    o.detune.value = detune + (n.variant?.cents ?? 0);
     const g = ctx.createGain();
     g.gain.value = level;
     o.connect(g).connect(mix);
@@ -663,8 +931,10 @@ export function playBass(ctx: BaseAudioContext, dest: AudioNode, patch: BassPatc
       const o = addOsc('sine', 1, BASS_808.fund);
       addOsc('sine', 2, BASS_808.harm2);
       addOsc('sine', 3, BASS_808.harm3);
-      o.frequency.setValueAtTime(f * (1 + patch.punch * 1.2), when);
-      o.frequency.setTargetAtTime(f, when, 0.012);
+      o.frequency.setValueAtTime(f * (1 + patch.punch * 1.2 * jit(3, 0.18)), when);
+      o.frequency.setTargetAtTime(f, when, 0.012 * jit(4, 0.25));
+      // clic d'attaque de la 808 mélodique, seedé (pas le même transitoire en boucle)
+      gesture('highpass', 1700, 0.055 * n.vel * (0.4 + patch.punch), 0.004, 10);
       const grit = ctx.createOscillator();
       grit.type = 'sawtooth';
       grit.frequency.value = f;
@@ -675,7 +945,7 @@ export function playBass(ctx: BaseAudioContext, dest: AudioNode, patch: BassPatc
       gritHp.type = 'highpass';
       gritHp.frequency.value = BASS_808.gritHighpassHz;
       const gritGain = ctx.createGain();
-      gritGain.gain.value = ((patch.type === '808par' ? 0.16 : 0.08) + patch.drive * 0.32) * (0.7 + 0.5 * Math.max(0, Math.min(1, n.vel)));
+      gritGain.gain.value = ((patch.type === '808par' ? 0.16 : 0.08) + patch.drive * 0.32) * (0.7 + 0.5 * Math.max(0, Math.min(1, n.vel))) * jit(5, 0.15);
       grit.connect(shaper).connect(gritHp).connect(gritGain).connect(mix);
       nodes.push(grit, shaper, gritHp, gritGain);
       oscs.push({ node: grit, mult: 1 });
@@ -683,7 +953,7 @@ export function playBass(ctx: BaseAudioContext, dest: AudioNode, patch: BassPatc
       lp.frequency.value = (900 + patch.tone * 5000) * bassBright;
       env.gain.setValueAtTime(0, when);
       env.gain.linearRampToValueAtTime(peak, when + 0.004);
-      env.gain.setTargetAtTime(0, when + 0.06, Math.max(BASS_808.tauMin, Math.min(BASS_808.tauMax, patch.decay / 4.2)));
+      env.gain.setTargetAtTime(0, when + 0.06, Math.max(BASS_808.tauMin, Math.min(BASS_808.tauMax, patch.decay / 4.2)) * jit(6, 0.07));
       relTau = 0.025;
       break;
     }
@@ -694,29 +964,18 @@ export function playBass(ctx: BaseAudioContext, dest: AudioNode, patch: BassPatc
       const o = addOsc('sine', 1, 1);
       addOsc('triangle', 2, 0.22);
       addOsc('sine', 3.01, 0.08);
-      const knock = ctx.createBufferSource();
-      knock.buffer = noise;
-      const kb = ctx.createBiquadFilter();
-      kb.type = 'bandpass';
-      kb.frequency.value = LOG_DRUM.knockHz;
-      kb.Q.value = 1.8;
-      const kg = ctx.createGain();
-      kg.gain.setValueAtTime(LOG_DRUM.knockGain * n.vel, when);
-      kg.gain.setTargetAtTime(0, when, 0.014);
-      knock.connect(kb).connect(kg).connect(mix);
-      nodes.push(knock, kb, kg);
-      sources.push(knock);
+      gesture('bandpass', LOG_DRUM.knockHz, LOG_DRUM.knockGain * n.vel, 0.014, 20, mix, 1.8);
       const body = ctx.createOscillator();
       body.type = 'sine';
       body.frequency.value = LOG_DRUM.bodyHz;
       const bg = ctx.createGain();
-      bg.gain.setValueAtTime(0.22 * n.vel, when);
+      bg.gain.setValueAtTime(0.22 * n.vel * jit(23, 0.2), when);
       bg.gain.setTargetAtTime(0, when, 0.05);
       body.connect(bg).connect(mix);
       nodes.push(body, bg);
       sources.push(body);
-      o.frequency.setValueAtTime(f * Math.pow(2, LOG_DRUM.dropSemitones / 12), when);
-      o.frequency.setTargetAtTime(f, when, LOG_DRUM.dropTau);
+      o.frequency.setValueAtTime(f * Math.pow(2, (LOG_DRUM.dropSemitones + (u(24) - 0.5) * 0.8) / 12), when);
+      o.frequency.setTargetAtTime(f, when, LOG_DRUM.dropTau * jit(25, 0.2));
       lp.frequency.value = (1100 + patch.tone * 2600) * bassBright;
       env.gain.setValueAtTime(0, when);
       env.gain.linearRampToValueAtTime(peak, when + 0.002);
@@ -786,30 +1045,11 @@ export function playBass(ctx: BaseAudioContext, dest: AudioNode, patch: BassPatc
       env.gain.linearRampToValueAtTime(peak, when + 0.004);
       env.gain.setTargetAtTime(peak * 0.55, when + 0.004, 0.12);
       env.gain.setTargetAtTime(peak * 0.2, when + 0.3, Math.max(0.2, patch.decay));
-      const ns = ctx.createBufferSource();
-      ns.buffer = noise;
-      const bp = ctx.createBiquadFilter();
-      bp.type = 'bandpass';
-      bp.frequency.value = 1200;
-      const ng = ctx.createGain();
-      ng.gain.setValueAtTime(0.12 * n.vel, when);
-      ng.gain.setTargetAtTime(0, when, 0.006);
-      ns.connect(bp).connect(ng).connect(mix);
-      nodes.push(ns, bp, ng);
-      sources.push(ns);
+      // bruit de doigt sur la corde, seedé par note
+      gesture('bandpass', 1200, 0.12 * n.vel, 0.006, 30);
       if (patch.punch > 0.7) {
         // slapped: the thumb hits the string against the frets, a bright pop
-        const slap = ctx.createBufferSource();
-        slap.buffer = noise;
-        const hp = ctx.createBiquadFilter();
-        hp.type = 'highpass';
-        hp.frequency.value = 2200;
-        const sg = ctx.createGain();
-        sg.gain.setValueAtTime(0.5 * n.vel, when);
-        sg.gain.setTargetAtTime(0, when, 0.012);
-        slap.connect(hp).connect(sg).connect(out);
-        nodes.push(slap, hp, sg);
-        sources.push(slap);
+        gesture('highpass', 2200, 0.5 * n.vel, 0.012, 34, out);
         addOsc('square', 2, 0.18);
       }
       relTau = 0.035;
@@ -859,17 +1099,8 @@ export function playBass(ctx: BaseAudioContext, dest: AudioNode, patch: BassPatc
       env.gain.setValueAtTime(0, when);
       env.gain.linearRampToValueAtTime(peak, when + 0.006);
       env.gain.setTargetAtTime(peak * 0.25, when + 0.006, Math.max(0.03, patch.decay / 3));
-      const ns = ctx.createBufferSource();
-      ns.buffer = noise;
-      const bp = ctx.createBiquadFilter();
-      bp.type = 'bandpass';
-      bp.frequency.value = 900;
-      const ng = ctx.createGain();
-      ng.gain.setValueAtTime(0.25 * n.vel, when);
-      ng.gain.setTargetAtTime(0, when, 0.01);
-      ns.connect(bp).connect(ng).connect(mix);
-      nodes.push(ns, bp, ng);
-      sources.push(ns);
+      // pincement contrebasse : bruit de doigt + touche, seedé
+      gesture('bandpass', 900, 0.25 * n.vel, 0.01, 40);
       relTau = 0.04;
       break;
     }
@@ -882,17 +1113,8 @@ export function playBass(ctx: BaseAudioContext, dest: AudioNode, patch: BassPatc
       lp.Q.value = 1.1;
       lp.frequency.setValueAtTime(top, when);
       lp.frequency.setTargetAtTime(700 + patch.tone * 900, when + 0.004, 0.07 + patch.decay * 0.1);
-      const click = ctx.createBufferSource();
-      click.buffer = noise;
-      const hp = ctx.createBiquadFilter();
-      hp.type = 'highpass';
-      hp.frequency.value = 2800;
-      const cg = ctx.createGain();
-      cg.gain.setValueAtTime(0.4 * n.vel * (0.4 + patch.punch), when);
-      cg.gain.setTargetAtTime(0, when, 0.004);
-      click.connect(hp).connect(cg).connect(mix);
-      nodes.push(click, hp, cg);
-      sources.push(click);
+      // attaque médiator seedée : angle/force du coup varient par note
+      gesture('highpass', 2800, 0.4 * n.vel * (0.4 + patch.punch), 0.004, 44);
       env.gain.setValueAtTime(0, when);
       env.gain.linearRampToValueAtTime(peak, when + 0.002);
       env.gain.setTargetAtTime(peak * 0.45, when + 0.002, 0.09);
@@ -910,18 +1132,7 @@ export function playBass(ctx: BaseAudioContext, dest: AudioNode, patch: BassPatc
       addOsc('sine', 2, 0.32);
       addOsc('sine', 3, 0.13);
       lp.frequency.value = (320 + patch.tone * 700) * bassBright;
-      const thump = ctx.createBufferSource();
-      thump.buffer = noise;
-      const bp = ctx.createBiquadFilter();
-      bp.type = 'bandpass';
-      bp.frequency.value = 240;
-      bp.Q.value = 1.4;
-      const tg = ctx.createGain();
-      tg.gain.setValueAtTime(0.5 * n.vel, when);
-      tg.gain.setTargetAtTime(0, when, 0.012);
-      thump.connect(bp).connect(tg).connect(mix);
-      nodes.push(thump, bp, tg);
-      sources.push(thump);
+      gesture('bandpass', 240, 0.5 * n.vel, 0.012, 48, mix, 1.4);
       env.gain.setValueAtTime(0, when);
       env.gain.linearRampToValueAtTime(peak, when + 0.003);
       env.gain.setTargetAtTime(0, when + 0.02, Math.max(0.04, patch.decay / 3));
@@ -942,8 +1153,9 @@ export function playBass(ctx: BaseAudioContext, dest: AudioNode, patch: BassPatc
       nodes.push(mod, modGain);
       oscs.push({ node: mod, mult: 3.97 });
       sources.push(mod);
-      carrier.frequency.setValueAtTime(f * Math.pow(2, 4.5 / 12), when);
-      carrier.frequency.setTargetAtTime(f, when, 0.032);
+      carrier.frequency.setValueAtTime(f * Math.pow(2, (4.5 + (u(52) - 0.5) * 0.7) / 12), when);
+      carrier.frequency.setTargetAtTime(f, when, 0.032 * jit(53, 0.2));
+      gesture('bandpass', 640, 0.3 * n.vel, 0.012, 54, mix, 1.6);
       lp.frequency.value = (1500 + patch.tone * 3200) * bassBright;
       env.gain.setValueAtTime(0, when);
       env.gain.linearRampToValueAtTime(peak, when + 0.002);
@@ -953,11 +1165,13 @@ export function playBass(ctx: BaseAudioContext, dest: AudioNode, patch: BassPatc
     }
   }
   env.gain.setTargetAtTime(0, end, relTau);
-  glideChain(oscs, n, Math.max(0.015, patch.glide));
+  glideChain(oscs, n, Math.max(0.015, patch.glide) * jit(60, 0.22));
   applyOrnamentDetune(oscs, n);
   const stopAt = end + relTau * 7 + 0.02;
   for (const s of sources) {
-    s.start(when);
+    const offset = startOffsets.get(s);
+    if (offset !== undefined) (s as AudioBufferSourceNode).start(when, offset);
+    else s.start(when);
     s.stop(stopAt);
   }
   disconnectWhenEnded(sources, nodes);
