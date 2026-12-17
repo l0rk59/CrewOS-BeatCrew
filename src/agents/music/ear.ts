@@ -24,6 +24,7 @@ import { clamp, mod, scalePitchClasses } from '../../core/theory';
 import { trainedData } from '../trained-data';
 import { metricWeight } from './critic';
 import { expectation, type Expectation } from './learned';
+import { analyzeInstrumentRealism } from './instrument';
 import { isGenreId, type GenreId } from '../genres';
 
 export interface EarTarget {
@@ -49,6 +50,8 @@ export interface EarReport {
   melody: { pitchClasses: number; meanPitch: number; nonChordStrong: number; sighs: number; darkDegrees: number };
   /** how the progression sounds to someone who knows the style (see learned.ts) */
   expectation?: Expectation;
+  /** 0..100, jeu instrumental jouable (musicalEar seulement, lot D) */
+  realism?: number;
   /** 0..1, how well it matches the target */
   score: number;
   target: EarTarget;
@@ -123,6 +126,27 @@ export function earTarget(genreId: string, mood: string): EarTarget {
     tension: id !== undefined ? STYLE_TENSION[id] : [0.15, 0.5],
     color: referenceColor(genreId),
     tolerance: 0.25,
+  };
+}
+
+/**
+ * Cible d'oreille d'une fusion dosée : valence, tension et couleur
+ * interpolées au mix entre les deux styles (même humeur des deux
+ * côtés). Juger une fusion trap×house à 75 % sur la seule valence trap
+ * punissait le dosage demandé ; à mix 0/1 on retrouve la cible pure.
+ */
+export function earTargetBlend(genreA: string, genreB: string, mix: number, mood: string): EarTarget {
+  const t = Number.isFinite(mix) ? Math.max(0, Math.min(1, mix)) : 0.5;
+  if (t <= 0) return earTarget(genreA, mood);
+  if (t >= 1) return earTarget(genreB, mood);
+  const a = earTarget(genreA, mood);
+  const b = earTarget(genreB, mood);
+  const lerp = (x: number, y: number) => Math.round((x + (y - x) * t) * 100) / 100;
+  return {
+    valence: lerp(a.valence, b.valence),
+    tension: [lerp(a.tension[0], b.tension[0]), lerp(a.tension[1], b.tension[1])],
+    color: lerp(a.color, b.color),
+    tolerance: a.tolerance,
   };
 }
 
@@ -353,7 +377,7 @@ export function musicalEar(project: Project, target?: EarTarget): EarReport {
     const t = role(r);
     return t ? pat.notes[t.id] ?? [] : [];
   };
-  return hear(
+  const report = hear(
     {
       key: project.key,
       chords: project.chords[pat.id] ?? [],
@@ -366,4 +390,19 @@ export function musicalEar(project: Project, target?: EarTarget): EarReport {
     },
     target ?? earTarget(project.genre ?? '', project.mood ?? ''),
   );
+  // Lot D : l'oreille entend aussi si c'est JOUABLE. Blend borné —
+  // un jeu réaliste (~95) ne change presque rien, un faux instrument
+  // (polyphonie impossible, mitraillette, sans respiration) coûte
+  // jusqu'à ~13 % du score d'oreille, jamais un veto de goût.
+  const realism = analyzeInstrumentRealism(project);
+  if (realism.score === null) return report;
+  const factor = 0.85 + 0.15 * (realism.score / 100);
+  return {
+    ...report,
+    realism: realism.score,
+    score: Math.round(report.score * factor * 1000) / 1000,
+    notes: realism.score < 82
+      ? [...report.notes, `faux instrument : ${realism.lines.join(' ; ')}`]
+      : report.notes,
+  };
 }

@@ -1,0 +1,196 @@
+// Moteur LIBRE PAR DÉFAUT (décision Lorenzo 2026-12-17) : sans demande,
+// les agents font de la musique en piochant et mélangeant leurs
+// grammaires internes — genres, sous-genres, blueprints monde, fusions
+// dosées — sans étiquette de genre obligatoire ni choix forcé. Les
+// genres restent une boîte à outils interne et une option de pilotage
+// (1 tap, une phrase, réglages avancés, verrou) : ce module ne sert
+// que quand rien n'est imposé. Plan déterministe par graine, résolu
+// dans les variables existantes du producteur : tournoi et scorer
+// jugent le profil EFFECTIF du mélange. Goût pondéré par les
+// CARACTÉRISTIQUES des morceaux gardés/jetés, exploration et rotation
+// bornées — le goût penche, il ne verrouille jamais.
+
+import { Rng } from '../../core/random';
+import { clamp } from '../../core/theory';
+import { GENRES, genreById, type GenreId, type GenreProfile } from '../genres';
+import { SUBGENRES, applySubgenre, familyOfGenre, type Subgenre } from '../subgenres';
+import { WORLD_BLUEPRINTS_DEEP, type WorldBlueprint } from '../../crewos/core/worldMusic';
+import { fuseGenreProfiles, type FusionSpec } from './fusion';
+import { featureVector as vec, type TasteBias } from '../taste';
+
+export interface FreeSource {
+  kind: 'genre' | 'subgenre' | 'world';
+  id: string;
+  /** part du mélange, 0..1 (somme ≈ 1) */
+  share: number;
+}
+
+export interface FreeSteer {
+  mood?: string;
+  tempo?: 'lent' | 'rapide';
+  energy: number;
+  complexity: number;
+  taste?: TasteBias['free'];
+}
+
+export interface FreePlan {
+  sources: FreeSource[];
+  anchorGenre: GenreId;
+  subgenre?: string;
+  subgenreIntensity?: number;
+  fusion?: FusionSpec;
+  worldBlueprintId?: string;
+  mood: string;
+  energy: number;
+  complexity: number;
+  tempoBias: number;
+  /** étiquette descriptive sans nom de genre (« libre — sombre, lent ») */
+  label: string;
+  detail: string;
+  /** profil effectif (grammaire + fusion genre×genre) jugé par le scorer */
+  profile: GenreProfile;
+}
+
+const mid = (r: [number, number]) => (r[0] + r[1]) / 2;
+const r2 = (x: number) => Math.round(x * 100) / 100;
+const CALM = new Set(['sombre', 'mélancolique', 'chill', 'planant', 'romantique']);
+
+function genreVector(g: GenreProfile): number[] {
+  // Densité proxy calibrée sur l'échelle candidateFeatures (~20-50) :
+  // couches de batterie, rolls et fills du profil.
+  const density = 18 + g.drums.length * 2 + g.hatRolls * 14 + g.fills * 6;
+  return vec(
+    0.18 + mid(g.bpm) / 320 + g.hatRolls * 0.18 + g.fills * 0.12,
+    density / 85 + mid(g.chordSize) / 14 + (g.melody?.density ?? 0.3) * 0.25,
+    mid(g.bpm), mid(g.swing), density,
+  );
+}
+
+function subVector(s: Subgenre): number[] {
+  const v = genreVector(genreById(s.genre));
+  const g = s.grammar;
+  [g.energy, g.complexity + g.melodyDensity * 0.4, g.tempoBias * 0.35, g.swing / 25]
+    .forEach((d, i) => { v[i] = clamp(v[i] + d, -1, 1); });
+  return v;
+}
+
+const worldVector = (b: WorldBlueprint) => vec(
+  mid(b.energy), b.melody.density + b.rhythm.layers.length / 12, mid(b.bpm),
+  b.rhythm.swing * 100,
+  b.rhythm.layers.reduce((a, l) => a + l.steps.length * l.probability, 0)
+    / Math.max(1, b.rhythm.cycleSteps / 16),
+);
+
+/** Poids borné : humeur pilotée, goût-caractéristiques, exploration, rotation. */
+function weight(id: string, v: number[], moods: string[], energy01: number, steer: FreeSteer): number {
+  let w = 1;
+  if (steer.mood) {
+    w *= moods.includes(steer.mood) ? 2.2
+      : moods.includes('neutre') ? 1.1
+        : moods.length ? 0.55
+          : 1.7 - Math.abs(energy01 - (CALM.has(steer.mood) ? 0.35 : 0.75));
+  }
+  const t = steer.taste;
+  if (t) {
+    let dot = 0;
+    for (let i = 0; i < 6; i++) dot += v[i] * ((t.liked?.[i] ?? 0) - (t.disliked?.[i] ?? 0));
+    w *= Math.exp(clamp(dot * 0.5, -0.7, 0.7)
+      + clamp((t.labels?.[id] ?? 0) * 0.35, -1.1, 1.1))
+      * (1 + Math.min(10, t.affinities?.[id] ?? 0) * 0.04)
+      * (1 + 0.35 / Math.sqrt(1 + (t.seen?.[id] ?? 0)))
+      * (t.avoid?.includes(id) ? 0.1 : 1);
+  }
+  return Math.max(0.02, w);
+}
+
+export function planFree(seed: number, steer: FreeSteer): FreePlan {
+  const rng = new Rng((seed ^ 0x1b873593) >>> 0);
+  const pick = <T,>(items: T[], w: (x: T) => number) =>
+    rng.weighted(items.map((x) => [x, w(x)] as const));
+  const genreW = (g: GenreProfile) =>
+    weight(g.id, genreVector(g), g.moods, clamp(mid(g.bpm) / 180), steer);
+  const pickGenre = (exclude?: GenreId) =>
+    pick(GENRES.filter((g) => g.id !== exclude), (g) => genreW(g)
+      * (exclude ? familyOfGenre(g.id) !== familyOfGenre(exclude) ? 1.5 : 0.7 : 1));
+  const pickSub = (ofGenre?: GenreId) =>
+    pick(SUBGENRES.filter((s) => !ofGenre || s.genre === ofGenre), (s) =>
+      weight(s.id, subVector(s), [s.mood], clamp(mid(genreById(s.genre).bpm) / 180), steer));
+
+  // Modes : 0 fusion genre×genre, 1 monde×genre, 2 sous-genre, 3 pur.
+  const mode = rng.weighted([[0, 0.42], [1, 0.26], [2, 0.2], [3, 0.12]] as const);
+  let anchor: GenreProfile;
+  let sub: Subgenre | undefined;
+  let intensity = 0;
+  let fusion: FusionSpec | undefined;
+  let blueprint: WorldBlueprint | undefined;
+  const sources: FreeSource[] = [];
+  const add = (kind: FreeSource['kind'], id: string, share: number) =>
+    sources.push({ kind, id, share: r2(share) });
+  const overlay = (chance: number) => {
+    const picked = pickSub(anchor.id);
+    // Sous-genre rejeté seul de son genre d'ancre (drill, boom bap…) :
+    // l'acceptation de la surcouche suit son score appris, borné.
+    const label = steer.taste?.labels?.[picked.id] ?? 0;
+    if (!rng.chance(chance * Math.min(1.6, Math.exp(clamp(label * 0.35, -1.1, 1.1))))) return;
+    sub = picked;
+    intensity = r2(rng.float(0.45, 0.85));
+  };
+
+  const mixed = (kind: FreeSource['kind'], id: string, mix: number) => {
+    const rest = sub ? 0.85 : 1;
+    add('genre', anchor.id, (1 - mix) * rest);
+    add(kind, id, mix * rest);
+    if (sub) add('subgenre', sub.id, 0.15);
+  };
+  if (mode === 2) {
+    sub = pickSub();
+    anchor = genreById(sub.genre);
+    intensity = r2(rng.float(0.6, 0.95));
+    add('subgenre', sub.id, 0.7);
+    add('genre', anchor.id, 0.3);
+  } else if (mode === 1) {
+    blueprint = pick(WORLD_BLUEPRINTS_DEEP, (b) =>
+      weight(b.id, worldVector(b), [], mid(b.energy), steer));
+    anchor = pickGenre();
+    overlay(0.35);
+    const mix = r2(rng.float(0.45, 0.85));
+    fusion = { worldBlueprintId: blueprint.id, mix };
+    mixed('world', blueprint.id, mix);
+  } else if (mode === 0) {
+    anchor = pickGenre();
+    const other = pickGenre(anchor.id);
+    overlay(0.55);
+    const mix = r2(rng.float(0.3, 0.7));
+    fusion = { genreB: other.id, mix };
+    mixed('genre', other.id, mix);
+  } else {
+    anchor = pickGenre();
+    add('genre', anchor.id, 1);
+  }
+
+  const base = sub ? applySubgenre(anchor, sub, intensity).profile : anchor;
+  const profile = fusion?.genreB
+    ? fuseGenreProfiles(base, genreById(fusion.genreB), fusion.mix) : base;
+  const mood = steer.mood ?? pick(
+    [...new Set([...(sub ? [sub.mood] : []), ...profile.moods])],
+    (m) => Math.exp(clamp((steer.taste?.moods?.[m] ?? 0) * 0.45, -1.4, 1.4)),
+  );
+  const moodShift = CALM.has(mood) ? -1 : mood === 'neutre' ? 0 : 1;
+  const energy = clamp(steer.energy + rng.float(-0.13, 0.13) + moodShift * 0.08, 0.25, 0.9);
+  const complexity = clamp(steer.complexity + rng.float(-0.13, 0.13), 0.25, 0.9);
+  const tempoBias = clamp(
+    (steer.tempo === 'lent' ? -0.85 : steer.tempo === 'rapide' ? 0.85 : rng.float(-0.45, 0.45))
+    + moodShift * 0.15, -1, 1);
+  const bpmFeel = blueprint ? mid(blueprint.bpm) : mid(profile.bpm) * (1 + tempoBias * 0.12);
+  const tempoWord = ['lent', 'posé', 'vif', 'rapide'][bpmFeel < 85 ? 0 : bpmFeel < 112 ? 1 : bpmFeel < 140 ? 2 : 3];
+  return {
+    sources, anchorGenre: anchor.id,
+    subgenre: sub?.id, subgenreIntensity: sub ? intensity : undefined,
+    fusion, worldBlueprintId: blueprint?.id,
+    mood, energy: r2(energy), complexity: r2(complexity), tempoBias: r2(tempoBias),
+    label: `libre — ${mood}, ${tempoWord}`,
+    detail: `Mélange interne : ${sources.map((s) => `${s.id} ${Math.round(s.share * 100)} %`).join(' · ')}`
+      + `${steer.mood || steer.tempo ? ` — piloté (${[steer.mood, steer.tempo].filter(Boolean).join(', ')})` : ' — aucun genre imposé'}.`,
+    profile,
+  };
+}

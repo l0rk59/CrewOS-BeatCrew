@@ -259,7 +259,11 @@ function clubForm(short: boolean): Form {
     part('drop2', { ...FULL, kind: 'drop', name: 'Drop 2', bars: 8, energy: 1, counter: true, switchUp: true }),
     part('intro', { ...FULL, kind: 'intro', name: 'Intro', bars: 8, energy: 0.4, drums: 'intro', bass: false, chords: 'none', melody: 'none', extras: false, turnaround: true }),
     part('build', { ...FULL, kind: 'build', name: 'Montée', bars: 8, energy: 0.6, drums: 'build', bass: false, chords: 'sustain', melody: 'variation', extras: false, turnaround: true }),
-    part('break', { ...FULL, kind: 'break', name: 'Break', bars: 8, energy: 0.35, drums: 'none', bass: false, chords: 'sustain', melody: 'variation', counter: true, extras: false, harmony: 'contrast', turnaround: true }),
+    // Break club : groove dépouillé + basse ronde, pas un vide
+    // harmonique — mesuré inf4 : lift drop/break 2,6-6,2 (arranger
+    // 72-75 sur tout le club/dnb) parce que le break coupait
+    // batterie ET basse pendant 8 mesures.
+    part('break', { ...FULL, kind: 'break', name: 'Break', bars: 8, energy: 0.42, drums: 'sparse', bass: true, chords: 'sustain', melody: 'variation', counter: true, extras: false, harmony: 'contrast', turnaround: true }),
     part('outro', { ...FULL, kind: 'outro', name: 'Outro', bars: 8, energy: 0.4, drums: 'light', bass: true, chords: 'none', melody: 'none', extras: false }),
   ];
   const sections: SectionPlan[] = short
