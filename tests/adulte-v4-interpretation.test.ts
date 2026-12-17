@@ -48,9 +48,9 @@ function melodyProject(): Project {
 
 describe('v4 interprétation corrélée', () => {
   it('fonctions pures bornées : arc, répétition, saut', () => {
-    expect(phraseArcFactor(0)).toBeCloseTo(0.965);
-    expect(phraseArcFactor(0.5)).toBeCloseTo(1.035);
-    expect(phraseArcFactor(1)).toBeCloseTo(0.965);
+    expect(phraseArcFactor(0)).toBeCloseTo(0.94); // v6 : arc ±6 %
+    expect(phraseArcFactor(0.5)).toBeCloseTo(1.06);
+    expect(phraseArcFactor(1)).toBeCloseTo(0.94);
     expect(repetitionFactor(0)).toBe(1);
     expect(repetitionFactor(2)).toBeCloseTo(0.968);
     expect(repetitionFactor(99)).toBeCloseTo(0.95);
@@ -76,7 +76,7 @@ describe('v4 interprétation corrélée', () => {
     for (const n of notes) {
       expect(n.vel).toBeGreaterThan(0.05);
       expect(n.vel).toBeLessThanOrEqual(1);
-      expect(Math.abs(n.step - Math.round(n.step))).toBeLessThanOrEqual(0.13);
+      expect(Math.abs(n.step - Math.round(n.step))).toBeLessThanOrEqual(0.19); // v6 : pocket à échelle humaine
     }
   });
 

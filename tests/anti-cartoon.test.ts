@@ -100,15 +100,15 @@ describe('cibles de mix par genre (P0)', () => {
     expect(moved.project.tracks[1]!.mixer.eqHigh).toBe(6);
   });
 
-  it('matchTone : eqLow master jusqu’à -6, jamais +2 ; air jusqu’à +5', () => {
+  it('matchTone : eqLow master jusqu’à -4 (v6, corrections non empilées), jamais +2 ; air jusqu’à +3,5', () => {
     const bands = [50, 80, 125, 250, 500, 1000, 2000, 4000, 8000, 10000];
     const ref = { spectrum: { bands, db: bands.map(() => -20) } } as unknown as StyleReference;
     // sub énorme, aigus absents
     const ours = [0, 0, -20, -20, -20, -20, -20, -20, -45, -45];
     const eq = matchTone(ours, bands, ref, false);
-    expect(eq.eqLow).toBe(-6);
+    expect(eq.eqLow).toBe(-4);
     expect(eq.eqHigh).toBeGreaterThan(2);
-    expect(eq.eqHigh).toBeLessThanOrEqual(5);
+    expect(eq.eqHigh).toBeLessThanOrEqual(3.5);
   });
 
   it('toneGaps pondéré en puissance : un sub concentré à 50 Hz ne se moyenne plus', () => {
@@ -312,14 +312,14 @@ describe('garde-fou spectral en parts d’énergie (itération v3)', () => {
     expect(byRole('kick').mixer.volume).toBeLessThan(-10);
     expect(g.project.master.eqLow).toBeLessThan(-1);
     expect(byRole('hat').mixer.eqHigh).toBeLessThan(-2);
-    expect(byRole('hat').mixer.highCut).toBeLessThanOrEqual(8000);
+    expect(byRole('hat').mixer.highCut).toBeLessThanOrEqual(10000); // v6 : air préservé
     expect(byRole('hat').mixer.volume).toBeLessThan(-10);
     expect(g.project.master.eqHigh).toBeLessThan(0);
     // largeur : pans/widths ouverts, master élargi mais borné
     expect(Math.abs(byRole('chords').mixer.pan)).toBeGreaterThanOrEqual(0.3);
     expect(byRole('melody').mixer.width).toBeGreaterThanOrEqual(0.5);
     expect(g.project.master.width).toBeGreaterThan(1);
-    expect(g.project.master.width).toBeLessThanOrEqual(1.75);
+    expect(g.project.master.width).toBeLessThanOrEqual(1.3); // v6 : plus de chasing x1,75
     expect(g.lines.join(' ')).toContain('sub 20-60');
   });
 
@@ -360,11 +360,14 @@ describe('garde-fou spectral en parts d’énergie (itération v3)', () => {
 });
 
 describe('cap registre en aval (itération v3)', () => {
-  it('plafonds : trap sombre 79, afro/amapiano 81, trap joyeux libre', () => {
+  it('plafonds : trap sombre 79, afro/amapiano 81, trap joyeux/neutre 81 (sous-genres)', () => {
     expect(melodicCapFor('trap', 'mélancolique')).toEqual([60, 79]);
     expect(melodicCapFor('afrobeats', '')).toEqual([62, 81]);
     expect(melodicCapFor('amapiano', 'joyeux')).toEqual([62, 81]);
-    expect(melodicCapFor('trap', 'joyeux')).toBeNull();
+    // sous-genres réglables : festif/neutre/cloud gardent un plafond
+    // adulte (81) au lieu du registre libre qui sonnait comptine
+    expect(melodicCapFor('trap', 'joyeux')).toEqual([60, 81]);
+    expect(melodicCapFor('trap', 'neutre')).toEqual([60, 81]);
     expect(foldToCeiling(93, 81)).toBe(81);
     expect(foldToCeiling(89, 79)).toBe(77);
   });

@@ -114,8 +114,8 @@ describe('effets/mix auto du pipeline', () => {
     expect(result.mode).toBe('auto');
     expect(result.applied).toBeGreaterThan(0);
     const after = result.project.tracks.find((t) => t.role === 'melody')!;
-    expect(after.mixer.reverb).toBeGreaterThan(0.2);
-    expect(after.mixer.delay).toBeGreaterThan(0.15);
+    expect(after.mixer.reverb).toBeGreaterThan(0.12); // v6 : envoi différencié, mélodie devant
+    expect(after.mixer.delay).toBeGreaterThan(0.1);
     expect(result.project.master).toEqual(masterBefore);
     expect(result.explanations.join(' ')).toMatch(/Reverb|Delay/);
   });

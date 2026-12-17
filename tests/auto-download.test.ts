@@ -184,3 +184,31 @@ describe('téléchargement GitHub fichier par fichier, reprise, intégrité', ()
     expect(calls.some((u) => u.endsWith('.wav'))).toBe(false);
   });
 });
+
+describe('progression coalescée : la bannière ne re-rend pas par chunk', () => {
+  it('received/total émis au plus toutes les 250 ms, dernière valeur livrée', async () => {
+    const { autoDownloadState, setAutoDownloadState, subscribeAutoDownloads } =
+      await import('../src/packs/auto-state');
+    let emits = 0;
+    const unsub = subscribeAutoDownloads(() => { emits++; });
+    try {
+      setAutoDownloadState({ phase: 'running', current: 'test', received: 0, total: 1000 });
+      const base = emits;
+      // 100 chunks dans la même fenêtre : aucune émission immédiate en plus
+      for (let i = 1; i <= 100; i++) setAutoDownloadState({ received: i * 10, total: 1000 });
+      expect(emits).toBe(base);
+      // la dernière valeur arrive par le minuteur
+      await new Promise((r) => setTimeout(r, 320));
+      expect(emits).toBe(base + 1);
+      expect(autoDownloadState().received).toBe(1000);
+      // un changement de phase part immédiatement, progression incluse
+      setAutoDownloadState({ received: 500, total: 1000 });
+      setAutoDownloadState({ phase: 'paused', message: 'pause' });
+      expect(autoDownloadState().phase).toBe('paused');
+      expect(autoDownloadState().received).toBe(500);
+    } finally {
+      unsub();
+      setAutoDownloadState({ phase: 'idle', current: null, received: 0, total: null, message: null });
+    }
+  });
+});
