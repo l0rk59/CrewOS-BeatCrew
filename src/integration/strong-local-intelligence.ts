@@ -11,11 +11,14 @@
 import type { AgentId } from '../agents/types';
 import { CREW } from '../agents/types';
 import { EMBEDDED_INTELLIGENCE_BUDGET } from './local-intelligence';
+import { detectSubgenre } from '../agents/subgenres';
 
 export interface RichBrief {
   raw: string;
   genre: string;
   mood: string;
+  /** sous-genre réglable nommé (« rap » seul = rap-neutre, jamais figé) */
+  subgenre?: string;
   bpm: number | null;
   key: string | null;
   mode: 'minor' | 'major' | null;
@@ -113,6 +116,7 @@ export function parseRichBrief(rawInput: string): RichBrief {
     raw,
     genre,
     mood,
+    subgenre: detectSubgenre(raw),
     bpm,
     key: keyMatch ? `${keyMatch[1]}${keyMatch[2] ?? ''}` : null,
     mode,

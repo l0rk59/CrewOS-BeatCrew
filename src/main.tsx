@@ -10,6 +10,8 @@ import { UnifiedApp } from './unified/UnifiedApp';
 let enginePromise: Promise<typeof import('./audio/engine/engine')> | null = null;
 const unlock = () => {
   enginePromise ??= import('./audio/engine/engine');
+  // HearingGuard (point 7) : dose mesurée pendant la lecture, zéro geste.
+  void import('./audio/hearing-runtime').then((m) => m.startHearingGuard(enginePromise!)).catch(() => {});
   void enginePromise.then(({ engine }) => engine.ensure()).then((ctx) => {
     if (ctx.state === 'running') {
       window.removeEventListener('pointerdown', unlock, true);

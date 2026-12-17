@@ -132,5 +132,6 @@ export function applyTasteBridge(taste: Taste, mapped: MappedTaste, source: stri
 export function isVirginTaste(taste: Taste): boolean {
   return Object.keys(taste.genres).length === 0
     && !Object.keys(taste.affinities ?? {}).length
-    && !Object.keys(taste.verdicts ?? {}).length;
+    && !Object.keys(taste.verdicts ?? {}).length
+    && !taste.blind?.battles;
 }
