@@ -43,7 +43,10 @@ export function validateRelayUrl(raw: string): RelayUrlVerdict {
   try { parsed = new URL(url); } catch {
     return { ok: false, error: 'URL illisible : colle l’adresse complète, par exemple https://relais.ton-domaine.fr' };
   }
-  const local = parsed.hostname === 'localhost' || parsed.hostname === '127.0.0.1';
+  const local = parsed.hostname === 'localhost' || parsed.hostname === '127.0.0.1' || parsed.hostname === '[::1]';
+  if (parsed.search || parsed.hash) {
+    return { ok: false, error: 'URL refusée : retire la partie après « ? » ou « # » — colle seulement l’adresse du relais, les routes sont ajoutées par l’app.' };
+  }
   if (parsed.protocol === 'http:' && !local) {
     return { ok: false, error: 'URL refusée : https obligatoire hors localhost (le jeton et les enveloppes ne doivent jamais voyager en clair).' };
   }
@@ -101,10 +104,11 @@ export function parsePairingInvite(raw: string, now = Date.now()): PairingParse 
   } catch {
     return { ok: false, error: 'Code d’appairage corrompu : impossible à décoder. Demande à l’expéditeur de le régénérer.' };
   }
-  if (doc.version !== 2 || typeof doc.url !== 'string' || typeof doc.projectId !== 'string'
+  if (doc.version !== 2 || typeof doc.url !== 'string' || typeof doc.projectId !== 'string' || !doc.projectId
     || typeof doc.token !== 'string' || !doc.token
-    || typeof doc.wrappedKey !== 'string' || typeof doc.fingerprint !== 'string'
-    || typeof doc.expiresAt !== 'number') {
+    || typeof doc.wrappedKey !== 'string' || !doc.wrappedKey
+    || typeof doc.fingerprint !== 'string' || !doc.fingerprint.trim()
+    || typeof doc.expiresAt !== 'number' || !Number.isFinite(doc.expiresAt)) {
     return { ok: false, error: 'Code d’appairage incomplet ou d’une autre version : régénère-le depuis l’appareil propriétaire.' };
   }
   const urlVerdict = validateRelayUrl(doc.url);
@@ -271,7 +275,7 @@ export interface OutboxView {
 export function formatDelayFr(ms: number): string {
   if (ms <= 0) return 'maintenant';
   const sec = Math.round(ms / 1000);
-  if (sec < 60) return `dans ${sec} s`;
+  if (sec < 60) return `dans ${Math.max(1, sec)} s`;
   const min = Math.round(sec / 60);
   if (min < 60) return `dans ${min} min`;
   const h = Math.floor(min / 60);
@@ -345,9 +349,10 @@ export function shouldAutoSync(input: AutoSyncInput): { run: boolean; reason: st
 export const PRESENCE_TTL_MS = 45_000;
 
 export function presenceView(entries: PresenceEntry[], now = Date.now()): string[] {
-  const fresh = entries.filter((e) => now - e.at <= PRESENCE_TTL_MS);
+  // Une présence datée du futur (horloge fausse) n'est pas éternelle.
+  const fresh = entries.filter((e) => Number.isFinite(e.at) && now - e.at <= PRESENCE_TTL_MS && e.at - now <= PRESENCE_TTL_MS);
   if (!fresh.length) return ['Personne d’autre en ligne sur ce salon pour l’instant (présence éphémère, 45 s).'];
-  return fresh
+  return [...fresh]
     .sort((a, b) => a.name.localeCompare(b.name))
     .map((e) => `${e.name} — ${COLLAB_ROLES[e.role]?.label ?? e.role}${e.state ? ` · ${e.state}` : ''}`);
 }
