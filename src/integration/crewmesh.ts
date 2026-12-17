@@ -5,6 +5,7 @@
 // WebSocket local, arrière-plan Android) reste à valider sur appareils ;
 // la logique d'ordonnancement et le worker local sont réels et testés.
 
+import { clamp, sanitizePayload } from '../core/util';
 export type MeshNodeKind = 'pc' | 'android' | 'tablet';
 export type MeshTaskKind = 'stems' | 'render' | 'candidates' | 'embeddings' | 'inference' | 'audio-generation' | 'qc';
 
@@ -49,7 +50,6 @@ export interface MeshAssignment {
   fallbackNodeIds: string[];
 }
 
-const clamp = (v: number, lo: number, hi: number) => Math.max(lo, Math.min(hi, v));
 
 export function meshPairingCode(seed: string): string {
   let h = 2166136261;
@@ -193,7 +193,6 @@ export function mergeMeshResults(results: MeshResult[]): {
   };
 }
 
-const SECRET_KEY = /(api[-_]?key|secret|token(?!s)|password|credential|authorization|private[-_]?key)/i;
 
 export interface MeshEnvelope {
   kind: 'crewmesh';
@@ -206,22 +205,7 @@ export interface MeshEnvelope {
 }
 
 export function sanitizeMeshPayload(value: unknown, depth = 0): unknown {
-  if (depth > 6) return undefined;
-  if (value === null || typeof value === 'boolean' || typeof value === 'number') {
-    return Number.isFinite(value as number) ? value : undefined;
-  }
-  if (typeof value === 'string') return value.slice(0, 4000);
-  if (Array.isArray(value)) return value.slice(0, 128).map((v) => sanitizeMeshPayload(v, depth + 1)).filter((v) => v !== undefined);
-  if (typeof value === 'object') {
-    const out: Record<string, unknown> = {};
-    for (const [key, v] of Object.entries(value as Record<string, unknown>).slice(0, 64)) {
-      if (SECRET_KEY.test(key) || ['__proto__', 'constructor', 'prototype', 'lyrics', 'paroles'].includes(key.toLowerCase())) continue;
-      const cleaned = sanitizeMeshPayload(v, depth + 1);
-      if (cleaned !== undefined) out[key.slice(0, 64)] = cleaned;
-    }
-    return out;
-  }
-  return undefined;
+  return sanitizePayload(value, { array: 128, entries: 64 }, depth);
 }
 
 export function makeMeshEnvelope(input: Omit<MeshEnvelope, 'kind' | 'version' | 'payload'> & { payload: Record<string, unknown> }): MeshEnvelope {
