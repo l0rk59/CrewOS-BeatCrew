@@ -82,6 +82,32 @@ export interface NotePlay {
   tremolo?: { hz: number; depth: number };
   /** ornement rendu : vibrato tardif */
   lateVibrato?: { delay: number; cents: number; hz: number };
+  /**
+   * Variante d'exécution par note (v6) : micro-désaccord, brillance,
+   * niveau et attaque légèrement différents à chaque répétition,
+   * déterministes (même projet = même rendu). C'est le round-robin
+   * des instruments modélisés/synthé, qui rejouaient le même buffer
+   * ou la même phase d'oscillateur à l'identique.
+   */
+  variant?: { cents: number; bright: number; gain: number; attack: number };
+}
+
+/** Variante déterministe d'une note : hash piste/pas/hauteur. */
+export function noteVariant(trackId: string, step: number, pitch: number): NonNullable<NotePlay['variant']> {
+  let h = 2166136261;
+  const key = `${trackId}|${Math.round(step * 4)}|${pitch}`;
+  for (let i = 0; i < key.length; i++) { h ^= key.charCodeAt(i); h = Math.imul(h, 16777619); }
+  const u = (salt: number) => {
+    let x = (h ^ Math.imul(salt, 2654435761)) >>> 0;
+    x ^= x >> 13; x = Math.imul(x, 1274126177); x ^= x >> 16;
+    return (x >>> 0) / 4294967295;
+  };
+  return {
+    cents: (u(1) - 0.5) * 9,
+    bright: 0.9 + u(2) * 0.22,
+    gain: 0.96 + u(3) * 0.08,
+    attack: 0.8 + u(4) * 0.5,
+  };
 }
 
 /** Courbe d'ornement sur le detune des oscillateurs (cents). */
@@ -361,7 +387,7 @@ export function playModel(ctx: BaseAudioContext, dest: AudioNode, patch: SynthPa
     filt.type = patch.filterType;
     filt.Q.value = patch.reso;
     // brillance continue selon la vélocité (pas de saut de couche)
-    filt.frequency.value = brightnessCutoff(patch.cutoff, n.pitch, n.vel);
+    filt.frequency.value = Math.min(18000, brightnessCutoff(patch.cutoff, n.pitch, n.vel) * (n.variant?.bright ?? 1));
     filt.connect(dest);
     input = filt;
     nodes.push(filt);
@@ -372,10 +398,10 @@ export function playModel(ctx: BaseAudioContext, dest: AudioNode, patch: SynthPa
   nodes.push(out);
   return playBuffer(ctx, out, buffer, {
     when: n.when,
-    rate: Math.pow(2, (n.pitch - root) / 12),
-    gain: (0.25 + 0.75 * n.vel) * 0.62,
+    rate: Math.pow(2, (n.pitch - root) / 12 + (n.variant?.cents ?? 0) / 1200),
+    gain: (0.25 + 0.75 * n.vel) * 0.62 * (n.variant?.gain ?? 1),
     endAt: Math.max(n.when + 0.01, n.end),
-    attack: Math.max(0.0008, patch.attack),
+    attack: Math.max(0.0008, patch.attack * (n.variant?.attack ?? 1)),
     release: Math.max(0.02, patch.release),
     pitchCurve: n.pitchCurve,
     tremolo: n.tremolo,
@@ -435,7 +461,7 @@ export function playSynth(ctx: BaseAudioContext, dest: AudioNode, patch: SynthPa
     if (timbre) o.setPeriodicWave(timbre.wave);
     else o.type = patch.wave1;
     o.frequency.value = f * ratio;
-    if (u > 1) o.detune.value = (i / (u - 1) - 0.5) * 2 * patch.spread;
+    o.detune.value = (n.variant?.cents ?? 0) + (u > 1 ? (i / (u - 1) - 0.5) * 2 * patch.spread : 0);
     const g = ctx.createGain();
     g.gain.value = unisonGain * (morphTimbre ? 1 - morph * 0.75 : 1);
     if (morphTimbre) {
@@ -525,8 +551,8 @@ export function playSynth(ctx: BaseAudioContext, dest: AudioNode, patch: SynthPa
 
   // amplitude envelope ; l'attaque se resserre quand on joue fort,
   // s'adoucit quand on joue doux (borné 0,82–1,12×, neutre ~vel 0,4)
-  const peak = (0.25 + 0.75 * n.vel) * 0.5;
-  const attack = Math.max(0.001, patch.attack * (1.12 - 0.3 * Math.max(0, Math.min(1, n.vel))));
+  const peak = (0.25 + 0.75 * n.vel) * 0.5 * (n.variant?.gain ?? 1);
+  const attack = Math.max(0.001, patch.attack * (n.variant?.attack ?? 1) * (1.12 - 0.3 * Math.max(0, Math.min(1, n.vel))));
   const attEnd = Math.min(when + attack, end - 0.002);
   const attPeak = peak * Math.min(1, (attEnd - when) / attack);
   env.gain.setValueAtTime(0, when);
@@ -538,7 +564,7 @@ export function playSynth(ctx: BaseAudioContext, dest: AudioNode, patch: SynthPa
   // filter envelope : base et ouverture suivent la vélocité en continu
   // (avant, le synthé ne bougeait que de 0,8→1,2× pendant que les
   // zones bougeaient de 0,65→1,35× : deux instruments, deux logiques)
-  const base = brightnessCutoff(patch.cutoff, n.pitch, n.vel);
+  const base = Math.min(18000, brightnessCutoff(patch.cutoff, n.pitch, n.vel) * (n.variant?.bright ?? 1));
   filt.frequency.setValueAtTime(base, when);
   if (patch.envAmt > 0.01) {
     const envScale = 0.7 + 0.5 * Math.max(0, Math.min(1, n.vel));
@@ -620,9 +646,9 @@ export function playBass(ctx: BaseAudioContext, dest: AudioNode, patch: BassPatc
     sources.push(o);
     return o;
   };
-  const peak = 0.3 + 0.7 * n.vel;
+  const peak = (0.3 + 0.7 * n.vel) * (n.variant?.gain ?? 1);
   // brillance basse selon la vélocité : neutre à vel 0,5, bornée ±15 %
-  const bassBright = 0.85 + 0.3 * Math.max(0, Math.min(1, n.vel));
+  const bassBright = (0.85 + 0.3 * Math.max(0, Math.min(1, n.vel))) * (n.variant?.bright ?? 1);
   let relTau = 0.02;
 
   switch (patch.type) {
