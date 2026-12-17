@@ -13,7 +13,7 @@ import { createBlindBattle, excerptPatternOf, learnBlindChoice, revealSide, type
 import { Rng } from '../core/random';
 import { remixProject } from '../agents/remix';
 import { applySignature, deriveSignature, describeSignature, normalizeSignature, signatureFromBlindWin, type SignatureProfile } from '../agents/signature';
-import { biasFor, crewTastePrompt, emptyTaste, feedbackFor, mergeTaste, normalizeTaste, recordCorrection, recordFeedback, recordManualLocks, tasteRecap, verdictFor, type Taste } from '../agents/taste';
+import { biasFor, crewTastePrompt, emptyTaste, feedbackFor, freeBiasFor, mergeTaste, normalizeTaste, recordCorrection, recordFeedback, recordManualLocks, tasteRecap, verdictFor, type Taste } from '../agents/taste';
 import { abortable, type AgentContext, type Brief } from '../agents/types';
 import type { ClaudeCrew } from '../agents/claude/crew';
 import type { Workspace } from '../agents/claude/tools';
@@ -1502,6 +1502,16 @@ export async function generateAlbum(
   return result;
 }
 
+/** Goût branché sur un brief : libre = caractéristiques, sinon style explicite. */
+function tasteForBrief(brief: Brief, genreId: string, free: boolean) {
+  const taste = loadTaste();
+  return {
+    taste: brief.taste ?? (free ? freeBiasFor(taste) : biasFor(taste, genreId)),
+    feedback: brief.feedback ?? (free ? undefined : feedbackFor(taste, genreId)),
+    recentProgressions: brief.recentProgressions ?? (free ? [] : recentProgressions(genreId)),
+  };
+}
+
 /** Makes a new beat from a brief, then (Claude mode) lets Maestro refine it. */
 export async function generateBeat(brief: Brief, autoplay = true, signal?: AbortSignal): Promise<void> {
   await withRun('L’équipe fabrique ton beat…', async (ctx) => {
@@ -1513,9 +1523,12 @@ export async function generateBeat(brief: Brief, autoplay = true, signal?: Abort
     st.clearLog();
     // the style the brief really asks for (the prompt can name another one), and what the user liked in it
     const genreId = subgenreById(brief.subgenre)?.genre ?? interpretPrompt(brief.prompt ?? '').genre ?? brief.genre;
+    // Libre par défaut : goût par caractéristiques des morceaux
+    // gardés/jetés, pas par étiquette de genre.
+    const free = brief.free || !genreId;
     let project: Project;
     try {
-      project = await produceStaged({ ...brief, taste: brief.taste ?? biasFor(loadTaste(), genreId), feedback: brief.feedback ?? feedbackFor(loadTaste(), genreId), recentProgressions: brief.recentProgressions ?? recentProgressions(genreId) }, ctx);
+      project = await produceStaged({ ...brief, ...tasteForBrief(brief, genreId, free) }, ctx);
     } catch (e) {
       // the old beat is intact; put its playback back the way it was
       if (wasPlaying && !engine.playing && !engine.starting) startPlayback(resumeMode, resumePattern);
@@ -1533,7 +1546,7 @@ export async function generateBeat(brief: Brief, autoplay = true, signal?: Abort
       const c = await getCrew(agentContext(ctx.signal));
       try {
         await c.ask(
-        `Brief de l'utilisateur : style ${brief.genre}, ambiance ${brief.mood}, ${brief.structure === 'song' ? 'morceau complet' : 'boucle'}, énergie ${Math.round(brief.energy * 100)} %, complexité ${Math.round(brief.complexity * 100)} %${brief.prompt ? `. Sa demande : « ${brief.prompt} »` : ''}.\n` +
+        `Brief de l'utilisateur : style ${brief.free || !brief.genre ? 'libre' : brief.genre}, ambiance ${brief.mood || 'libre'}, ${brief.structure === 'song' ? 'morceau complet' : 'boucle'}, énergie ${Math.round(brief.energy * 100)} %, complexité ${Math.round(brief.complexity * 100)} %${brief.prompt ? `. Sa demande : « ${brief.prompt} »` : ''}.\n` +
           (brief.reference ? `Morceau de référence mesuré sur l'appareil (« ${brief.reference.name} ») : ${describeReference(brief.reference)}. Vise sa couleur et son énergie sans rien copier.\n` : '') +
           'La première version a été faite par les moteurs locaux de l’équipe (ci-dessous). Fais-en un beat qui colle parfaitement au brief : réécris ce qui est faible (mélodie et batterie en priorité), délègue aux spécialistes quand il faut du savoir-faire, garde ce qui marche, vérifie le mix à l’écoute. Termine par un résumé court.',
         );
@@ -1790,7 +1803,7 @@ async function runAutoCreation(asCurrent: boolean): Promise<void> {
         : `Mode autonome : je crée une proposition (${label}) sans toucher ton projet en cours.`,
     });
     const { project, staged } = await produceProposal(
-      { ...brief, taste: biasFor(loadTaste(), brief.genre), feedback: feedbackFor(loadTaste(), brief.genre), recentProgressions: recentProgressions(brief.genre) },
+      { ...brief, ...tasteForBrief(brief, brief.genre, !!brief.free) },
       ctx,
     );
     rememberProgression(project);
@@ -2083,12 +2096,7 @@ async function produceRadioTrack(
         agent: 'producer', kind: 'info',
         text: `📻 Radio ${radioMoodProfile(mood).label} : ${choice.reason}.`,
       });
-      produced = await produceProposal(
-        { ...choice.brief, taste: biasFor(loadTaste(), choice.brief.genre),
-          feedback: feedbackFor(loadTaste(), choice.brief.genre),
-          recentProgressions: recentProgressions(choice.brief.genre) },
-        ctx,
-      );
+      produced = await produceProposal(choice.brief, ctx);
     }, signal.signal);
   } catch {
     // withRun a déjà journalisé/toasté l'échec ; la radio le dit aussi.
@@ -2115,7 +2123,7 @@ async function playRadioTrack(
   await openProject(project, { staged });
   useStore.setState({ playMode: 'song' });
   rememberProgression(project);
-  if (project.genre) radioRecentGenres = [project.genre, ...radioRecentGenres].slice(0, 6);
+  radioRecentGenres = [...(project.crew?.free?.sources.map((x) => x.id) ?? []), project.genre ?? '', ...radioRecentGenres].filter(Boolean).slice(0, 8);
   saveRadioHistory(pushRadioHistory(loadRadioHistory(), {
     projectId: project.id, name: project.name, genre: project.genre,
     mood: useStore.getState().radio.mood, at: Date.now(),
