@@ -98,7 +98,7 @@ function finish(out: Float32Array, sr: number, midi = 60): Float32Array {
   // saturation parallèle douce passe-bas ~6 kHz : une copie saturée et
   // assombrie sous le signal propre — corps et harmoniques paires sans
   // l'agressivité métallique des partiels aigus nus (anti-cartoon)
-  const lp = new OnePole(6000, sr);
+  const lp = new OnePole(7800, sr);
   for (let i = 0; i < out.length; i++) {
     const x = out[i];
     // légère asymétrie (v4) : harmoniques paires de corps, zéro exact

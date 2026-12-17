@@ -5,6 +5,25 @@ import { KK_MAJOR, KK_MINOR, NOTE_NAMES, mod } from '../../core/theory';
 import { Biquad } from './filters';
 import { approximateTruePeakDb } from './excellence';
 
+/** Facteurs tournants FFT en cache par taille (cos/sin de -2πk/n). */
+const twiddles = new Map<number, { cos: Float64Array; sin: Float64Array }>();
+function twiddleTable(n: number): { cos: Float64Array; sin: Float64Array } {
+  let t = twiddles.get(n);
+  if (!t) {
+    const cos = new Float64Array(n / 2);
+    const sin = new Float64Array(n / 2);
+    for (let k = 0; k < n / 2; k++) {
+      const ang = (-2 * Math.PI * k) / n;
+      cos[k] = Math.cos(ang);
+      sin[k] = Math.sin(ang);
+    }
+    t = { cos, sin };
+    if (twiddles.size > 8) twiddles.clear();
+    twiddles.set(n, t);
+  }
+  return t;
+}
+
 /** In-place iterative radix-2 FFT. n must be a power of two. */
 export function fft(re: Float64Array, im: Float64Array): void {
   const n = re.length;
@@ -13,29 +32,28 @@ export function fft(re: Float64Array, im: Float64Array): void {
     for (; j & bit; bit >>= 1) j ^= bit;
     j ^= bit;
     if (i < j) {
-      [re[i], re[j]] = [re[j], re[i]];
-      [im[i], im[j]] = [im[j], im[i]];
+      const tr = re[i]; re[i] = re[j]; re[j] = tr;
+      const ti = im[i]; im[i] = im[j]; im[j] = ti;
     }
   }
+  const { cos, sin } = twiddleTable(n);
   for (let len = 2; len <= n; len <<= 1) {
-    const ang = (-2 * Math.PI) / len;
-    const wr = Math.cos(ang);
-    const wi = Math.sin(ang);
+    const half = len / 2;
+    const step = n / len;
     for (let i = 0; i < n; i += len) {
-      let cr = 1;
-      let ci = 0;
-      for (let j = 0; j < len / 2; j++) {
+      for (let j = 0; j < half; j++) {
+        const wr = cos[j * step];
+        const wi = sin[j * step];
         const a = i + j;
-        const b = a + len / 2;
-        const tr = re[b] * cr - im[b] * ci;
-        const ti = re[b] * ci + im[b] * cr;
+        const b = a + half;
+        const xr = re[b];
+        const xi = im[b];
+        const tr = xr * wr - xi * wi;
+        const ti = xr * wi + xi * wr;
         re[b] = re[a] - tr;
         im[b] = im[a] - ti;
         re[a] += tr;
         im[a] += ti;
-        const ncr = cr * wr - ci * wi;
-        ci = cr * wi + ci * wr;
-        cr = ncr;
       }
     }
   }
@@ -100,7 +118,7 @@ export function spectrogram(data: Float32Array, size = 1024, hop = 512): Float32
     }
     fft(re, im);
     const mag = new Float32Array(size / 2);
-    for (let k = 0; k < size / 2; k++) mag[k] = Math.hypot(re[k], im[k]);
+    for (let k = 0; k < size / 2; k++) mag[k] = Math.sqrt(re[k] * re[k] + im[k] * im[k]);
     frames.push(mag);
   }
   return frames;
@@ -359,16 +377,20 @@ export function measureLoudness(audio: AudioData): LoudnessReport {
   const block = Math.floor(sr * 0.4);
   const step = Math.floor(sr * 0.1);
   const len = audio.channels[0]?.length ?? 0;
-  const weighted = audio.channels.map((ch) => {
+  // Pondération K + sommes cumulées de carrés en une passe (avant :
+  // copie pondérée complète par canal puis seconde passe) ; la crête
+  // échantillon est relevée dans la même boucle.
+  let peak = 0;
+  const cums = audio.channels.map((ch) => {
     const [a, b] = kWeighting(sr);
-    const out = new Float32Array(ch.length);
-    for (let i = 0; i < ch.length; i++) out[i] = b.process(a.process(Number.isFinite(ch[i]) ? ch[i] : 0));
-    return out;
-  });
-  // cumulative sums of squares make every block O(1)
-  const cums = weighted.map((w) => {
-    const c = new Float64Array(w.length + 1);
-    for (let i = 0; i < w.length; i++) c[i + 1] = c[i] + w[i] * w[i];
+    const c = new Float64Array(ch.length + 1);
+    for (let i = 0; i < ch.length; i++) {
+      const raw = Number.isFinite(ch[i]) ? ch[i] : 0;
+      const abs = Math.abs(raw);
+      if (abs > peak) peak = abs;
+      const w = b.process(a.process(raw));
+      c[i + 1] = c[i] + w * w;
+    }
     return c;
   });
   const blocks: number[] = [];
@@ -410,13 +432,6 @@ export function measureLoudness(audio: AudioData): LoudnessReport {
     const levels = stAbs.map(lk).filter((l) => l > rel).sort((a, b) => a - b);
     if (levels.length > 1) lra = levels[Math.round((levels.length - 1) * 0.95)] - levels[Math.round((levels.length - 1) * 0.1)];
   }
-  let peak = 0;
-  for (const ch of audio.channels) {
-    for (let i = 0; i < ch.length; i++) {
-      const a = Math.abs(Number.isFinite(ch[i]) ? ch[i] : 0);
-      if (a > peak) peak = a;
-    }
-  }
   // même true-peak polyphase FIR 4x que l'export (approximatif, étiqueté)
   const tpDb = approximateTruePeakDb(audio);
   const tp = Number.isFinite(tpDb) ? Math.pow(10, tpDb / 20) : peak;
@@ -442,32 +457,77 @@ const BANDS: Array<[keyof Omit<SpectralBalance, 'centroid'>, number, number]> = 
   ['air', 6000, 20000],
 ];
 
+
+/**
+ * Énergie par bande sans allouer le spectrogramme : FFT en place,
+ * puissance directe re²+im² (avant : hypot puis carré, frames
+ * Float32Array allouées, boucle bande×bin). L'index de bande de
+ * chaque bin est précalculé une fois par (taille, fréquence, bandes).
+ * Même définition Welch/Hann que spectrogram() : seuls les arrondis
+ * flottants changent (~1e-12 relatif), pas les cibles mesurées.
+ */
+const bandIndexCache = new Map<string, Int16Array>();
+function bandIndex(size: number, sampleRate: number, bands: Array<readonly [string, number, number]>): Int16Array {
+  const key = `${size}|${sampleRate}|${bands.map((b) => `${b[1]}-${b[2]}`).join(',')}`;
+  let idx = bandIndexCache.get(key);
+  if (!idx) {
+    idx = new Int16Array(size / 2).fill(-1);
+    const binHz = sampleRate / size;
+    for (let k = 1; k < size / 2; k++) {
+      const f = k * binHz;
+      for (let b = 0; b < bands.length; b++) {
+        if (f >= bands[b][1] && f < bands[b][2]) { idx[k] = b; break; }
+      }
+    }
+    if (bandIndexCache.size > 8) bandIndexCache.clear();
+    bandIndexCache.set(key, idx);
+  }
+  return idx;
+}
+
+function bandEnergies(
+  data: Float32Array, size: number, hop: number, sampleRate: number,
+  bands: Array<readonly [string, number, number]>,
+): { acc: number[]; num: number; den: number } {
+  const w = hannWindow(size);
+  const idx = bandIndex(size, sampleRate, bands);
+  const binHz = sampleRate / size;
+  const acc = new Array<number>(bands.length).fill(0);
+  const re = new Float64Array(size);
+  const im = new Float64Array(size);
+  let num = 0;
+  let den = 0;
+  for (let start = 0; start + size <= data.length; start += hop) {
+    for (let i = 0; i < size; i++) {
+      re[i] = data[start + i] * w[i];
+      im[i] = 0;
+    }
+    fft(re, im);
+    for (let k = 1; k < size / 2; k++) {
+      const e = re[k] * re[k] + im[k] * im[k];
+      if (e === 0) continue;
+      num += k * binHz * e;
+      den += e;
+      const b = idx[k];
+      if (b >= 0) acc[b] += e;
+    }
+  }
+  return { acc, num, den };
+}
+
 /** Share of energy per band (sums to 1) and centroid. */
 export function spectralBalance(audio: AudioData, maxFrames = 200): SpectralBalance {
   const data = toMono(audio);
   const size = 2048;
   const hop = Math.max(1024, Math.floor(data.length / maxFrames));
-  const frames = spectrogram(data, size, hop);
-  const binHz = audio.sampleRate / size;
-  const acc: Record<string, number> = { sub: 0, low: 0, mid: 0, high: 0, air: 0 };
-  let num = 0;
-  let den = 0;
-  for (const mag of frames) {
-    for (let k = 1; k < mag.length; k++) {
-      const f = k * binHz;
-      const e = mag[k] * mag[k];
-      num += f * e;
-      den += e;
-      for (const [name, lo, hi] of BANDS) if (f >= lo && f < hi) acc[name] += e;
-    }
-  }
-  const total = BANDS.reduce((s, [n]) => s + acc[n], 0) || 1;
+  const { acc, num, den } = bandEnergies(data, size, hop, audio.sampleRate, BANDS);
+  const total = acc.reduce((a, b) => a + b, 0) || 1;
   return {
-    sub: acc.sub / total,
-    low: acc.low / total,
-    mid: acc.mid / total,
-    high: acc.high / total,
-    air: acc.air / total,
+    sub: acc[0] / total,
+    low: acc[1] / total,
+    mid: acc[2] / total,
+    high: acc[3] / total,
+    air: acc[4] / total,
     centroid: den > 0 ? num / den : 0,
   };
 }
@@ -549,28 +609,16 @@ export function bandShares(audio: AudioData): BandShares {
   const size = sr >= 40000 ? 8192 : 4096;
   const maxFrames = 600;
   const hop = Math.max(size / 2, Math.floor(Math.max(1, n - size) / maxFrames));
-  const frames = spectrogram(mono, size, hop);
-  const binHz = sr / size;
-  const acc: Record<string, number> = { sub: 0, low: 0, lowMid: 0, mid: 0, presence: 0, air: 0 };
-  for (const mag of frames) {
-    for (let k = 1; k < mag.length; k++) {
-      const f = k * binHz;
-      if (f < 20 || f >= 20000) continue;
-      const e = mag[k] * mag[k];
-      for (const [name, lo, hi] of SHARE_BANDS) {
-        if (f >= lo && f < hi) { acc[name] += e; break; }
-      }
-    }
-  }
-  const total = SHARE_BANDS.reduce((s, [name]) => s + acc[name], 0);
+  const { acc } = bandEnergies(mono, size, hop, sr, SHARE_BANDS);
+  const total = acc.reduce((a, b) => a + b, 0);
   if (total <= 0) return { ...empty, sideMid: midE > 0 ? sideE / midE : 0, midEnergy: midE / (4 * Math.max(1, n)) };
   return {
-    sub: acc.sub / total,
-    low: acc.low / total,
-    lowMid: acc.lowMid / total,
-    mid: acc.mid / total,
-    presence: acc.presence / total,
-    air: acc.air / total,
+    sub: acc[0] / total,
+    low: acc[1] / total,
+    lowMid: acc[2] / total,
+    mid: acc[3] / total,
+    presence: acc[4] / total,
+    air: acc[5] / total,
     sideMid: midE > 0 ? sideE / midE : 0,
     midEnergy: midE / (4 * Math.max(1, n)),
   };
