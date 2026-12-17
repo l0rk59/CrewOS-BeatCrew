@@ -1,0 +1,405 @@
+// Écran « Versions & Live » (points 1-4 validés Lorenzo 2026-12-17) :
+// 1. A/B aveugle intégré, 2. signature sonore personnelle,
+// 3. stems et remix, 4. live/performance. Automatique partout :
+// les agents préparent, Lorenzo écoute et tranche.
+
+import { useEffect, useState } from 'react';
+import { useStore } from '../../state/store';
+import {
+  applySignatureToCurrent, blindBattleState, cancelBlindBattle, chooseBlindSide,
+  deriveSignatureFromCurrent, loadSignature, playBlindSide, remixCurrent, saveSignature,
+  startBlindBattle, stopBlindSide,
+} from '../../state/session';
+import { NEUTRAL_SIGNATURE, describeSignature, type SignatureProfile } from '../../agents/signature';
+import { GENRES } from '../../agents/genres';
+import { stemGroupsOf } from '../../audio/stem-groups';
+import { exportStemGroups, exportStems } from '../../state/files';
+import { engine } from '../../audio/engine/engine';
+import { startPlayback } from '../../state/session';
+import { sectionSteps } from '../../core/project';
+import { LIVE_TRANSITIONS, loopRangeForSection, type LiveTransitionKind } from '../../integration/live';
+import { Icon } from '../Icon';
+import './versions-live.css';
+
+function BlindSection() {
+  const busy = useStore((s) => s.busy);
+  const [, force] = useState(0);
+  const [result, setResult] = useState<string[] | null>(null);
+  const state = blindBattleState();
+  const refresh = () => force((n) => n + 1);
+
+  return (
+    <section className="sb-panel" aria-label="A/B aveugle">
+      <h3 style={{ margin: 0 }}>1 · A/B aveugle — ton oreille tranche</h3>
+      <p className="sb-guide">
+        Les agents préparent une seconde version en secret. Même extrait (boucle principale ×2),
+        même niveau d’écoute, aucune étiquette : ni nom, ni style, ni score. Tu écoutes, tu choisis,
+        on te révèle qui était qui — et les agents apprennent de ton oreille pour les prochains morceaux.
+        {state.battles > 0 ? ` Duels déjà tranchés : ${state.battles}.` : ''}
+      </p>
+      {!state.active ? (
+        <div className="row">
+          <button
+            className="btn accent sb-cta" disabled={busy}
+            onClick={() => { setResult(null); void startBlindBattle().then(refresh); }}
+          >
+            <Icon name="dice" /> Lancer un duel aveugle
+          </button>
+        </div>
+      ) : (
+        <>
+          <div className="vl-duel">
+            {([0, 1] as const).map((i) => (
+              <div key={i} className={`vl-side ${state.playing === i ? 'playing' : ''}`}>
+                <b>Version {i + 1}</b>
+                <button
+                  className="btn" disabled={busy}
+                  aria-pressed={state.playing === i}
+                  aria-label={`${state.playing === i ? 'Arrêter' : 'Écouter'} la Version ${i + 1}`}
+                  onClick={() => void playBlindSide(i).then(refresh)}
+                >
+                  <Icon name={state.playing === i ? 'stop' : 'play'} />
+                  {state.playing === i ? 'Arrêter' : 'Écouter'}
+                </button>
+                <button
+                  className="btn accent" disabled={busy}
+                  aria-label={`Choisir la Version ${i + 1}`}
+                  onClick={() => { setResult(chooseBlindSide(i)); refresh(); }}
+                >
+                  Je choisis celle-ci
+                </button>
+              </div>
+            ))}
+          </div>
+          <div className="row">
+            <button className="btn ghost" onClick={() => { stopBlindSide(); refresh(); }}>
+              <Icon name="stop" /> Couper l’écoute
+            </button>
+            <button className="btn ghost" onClick={() => { cancelBlindBattle(); refresh(); }}>
+              Abandonner le duel (rien n’est appris)
+            </button>
+          </div>
+        </>
+      )}
+      {result && (
+        <div className="vl-result" role="status">
+          {result.map((line, i) => <p key={i} className="small">{line}</p>)}
+        </div>
+      )}
+    </section>
+  );
+}
+
+const SIG_DIMS: Array<{ key: 'warmth' | 'brightness' | 'space' | 'punch' | 'width'; label: string; hint: string }> = [
+  { key: 'warmth', label: 'Chaleur', hint: 'graves et saturation douce' },
+  { key: 'brightness', label: 'Brillance', hint: 'aigus et présence' },
+  { key: 'space', label: 'Espace', hint: 'reverb et delay' },
+  { key: 'punch', label: 'Punch', hint: 'attaques et drive batterie/basse' },
+  { key: 'width', label: 'Largeur', hint: 'image stéréo' },
+];
+
+function SignatureSection() {
+  const [profile, setProfile] = useState<SignatureProfile>(() => loadSignature() ?? { ...NEUTRAL_SIGNATURE });
+  const locked = profile.locked;
+  const update = (patch: Partial<SignatureProfile>, save = false) => {
+    const next = { ...profile, ...patch };
+    setProfile(next);
+    if (save) saveSignature(next);
+  };
+  return (
+    <section className="sb-panel" aria-label="Signature sonore personnelle">
+      <h3 style={{ margin: 0 }}>2 · Signature sonore personnelle</h3>
+      <p className="sb-guide">{describeSignature(profile.enabled ? profile : undefined)}</p>
+      <p className="sb-guide">
+        Dose ton profil : les agents l’appliquent partout (génération, retouche, remix) avant le mix
+        mesuré. Verrouillé, il est figé et obligatoire ; tes verrous manuels par piste restent prioritaires.
+      </p>
+      <div className="row" style={{ flexWrap: 'wrap' }}>
+        <button
+          className={`chip ${profile.enabled ? 'on' : ''}`} aria-pressed={profile.enabled} disabled={locked}
+          onClick={() => update({ enabled: !profile.enabled }, true)}
+        >
+          {profile.enabled ? 'Signature active' : 'Activer la signature'}
+        </button>
+        <button
+          className={`chip ${locked ? 'on' : ''}`} aria-pressed={locked}
+          onClick={() => update({ locked: !locked, enabled: true }, true)}
+        >
+          <Icon name="key" /> {locked ? 'Verrouillée (figée)' : 'Verrouiller'}
+        </button>
+        <button className="btn small" disabled={locked} onClick={() => {
+          const derived = deriveSignatureFromCurrent();
+          if (derived) setProfile(derived);
+        }}>
+          <Icon name="wand" /> Dériver depuis ce morceau
+        </button>
+        <button className="btn small accent" disabled={!profile.enabled} onClick={applySignatureToCurrent}>
+          Appliquer au morceau actuel
+        </button>
+      </div>
+      <label className="vl-slider">
+        <span>Dosage global</span>
+        <input
+          type="range" min={0} max={100} step={1} value={Math.round(profile.amount * 100)}
+          disabled={locked || !profile.enabled} aria-label="Dosage global de la signature"
+          onChange={(e) => update({ amount: Number(e.target.value) / 100 })}
+          onPointerUp={() => saveSignature(profile)} onKeyUp={() => saveSignature(profile)}
+        />
+        <output>{Math.round(profile.amount * 100)} %</output>
+      </label>
+      {SIG_DIMS.map(({ key, label, hint }) => (
+        <label key={key} className="vl-slider">
+          <span>{label} <small className="muted">({hint})</small></span>
+          <input
+            type="range" min={-100} max={100} step={1} value={Math.round(profile[key] * 100)}
+            disabled={locked || !profile.enabled} aria-label={`${label} de la signature`}
+            onChange={(e) => update({ [key]: Number(e.target.value) / 100 } as Partial<SignatureProfile>)}
+            onPointerUp={() => saveSignature(profile)} onKeyUp={() => saveSignature(profile)}
+          />
+          <output>{profile[key] > 0 ? '+' : ''}{Math.round(profile[key] * 100)} %</output>
+        </label>
+      ))}
+    </section>
+  );
+}
+
+function StemsRemixSection() {
+  const project = useStore((s) => s.project);
+  const playMode = useStore((s) => s.playMode);
+  const patternId = useStore((s) => s.patternId);
+  const busy = useStore((s) => s.busy);
+  const toast = useStore((s) => s.toast);
+  const [target, setTarget] = useState<string>(() => GENRES.find((g) => g.id !== project.genre)?.id ?? 'house');
+  const [progress, setProgress] = useState<number | null>(null);
+  const groups = stemGroupsOf(project);
+
+  const runExport = (label: string, fn: () => Promise<string | null>) => {
+    setProgress(0);
+    void fn()
+      .then((where) => toast(where ? `${label} exportés (${where}).` : 'Export annulé.'))
+      .catch((e: unknown) => toast(`${label} : ${e instanceof Error ? e.message : String(e)}`, 'error'))
+      .finally(() => setProgress(null));
+  };
+
+  return (
+    <section className="sb-panel vl-wide" aria-label="Stems et remix">
+      <h3 style={{ margin: 0 }}>3 · Stems et remix</h3>
+      <p className="sb-guide">
+        Séparation réelle rendue sur l’appareil : une piste par fichier, ou par famille
+        ({groups.map((g) => `${g.label} (${g.trackNames.length})`).join(' · ') || 'aucune piste'}).
+        Mix de pistes inclus, sans traitement master — dit dans le ZIP, pas caché.
+      </p>
+      <div className="row" style={{ flexWrap: 'wrap' }}>
+        <button
+          className="btn" disabled={busy || progress !== null}
+          onClick={() => runExport('Stems pistes', () => exportStems(project, playMode, patternId,
+            (d, t) => setProgress(t ? d / t : 0), (m) => toast(m, 'error')))}
+        >
+          <Icon name="layers" /> Stems par piste (ZIP)
+        </button>
+        <button
+          className="btn" disabled={busy || progress !== null}
+          onClick={() => runExport('Stems groupes', () => exportStemGroups(project, playMode, patternId,
+            (d, t) => setProgress(t ? d / t : 0), (m) => toast(m, 'error')))}
+        >
+          <Icon name="layers" /> Stems par famille (ZIP)
+        </button>
+        {progress !== null && <span className="small muted" role="status">Rendu {Math.round(progress * 100)} %…</span>}
+      </div>
+      <p className="sb-guide">
+        Remix dans un autre sous-genre : les agents gardent tonalité, accords et mélodie,
+        refont batterie, basse, tempo et structure dans le style cible, puis remesurent
+        mix et master (ta signature comprise). L’original reste en réserve pour un duel aveugle.
+      </p>
+      <div className="row" style={{ flexWrap: 'wrap' }}>
+        <select
+          value={target} onChange={(e) => setTarget(e.target.value)}
+          aria-label="Sous-genre cible du remix" style={{ minHeight: 48, flex: '1 1 200px' }}
+        >
+          {GENRES.map((g) => (
+            <option key={g.id} value={g.id}>
+              {g.name} ({g.bpm[0]}–{g.bpm[1]} BPM){g.id === project.genre ? ' — style actuel, réarrangement' : ''}
+            </option>
+          ))}
+        </select>
+        <button className="btn accent sb-cta" disabled={busy} onClick={() => void remixCurrent(target)}>
+          <Icon name="wand" /> Remixer en {GENRES.find((g) => g.id === target)?.name}
+        </button>
+      </div>
+    </section>
+  );
+}
+
+function LiveSection() {
+  const project = useStore((s) => s.project);
+  const playing = useStore((s) => s.playing);
+  const playMode = useStore((s) => s.playMode);
+  const patternId = useStore((s) => s.patternId);
+  const toast = useStore((s) => s.toast);
+  const setView = useStore((s) => s.setView);
+  const [, force] = useState(0);
+  const refresh = () => force((n) => n + 1);
+  useEffect(() => engine.subscribe(refresh), []);
+  const groups = stemGroupsOf(project);
+  const pending = engine.pendingPattern;
+  const loop = engine.loopRange;
+
+  const toggleGroupMute = (trackIds: string[]) => {
+    const tracks = project.tracks.filter((t) => trackIds.includes(t.id));
+    const allMuted = tracks.every((t) => t.mixer.mute);
+    useStore.getState().update((draft) => {
+      for (const t of draft.tracks) {
+        if (trackIds.includes(t.id)) t.mixer.mute = !allMuted;
+      }
+    }, { coalesce: 'live-group-mute' });
+    refresh();
+  };
+
+  const toggleSectionLoop = (sectionId: string) => {
+    const range = loopRangeForSection(project.sections, sectionId, (sec) => {
+      const full = project.sections.find((x) => x.id === sec.id)!;
+      return sectionSteps(full, project.patterns.find((pt) => pt.id === full.patternId));
+    });
+    if (!range) return;
+    if (loop && loop.from === range.from && loop.to === range.to) {
+      engine.setLoopRange(null);
+      toast('Boucle de section levée : le morceau repart en lecture normale.');
+    } else {
+      engine.setLoopRange(range);
+      if (!playing || playMode !== 'song') startPlayback('song', patternId, range.from);
+      toast('Section en boucle : elle se répétera jusqu’à ce que tu la lèves.');
+    }
+    refresh();
+  };
+
+  return (
+    <section className="sb-panel vl-wide" aria-label="Live et performance">
+      <h3 style={{ margin: 0 }}>4 · Live / performance</h3>
+      <p className="sb-guide">
+        Tout est quantifié à la mesure : lance un pattern, boucle une section, coupe une famille,
+        envoie une transition DJ — ça prend effet au prochain temps fort, sans trou.
+        Les pads d’instruments restent dans Studio → Pads.
+      </p>
+      <div className="row" style={{ flexWrap: 'wrap' }}>
+        <button className="btn accent" onClick={() => { startPlayback('song', patternId); refresh(); }}>
+          <Icon name="play" /> Jouer le morceau
+        </button>
+        <button className="btn" onClick={() => { engine.stop(); refresh(); }}>
+          <Icon name="stop" /> Stop
+        </button>
+        <button className="btn ghost" onClick={() => setView('pads')}>
+          <Icon name="pads" /> Pads d’instruments
+        </button>
+        <span className="small muted" role="status">
+          {playing ? `En lecture (${playMode === 'song' ? 'morceau' : 'pattern'})` : 'À l’arrêt'}
+          {pending ? ' · pattern en attente de la prochaine mesure' : ''}
+          {loop ? ' · section en boucle' : ''}
+        </span>
+      </div>
+
+      <h4 style={{ margin: '6px 0 0' }}>Patterns — lancement quantifié</h4>
+      <div className="vl-pads">
+        {project.patterns.map((pt) => {
+          const active = playing && playMode === 'pattern' && engine.patternId === pt.id && !pending;
+          const queued = pending?.patternId === pt.id;
+          return (
+            <button
+              key={pt.id} className={`vl-pad ${queued ? 'queued' : ''}`}
+              aria-pressed={active || queued}
+              aria-label={`Lancer le pattern ${pt.name} à la prochaine mesure`}
+              onClick={() => {
+                const at = engine.queuePattern(pt.id);
+                useStore.setState({ patternId: pt.id, playMode: 'pattern' });
+                toast(at < 0 ? `Pattern ${pt.name} lancé.` : `Pattern ${pt.name} en attente : il part à la prochaine mesure.`);
+                refresh();
+              }}
+            >
+              {pt.name}
+              <small>{queued ? 'en attente…' : active ? 'en lecture' : `${Math.round(pt.length / 16)} mes.${pt.part ? ` · ${pt.part}` : ''}`}</small>
+            </button>
+          );
+        })}
+      </div>
+
+      <h4 style={{ margin: '6px 0 0' }}>Sections — boucle live</h4>
+      <div className="vl-pads">
+        {project.sections.map((sec) => {
+          const range = loopRangeForSection(project.sections, sec.id, (x) => {
+            const full = project.sections.find((y) => y.id === x.id)!;
+            return sectionSteps(full, project.patterns.find((pt) => pt.id === full.patternId));
+          });
+          const active = !!loop && !!range && loop.from === range.from && loop.to === range.to;
+          return (
+            <button
+              key={sec.id} className="vl-pad" aria-pressed={active}
+              aria-label={`${active ? 'Lever la boucle de' : 'Boucler'} la section ${sec.name}`}
+              onClick={() => toggleSectionLoop(sec.id)}
+            >
+              {sec.name}
+              <small>{active ? 'en boucle — toucher pour lever' : `${sec.bars} mes.`}</small>
+            </button>
+          );
+        })}
+      </div>
+
+      <h4 style={{ margin: '6px 0 0' }}>Familles — mute live (stems en direct)</h4>
+      <div className="vl-pads">
+        {groups.map((g) => {
+          const tracks = project.tracks.filter((t) => g.trackIds.includes(t.id));
+          const allMuted = tracks.length > 0 && tracks.every((t) => t.mixer.mute);
+          return (
+            <button
+              key={g.id} className="vl-pad" aria-pressed={allMuted}
+              aria-label={`${allMuted ? 'Réactiver' : 'Couper'} la famille ${g.label}`}
+              onClick={() => toggleGroupMute(g.trackIds)}
+            >
+              {g.label}
+              <small>{allMuted ? 'coupée — toucher pour réactiver' : `${g.trackNames.length} piste(s)`}</small>
+            </button>
+          );
+        })}
+      </div>
+
+      <h4 style={{ margin: '6px 0 0' }}>Transitions DJ directes</h4>
+      <div className="row" style={{ flexWrap: 'wrap' }}>
+        {LIVE_TRANSITIONS.map((t) => (
+          <button
+            key={t.kind} className="btn" disabled={!playing}
+            aria-label={`Transition ${t.label}, quantifiée à la mesure`}
+            onClick={() => {
+              const ok = engine.liveTransition(t.kind as LiveTransitionKind);
+              toast(ok ? `Transition « ${t.label} » armée au prochain temps fort.` : 'Lance la lecture d’abord pour une transition live.', ok ? 'info' : 'error');
+              refresh();
+            }}
+          >
+            <Icon name="vinyl" /> {t.label}
+          </button>
+        ))}
+      </div>
+      {!playing && <p className="small muted">Transitions disponibles dès que la lecture tourne.</p>}
+    </section>
+  );
+}
+
+export function VersionsLiveView() {
+  return (
+    <div className="view sb-view">
+      <header className="sb-hero">
+        <div className="sb-hero-main">
+          <span className="sb-eyebrow">Studio · Versions &amp; Live</span>
+          <h2 className="sb-title">Versions &amp; Live</h2>
+          <p className="sb-guide">
+            Duel aveugle, signature sonore, stems, remix et performance en direct :
+            les agents préparent tout, toi tu écoutes, tu gardes, tu retouches ou tu jettes.
+          </p>
+        </div>
+      </header>
+      <div className="vl-grid">
+        <BlindSection />
+        <SignatureSection />
+        <StemsRemixSection />
+        <LiveSection />
+      </div>
+    </div>
+  );
+}

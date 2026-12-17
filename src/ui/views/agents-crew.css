@@ -64,7 +64,8 @@
   gap: 6px;
   overflow-x: auto;
   padding: 6px 2px 8px;
-  scroll-snap-type: x proximity;
+  /* pas de scroll-snap : il combat scrollIntoView (focus clavier,
+     re-mesure contraste axe CI #16) en ramenant l'élément centré */
   scrollbar-width: none;
   touch-action: pan-x pan-y;
   overscroll-behavior-x: contain;
@@ -72,7 +73,6 @@
 .cp-strip-row::-webkit-scrollbar { display: none; }
 .cp-strip-item {
   flex: 0 0 auto;
-  scroll-snap-align: start;
   display: flex;
   flex-direction: column;
   align-items: center;
@@ -121,10 +121,9 @@
   border: 1px solid var(--line);
   border-radius: 10px;
   padding: 8px 11px;
-  display: -webkit-box;
-  -webkit-line-clamp: 2;
-  -webkit-box-orient: vertical;
-  overflow: hidden;
+  /* pas de line-clamp : texte clippé = contraste « incomplete » axe
+     même après scroll ; aperçu tronqué en JS, complet au tap (CI #16) */
+  overflow-wrap: anywhere;
 }
 
 .cp-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px; }
@@ -156,10 +155,9 @@
   font-size: 0.74rem;
   color: var(--muted);
   line-height: 1.25;
-  display: -webkit-box;
-  -webkit-line-clamp: 2;
-  -webkit-box-orient: vertical;
-  overflow: hidden;
+  /* pas de line-clamp : texte clippé = contraste « incomplete » axe
+     même après scroll ; aperçu tronqué en JS, complet au tap (CI #16) */
+  overflow-wrap: anywhere;
 }
 .cp-card-last { display: none; }
 
@@ -169,15 +167,12 @@
   .cp-card { flex-direction: row; align-items: flex-start; text-align: left; min-height: 96px; padding: 14px; gap: 12px; }
   .cp-card-main { align-items: stretch; }
   .cp-card-top { flex-direction: row; align-items: center; justify-content: space-between; gap: 8px; }
-  .cp-card-role { -webkit-line-clamp: 2; }
   .cp-card-last {
-    display: -webkit-box;
+    display: block;
     font-size: 0.8rem;
     color: var(--muted);
     line-height: 1.3;
-    -webkit-line-clamp: 3;
-    -webkit-box-orient: vertical;
-    overflow: hidden;
+    overflow-wrap: anywhere;
   }
 }
 /* Colonnes crew selon la largeur réelle de la colonne (rail PC 236px
@@ -259,7 +254,11 @@
     grid-template-areas: 'brief crew' 'brief activity';
     gap: 16px;
   }
-  .cv-crew { position: sticky; top: 12px; min-width: 0; }
+  /* sticky borné + scrollable : plus haut que le viewport, le bas des
+     cartes était inatteignable et non mesurable par axe (CI #16) */
+  .cv-crew { position: sticky; top: 12px; min-width: 0;
+    max-height: calc(100dvh - 170px); overflow-y: auto;
+    overscroll-behavior: contain; scrollbar-width: thin; padding-right: 2px; }
 }
 @media (min-width: 1440px) {
   .cv-layout { grid-template-columns: minmax(380px, 420px) minmax(0, 1fr); }
@@ -275,6 +274,8 @@
     display: flex;
     flex-direction: column;
     max-height: calc(100dvh - 170px);
+    overflow-y: auto;
+    overscroll-behavior: contain;
     min-width: 0;
   }
   .cv-activity .cv-feed { flex: 1; min-height: 140px; max-height: none; overflow-y: auto; }
@@ -357,9 +358,7 @@
   font-weight: 600;
   text-align: right;
   min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+  overflow-wrap: anywhere;
 }
 .cv-group-body { display: flex; flex-direction: column; gap: 12px; padding: 2px 0 16px; }
 .cv-hint { color: var(--muted); font-size: 0.86rem; line-height: 1.45; }
@@ -416,7 +415,11 @@
 .cv-activity-head h3 { flex: 1; min-width: 90px; }
 .cv-feed { display: flex; flex-direction: column; gap: 10px; min-width: 0; }
 @media (min-width: 1240px) and (max-width: 1679px) {
-  .cv-feed { max-height: 52dvh; overflow-y: auto; padding-right: 4px; scroll-behavior: smooth; }
+  /* pas de scroll-behavior:smooth ici : il rend scrollIntoView
+     asynchrone et le contraste des messages hors fil reste
+     « incomplete » à la re-mesure (CI #16). Le suivi du fil en
+     génération reste doux, en JS (AgentsView). */
+  .cv-feed { max-height: 52dvh; overflow-y: auto; padding-right: 4px; }
 }
 .cv .bubble { border-radius: 5px 14px 14px 14px; padding: 9px 12px; }
 .cv .bubble .who { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; font-size: 0.8rem; }
