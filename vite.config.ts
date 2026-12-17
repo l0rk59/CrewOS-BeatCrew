@@ -2,6 +2,7 @@ import { defineConfig, type Plugin } from 'vite';
 import react from '@vitejs/plugin-react';
 import { existsSync, readFileSync, readdirSync } from 'node:fs';
 import { dirname, join } from 'node:path';
+import { fileURLToPath } from 'node:url';
 
 const pkg = JSON.parse(readFileSync(new URL('./package.json', import.meta.url), 'utf8')) as { version: string };
 process.env.VITE_APP_VERSION = pkg.version;
@@ -20,6 +21,20 @@ function thirdPartyNotices(): Plugin {
       for (const id of this.getModuleIds()) {
         const m = /^(.*[\\/]node_modules[\\/](?:@[^\\/]+[\\/])?[^\\/]+)[\\/]/.exec(id.replace(/^\0/, ''));
         if (m && !dirs.has(m[1])) dirs.set(m[1], m[1]);
+      }
+      // Le sous-build worker (runtime ONNX, src/localai/worker.ts)
+      // n'apparaît pas dans getModuleIds du build principal : ses
+      // paquets sont ajoutés explicitement, licences lues dans
+      // node_modules comme les autres.
+      for (const name of [
+        '@huggingface/transformers',
+        '@huggingface/tokenizers',
+        '@huggingface/jinja',
+        'onnxruntime-web',
+        'onnxruntime-common',
+      ]) {
+        const dir = fileURLToPath(new URL(`./node_modules/${name}`, import.meta.url));
+        if (existsSync(join(dir, 'package.json'))) dirs.set(dir, dir);
       }
       const entries: string[] = [];
       let copyleft = false;
