@@ -285,7 +285,11 @@ export async function measuredMix(
   });
   p = { ...p, tracks };
   // then the whole mix against the references: the faders and filters that cause a gap move
-  const ref = reference ? referenceFromTrack(reference) : referenceFor(genre.id);
+  // Flamenco : pas de référence trap sur guitare/palmas/cajón (elle
+  // remontait la basse vers un grave de 808, corps 60-120 à 64 %).
+  const ref = reference ? referenceFromTrack(reference)
+    : p.crew?.worldDeep?.blueprintId === 'flamenco-celtique-balkan' ? undefined
+      : referenceFor(genre.id);
   if (ref) {
     checkAborted(ctx.signal);
     const audio = await ctx.render!(p, { mode: 'pattern', patternId: pattern.id, loops: 1, toStep: span, neutralMaster: true, sampleRate: 22050, tail: 0.5 });
@@ -418,13 +422,20 @@ export interface SpectralTargets {
 
 const TRAP_FAMILY = ['trap', 'drill', 'afrotrap', 'phonk', 'rage', 'jerseyclub'];
 
-export function spectralTargetsFor(genreId: string, blueprint = false): SpectralTargets {
+export function spectralTargetsFor(genreId: string, blueprint: boolean | string = false): SpectralTargets {
   // Corps v3 mesuré : trap 9,8 % contre ~28 % en référence (l'énergie
   // libérée du sub était partie en 120-500, 26,3 %) ; afro 24,3 % et
   // amapiano 19,5 % déjà sains ; maqâm blueprint 3,3 % (palette
   // documentée, cible douce : on ne force pas un corps de trap sur
   // un oud). Plancher trap 16 % : viser 28 d'un coup exigerait de
   // regonfler le grave, ce que Lorenzo ne veut pas (sub ≤55 %).
+  // Flamenco acoustique : pas de sub synthétique à viser (guitare,
+  // cajón, palmas — l'énergie grave vit en 60-120 Hz, fondamentales
+  // mi/la), l'air des palmas est la signature, pas un excès. Sans
+  // cibles propres, le garde-fou gonflait la basse vers 15 % de sub.
+  if (blueprint === 'flamenco-celtique-balkan') {
+    return { sub: [0, 0.15], body: [0.05, 0.65], air: [0, 0.02], width: [0.01, 0.09] };
+  }
   if (blueprint) return { sub: [0.15, 0.5], body: [0.03, 0.35], air: [0, 0.012], width: [0.02, 0.09] };
   if (TRAP_FAMILY.includes(genreId)) return { sub: [0.45, 0.55], body: [0.16, 0.32], air: [0, 0.012], width: [0.04, 0.08] };
   if (genreId === 'afrobeats' || genreId === 'amapiano') return { sub: [0.25, 0.4], body: [0.14, 0.32], air: [0.003, 0.014], width: [0.04, 0.08] };
@@ -459,7 +470,7 @@ export function spectralGuardrail(
   genre: GenreProfile,
   shares: BandShares,
   opts: {
-    blueprint?: boolean; lockedOf?: LockedParamsOf; strength?: number;
+    blueprint?: boolean | string; lockedOf?: LockedParamsOf; strength?: number;
     /** part >6 kHz du pattern épars (intro/build) seul, si mesurée :
      * l'intro amapiano kick/hat dominait l'air (1,67 % sur l'extrait
      * intro+montée) alors que le combiné du morceau diluait l'excès */
@@ -800,7 +811,7 @@ export async function autoMaster(project: Project, genre: GenreProfile, ctx: Age
   // du drop pourtant dans les cibles (audit v3).
   {
     p = { ...p, master: { ...master } };
-    const targets = spectralTargetsFor(genre.id, !!palette);
+    const targets = spectralTargetsFor(genre.id, blueprint?.id ?? false);
     // Coût v4 (avant : jusqu'à 8 rendus séquentiels de 8 mesures à
     // 44,1 kHz par génération) : patterns identiques fusionnés,
     // intro/build toujours représentée, 4 mesures par pattern
@@ -831,7 +842,7 @@ export async function autoMaster(project: Project, genre: GenreProfile, ctx: Age
         `Garde-fou spectral (patterns représentatifs mesurés) : sub 20-60 ${(shares.sub * 100).toFixed(1)} % (cible ${Math.round(targets.sub[0] * 100)}-${Math.round(targets.sub[1] * 100)}), corps 60-120 ${(shares.low * 100).toFixed(1)} % (cible ${Math.round(targets.body[0] * 100)}-${Math.round(targets.body[1] * 100)}), 120-500 ${(shares.lowMid * 100).toFixed(1)} %, >6 kHz ${(shares.air * 100).toFixed(2)} % (cible ≤${(targets.air[1] * 100).toFixed(1)}${sparseAir !== undefined ? `, intro seule ${(sparseAir * 100).toFixed(2)} %` : ''}), side/mid ${shares.sideMid.toFixed(3)} (cible ${targets.width[0]}-${targets.width[1]}).`,
       );
       const g = spectralGuardrail(p, genre, shares, {
-        blueprint: !!palette, lockedOf, strength: 0.95, sparseAir,
+        blueprint: blueprint?.id ?? false, lockedOf, strength: 0.95, sparseAir,
       });
       if (!g.moved) {
         lines.push('Dans les cibles spectrales : aucune correction du garde-fou.');
