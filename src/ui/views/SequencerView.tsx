@@ -9,6 +9,7 @@ import { usePlayhead, useSamples } from '../hooks';
 import { Icon } from '../Icon';
 import { TrackEditor } from '../TrackEditor';
 import { StudioHero } from '../StudioHero';
+import { Tgl } from '../Chip';
 
 
 type Tool = 'note' | 'accent' | 'ghost' | 'roll2' | 'roll3' | 'trip';
@@ -93,13 +94,13 @@ const Row = memo(function Row({ track, notes, start, count, tool, selected, low,
     <div className="seq-row">
       <div className={`track-head ${selected ? 'sel' : ''}`}>
         {/* le nom est le bouton de sélection de la piste (audit X1) */}
-        <button type="button" className="name" title={track.name} aria-pressed={selected} aria-label={`Sélectionner la piste ${track.name}`} onClick={() => useStore.getState().selectTrack(track.id)}>
+        <button className="name" title={track.name} aria-pressed={selected} aria-label={`Sélectionner la piste ${track.name}`} onClick={() => useStore.getState().selectTrack(track.id)}>
           <span className="dot" style={{ background: track.color }} />
           <span className="nm-text">{track.name}</span>
         </button>
         <span className="ms">
-          <button className={`m ${track.mixer.mute ? 'on' : ''}`} aria-pressed={track.mixer.mute} onClick={() => toggle('mute')} title={`Muet ${track.name}`} aria-label={`Muet ${track.name}`}>M</button>
-          <button className={`s ${track.mixer.solo ? 'on' : ''}`} aria-pressed={track.mixer.solo} onClick={() => toggle('solo')} title={`Solo ${track.name}`} aria-label={`Solo ${track.name}`}>S</button>
+          <Tgl cls="m" on={track.mixer.mute} onClick={() => toggle('mute')} title={`Muet ${track.name}`} aria-label={`Muet ${track.name}`}>M</Tgl>
+          <Tgl cls="s" on={track.mixer.solo} onClick={() => toggle('solo')} title={`Solo ${track.name}`} aria-label={`Solo ${track.name}`}>S</Tgl>
         </span>
       </div>
       <div className="steps" style={{ gridTemplateColumns: `repeat(${count}, 1fr)`, ['--cells' as string]: count }} role="group" aria-label={`Pas de ${track.name}`}>
@@ -130,7 +131,6 @@ const Row = memo(function Row({ track, notes, start, count, tool, selected, low,
           }
           return (
             <button
-              type="button"
               key={c}
               className={`melodic-cell ${beat ? 'beat' : ''}`}
               style={{ ['--c' as string]: track.color, background: beat ? 'var(--panel3)' : undefined }}
@@ -344,7 +344,7 @@ export function SequencerView() {
       <div className="row seq-toolbar sb-primary-row">
         <div className="seg" role="group" aria-label="Outil">
           {TOOLS.map((t) => (
-            <button key={t.id} className={tool === t.id ? 'on' : ''} aria-pressed={tool === t.id} onClick={() => setTool(t.id)}>{t.label}</button>
+            <Tgl key={t.id} on={tool === t.id} onClick={() => setTool(t.id)}>{t.label}</Tgl>
           ))}
         </div>
         <div className="spacer" />

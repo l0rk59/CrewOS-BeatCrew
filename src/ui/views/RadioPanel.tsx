@@ -3,6 +3,7 @@
 import { MOODS } from '../../agents/genres';
 import { useStore } from '../../state/store';
 import { keepRadioTrack, setRadioMood, skipRadioTrack, startRadio, stopRadio } from '../../state/session';
+import { Chip } from '../Chip';
 
 export function RadioPanel() {
   const radio = useStore((s) => s.radio);
@@ -18,14 +19,13 @@ export function RadioPanel() {
       </div>
       <div className="row wrap" role="group" aria-label="Humeur de la radio" style={{ marginTop: 8 }}>
         {MOODS.map((m) => (
-          <button
+          <Chip
             key={m.id}
-            className={`chip ${radio.mood === m.id ? 'on' : ''}`}
-            aria-pressed={radio.mood === m.id}
+            on={radio.mood === m.id}
             onClick={() => setRadioMood(m.id)}
           >
             {m.label}
-          </button>
+          </Chip>
         ))}
       </div>
       <p className="small" role="status" style={{ margin: '8px 0' }}>

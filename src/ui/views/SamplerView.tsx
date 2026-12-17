@@ -361,7 +361,7 @@ export function SamplerView() {
           <div className="lib">
             {list.length === 0 && <div className="empty small">Bibliothèque vide : importe un son, enregistre le micro ou digge un disque.</div>}
             {list.map((s) => (
-              <button type="button" key={s.id} className={`lib-item ${s.id === sel?.id ? 'sel' : ''}`} aria-pressed={s.id === sel?.id} aria-label={`Sample ${s.name}, ${s.duration.toFixed(1)} secondes`} onClick={() => useStore.getState().selectSample(s.id)}>
+              <button key={s.id} className={`lib-item ${s.id === sel?.id ? 'sel' : ''}`} aria-pressed={s.id === sel?.id} aria-label={`Sample ${s.name}, ${s.duration.toFixed(1)} secondes`} onClick={() => useStore.getState().selectSample(s.id)}>
                 <Icon name={s.source === 'mic' ? 'mic' : s.source === 'digger' ? 'vinyl' : 'wave'} size={18} />
                 <span className="meta">
                   <b>{s.name}</b>

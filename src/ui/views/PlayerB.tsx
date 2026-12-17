@@ -9,6 +9,7 @@ import { usePlayhead } from '../hooks';
 import { Icon } from '../Icon';
 import { seekSong, stopPlayback, switchPlayMode, togglePlay } from '../Transport';
 import './player-b.css';
+import { Tgl } from '../Chip';
 
 /**
  * Lecteur musical direction B (premium, pièce centrale).
@@ -111,7 +112,7 @@ export function PlayerB({ compact = false }: { compact?: boolean }) {
             const len = sectionSteps(s, project.patterns.find((p) => p.id === s.patternId));
             const fill = Math.max(0, Math.min(1, (shown - starts[i]) / len));
             return (
-              <button key={s.id} type="button" className={`pb-seg ${i === curIdx ? 'on' : ''}`} style={{ flexGrow: len }}
+              <button key={s.id} className={`pb-seg ${i === curIdx ? 'on' : ''}`} style={{ flexGrow: len }}
                 aria-label={`Aller à la section ${s.name}, à ${fmt(project, starts[i])}`}
                 onClick={() => seek(starts[i])}>
                 <i style={{ width: `${fill * 100}%` }} />
@@ -134,16 +135,15 @@ export function PlayerB({ compact = false }: { compact?: boolean }) {
         </div>
 
         <div className="pb-controls">
-          <button type="button" className="pb-skip" aria-label="Section précédente" onClick={() => jumpSection(-1)}><Icon name="prev" size={26} /></button>
-          <button type="button" className={`pb-play ${playing && !paused ? 'on' : ''}`}
-            aria-label={starting && !playing ? 'Préparation… Annuler le démarrage de la lecture' : paused ? 'Reprendre la lecture' : playing ? 'Mettre en pause' : cueStep > 0 && cueMode === 'song' ? `Écouter à partir de ${fmt(project, cueStep)}` : 'Écouter le morceau'}
-            aria-pressed={playing && !paused} onClick={() => togglePlay()}>
+          <button className="pb-skip" aria-label="Section précédente" onClick={() => jumpSection(-1)}><Icon name="prev" size={26} /></button>
+          <Tgl cls="pb-play" on={playing && !paused}
+            aria-label={starting && !playing ? 'Préparation… Annuler le démarrage de la lecture' : paused ? 'Reprendre la lecture' : playing ? 'Mettre en pause' : cueStep > 0 && cueMode === 'song' ? `Écouter à partir de ${fmt(project, cueStep)}` : 'Écouter le morceau'} onClick={() => togglePlay()}>
             <Icon name={playing && !paused ? 'pause' : 'play'} size={34} />
             <span>{starting && !playing ? 'Préparation…' : paused ? 'Reprendre' : playing ? 'Pause' : 'Écouter'}</span>
-          </button>
-          <button type="button" className="pb-skip" aria-label="Section suivante" onClick={() => jumpSection(1)}><Icon name="next" size={26} /></button>
+          </Tgl>
+          <button className="pb-skip" aria-label="Section suivante" onClick={() => jumpSection(1)}><Icon name="next" size={26} /></button>
           {(playing || cueStep > 0) && (
-            <button type="button" className="pb-skip pb-stop" aria-label="Arrêter et revenir au début" onClick={() => stopPlayback()}>
+            <button className="pb-skip pb-stop" aria-label="Arrêter et revenir au début" onClick={() => stopPlayback()}>
               <Icon name="stop" size={22} />
             </button>
           )}
@@ -151,8 +151,8 @@ export function PlayerB({ compact = false }: { compact?: boolean }) {
 
         <div className="pb-row">
           <div className="seg" role="group" aria-label="Mode de lecture du lecteur">
-            <button className={playMode === 'pattern' ? 'on' : ''} aria-pressed={playMode === 'pattern'} onClick={() => switchPlayMode('pattern')}>Pattern</button>
-            <button className={playMode === 'song' ? 'on' : ''} aria-pressed={playMode === 'song'} onClick={() => switchPlayMode('song')}>Morceau</button>
+            <Tgl on={playMode === 'pattern'} onClick={() => switchPlayMode('pattern')}>Pattern</Tgl>
+            <Tgl on={playMode === 'song'} onClick={() => switchPlayMode('song')}>Morceau</Tgl>
           </div>
           <label className="pb-vol">
             <Icon name="speaker" size={18} /> Volume
