@@ -1,5 +1,5 @@
 /** ReleaseDeck — projets/releases : CRUD, checklist, progression, dates. */
-import { useMemo, useState } from 'react';
+import { Suspense, lazy, useMemo, useState } from 'react';
 import { useStore } from '../core/store';
 import { defaultChecklist, newId, refOf } from '../core/workspace';
 import type { Release, ReleaseStatus } from '../core/types';
@@ -7,6 +7,7 @@ import { CrewProposalCard, CrossActions, EmptyState, RelationsList, SendToBeatCr
 import { crewIdeaProposal } from '../core/crewDefaults';
 import { DATASET_PROVENANCE, datasetCommercialGate } from '../../unified/datasetProvenance';
 import { confirmAction } from '../../platform';
+const ProOutputPanel = lazy(() => import('./ProOutputPanel'));
 
 const STATUSES: ReleaseStatus[] = ['idée', 'production', 'mix', 'mastering', 'prête', 'publiée'];
 const PLATFORMS = ['Spotify', 'Apple Music', 'YouTube', 'Bandcamp', 'SoundCloud', 'Deezer', 'TikTok'];
@@ -132,6 +133,10 @@ export default function ReleaseDeck() {
           );
         })}
       </ul>
+
+      <Suspense fallback={<p className="muted">Chargement de la sortie pro…</p>}>
+        <ProOutputPanel />
+      </Suspense>
     </div>
   );
 }

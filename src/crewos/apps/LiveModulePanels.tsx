@@ -26,6 +26,10 @@ const RECIPES: DemoRecipe[] = ['kick', 'snare', 'hat', 'clap', 'bass', 'pad', 'a
 /** Horloge des frappes, hors render (pureté React). */
 const nowMs = (): number => performance.now();
 
+/** Animation seulement si l'utilisateur ne demande pas de la réduire. */
+const reducedMotion = (): boolean =>
+  typeof window !== 'undefined' && window.matchMedia?.('(prefers-reduced-motion: reduce)').matches;
+
 /** Grille de départ = batterie réelle du pattern hook du projet ouvert. */
 function gridFromProject(project: Project): boolean[] {
   const pattern = project.patterns.find((p) => p.part === 'hook' || p.part === 'drop')
@@ -91,20 +95,25 @@ export function LivePadPanel({ saveData }: { saveData: SaveData }) {
   };
   useEffect(() => stopLoop, []);
 
+  const tickRef = useRef(() => {
+    const step = stepRef.current % 16;
+    const current = sceneRef.current;
+    if (current.steps[step]) playDemo(RECIPES[step % RECIPES.length]!);
+    setPlayingStep(step);
+    stepRef.current++;
+  });
   const startLoop = () => {
     stopLoop();
     stepRef.current = 0;
-    const stepMs = 60000 / bpm / 4;
-    const tick = () => {
-      const step = stepRef.current % 16;
-      const current = sceneRef.current;
-      if (current.steps[step]) playDemo(RECIPES[step % RECIPES.length]!);
-      setPlayingStep(step);
-      stepRef.current++;
-    };
-    tick();
-    timerRef.current = window.setInterval(tick, stepMs);
+    tickRef.current();
+    timerRef.current = window.setInterval(tickRef.current, 60000 / bpm / 4);
   };
+  // BPM touché pendant la boucle : le tempo entendu suit le chiffre affiché.
+  useEffect(() => {
+    if (timerRef.current === null) return;
+    window.clearInterval(timerRef.current);
+    timerRef.current = window.setInterval(tickRef.current, 60000 / bpm / 4);
+  }, [bpm]);
 
   const switchScene = (next: LiveScene) => {
     if (playingStep >= 0 && next.id !== sceneId) {
@@ -121,6 +130,7 @@ export function LivePadPanel({ saveData }: { saveData: SaveData }) {
       return;
     }
     setBaseSteps(baseSteps.map((v, j) => (j === i ? !v : v)));
+    if (sceneId !== 'A') setMsg(`Grille A retouchée au pad ${i + 1} : la scène ${sceneId} vient de se régénérer depuis elle.`);
   };
 
   const toggleRecord = () => {
@@ -139,12 +149,14 @@ export function LivePadPanel({ saveData }: { saveData: SaveData }) {
       : 'Aucune frappe capturée : relance l’enregistrement et joue les pads.');
   };
 
+  const takeTimersRef = useRef<number[]>([]);
+  useEffect(() => () => { takeTimersRef.current.forEach((t) => window.clearTimeout(t)); }, []);
   const playTake = () => {
     if (!take) return;
+    takeTimersRef.current.forEach((t) => window.clearTimeout(t));
     const stepMs = 60000 / bpm / 4;
-    for (const n of take.notes) {
-      window.setTimeout(() => playDemo(RECIPES[n.pad % RECIPES.length]!), n.step * stepMs);
-    }
+    takeTimersRef.current = take.notes.map((n) =>
+      window.setTimeout(() => playDemo(RECIPES[n.pad % RECIPES.length]!), n.step * stepMs));
   };
 
   return <>
@@ -215,13 +227,17 @@ export function JamRoomPanel({ saveData }: { saveData: SaveData }) {
   const [msg, setMsg] = useState('');
   const bpm = Math.round(project.bpm) || 120;
 
+  const jamTimersRef = useRef<number[]>([]);
+  useEffect(() => () => { jamTimersRef.current.forEach((t) => window.clearTimeout(t)); }, []);
   const playResponse = (resp: JamResponse) => {
+    jamTimersRef.current.forEach((t) => window.clearTimeout(t));
+    jamTimersRef.current = [];
     const stepSec = 60 / resp.bpm / 4;
     steps.forEach((on, i) => {
-      if (on) window.setTimeout(() => playDemo(RECIPES[i % RECIPES.length]!), i * stepSec * 1000);
+      if (on) jamTimersRef.current.push(window.setTimeout(() => playDemo(RECIPES[i % RECIPES.length]!), i * stepSec * 1000));
     });
     for (const d of resp.drums) {
-      window.setTimeout(() => playDemo(d.recipe), d.step * stepSec * 1000);
+      jamTimersRef.current.push(window.setTimeout(() => playDemo(d.recipe), d.step * stepSec * 1000));
     }
     for (const n of resp.bass) playMidi(n.pitch, n.step * stepSec, Math.max(0.2, n.len * stepSec));
     for (const n of resp.melody) playMidi(n.pitch, n.step * stepSec, Math.max(0.2, n.len * stepSec));
@@ -244,6 +260,7 @@ export function JamRoomPanel({ saveData }: { saveData: SaveData }) {
       ({bpm} BPM) : basse sur la progression, mélodie en gamme dans tes respirations,
       batterie complémentaire. Chaque round monte en densité.
     </p>
+    {!steps.some(Boolean) && <p className="muted">Ta grille est vide : touche des pads pour poser ton rythme, ou lance quand même — les agents partiront de zéro et te le diront.</p>}
     <PadGrid steps={steps} label="Ta grille de jam" onTap={(i) => {
       playDemo(RECIPES[i % RECIPES.length]!);
       setSteps(steps.map((v, j) => (j === i ? !v : v)));
@@ -291,6 +308,7 @@ export function PromoClipPanel({ saveData }: { saveData: SaveData }) {
     const canvas = canvasRef.current;
     const ctx = canvas?.getContext('2d');
     if (!canvas || !ctx) return;
+    if (reducedMotion()) { drawVisualScore(ctx, canvas.width, canvas.height, score, 0.5); return; }
     let raf = 0;
     const started = performance.now();
     const draw = () => {
@@ -329,7 +347,7 @@ export function PromoClipPanel({ saveData }: { saveData: SaveData }) {
         bpm: Math.round(project.bpm),
       }, format, { size: 360, fps: 10, durationSec: Math.min(15, plan.durationSec) });
       downloadFile(`promo-${format}.gif`, new Blob([gif as BlobPart], { type: 'image/gif' }), 'image/gif');
-      setMsg(`GIF promo ${format} exporté (animé, sans audio — le WebM ci-dessous porte le son).`);
+      setMsg(`GIF promo ${format} exporté : ${Math.min(15, plan.durationSec)} s animées${plan.durationSec > 15 ? ` (plafond GIF, ton plan fait ${plan.durationSec} s)` : ''}, sans audio — le WebM ci-dessous porte le son et la durée pleine.`);
     } catch (e) {
       setMsg(`GIF impossible : ${e instanceof Error ? e.message : String(e)}`);
     } finally { setBusy(''); }
@@ -352,14 +370,14 @@ export function PromoClipPanel({ saveData }: { saveData: SaveData }) {
       const dest = ac.createMediaStreamDestination();
       source.connect(dest);
       const recording = recordPromoWebm({
-        audio, audioStream: dest.stream, durationSec: plan.durationSec, size: 720,
+        audio, audioStream: dest.stream, durationSec: plan.durationSec, size: 720, format,
         meta: { title: plan.title, artist: 'Lorenzo', genre: project.genre, bpm: Math.round(project.bpm) },
       });
       source.start();
       const blob = await recording;
       void ac.close();
       downloadFile(`promo-${format}.webm`, blob, 'video/webm');
-      setMsg(`WebM promo exporté avec l’audio de l’extrait ${plan.excerpt.sectionName} (${plan.durationSec} s).`);
+      setMsg(`WebM promo ${format} exporté avec l’audio de l’extrait ${plan.excerpt.sectionName} (${plan.durationSec} s, ${dims.w}×${dims.h} ramené au côté court 720).`);
     } catch (e) {
       setMsg(`WebM impossible : ${e instanceof Error ? e.message : String(e)}`);
     } finally { setBusy(''); }
@@ -380,8 +398,8 @@ export function PromoClipPanel({ saveData }: { saveData: SaveData }) {
           aria-pressed={duration === d} onClick={() => setDuration(d)}>{d} s</button>
       ))}
     </div>
-    <canvas ref={canvasRef} width={dims.w} height={dims.h}
-      className={`promo-canvas promo-${format}`} aria-label="Aperçu animé du clip promo" />
+    <canvas ref={canvasRef} width={dims.w} height={dims.h} role="img"
+      className={`promo-canvas promo-${format}`} aria-label={`Aperçu du clip promo ${format} (${dims.w}×${dims.h})`} />
     <p className="muted">{plan.checklist.join(' · ')}</p>
     <div className="card-actions">
       <button type="button" className="btn primary" disabled={!!busy} onClick={() => void exportWebm()}>
@@ -390,14 +408,21 @@ export function PromoClipPanel({ saveData }: { saveData: SaveData }) {
       <button type="button" className="btn" disabled={!!busy} onClick={() => void exportGif()}>
         Exporter GIF animé
       </button>
-      <button type="button" className="btn" onClick={() =>
-        canvasRef.current?.toBlob((b) => b && downloadFile('promo-poster.png', b, 'image/png'))}>
+      <button type="button" className="btn" onClick={() => {
+        const canvas = canvasRef.current;
+        if (!canvas) { setMsg('Affiche impossible : aperçu absent.'); return; }
+        canvas.toBlob((b) => {
+          if (b) { downloadFile('promo-poster.png', b, 'image/png'); setMsg('Affiche PNG exportée.'); }
+          else setMsg('Affiche impossible sur cet appareil (encodage PNG refusé).');
+        });
+      }}>
         Exporter l’affiche PNG
       </button>
       <button type="button" className="btn" onClick={() => {
-        void navigator.clipboard?.writeText(plan.caption)
+        if (!navigator.clipboard?.writeText) { setMsg(`Presse-papiers indisponible ici — légende à copier à la main : ${plan.caption}`); return; }
+        void navigator.clipboard.writeText(plan.caption)
           .then(() => setMsg('Légende copiée : colle-la dans ton post.'))
-          .catch(() => setMsg(`Légende : ${plan.caption}`));
+          .catch(() => setMsg(`Copie refusée — légende à copier à la main : ${plan.caption}`));
       }}>Copier la légende</button>
       <button type="button" className="btn" onClick={() => {
         saveData({ kind: 'promo-clip-plan', ...plan }, `Clip promo ${format} ${plan.durationSec}s — ${plan.title}`,
@@ -415,7 +440,7 @@ export function PromoClipPanel({ saveData }: { saveData: SaveData }) {
 export function VisualLabPanel({ saveData }: { saveData: SaveData }) {
   const project = useBeatStore((s) => s.project);
   const score = useMemo(() => visualScore(project), [project]);
-  const [playing, setPlaying] = useState(true);
+  const [playing, setPlaying] = useState(() => !reducedMotion());
   const [msg, setMsg] = useState('');
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
 
@@ -443,12 +468,15 @@ export function VisualLabPanel({ saveData }: { saveData: SaveData }) {
     if (!ctx) { setMsg('Canvas 2D indisponible sur cet appareil.'); return; }
     drawVisualScore(ctx, 1080, 1080, score, 0.5);
     canvas.toBlob((b) => {
-      if (b) downloadFile(`${project.name}-visuel.png`, b, 'image/png');
+      if (!b) { setMsg('Visuel PNG impossible sur cet appareil (encodage refusé), rien n’a été exporté.'); return; }
+      downloadFile(`${project.name}-visuel.png`, b, 'image/png');
       setMsg('Visuel PNG 1080×1080 exporté, dérivé des sections et densités réelles.');
     });
   };
 
+  const [recordingWebm, setRecordingWebm] = useState(false);
   const exportWebm = () => {
+    if (recordingWebm) return;
     const canvas = canvasRef.current as (HTMLCanvasElement & {
       captureStream?: (fps: number) => MediaStream;
     }) | null;
@@ -458,11 +486,23 @@ export function VisualLabPanel({ saveData }: { saveData: SaveData }) {
     }
     const wasPlaying = playing;
     setPlaying(true);
-    const recorder = new MediaRecorder(canvas.captureStream(30), { mimeType: 'video/webm' });
+    let recorder: MediaRecorder;
+    try {
+      const mimeType = ['video/webm;codecs=vp9', 'video/webm;codecs=vp8', 'video/webm']
+        .find((m) => MediaRecorder.isTypeSupported(m));
+      if (!mimeType) throw new Error('aucun codec WebM supporté');
+      recorder = new MediaRecorder(canvas.captureStream(30), { mimeType });
+    } catch (e) {
+      setPlaying(wasPlaying);
+      setMsg(`WebM non supporté sur cet appareil (${e instanceof Error ? e.message : String(e)}) : le PNG reste la sortie visuelle, dit franchement.`);
+      return;
+    }
+    setRecordingWebm(true);
     const chunks: Blob[] = [];
     recorder.ondataavailable = (e) => { if (e.data.size) chunks.push(e.data); };
     recorder.onstop = () => {
       downloadFile(`${project.name}-visuel.webm`, new Blob(chunks, { type: 'video/webm' }), 'video/webm');
+      setRecordingWebm(false);
       setPlaying(wasPlaying);
       setMsg('Visuel WebM animé exporté (8 s, sans audio — pour le clip avec son, PromoClipLab).');
     };
@@ -478,8 +518,9 @@ export function VisualLabPanel({ saveData }: { saveData: SaveData }) {
       palette dérivée de la tonique. Hauteurs = densités réelles par section,
       rangée du bas = groove par pas.
     </p>
-    <canvas ref={canvasRef} width={720} height={720}
-      className="promo-canvas promo-square" aria-label="Visuel animé du morceau" />
+    {score.totalNotes === 0 && <p className="muted">Aucune note comptée pour l’instant : génère un morceau, la partition visuelle se remplira de ses sections et densités réelles.</p>}
+    <canvas ref={canvasRef} width={720} height={720} role="img"
+      className="promo-canvas promo-square" aria-label={`Visuel du morceau : ${score.sections.length} section(s), ${score.totalNotes} notes`} />
     <ul className="feed">
       {score.sections.map((s) => (
         <li key={s.patternId + s.name}><div className="feed-item static">
@@ -493,7 +534,7 @@ export function VisualLabPanel({ saveData }: { saveData: SaveData }) {
         {playing ? '■ Figer l’animation' : '▶ Animer'}
       </button>
       <button type="button" className="btn primary" onClick={exportPng}>Exporter PNG 1080</button>
-      <button type="button" className="btn" onClick={exportWebm}>Exporter WebM animé 8 s</button>
+      <button type="button" className="btn" disabled={recordingWebm} onClick={exportWebm}>{recordingWebm ? 'Enregistrement WebM en cours…' : 'Exporter WebM animé 8 s'}</button>
       <button type="button" className="btn" onClick={() => {
         saveData({
           kind: 'visual-score', project: project.name, totalNotes: score.totalNotes,
