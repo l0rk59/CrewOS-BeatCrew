@@ -84,6 +84,8 @@ export interface PackStore {
    * l'appelant lit le fichier entier.
    */
   readHead?(path: string, maxBytes: number): Promise<Uint8Array | null>;
+  /** Taille d'un fichier sans le charger, null si absent (reprise de téléchargement). */
+  size?(path: string): Promise<number | null>;
   /** Chemins de fichiers sous un préfixe (récursif), relatifs à la racine packs/. */
   list(prefix: string): Promise<string[]>;
   /** Supprime un fichier ou un dossier entier (récursif). */
@@ -118,6 +120,11 @@ export class MemoryPackStore implements PackStore {
   async readHead(path: string, maxBytes: number): Promise<Uint8Array | null> {
     const all = this.files.get(path);
     return all ? all.subarray(0, Math.max(0, maxBytes)) : null;
+  }
+
+  async size(path: string): Promise<number | null> {
+    const all = this.files.get(path);
+    return all ? all.byteLength : null;
   }
 
   async list(prefix: string): Promise<string[]> {
@@ -252,6 +259,18 @@ export async function opfsPackStore(): Promise<PackStore | null> {
         const file = await handle.getFile();
         // slice : seuls les premiers octets sont lus depuis OPFS
         return new Uint8Array(await file.slice(0, Math.max(0, maxBytes)).arrayBuffer());
+      } catch {
+        return null;
+      }
+    },
+    async size(path) {
+      const segments = path.split('/').filter(Boolean);
+      const name = segments.pop()!;
+      const dir = await dirAt(root, segments, false);
+      if (!dir) return null;
+      try {
+        const handle = await dir.getFileHandle(name, { create: false });
+        return (await handle.getFile()).size;
       } catch {
         return null;
       }
