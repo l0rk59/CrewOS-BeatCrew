@@ -88,7 +88,7 @@ export const EMBEDDED_COMPONENTS: EmbeddedComponent[] = [
   { id: 'personal-learning', label: 'Apprentissage goût/feedback/statistiques', kind: 'personal-statistics', defaultEnabled: true, externalAppRequired: false, budget: 'agrégats compacts, pas de dataset brut en RAM' },
   { id: 'light-rag', label: 'Mémoire/RAG lexical léger', kind: 'rag', defaultEnabled: true, externalAppRequired: false, budget: '≤ 2 000 docs indexés, recherche bornée' },
   { id: 'cloud-distillation-cache', label: 'Cache + distillation cloud gratuit', kind: 'distillation', defaultEnabled: true, externalAppRequired: false, budget: '≤ 512 entrées, réutilisation locale' },
-  { id: 'tiny-embedded-models', label: 'Modèles opt-in téléchargés (runtime ONNX embarqué)', kind: 'tiny-model', defaultEnabled: false, externalAppRequired: false, budget: 'aucun poids livré (≤ 25 Mo bundle) ; e5/Qwen téléchargés en opt-in explicite vers OPFS, fallback lexical/règles' },
+  { id: 'tiny-embedded-models', label: 'Modèles téléchargés automatiquement (runtime ONNX embarqué)', kind: 'tiny-model', defaultEnabled: false, externalAppRequired: false, budget: 'aucun poids livré (≤ 25 Mo bundle) ; e5/Qwen téléchargés automatiquement en arrière-plan vers OPFS (pausable, jamais sur données mobiles détectées), fallback lexical/règles' },
   { id: 'wasm-webgpu', label: 'WebAssembly/WebGPU optionnel', kind: 'wasm-webgpu', defaultEnabled: false, externalAppRequired: false, budget: 'fallback CPU obligatoire, jamais requis' },
 ];
 
@@ -207,7 +207,7 @@ export interface RuntimeAdapter {
 
 export const RUNTIME_ADAPTERS: RuntimeAdapter[] = [
   { runtime: 'rules', label: 'Intelligence intégrée BeatCrew', defaultBaseUrl: '', openAiCompatible: false, defaultEnabled: true, externalAppRequired: false, notes: 'Socle par défaut : symbolique, règles expertes, RAG léger, statistiques, cache et distillation.' },
-  { runtime: 'onnx', label: 'Runtime ONNX embarqué, modèles opt-in (src/localai)', defaultBaseUrl: '', openAiCompatible: false, defaultEnabled: false, externalAppRequired: false, notes: 'Transformers.js + WASM local dans l’app, aucun poids livré ; e5-small (WASM) et Qwen2.5 0.5B (WebGPU shader-f16) téléchargés seulement sur activation explicite, fallback lexical/règles obligatoire.' },
+  { runtime: 'onnx', label: 'Runtime ONNX embarqué, modèles automatiques (src/localai)', defaultBaseUrl: '', openAiCompatible: false, defaultEnabled: false, externalAppRequired: false, notes: 'Transformers.js + WASM local dans l’app, aucun poids livré ; e5-small (WASM) et Qwen2.5 0.5B (WebGPU shader-f16) téléchargés automatiquement en arrière-plan à l’ouverture (réglage pausable), fallback lexical/règles obligatoire.' },
   { runtime: 'ollama', label: 'Ollama (avancé externe)', defaultBaseUrl: 'http://localhost:11434/v1', openAiCompatible: true, defaultEnabled: false, externalAppRequired: true, notes: 'Option désactivée par défaut ; jamais requise, surtout sur PC peu puissant.' },
   { runtime: 'lmstudio', label: 'LM Studio (avancé externe)', defaultBaseUrl: 'http://localhost:1234/v1', openAiCompatible: true, defaultEnabled: false, externalAppRequired: true, notes: 'Option désactivée par défaut ; jamais requise.' },
   { runtime: 'llamacpp', label: 'llama.cpp server (avancé externe)', defaultBaseUrl: 'http://localhost:8080/v1', openAiCompatible: true, defaultEnabled: false, externalAppRequired: true, notes: 'Option désactivée par défaut ; binaire externe non requis.' },

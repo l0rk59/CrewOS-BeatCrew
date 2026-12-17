@@ -1,15 +1,17 @@
-// Manifest unique des modèles locaux opt-in (remplace les trois
+// Manifest unique des modèles locaux (remplace les trois
 // catalogues parallèles incohérents). Révisions épinglées, tailles
 // exactes et sha256 (fichiers LFS) vérifiés via l'API Hugging Face
 // aux révisions épinglées le 2026-12-17, licences vérifiées.
-// Aucun téléchargement silencieux : taille + licence affichées =
-// consentement en 1 tap. Aucun poids n'est livré dans l'APK /
+// Téléchargement automatique en arrière-plan à l'ouverture (demande
+// de Lorenzo 2026-12-17), visible dans la bannière, pausable, jamais
+// sur données mobiles détectées ; réglage « automatique » dans
+// Réglages → Packs de contenu. Aucun poids n'est livré dans l'APK /
 // l'installateur : seuls le runtime ONNX (WASM ~27 Mo, ligne
 // explicite du budget bundle) et ce manifest sont embarqués ; les
-// modèles vivent en OPFS après activation explicite. C'est ce qui
+// modèles vivent en OPFS après téléchargement automatique. C'est ce qui
 // réconcilie le budget « modèle embarqué ≤ 25 Mo » de
 // local-intelligence.ts (poids LIVRÉS dans l'app : aucun) avec ces
-// modèles TÉLÉCHARGÉS en opt-in (135 / 490 Mo sur le stockage de
+// modèles TÉLÉCHARGÉS automatiquement (135 / 490 Mo sur le stockage de
 // l'utilisateur, jamais dans le bundle).
 export interface LocalModelFile {
   path: string;
