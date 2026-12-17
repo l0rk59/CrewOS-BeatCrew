@@ -168,7 +168,7 @@ export const GENRES: GenreProfile[] = [
     ],
     chordSize: [3, 4],
     drums: [
-      { role: 'kick', type: 'kick', patterns: ['x.........x.....x.....x...x.....', 'x......x..x.....x.........x..x..', 'x.....x.......x.x.....x...x.....', 'x..........x....x......x..x.....'] },
+      { role: 'kick', type: 'kick', patterns: ['x.........x.....x.....x...x.....', 'x......x..x.....x.........x..x..', 'x.....x.......x.x.....x...x.....', 'x..........x....x......x..x.....'], sound: { decay: 0.65 } },
       { role: 'snare', type: 'snare', patterns: ['........x...............x.......', '........x...............x.....x.'], sound: { tone: 0.65, decay: 0.9 } },
       { role: 'clap', type: 'clap', patterns: ['........x...............x.......'] },
       { role: 'hat', type: 'hat', accentByBeat: true, patterns: ['x.x.x.x.x.x.x.x.', 'xxxxxxxxxxxxxxxx', 'x.xxx.x.x.xxx.x.', 'x.x.x.xxx.x.x.xx'] },
@@ -365,7 +365,7 @@ export const GENRES: GenreProfile[] = [
     ],
     chordSize: [3, 4],
     drums: [
-      { role: 'kick', type: 'kick', patterns: ['x..x...x..x.....', 'x......x..x..x..', 'x..x..x...x.....', 'x..x...x..x...x.'], sound: { decay: 0.9, punch: 0.6 } },
+      { role: 'kick', type: 'kick', patterns: ['x..x...x..x.....', 'x......x..x..x..', 'x..x..x...x.....', 'x..x...x..x...x.'], sound: { decay: 0.55, punch: 0.6 } },
       { role: 'clap', type: 'clap', patterns: ['....x.......x...', '....x.......x..x'] },
       { role: 'snare', type: 'rim', name: 'Rim', patterns: ['..x..x....x..x..', '...x..x....x..x.', '..x...x...x..x..'] },
       { role: 'hat', type: 'shaker', name: 'Shaker', accentByBeat: true, patterns: ['x.xxx.xxx.xxx.xx', 'xxxxxxxxxxxxxxxx'] },
@@ -403,7 +403,7 @@ export const GENRES: GenreProfile[] = [
     ],
     chordSize: [4, 5],
     drums: [
-      { role: 'kick', type: 'kick', patterns: ['x...x...x...x...', 'x...x...x...x..x'], sound: { decay: 0.8, punch: 0.5, tone: 0.4 } },
+      { role: 'kick', type: 'kick', patterns: ['x...x...x.....x.', 'x.....x...x...x.', 'x...x.....x...x.'], sound: { decay: 0.5, punch: 0.5, tone: 0.4 } },
       { role: 'clap', type: 'clap', patterns: ['....x.......x...'] },
       { role: 'snare', type: 'woodblock', name: 'Woodblock', patterns: ['...x..x....x..x.', '..x...x...x..x..', '...x...x..x...x.'] },
       { role: 'hat', type: 'shaker', name: 'Shaker', accentByBeat: true, patterns: ['xxxxxxxxxxxxxxxx', 'x.xxx.xxx.xxx.xx'] },
@@ -417,7 +417,7 @@ export const GENRES: GenreProfile[] = [
     fills: 0.3,
     humanize: 0.025,
     bass: { preset: 'logdrum', style: 'log', glide: 0.4, octaveJumps: 0.35, low: 36, high: 55 },
-    chords: { presets: ['piano', 'epiano', 'pad'], rhythm: 'syncopated', low: 55, high: 77, presence: 1 },
+    chords: { presets: ['piano', 'epiano', 'pad'], rhythm: 'comp', low: 55, high: 77, presence: 1 },
     melody: { presets: ['piano', 'marimba', 'flute'], style: 'riff', density: 0.4, triplets: 0, presence: 0.7 },
     counter: { presets: ['pad'], presence: 0.5 },
     sampling: 0.1,

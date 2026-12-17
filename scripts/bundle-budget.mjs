@@ -88,7 +88,28 @@ const INITIAL_MAX = 500_000, INITIAL_GZIP_MAX = 155_000;
 // 3 017 Ko / gzip 941 Ko. Justifié par les panneaux packs de contenu
 // et IA locale (catalogue, téléchargeur, sonde) en chunks paresseux ;
 // graphe initial et entrée inchangés sous leurs plafonds.
-const TOTAL_MAX = 3_030_000, TOTAL_GZIP_MAX = 965_000;
+// Lecteur SFZ + packs (2026-12-17) : total 3 030 -> 3 060 Ko, gzip
+// 965 -> 980 Ko, mesurés 3 057 Ko / gzip 978 Ko. Justifié par le
+// parseur SFZ + installeur zip en flux + store OPFS, tous en chunks
+// paresseux (install ~16 Ko, store ~2 Ko) ; graphe initial et entrée
+// inchangés sous leurs plafonds. Ratchet ensuite.
+// Runtime ONNX embarqué (2026-12-17) : total 3 060 -> 3 680 Ko,
+// gzip 980 -> 1 180 Ko, mesurés 3 623 Ko / gzip 1 143 Ko. Justifié
+// par le chunk worker IA locale paresseux (552 Ko, gzip 155 Ko :
+// Transformers.js 4.3.2 + onnxruntime-web, chargé seulement quand
+// un modèle opt-in est utilisé) et le code consommateur (panneau,
+// RAG hybride, tâches bornées). Graphe initial inchangé (487 Ko /
+// gzip 145 Ko mesurés) : le premier écran ne paie rien. Ratchet
+// ensuite.
+const TOTAL_MAX = 3_680_000, TOTAL_GZIP_MAX = 1_180_000;
+// WASM ONNX assumé et affiché : +~27 Mo dans l'APK/installateur
+// (ort-wasm-simd-threaded.asyncify.wasm 26,86 Mo + factory .mjs
+// 53 Ko), asyncify seul — le .jsep.wasm n'est pas requis en
+// Transformers.js v4 et ne doit jamais être émis. C'est le prix
+// de l'IA locale dans l'app sans CDN ni app parallèle, décidé
+// avec Lorenzo (stockage 1 To) ; les poids des modèles, eux, ne
+// sont pas livrés (opt-in OPFS).
+const WASM_MAX = 28_000_000, WORKER_MAX = 600_000;
 let fail = false;
 const check = (label, value, max, hint) => {
   if (value > max) { console.error(`${label} trop lourd : ${value} > ${max}. ${hint}`); fail = true; }
@@ -99,7 +120,18 @@ check('Graphe initial', initialTotal.bytes, INITIAL_MAX, 'Un import statique a g
 check('Graphe initial gzip', initialTotal.gzip, INITIAL_GZIP_MAX, 'Un import statique a grossi le premier écran : repasser en lazy.');
 check('Total JS+CSS', grandTotal.bytes, TOTAL_MAX, 'Le poids embarqué (APK/installateur) dérive : auditer les chunks paresseux.');
 check('Total JS+CSS gzip', grandTotal.gzip, TOTAL_GZIP_MAX, 'Le poids embarqué (APK/installateur) dérive : auditer les chunks paresseux.');
-for (const r of rows) if (r.bytes > ANY_MAX) { console.error(`Chunk trop lourd : ${r.f} ${r.bytes} > ${ANY_MAX}`); fail = true; }
+for (const r of rows) {
+  // Le worker IA locale a son propre plafond explicite (runtime
+  // ONNX paresseux) ; tous les autres chunks gardent ANY_MAX.
+  const max = /^worker-.*\.js$/.test(r.f) ? WORKER_MAX : ANY_MAX;
+  if (r.bytes > max) { console.error(`Chunk trop lourd : ${r.f} ${r.bytes} > ${max}`); fail = true; }
+}
+const wasmFiles = readdirSync(assets).filter((f) => /\.(wasm|mjs)$/.test(f));
+const wasmTotal = wasmFiles.reduce((acc, f) => acc + statSync(join(assets, f)).size, 0);
+console.log(`Runtime ONNX WASM (${wasmFiles.join(', ') || 'aucun'}) : ${Math.round(wasmTotal / 1e6 * 100) / 100} Mo assumés dans l'APK/installateur.`);
+check('WASM ONNX', wasmTotal, WASM_MAX, 'Un seul WASM asyncify doit être émis ; auditer les assets du worker IA locale.');
+if (wasmFiles.some((f) => f.includes('jsep'))) { console.error('WASM jsep émis : non requis en Transformers.js v4, ne pas embarquer.'); fail = true; }
+if (!wasmFiles.some((f) => f.endsWith('.wasm'))) { console.error('WASM ONNX absent du build : le runtime IA locale ne peut pas démarrer hors ligne.'); fail = true; }
 for (const r of rows.filter((x) => /^index-.*\.css$/.test(x.f))) {
   console.log(`${r.f}\t${Math.round(r.bytes / 1024)} Ko (CSS entrée)`);
   check('CSS d’entrée', r.bytes, ENTRY_CSS_MAX, 'Split CSS requis.');

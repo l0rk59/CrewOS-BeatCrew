@@ -275,5 +275,19 @@ export function generateBass(key: KeySignature, chords: ChordInfo[], kick: Note[
     slides += glide ? 2 : 0;
   }
   kept.sort((a, b) => a.step - b.step);
+  // trou avant le kick (808/log) : la note se relâche ~1/3 de pas avant
+  // le prochain coup de kick au lieu de le recouvrir — le kick respire,
+  // le sub ne tient pas toute la mesure (anti-cartoon, sub 70 % → cible)
+  if (p.style === '808' || p.style === 'drill808' || p.style === 'log') {
+    const kickSteps = [...new Set(kick.map((k) => Math.round(k.step)))].sort((a, b) => a - b);
+    for (let i = 0; i < kept.length; i++) {
+      const n = kept[i];
+      const nextKick = kickSteps.find((k) => k > n.step + 0.5 && k < n.step + n.len + 0.35);
+      const slidesInto = kept[i + 1]?.slide && Math.abs((kept[i + 1]?.step ?? -99) - (nextKick ?? -98)) < 0.01;
+      if (nextKick !== undefined && !slidesInto) {
+        n.len = Math.max(0.5, Math.round((nextKick - n.step - 0.35) * 100) / 100);
+      }
+    }
+  }
   return { notes: kept, report: `${kept.length} notes de basse (${p.style})${slides ? `, ${slides} glissé${slides > 1 ? 's' : ''}` : ''}` };
 }

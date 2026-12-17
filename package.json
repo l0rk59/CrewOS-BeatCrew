@@ -55,12 +55,17 @@
     "vite": "^8.4.1",
     "vitest": "^5.1.2"
   },
+  "overrides": {
+    "onnxruntime-node": "file:../../../tools/stubs/onnxruntime-node",
+    "sharp": "file:../../../tools/stubs/sharp"
+  },
   "dependencies": {
     "@anthropic-ai/sdk": "^1.17.0",
     "@breezystack/lamejs": "^1.2.7",
     "@capacitor/core": "^9.1.0",
     "@capacitor/filesystem": "^9.0.0",
     "@capacitor/share": "^9.0.2",
+    "@huggingface/transformers": "4.3.2",
     "fflate": "^0.8.4",
     "immer": "^10.2.0",
     "react": "^19.3.1",
