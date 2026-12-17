@@ -17,10 +17,30 @@
 // écrite — sinon une nappe plaquée en retard déborde sur l'accord
 // suivant et frotte en demi-ton contre lui (régression v6 : pocket
 // pad porté à 0,10, harmonie mesurée 63 sur trap joyeux graine 1004).
+//
+// Lot D (2026-12-17, « trop faux instruments ») : cette couche connaît
+// désormais la FAMILLE de l'instrument (instrument.ts), pas seulement
+// le rôle. Avant, une flûte réattaquait chaque note comme un piano
+// (aucun slide posé hors basse), un chœur tenait 8 mesures sans
+// respirer, une guitare plaquait des voicings de piano injouables
+// (clusters mesurés sur 69–100 % des accords guitare générés) et une
+// mitraillette écrite restait une mitraillette jouée. Interprétation
+// par famille, toujours bornée et réversible note à note : legato mono
+// en slide audible, notes communes liées (cordes/chœur/cuivres),
+// respirations de souffle posées, voicings guitare repliés en drop-2
+// (classe de hauteur inchangée), polyphonie impossible ramenée au
+// jouable, registre franchement injouable replié par octave, suites
+// mitraillette accentuées comme une main. Seule exception bornée à
+// l'invariant ci-dessus : le legato des voix soutenues déborde de
+// ≤ 0,3 pas sur la note suivante (crossfade d'archet/souffle réel).
 
-import type { Note, Project, TrackRole } from '../../core/types';
+import type { Note, Project, Track, TrackRole } from '../../core/types';
 import type { Rng } from '../../core/random';
 import { clamp } from '../../core/util';
+import {
+  foldIntoRange, instrumentProfileOf, machineGunRuns, onsetGroups,
+  selectPlayableGroup, type InstrumentProfile,
+} from './instrument';
 
 /** Pocket de base par rôle, en pas de double-croche (positif = laid-back). */
 const POCKET: Partial<Record<TrackRole, number>> = {
@@ -75,6 +95,302 @@ export interface PerformanceStats {
    * traîne. C'est l'imperfection corrélée, pas du jitter indépendant.
    */
   timingVelocityCorrelation: number;
+  /** liaisons legato posées (slide mono + chevauchements soutenus) */
+  legatoLinks: number;
+  /** notes communes liées entre accords au lieu d'être réattaquées */
+  commonTonesMerged: number;
+  /** respirations de souffle posées (vents/cuivres/chœur) */
+  breathsTaken: number;
+  /** notes retirées car physiquement impossibles simultanément */
+  impossibleDropped: number;
+  /** voicings repliés en jouable (drop-2 guitare, cluster grave) */
+  voicingsRepaired: number;
+  /** notes repliées par octave dans le registre confortable */
+  rangeFolded: number;
+  /** suites mitraillette accentuées comme une main */
+  machineRunsShaped: number;
+}
+
+interface FamilyCounters {
+  legatoLinks: number;
+  commonTonesMerged: number;
+  breathsTaken: number;
+  impossibleDropped: number;
+  voicingsRepaired: number;
+  rangeFolded: number;
+  machineRunsShaped: number;
+}
+
+const newCounters = (): FamilyCounters => ({
+  legatoLinks: 0, commonTonesMerged: 0, breathsTaken: 0, impossibleDropped: 0,
+  voicingsRepaired: 0, rangeFolded: 0, machineRunsShaped: 0,
+});
+
+/** Un voicing est-il injouable/boueux pour cette famille ? */
+function voicingBad(pitches: number[], profile: InstrumentProfile): boolean {
+  const ps = [...new Set(pitches)].sort((a, b) => a - b);
+  if (ps.length < 2) return false;
+  if (profile.maxSpan > 0 && ps[ps.length - 1] - ps[0] > profile.maxSpan) return true;
+  for (let i = 1; i < ps.length; i++) {
+    const gap = ps[i] - ps[i - 1];
+    if (gap <= 2 && (ps[i - 1] < 50 || profile.clusterSensitive)) return true;
+    if (gap === 1 && ps[i - 1] < 55) return true;
+  }
+  return false;
+}
+
+/**
+ * Interprétation par famille d'instrument, en place sur les notes déjà
+ * replacées au pocket. Retourne la liste filtrée (notes impossibles et
+ * notes communes réattaquées retirées).
+ */
+function interpretFamily(
+  played: Note[], track: Track, profile: InstrumentProfile,
+  bpm: number, rng: Rng, counters: FamilyCounters,
+): Note[] {
+  let notes = [...played].sort((a, b) => a.step - b.step || a.pitch - b.pitch);
+
+  // Registre franchement injouable : repli par octave (harmonie intacte).
+  if (profile.range) {
+    for (const n of notes) {
+      const folded = foldIntoRange(n.pitch, profile.range);
+      if (folded !== n.pitch) { n.pitch = folded; counters.rangeFolded++; }
+    }
+  }
+
+  // Voicings jouables : guitare (clusters de piano), clusters graves
+  // (boue piano/orgue), écarts démesurés. On essaie les gestes réels —
+  // drop-2 (voix sous le chant à l'octave basse), voix intérieure
+  // relevée d'une octave — classe de hauteur toujours intacte, sinon
+  // retrait de la note de cluster.
+  {
+    const drop = new Set<Note>();
+    for (const group of onsetGroups(notes)) {
+      if (group.length < 3 || !voicingBad(group.map((n) => n.pitch), profile)) continue;
+      const byPitch = [...group].sort((a, b) => a.pitch - b.pitch);
+      const inner = byPitch.slice(1, -1);
+      const moves: Array<[Note, number]> = [
+        [byPitch[byPitch.length - 2], -12],
+        ...inner.map((n) => [n, 12] as [Note, number]),
+        ...inner.map((n) => [n, -12] as [Note, number]),
+      ];
+      let repaired = false;
+      for (const [cand, delta] of moves) {
+        if (!cand) continue;
+        const trial = group.map((n) => (n === cand ? n.pitch + delta : n.pitch));
+        const inRange = !profile.range
+          || (cand.pitch + delta >= profile.range[0] - 4 && cand.pitch + delta <= profile.range[1] + 4);
+        if (inRange && !voicingBad(trial, profile)) {
+          cand.pitch += delta;
+          counters.voicingsRepaired++;
+          repaired = true;
+          break;
+        }
+      }
+      if (!repaired) {
+        // Retirer la note haute du cluster le plus serré (jamais la
+        // basse ni le chant) : l'accord reste, la main aussi.
+        for (let i = 1; i < byPitch.length - 1; i++) {
+          if (byPitch[i].pitch - byPitch[i - 1].pitch <= 2) {
+            drop.add(byPitch[i]);
+            counters.voicingsRepaired++;
+            break;
+          }
+        }
+      }
+    }
+    if (drop.size) notes = notes.filter((n) => !drop.has(n));
+  }
+
+  // Polyphonie impossible à l'attaque : garder basse + chant + voix
+  // intérieures fortes, comme des doigts.
+  {
+    const keep = new Set<Note>();
+    for (const group of onsetGroups(notes)) {
+      const playable = selectPlayableGroup(group, profile.maxPoly);
+      counters.impossibleDropped += group.length - playable.length;
+      for (const n of playable) keep.add(n);
+    }
+    notes = notes.filter((n) => keep.has(n));
+  }
+  // Tenues qui s'empilent au-delà du possible (violoncelle à 3 voix
+  // soutenues, section qui gonfle) : la voix la plus faible se tait à
+  // l'entrée de la nouvelle. Mono choké exclu : le moteur coupe déjà.
+  if (profile.polyMode === 'sounding' && profile.maxPoly > 1) {
+    for (const group of onsetGroups(notes)) {
+      const at = group[0].step;
+      const active = notes.filter((n) => n.step < at - 0.26 && n.step + n.len > at + 0.26);
+      const excess = active.length + group.length - profile.maxPoly;
+      if (excess <= 0) continue;
+      const weakest = [...active].sort((a, b) => a.vel - b.vel).slice(0, excess);
+      for (const n of weakest) {
+        n.len = Math.max(0.05, at - n.step);
+        counters.impossibleDropped++;
+      }
+    }
+  }
+
+  // Notes communes liées : cordes/chœur/cuivres ne réattaquent pas une
+  // hauteur tenue d'un accord à l'autre, ils la lient. Pas la nappe
+  // synthé : sa réattaque est un swell voulu, et prolonger la note
+  // au-delà de sa fin écrite casse l'invariant harmonie v6 (débordement
+  // sur la mesure suivante).
+  if (
+    profile.legato === 'common'
+    && ['cordes-frottees', 'choeur', 'cuivres'].includes(profile.family)
+  ) {
+    const groups = onsetGroups(notes);
+    const drop = new Set<Note>();
+    for (let gi = 1; gi < groups.length; gi++) {
+      for (const n of groups[gi]) {
+        const prev = groups[gi - 1].find(
+          (p) => p.pitch === n.pitch && p.len >= 2 && p.step + p.len >= n.step - 1.01,
+        );
+        if (prev && !drop.has(prev)) {
+          prev.len = Math.max(prev.len, n.step + n.len - prev.step);
+          drop.add(n);
+          counters.commonTonesMerged++;
+        }
+      }
+    }
+    if (drop.size) notes = notes.filter((n) => !drop.has(n));
+  }
+
+  // Respiration : vents/cuivres/chœur ne tiennent pas un souffle
+  // infini. On pose une vraie respiration (silence ≥ 1,2 pas, relâche
+  // avant, reprise douce) près d'une frontière de phrase.
+  if (profile.breathSec) {
+    const stepSec = 60 / Math.max(30, bpm) / 4;
+    const breathSteps = profile.breathSec / stepSec;
+    for (let iter = 0; iter < 6; iter++) {
+      const intervals = notes
+        .map((n) => [n.step, n.step + n.len] as [number, number])
+        .sort((a, b) => a[0] - b[0]);
+      if (!intervals.length) break;
+      let spanStart = intervals[0][0];
+      let spanEnd = intervals[0][1];
+      let longSpan: [number, number] | null = null;
+      for (const [s, e] of intervals.slice(1)) {
+        if (s - spanEnd >= 1.5) {
+          if (spanEnd - spanStart > breathSteps) { longSpan = [spanStart, spanEnd]; break; }
+          spanStart = s; spanEnd = e;
+        } else spanEnd = Math.max(spanEnd, e);
+      }
+      if (!longSpan && spanEnd - spanStart > breathSteps) longSpan = [spanStart, spanEnd];
+      if (!longSpan) break;
+      const target = longSpan[0] + breathSteps * 0.82;
+      const groups = onsetGroups(notes).filter(
+        (g) => g[0].step > longSpan![0] + breathSteps * 0.5 && g[0].step < longSpan![1] - 2,
+      );
+      if (!groups.length) break;
+      const score = (x: Note[]) =>
+        Math.abs(x[0].step - target) - (Math.round(x[0].step) % 16 === 0 ? 6 : Math.round(x[0].step) % 8 === 0 ? 3 : 0);
+      const candidates = [...groups].sort((a, b) => score(a) - score(b));
+      let cut = false;
+      for (const chosen of candidates) {
+        const at = chosen[0].step;
+        // Silence de 2 pas : une vraie respiration, pas un trou d'attaque
+        // (l'analyse compte un souffle à partir de 1,5 pas de silence).
+        for (const n of notes) {
+          if (n.step < at - 0.26 && n.step + n.len > at - 2) {
+            n.len = Math.max(0.4, at - 2 - n.step);
+            n.vel = clamp(n.vel * 0.93, 0.05, 1);
+            cut = true;
+          }
+        }
+        if (cut) {
+          for (const n of chosen) n.vel = clamp(n.vel * 0.95, 0.05, 1);
+          counters.breathsTaken++;
+          break;
+        }
+      }
+      if (!cut) break;
+    }
+  }
+
+  // Legato mono audible : vents/cuivre solo/lead lient les notes qui se
+  // touchent (slide = chaîne de hauteur du moteur), sauf réarticulation
+  // idiomatique — même hauteur répétée, grand saut, temps fort accentué.
+  // La basse garde ses slides d'agent (808), on n'y touche pas.
+  if (profile.legato === 'slide' && profile.family !== 'basse') {
+    const line = onsetGroups(notes).map((g) => g[0]);
+    for (let i = 1; i < line.length; i++) {
+      const prev = line[i - 1];
+      const n = line[i];
+      if (n.slide) continue;
+      const gap = n.step - (prev.step + prev.len);
+      const interval = Math.abs(n.pitch - prev.pitch);
+      if (gap > 0.55 || gap < -1 || interval === 0 || interval > 12) continue;
+      const strongBeat = Math.round(n.step) % 16 === 0 && n.vel >= prev.vel;
+      const p = strongBeat ? 0.25 : interval <= 2 ? 0.78 : interval <= 7 ? 0.55 : 0.35;
+      if (!rng.chance(p)) continue;
+      if (gap > 0) prev.len += gap;
+      n.slide = true;
+      n.vel = clamp(n.vel * 0.96, 0.05, 1);
+      counters.legatoLinks++;
+      if (!n.ornament && interval <= 2 && rng.chance(0.25)) n.ornament = 'legato';
+    }
+  }
+  // Legato des voix soutenues polyphoniques en ligne mélodique :
+  // chevauchement bref, comme un archet qui change de corde.
+  if (
+    profile.legato === 'overlap'
+    || (profile.legato === 'common' && ['melody', 'counter'].includes(track.role)
+      && ['cordes-frottees', 'choeur', 'cuivres'].includes(profile.family))
+  ) {
+    const line = onsetGroups(notes).filter((g) => g.length === 1).map((g) => g[0]);
+    for (let i = 1; i < line.length; i++) {
+      const prev = line[i - 1];
+      const n = line[i];
+      const gap = n.step - (prev.step + prev.len);
+      if (gap > 0.6 || gap < -0.3 || n.pitch === prev.pitch) continue;
+      if (!rng.chance(0.7)) continue;
+      prev.len += Math.min(0.3, gap + 0.18);
+      counters.legatoLinks++;
+      if (!n.ornament && Math.abs(n.pitch - prev.pitch) <= 2 && rng.chance(0.25)) {
+        n.ornament = 'legato';
+      }
+    }
+  }
+
+  // Mitraillette accentuée comme une main : accent, relâche, rebond —
+  // la répétition reste, la machine s'en va.
+  // Seuil vélocité relâché : l'arc de phrase a déjà bougé les
+  // vélocités, la suite écrite reste une mitraillette à accentuer.
+  for (const run of machineGunRuns(notes, { velRange: 0.35 })) {
+    const sorted = [...notes].sort((a, b) => a.step - b.step || a.pitch - b.pitch);
+    const velShape = [1.07, 0.93, 0.98, 0.9];
+    const lenShape = [1, 0.82, 0.95, 0.78];
+    run.forEach((idx, k) => {
+      const n = sorted[idx];
+      if (!n) return;
+      n.vel = clamp(n.vel * velShape[k % 4], 0.05, 1);
+      if (k > 0) {
+        n.len = Math.max(0.2, n.len * lenShape[k % 4]);
+        n.step += [0, 0.012, -0.008, 0.016][k % 4];
+      }
+    });
+    counters.machineRunsShaped++;
+  }
+
+  // Ornements idiomatiques sobres, seulement là où aucun n'est écrit :
+  // vibrato tardif des longues tenues soutenues, rasgueado occasionnel
+  // des accords de guitare (étalement rendu par le scheduler).
+  for (const n of notes) {
+    if (!n.ornament && n.len >= 10
+      && ['vents', 'cuivres', 'cordes-frottees', 'choeur'].includes(profile.family)) {
+      n.ornament = 'vibrato';
+    }
+  }
+  if (profile.family === 'guitare') {
+    for (const group of onsetGroups(notes)) {
+      if (group.length >= 3 && group.every((n) => !n.ornament) && rng.chance(0.2)) {
+        for (const n of group) n.ornament = 'rasgueado';
+      }
+    }
+  }
+
+  return notes.sort((a, b) => a.step - b.step || a.pitch - b.pitch);
 }
 
 export function applyPerformance(
@@ -92,6 +408,7 @@ export function applyPerformance(
   let bassLocked = 0;
   let bassNotes = 0;
   let breaths = 0;
+  const family = newCounters();
   const offsets: number[] = [];
   const vels: number[] = [];
   const velFactors: number[] = [];
@@ -114,6 +431,7 @@ export function applyPerformance(
       const src = pattern.notes[track.id];
       if (!src || src.length === 0) continue;
 
+      const profile = instrumentProfileOf(track);
       const sorted = [...src].sort((a, b) => a.step - b.step || a.pitch - b.pitch);
       // Dérive lente corrélée par piste : le placement glisse comme
       // chez un musicien, il ne saute pas au hasard note à note.
@@ -180,12 +498,20 @@ export function applyPerformance(
           }
         } else {
           offset = pocket;
-          // Plaqué d'accord : étalement grave → aigu, comme des doigts.
-          if (track.role === 'chords' || track.role === 'pad') {
+          // Plaqué d'accord : étalement selon la famille — cordes de
+          // guitare balayées, section de cordes/chœur qui entre en
+          // éventail, clavier quasi ensemble avec le chant un cheveu
+          // devant (melody lead du pianiste).
+          if (track.role === 'chords' || track.role === 'pad' || profile?.family === 'guitare') {
             const group = groups.get(Math.round(n.step * 4)) ?? [n];
             if (group.length > 1) {
               const rank = [...group].sort((a, b) => a.pitch - b.pitch).indexOf(n);
-              offset += rank * (track.role === 'pad' ? 0.035 : 0.025);
+              if (profile?.family === 'guitare') offset += rank * 0.04;
+              else if (profile?.family === 'clavier') {
+                offset += rank === group.length - 1 ? -0.01 : rank * 0.012;
+              } else if (profile && ['cordes-frottees', 'choeur', 'cuivres'].includes(profile.family)) {
+                offset += rank * 0.032;
+              } else offset += rank * (track.role === 'pad' ? 0.035 : 0.025);
             }
           }
           // Entrée de phrase : on se pose, légèrement derrière. Après
@@ -277,7 +603,9 @@ export function applyPerformance(
         velFactors.push(velFactor);
         return { ...n, step, vel, len };
       });
-      outNotes[track.id] = played.sort((a, b) => a.step - b.step);
+      outNotes[track.id] = profile
+        ? interpretFamily(played, track, profile, project.bpm, rng, family)
+        : played.sort((a, b) => a.step - b.step);
     }
     return { ...pattern, notes: outNotes };
   });
@@ -309,9 +637,25 @@ export function applyPerformance(
     bassNotes,
     breaths,
     timingVelocityCorrelation: correlation,
+    legatoLinks: family.legatoLinks,
+    commonTonesMerged: family.commonTonesMerged,
+    breathsTaken: family.breathsTaken,
+    impossibleDropped: family.impossibleDropped,
+    voicingsRepaired: family.voicingsRepaired,
+    rangeFolded: family.rangeFolded,
+    machineRunsShaped: family.machineRunsShaped,
   };
+  const familyBits = [
+    family.legatoLinks ? `${family.legatoLinks} liaisons legato (vents/cordes)` : '',
+    family.commonTonesMerged ? `${family.commonTonesMerged} notes communes liées` : '',
+    family.breathsTaken ? `${family.breathsTaken} respirations de souffle` : '',
+    family.voicingsRepaired ? `${family.voicingsRepaired} voicings rendus jouables` : '',
+    family.impossibleDropped ? `${family.impossibleDropped} notes impossibles retirées` : '',
+    family.rangeFolded ? `${family.rangeFolded} notes repliées dans le registre` : '',
+    family.machineRunsShaped ? `${family.machineRunsShaped} suites mitraillette accentuées` : '',
+  ].filter(Boolean).join(', ');
   const lines = [
-    `Interprétation humaine : ${notes} notes mélodiques/basse replacées au pocket de chaque instrument (mélodie derrière le temps, arpège qui pousse, accords plaqués grave→aigu, arc dynamique dans chaque phrase, ${breaths} respirations avant reprise, placement et dynamique corrélés), basse calée sur le placement réel du kick ${bassLocked}/${bassNotes} fois. Dispersion de placement ±${stats.timingSd.toFixed(3)} pas, dynamique de phrase ±${(stats.velocitySd * 100).toFixed(0)} %. Tout reste éditable note à note.`,
+    `Interprétation humaine : ${notes} notes mélodiques/basse replacées au pocket de chaque instrument (mélodie derrière le temps, arpège qui pousse, accords plaqués grave→aigu, arc dynamique dans chaque phrase, ${breaths} respirations avant reprise, placement et dynamique corrélés), basse calée sur le placement réel du kick ${bassLocked}/${bassNotes} fois.${familyBits ? ` Jeu par famille : ${familyBits}.` : ''} Dispersion de placement ±${stats.timingSd.toFixed(3)} pas, dynamique de phrase ±${(stats.velocitySd * 100).toFixed(0)} %. Tout reste éditable note à note.`,
   ];
   return { project: { ...project, patterns }, stats, lines };
 }
