@@ -3,6 +3,7 @@ import { useStore } from './core/store';
 import type { AppId } from './core/types';
 import { APP_LABELS } from './core/types';
 import Hub from './apps/Hub';
+import { AutonomyOptions } from './apps/shared';
 import SampleVault from './apps/SampleVault';
 import IdeaCatcher from './apps/IdeaCatcher';
 import MindCrew from './apps/MindCrew';
@@ -126,8 +127,7 @@ export default function App({ embeddedRoute, hideSidebar = false, onRouteChange 
         <label className="check"><input type="checkbox" checked={Boolean(a11y.contrast)} onChange={(e) => setA11y({ ...a11y, contrast: e.target.checked })} /> Contraste renforcé</label>
         <label>Autonomie du studio
           <select value={autonomy} onChange={(e) => setAutonomy(e.target.value as AutonomyLevel)}>
-            <option value="manuel">Manuel</option><option value="assisté">Assisté</option>
-            <option value="autonome créatif">Autonome créatif</option><option value="autonome studio">Autonome studio</option>
+            <AutonomyOptions/>
           </select>
         </label>
         <label className="check"><input type="checkbox" checked={killSwitch} onChange={(e) => setKillSwitch(e.target.checked)} /> Coupe-circuit autonomie{killSwitch ? ' (actif : autonomie coupée)' : ''}</label>

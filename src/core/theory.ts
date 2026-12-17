@@ -302,9 +302,7 @@ export function transposeInterval(fromRoot: number, toRoot: number): number {
 }
 
 /** Bounds x to [lo, hi] (0..1 by default). The one clamp of the codebase. */
-export function clamp(x: number, lo = 0, hi = 1): number {
-  return x < lo ? lo : x > hi ? hi : x;
-}
+export { clamp } from './util';
 
 export function dbToGain(db: number): number {
   return Math.pow(10, db / 20);
