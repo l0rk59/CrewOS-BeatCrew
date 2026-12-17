@@ -10,6 +10,8 @@ public class MainActivity extends BridgeActivity {
     protected void onCreate(Bundle savedInstanceState) {
         // the API key, encrypted by the Android Keystore
         registerPlugin(SecureStorePlugin.class);
+        // deep links beatcrew:// (retour OAuth Spotify) + navigateur système
+        registerPlugin(AppLinksPlugin.class);
         super.onCreate(savedInstanceState);
         EdgeToEdge.enable(this);
     }

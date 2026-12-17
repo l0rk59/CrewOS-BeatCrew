@@ -44,6 +44,35 @@ def junitVersion = rootProject.ext.junitVersion
 def androidxJunitVersion = rootProject.ext.androidxJunitVersion
 def androidxEspressoCoreVersion = rootProject.ext.androidxEspressoCoreVersion
 
+// Signature release (point 8) : keystore de Lorenzo, jamais dans le dépôt.
+// Sources, par priorité : propriétés Gradle injectées par la CI
+// (android.injected.signing.*), variables d'environnement
+// (ANDROID_KEYSTORE_PATH/PASSWORD/ALIAS/KEY_PASSWORD), ou fichier local
+// android/key.properties (gitignoré, modèle : key.properties.example).
+// Sans aucune source, le build release reste NON SIGNÉ et le dit dans le
+// log — jamais de fausse signature, jamais de clé générée en douce.
+def beatcrewKeyProps = new Properties()
+def beatcrewKeyPropsFile = rootProject.file('key.properties')
+if (beatcrewKeyPropsFile.exists()) {
+    beatcrewKeyPropsFile.withInputStream { beatcrewKeyProps.load(it) }
+}
+def beatcrewStoreFile = project.findProperty('android.injected.signing.store.file')?.toString()
+    ?: System.getenv('ANDROID_KEYSTORE_PATH')
+    ?: beatcrewKeyProps.getProperty('storeFile')
+def beatcrewStorePassword = project.findProperty('android.injected.signing.store.password')?.toString()
+    ?: System.getenv('ANDROID_KEYSTORE_PASSWORD')
+    ?: beatcrewKeyProps.getProperty('storePassword')
+def beatcrewKeyAlias = project.findProperty('android.injected.signing.key.alias')?.toString()
+    ?: System.getenv('ANDROID_KEY_ALIAS')
+    ?: beatcrewKeyProps.getProperty('keyAlias')
+def beatcrewKeyPassword = project.findProperty('android.injected.signing.key.password')?.toString()
+    ?: System.getenv('ANDROID_KEY_PASSWORD')
+    ?: beatcrewKeyProps.getProperty('keyPassword')
+def beatcrewSigningReady = beatcrewStoreFile && beatcrewStorePassword && beatcrewKeyAlias && beatcrewKeyPassword
+if (!beatcrewSigningReady) {
+    logger.lifecycle('CrewOS BeatCrew : signature release NON configurée (keystore absent) — APK/AAB release non signés. Voir docs/PUBLICATION.md.')
+}
+
 android {
     namespace = "app.beatcrew.studio"
     compileSdk = rootProject.ext.compileSdkVersion
@@ -59,10 +88,27 @@ android {
             ignoreAssetsPattern = '!.svn:!.git:!.ds_store:!*.scc:.*:!CVS:!thumbs.db:!picasa.ini:!*~'
         }
     }
+    signingConfigs {
+        if (beatcrewSigningReady) {
+            release {
+                storeFile file(beatcrewStoreFile)
+                storePassword beatcrewStorePassword
+                keyAlias beatcrewKeyAlias
+                keyPassword beatcrewKeyPassword
+                // Signature v2/v3 (rotation de clé possible plus tard)
+                enableV2Signing true
+                enableV3Signing true
+            }
+        }
+    }
     buildTypes {
         release {
             minifyEnabled true
+            shrinkResources true
             proguardFiles getDefaultProguardFile('proguard-android-optimize.txt'), 'proguard-rules.pro'
+            if (beatcrewSigningReady) {
+                signingConfig signingConfigs.release
+            }
         }
     }
 }
