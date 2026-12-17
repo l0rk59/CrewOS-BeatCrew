@@ -11,7 +11,7 @@
 
 import { useEffect, useRef, useState, type ReactNode } from 'react';
 import { GENRES, MOODS } from '../../agents/genres';
-import { FAMILIES, familyOfGenre, subgenreById, subgenresOf, type FamilyId } from '../../agents/subgenres';
+import { FAMILIES, SUBGENRES, familyOfGenre, subgenreById, subgenresOf, type FamilyId } from '../../agents/subgenres';
 import { CREW, type AgentEvent, type Brief, type SamplingChoice, type Structure } from '../../agents/types';
 import { NOTE_NAMES_FR, SCALE_LABELS, keyLabel } from '../../core/theory';
 import type { ReferenceTrack, ScaleName } from '../../core/types';
@@ -366,8 +366,8 @@ export function AgentsView() {
           </div>
 
           <div className="field">
-            <label>Univers et sous-genre</label>
-            <div className="row wrap" role="group" aria-label="Univers">
+            <span className="label" id="lbl-univers">Univers et sous-genre ({SUBGENRES.length} sous-genres réglables)</span>
+            <div className="row wrap" role="group" aria-labelledby="lbl-univers">
               {FAMILIES.map((f) => (
                 <button key={f.id} className={`chip ${family === f.id && sub ? 'on' : ''}`} aria-pressed={family === f.id && !!sub} onClick={() => pickFamily(f.id)}>{f.label}</button>
               ))}
@@ -403,10 +403,10 @@ export function AgentsView() {
           </div>
 
           <div className="field">
-            <label>Style</label>
-            <div className="genres" ref={genresRef}>
+            <span className="label" id="lbl-style">Style</span>
+            <div className="genres" ref={genresRef} role="group" aria-labelledby="lbl-style">
               {GENRES.map((x) => (
-                <button key={x.id} className={`genre ${genre === x.id ? 'on' : ''}`} aria-pressed={genre === x.id} onClick={() => { setGenre(x.id); if (sub && sub.genre !== x.id) pickSubgenre(''); }} title={x.description}>
+                <button key={x.id} className={`genre ${genre === x.id ? 'on' : ''}`} aria-pressed={genre === x.id} onClick={() => { setGenre(x.id); if (sub && sub.genre !== x.id) { if (styleLocked) useStore.getState().toast(`Style changé : le verrou « ${sub.label} » est levé, retour en automatique pour le sous-genre.`); pickSubgenre(''); } }} title={x.description}>
                   <b>{x.name}</b>
                   <span>{x.bpm[0]}–{x.bpm[1]} BPM</span>
                 </button>
@@ -416,8 +416,8 @@ export function AgentsView() {
           </div>
 
           <div className="field">
-            <label>Ambiance</label>
-            <div className="row wrap">
+            <span className="label" id="lbl-ambiance">Ambiance</span>
+            <div className="row wrap" role="group" aria-labelledby="lbl-ambiance">
               {MOODS.map((m) => (
                 <button key={m.id} className={`chip ${mood === m.id ? 'on' : ''}`} aria-pressed={mood === m.id} onClick={() => setMood(m.id)}>{m.label}</button>
               ))}
@@ -451,14 +451,14 @@ export function AgentsView() {
             >
               <div className="row wrap" style={{ gap: 14 }}>
                 <div className="field">
-                  <label>Structure</label>
+                  <span className="label">Structure</span>
                   <div className="seg" role="group" aria-label="Structure">
                     <button className={structure === 'loop' ? 'on' : ''} aria-pressed={structure === 'loop'} onClick={() => setStructure('loop')}>Boucle</button>
                     <button className={structure === 'song' ? 'on' : ''} aria-pressed={structure === 'song'} onClick={() => setStructure('song')}>Morceau complet</button>
                   </div>
                 </div>
                 <div className="field">
-                  <label>Sample</label>
+                  <span className="label">Sample</span>
                   <div className="seg" role="group" aria-label="Sample">
                     <button className={sampling === 'auto' ? 'on' : ''} aria-pressed={sampling === 'auto'} onClick={() => setSampling('auto')}>Auto</button>
                     <button className={sampling === 'on' ? 'on' : ''} aria-pressed={sampling === 'on'} onClick={() => setSampling('on')}>Oui</button>
@@ -688,8 +688,8 @@ export function AgentsView() {
           <LessonsPanel />
 
           <div className="field">
-            <label>Retouches rapides</label>
-            <div className="cv-quick">
+            <span className="label" id="lbl-retouches">Retouches rapides</span>
+            <div className="cv-quick" role="group" aria-labelledby="lbl-retouches">
               {QUICK.map((q) => (
                 <button key={q.id} className="chip" disabled={busy} onClick={() => void quickAction(q.id)}>{q.label}</button>
               ))}

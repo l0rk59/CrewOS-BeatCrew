@@ -17,6 +17,7 @@ import { pickFile } from '../platform';
 import { generateAlbum, generateBeat, openStoredProject, stopCrew } from '../state/session';
 import { useStore } from '../state/store';
 import { ALL_MUSIC_BLUEPRINTS } from '../unified/musicBlueprints';
+import { formatClock } from './format';
 import './pts2.css';
 
 interface Props {
@@ -79,7 +80,7 @@ export function Pts2Panel({ genre, mood, energy, complexity }: Props) {
         onProgress: (_done, _total, label) => setExporting(label),
       });
       setMessage(result.where
-        ? `Album « ${result.albumTitle} » exporté en ZIP complet (${result.where}) : ${result.trackCount} titres WAV 24 bits, pochette, tracklist, playlist, crédits et manifeste. Durée totale ${Math.floor(result.totalDurationSec / 60)}:${String(Math.round(result.totalDurationSec % 60)).padStart(2, '0')}${result.albumGainDb ? `, gain d’album commun ${result.albumGainDb} dB` : ''}.${result.warnings.length ? ` Notes : ${result.warnings.join(' ')}` : ''}`
+        ? `Album « ${result.albumTitle} » exporté en ZIP complet (${result.where}) : ${result.trackCount} titres WAV 24 bits, pochette, tracklist, playlist, crédits et manifeste. Durée totale ${formatClock(result.totalDurationSec)}${result.albumGainDb ? `, gain d’album commun ${result.albumGainDb} dB` : ''}.${result.warnings.length ? ` Notes : ${result.warnings.join(' ')}` : ''}`
         : 'Export album annulé.');
     } catch (e) {
       setMessage(`Export album impossible : ${e instanceof Error ? e.message : String(e)}`);
@@ -87,35 +88,45 @@ export function Pts2Panel({ genre, mood, energy, complexity }: Props) {
       setExporting('');
     }
   };
+  // Si le style choisi devient la source de fusion (genre × même genre),
+  // le select n'aurait plus d'option correspondante et la fusion serait
+  // un non-sens : on retombe sur le monde par défaut, dit dans le libellé.
+  const fusionEffective = fusionSource === genre ? 'world:flamenco-celtique-balkan' : fusionSource;
   const startAlbum = async () => {
     setAlbumTracks([]);
+    try {
     const result = await generateAlbum({
       genre, mood, energy, complexity,
       ...(albumCount ? { trackCount: albumCount } : {}),
       // Extension récursive : l'album entier dans la fusion dosée ci-contre.
       ...(albumFusion ? {
-        fusion: fusionSource.startsWith('world:')
-          ? { worldBlueprintId: fusionSource.slice(6), mix: fusionMix }
-          : { genreB: fusionSource, mix: fusionMix },
+        fusion: fusionEffective.startsWith('world:')
+          ? { worldBlueprintId: fusionEffective.slice(6), mix: fusionMix }
+          : { genreB: fusionEffective, mix: fusionMix },
       } : {}),
     });
     if (result) {
       setAlbumTitle(result.title);
       setAlbumTracks(result.tracks);
       setMessage(`Album « ${result.title} » prêt : ${result.tracks.length} titres dans Mes projets, le premier joue. Garde, retouche ou jette titre par titre.`);
+    } else {
+      setMessage('Album non fabriqué (équipe déjà au travail ou arrêt) : les titres déjà sauvegardés restent dans Mes projets, relance quand l’équipe est libre.');
+    }
+    } catch (e) {
+      setMessage(`Album impossible : ${e instanceof Error ? e.message : String(e)} Les titres déjà sauvegardés restent dans Mes projets.`);
     }
   };
 
-  const fusionLabelB = fusionSource.startsWith('world:')
-    ? ALL_MUSIC_BLUEPRINTS.find((b) => b.id === fusionSource.slice(6))?.name ?? 'Monde'
-    : GENRES.find((g) => g.id === fusionSource)?.name ?? fusionSource;
+  const fusionLabelB = fusionEffective.startsWith('world:')
+    ? ALL_MUSIC_BLUEPRINTS.find((b) => b.id === fusionEffective.slice(6))?.name ?? 'Monde'
+    : GENRES.find((g) => g.id === fusionEffective)?.name ?? fusionEffective;
   const genreLabel = GENRES.find((g) => g.id === genre)?.name ?? genre;
   const startFusion = () => {
     const brief: Brief = {
       genre, mood, structure: 'song', sampling: 'auto', energy, complexity,
-      fusion: fusionSource.startsWith('world:')
-        ? { worldBlueprintId: fusionSource.slice(6), mix: fusionMix }
-        : { genreB: fusionSource, mix: fusionMix },
+      fusion: fusionEffective.startsWith('world:')
+        ? { worldBlueprintId: fusionEffective.slice(6), mix: fusionMix }
+        : { genreB: fusionEffective, mix: fusionMix },
     };
     void generateBeat(brief);
   };
@@ -135,17 +146,20 @@ export function Pts2Panel({ genre, mood, energy, complexity }: Props) {
 
   const playShake = (velocity: number) => {
     const p = useStore.getState().project;
-    setHits((h) => h + 1);
     if (gestureRecRef.current) {
       gestureTapsRef.current = [...gestureTapsRef.current.slice(-63), { t: performance.now(), velocity }];
     }
     if (modeRef.current === 'melodie') {
       const track = p.tracks.find((t) => t.role === 'melody') ?? p.tracks.find((t) => t.kind === 'synth');
-      if (track) void engine.preview(track, tiltPitch(p.key, tiltRef.current?.degree ?? 3), velocity, 0.6);
+      if (!track) { setMessage('Aucune piste mélodie/synthé dans ce projet : génère un morceau d’abord, la secousse n’a rien joué.'); return; }
+      setHits((h) => h + 1);
+      void engine.preview(track, tiltPitch(p.key, tiltRef.current?.degree ?? 3), velocity, 0.6);
     } else {
       const kit = p.tracks.filter((t) => t.kind === 'drum');
       const track = kit[hits % Math.max(1, kit.length)] ?? kit[0];
-      if (track) void engine.preview(track, 60, velocity, 0.4);
+      if (!track) { setMessage('Aucune piste batterie dans ce projet : génère un morceau d’abord, la secousse n’a rien joué.'); return; }
+      setHits((h) => h + 1);
+      void engine.preview(track, 60, velocity, 0.4);
     }
   };
   const playShakeRef = useRef(playShake);
@@ -255,8 +269,8 @@ export function Pts2Panel({ genre, mood, energy, complexity }: Props) {
     }
   };
 
-  const tapPad = (e: React.PointerEvent) => {
-    const velocity = e.pressure > 0 && e.pressure !== 0.5 ? e.pressure : undefined;
+  const tapPad = (pressure?: number) => {
+    const velocity = pressure !== undefined && pressure > 0 && pressure !== 0.5 ? pressure : undefined;
     setTaps((prev) => [...prev.slice(-63), { t: performance.now(), velocity }]);
   };
 
@@ -350,7 +364,7 @@ export function Pts2Panel({ genre, mood, energy, complexity }: Props) {
           </p>
           <div className="field">
             <label htmlFor="pts2-fusion-source">Seconde source</label>
-            <select id="pts2-fusion-source" value={fusionSource} onChange={(e) => setFusionSource(e.target.value)}>
+            <select id="pts2-fusion-source" value={fusionEffective} onChange={(e) => setFusionSource(e.target.value)}>
               <optgroup label="Musique du monde (blueprints profonds)">
                 {ALL_MUSIC_BLUEPRINTS.map((b) => (
                   <option key={b.id} value={`world:${b.id}`}>{b.name}</option>
@@ -365,15 +379,22 @@ export function Pts2Panel({ genre, mood, energy, complexity }: Props) {
           </div>
           <div className="row wrap" role="group" aria-label="Fusions toutes prêtes">
             {[
-              { label: 'Flamenco × trap', source: 'world:flamenco-celtique-balkan', mix: 0.6 },
-              { label: 'Raga × drill', source: 'world:inde', mix: 0.6 },
-              { label: 'Maqâm × trap', source: 'world:maghreb-levant', mix: 0.55 },
-              { label: 'Afrobeats × trap', source: 'afrobeats', mix: 0.5 },
-            ].map((preset) => (
-              <button key={preset.label} className="chip" onClick={() => { setFusionSource(preset.source); setFusionMix(preset.mix); }}>
-                {preset.label}
+              { label: 'Flamenco', source: 'world:flamenco-celtique-balkan', mix: 0.6 },
+              { label: 'Raga', source: 'world:inde', mix: 0.6 },
+              { label: 'Maqâm', source: 'world:maghreb-levant', mix: 0.55 },
+              { label: 'Afrobeats', source: 'afrobeats', mix: 0.5 },
+            ].map((preset) => {
+              // Le libellé suit le style réellement choisi (jamais « × trap »
+              // quand le style est autre), et une source = style bascule.
+              const source = preset.source === genre ? 'trap' : preset.source;
+              const labelB = source === preset.source ? preset.label
+                : GENRES.find((g) => g.id === source)?.name ?? source;
+              return (
+              <button key={preset.label} className="chip" onClick={() => { setFusionSource(source); setFusionMix(preset.mix); }}>
+                {labelB} × {genreLabel}
               </button>
-            ))}
+              );
+            })}
           </div>
           <DosageSlider labelA={genreLabel} labelB={fusionLabelB} mix={fusionMix} onChange={setFusionMix} />
           <button className="btn primary" disabled={busy} onClick={startFusion}>
@@ -434,7 +455,7 @@ export function Pts2Panel({ genre, mood, energy, complexity }: Props) {
                   gestureTapsRef.current = [];
                   gestureRecRef.current = true;
                   setGestureRec(true);
-                  setMessage('Enregistrement des secousses : secoue ton rythme, puis appuie à nouveau pour l’orchestrer dans le pattern courant.');
+                  setMessage(sensorOn ? 'Enregistrement des secousses : secoue ton rythme, puis appuie à nouveau pour l’orchestrer dans le pattern courant.' : 'Enregistrement armé, mais les capteurs sont coupés : active-les (ou utilise « Simuler une secousse » sur PC), secoue ton rythme, puis appuie à nouveau pour l’orchestrer.');
                 }
               }}
             >
@@ -466,7 +487,8 @@ export function Pts2Panel({ genre, mood, energy, complexity }: Props) {
           <button
             type="button"
             className="pts2-tappad"
-            onPointerDown={tapPad}
+            onPointerDown={(e) => tapPad(e.pressure)}
+            onClick={(e) => { if (e.detail === 0) tapPad(); }}
             aria-label={`Pad de rythme : tape ton rythme ici (${taps.length} frappes)`}
           >
             Tape ton rythme ici
