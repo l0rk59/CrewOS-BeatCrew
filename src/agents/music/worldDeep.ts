@@ -212,18 +212,23 @@ function counterNotes(
   length: number, densityF: number, seedKey: string,
 ): Note[] {
   if (densityF < 0.18 || !melody.length) return [];
-  const tones = scaleTones(bp, rootMidi, rootMidi - 5, rootMidi + 24);
+  // v7 : plage élargie sous la tonique (avant rootMidi-5 : le
+  // contre-chant ne pouvait pas descendre, hauteur unique mesurée).
+  const tones = scaleTones(bp, rootMidi, rootMidi - 17, rootMidi + 18);
   const sorted = [...melody].sort((a, b) => a.step - b.step);
   const out: Note[] = [];
-  let prevCounter = rootMidi + 7;
+  let prevCounter = rootMidi;
   let prevMelodyPitch = sorted[0].pitch;
   const chordAt = (step: number) => chordNotes
     .filter((n) => n.step <= step && n.step + n.len > step).map((n) => n.pitch);
   const answer = (step: number, len: number, melodyPitch: number, melodyMove: number) => {
-    if (hash01(`${seedKey}|counter|${Math.round(step)}`) > 0.35 + densityF * 0.6) return;
+    if (hash01(`${seedKey}|counter|${Math.round(step)}`) > 0.45 + densityF * 0.55) return;
     // Mouvement contraire : la mélodie monte, le contre-chant descend.
     const dir = melodyMove > 0 ? -1 : melodyMove < 0 ? 1 : (hash01(`${seedKey}|dir|${Math.round(step)}`) > 0.5 ? 1 : -1);
-    const target = Math.max(rootMidi - 2, Math.min(melodyPitch - 6, prevCounter + dir * (2 + Math.round(hash01(`${seedKey}|step|${Math.round(step)}`) * 3))));
+    // v7 : cible relative à la mélodie (avant : bornée par rootMidi, le
+    // contre-chant maqâm restait collé sur une seule hauteur, mesuré
+    // 69-69 sur tout le morceau).
+    const target = Math.max(melodyPitch - 14, Math.min(melodyPitch - 6, prevCounter + dir * (2 + Math.round(hash01(`${seedKey}|step|${Math.round(step)}`) * 3))));
     let tone = nearestTone(tones, target);
     if (!tone) return;
     // Pas de frottement (≤ 1 demi-ton) avec les accords qui sonnent.
@@ -238,7 +243,8 @@ function counterNotes(
     prevCounter = tone.pitch;
     out.push({
       step, len: Math.max(1, Math.min(len, length - step)), pitch: tone.pitch,
-      vel: Math.round((0.3 + densityF * 0.16) * 100) / 100,
+      vel: Math.round((0.3 + densityF * 0.16
+        + (hash01(`${seedKey}|countervel|${Math.round(step)}`) - 0.5) * 0.14) * 100) / 100,
       ...(Math.abs(tone.cents) >= 1 ? { cents: tone.cents } : {}),
       ornament: 'réponse contre-chant',
     });
@@ -252,7 +258,7 @@ function counterNotes(
     const gapEnd = next ? next.step : length;
     if (gapEnd - gapStart >= 2) {
       answer(gapStart, Math.min(4, gapEnd - gapStart), n.pitch, move);
-    } else if (n.len >= 5 && densityF > 0.55) {
+    } else if (n.len >= 5 && densityF > 0.45) {
       // Note mélodique longue : le contre-chant entre dessous, en retard.
       answer(n.step + 2, Math.min(3, n.len - 2), n.pitch, move);
     }
@@ -383,16 +389,28 @@ export function applyWorldDeep(
   const pitchedSpecs = bp.instruments
     .map((spec) => ({ spec, preset: presetForWorldInstrument(spec) }))
     .filter((x): x is { spec: InstrumentSpec; preset: string } => !!x.preset && x.preset !== 'logdrum' && x.preset !== 'upright');
+  const specForChordsPreset = (pool: typeof pitchedSpecs): string =>
+    (pool.find((x) => /piano|pad|cordes|orgue|guitare|tanpura|bourdon|qanun|kora|accordeon|montuno/.test(norm(x.spec.role)))
+      ?? pool[pool.length - 1]).preset;
   const specFor = (role: WorldInstrumentAssignment['role'], fallbackPreset: string): WorldInstrumentAssignment => {
     if (role === 'bass') {
       return { role, instrument: 'basse du blueprint', preset: bassPresetForBlueprint(bp), pan: 0, register: [bp.bass.octave * 12, bp.bass.octave * 12 + 24] };
     }
     const pool = pitchedSpecs.length ? pitchedSpecs : [{ spec: bp.instruments[0], preset: fallbackPreset }];
     let chosen = pool[0];
-    if (role === 'counter') chosen = pool.find((x) => x.preset !== pool[0].preset) ?? pool[Math.min(1, pool.length - 1)];
     if (role === 'chords') {
-      chosen = pool.find((x) => /piano|pad|cordes|orgue|guitare|tanpura|bourdon/.test(norm(x.spec.role)))
+      // v7 : le qanun (tremolo) porte l'harmonie maqâm, pas le ney en
+      // nappe ; kora/accordéon/montuno sont des instruments d'accords.
+      chosen = pool.find((x) => /piano|pad|cordes|orgue|guitare|tanpura|bourdon|qanun|kora|accordeon|montuno/.test(norm(x.spec.role)))
         ?? pool[pool.length - 1];
+    }
+    if (role === 'counter') {
+      // v7 : distinct de la mélodie ET des accords quand le blueprint
+      // offre un troisième timbre (maqâm : oud / qanun / ney).
+      const chordsPreset = specForChordsPreset(pool);
+      chosen = pool.find((x) => x.preset !== pool[0].preset && x.preset !== chordsPreset)
+        ?? pool.find((x) => x.preset !== pool[0].preset)
+        ?? pool[Math.min(1, pool.length - 1)];
     }
     return {
       role, instrument: chosen.spec.role, preset: chosen.preset,
@@ -403,6 +421,38 @@ export function applyWorldDeep(
     specFor('melody', 'pluck'), specFor('counter', 'flute'),
     specFor('chords', 'pad'), specFor('bass', 'synthbass'),
   ];
+  // v7 espace/timbres (diagnostic mesuré) : amapiano jouait 4 rôles au
+  // piano dont 3 au même pan, afrobeat guitare mélodie+accords au même
+  // pan, flamenco nylon mélodie+accords au même pan — masquage et image
+  // mono (side/mid monde 0,017-0,041 en v6). Règles : un rôle qui double
+  // le preset de la mélodie prend le pan miroir (deux guitares
+  // interlocking L/R, deux guitares flamenco), le contre-chant sans
+  // timbre propre dans le blueprint prend un cousin distinct (piano →
+  // epiano, cordes → pizzicato), et chaque pan garde ≥ 0,18 d'écart
+  // avec les deux autres rôles pitchés quand c'est possible.
+  {
+    const [mel, ctr, chd] = assignments as [WorldInstrumentAssignment, WorldInstrumentAssignment, WorldInstrumentAssignment];
+    const COUSIN: Record<string, string> = { piano: 'epiano', strings: 'pizzicato', flute: 'harp', eguitar: 'eguitar', nylon: 'nylon' };
+    if (ctr.preset === mel.preset || ctr.preset === chd.preset) {
+      ctr.preset = COUSIN[ctr.preset] ?? ctr.preset;
+    }
+    const mirror = (pan: number) => (Math.abs(pan) < 0.14 ? 0.32 : -pan);
+    if (chd.preset === mel.preset) chd.pan = mirror(mel.pan);
+    const separate = (a: WorldInstrumentAssignment, others: WorldInstrumentAssignment[]) => {
+      const candidates = [a.pan, mirror(a.pan), 0.36, -0.36, 0.2, -0.2, 0.42, -0.42]
+        .sort((x, y) => Math.abs(x - a.pan) - Math.abs(y - a.pan));
+      let best = a.pan;
+      let bestGap = -1;
+      for (const c of candidates) {
+        const gap = Math.min(...others.map((o) => Math.abs(c - o.pan)));
+        if (gap > bestGap) { bestGap = gap; best = c; }
+        if (gap >= 0.2) { best = c; break; }
+      }
+      a.pan = Math.round(best * 100) / 100;
+    };
+    separate(chd, [mel]);
+    separate(ctr, [mel, chd]);
+  }
   const ROLE_LABEL: Record<string, string> = {
     melody: 'Mélodie', counter: 'Contre-chant', chords: 'Accords/bourdon', bass: 'Basse',
   };
@@ -433,16 +483,31 @@ export function applyWorldDeep(
   const counterTrack = trackOf('counter')!;
   const chordsTrack = trackOf('chords')!;
   const bassTrack = trackOf('bass')!;
+  // v7 : la doublure prend le timbre du blueprint même si une piste arp
+  // du genre de base existe (avant : piano en bulerías, pluck en soleá,
+  // piano amapiano — incongrus et souvent morts, voir retrait plus bas).
+  const ARP_PRESET: Record<string, string> = {
+    gamelan: 'gender', 'maghreb-levant': 'qanun', inde: 'sitar',
+    'asie-est': 'guzheng', afrobeat: 'balafon', amapiano: 'vibraphone',
+    'latin-caraibes': 'marimba', 'jazz-classique': 'vibraphone',
+    celtique: 'pluck', 'balkan-aksak': 'accordion', cinematique: 'celesta',
+    'piano-nuit': 'glockenspiel', 'guitare-cloud': 'harp',
+    'drill-sombre': 'bells', 'electro-rock-pop': 'pluck',
+    'flamenco-celtique-balkan': 'nylon',
+  };
+  const arpPreset = ARP_PRESET[bp.id] ?? 'glockenspiel';
   let arpTrack = tracks.find((t) => t.role === 'arp' && !assigned.has(t.id));
   if (!arpTrack) {
-    const arpPreset = bp.id === 'gamelan' ? 'gender'
-      : bp.id === 'maghreb-levant' ? 'qanun'
-      : bp.id === 'inde' ? 'sitar'
-      : bp.id === 'asie-est' ? 'guzheng'
-      : bp.id === 'afrobeat' ? 'balafon'
-      : 'glockenspiel';
     arpTrack = makeSynthTrack('arp', arpPreset, `Doublure sommet (${arpPreset})`);
     tracks.push(arpTrack);
+  } else {
+    const idx = tracks.indexOf(arpTrack);
+    arpTrack = {
+      ...arpTrack, name: `Doublure sommet (${arpPreset})`,
+      synth: synthPreset(arpPreset),
+      mixer: { ...arpTrack.mixer, pan: assignments[0].pan >= 0 ? -0.42 : 0.42 },
+    };
+    tracks[idx] = arpTrack;
   }
 
   const ensureDrum = (type: DrumType, name: string): Track => {
@@ -582,7 +647,20 @@ export function applyWorldDeep(
         }
       }
       return n;
-    }).map((n) => ({ ...n, step: humanStep(n.step, 'melody', bp, project.bpm, L) }))
+    }).map((n) => {
+      // v7 interprétation : arc de phrase sur le pattern (respiration
+      // aux bords, sommet au centre) + accent du cycle — l'écart-type
+      // de vélocité mélodique monde mesuré en v6 (0,07) était la moitié
+      // de celui du rap (0,13), d'où l'impression de lecture mécanique.
+      const pos = ((Math.round(n.step) % cycleSteps) + cycleSteps) % cycleSteps;
+      const arc = 0.9 + 0.2 * Math.sin(Math.PI * Math.min(1, Math.max(0, n.step / Math.max(1, L))));
+      const accent = accents.has(pos) ? 1.07 : 0.97;
+      return {
+        ...n,
+        vel: Math.round(Math.min(1, n.vel * arc * accent) * 1000) / 1000,
+        step: humanStep(n.step, 'melody', bp, project.bpm, L),
+      };
+    })
       .sort((a, b) => a.step - b.step);
     notes[melodyTrack.id] = melodyAll;
 
@@ -626,35 +704,79 @@ export function applyWorldDeep(
         }
       }
     }
+    // v7 écriture : avant, chaque accord tenait un cycle entier en bloc
+    // (longueur moyenne mesurée 26-28 pas en afrobeat/amapiano, 13 en
+    // maqâm/raga, vélocité constante 0,40) — nappe qui remplit le
+    // bas-médium (120-500 Hz = 53-62 % de l'énergie en maqâm/raga v6)
+    // et écrase le groove. Maintenant : les presets d'accompagnement
+    // compent sur les accents du cycle (+ syncopes aux sommets),
+    // étalés comme un rasgueado/comping, vélocités différenciées ;
+    // les bourdons (tanpura, pad, cordes, orgue) restent tenus mais
+    // respirent (ré-attaque douce à mi-cycle). Registre plafonné sous
+    // la mélodie (rootMidi + 7) au lieu de rootMidi + 12.
+    const DRONE_PRESETS = new Set(['tanpura', 'pad', 'strings', 'organ', 'organfull', 'stringmachine', 'choirmorph', 'glasspad']);
+    const chordsPreset = assignments[2].preset;
+    const isDrone = DRONE_PRESETS.has(chordsPreset);
+    const compLen = chordsPreset === 'eguitar' ? 1.8
+      : chordsPreset === 'nylon' ? 2.6
+      : chordsPreset === 'qanun' ? 7
+      : chordsPreset === 'piano' || chordsPreset === 'epiano' ? 6
+      : 4;
     for (let c = 0; !isFlamenco && c < patternCycles; c++) {
       const chord = cand.chords[c % cand.chords.length]!;
-      const pitches = densityF < 0.3 ? chord.notes.slice(0, 2) : chord.notes;
-      pitches.forEach((pitch, i) => {
-        const cents = centsOf(chord.cents[i] ?? 0);
-        let p = intoRegister(pitch, assignments[2].register[0] ? assignments[2].register : [45, 79]);
-        // Étage harmonique sous la mélodie : pas d'empilement dans son registre.
-        while (p > rootMidi + 12) p -= 12;
-        const clash = melodyAll.some((m) => m.step <= c * cycleSteps + 0.05
-          && m.step + m.len > c * cycleSteps + 0.05 && Math.abs(m.pitch - p) <= 1);
-        if (clash) return;
-        chordNotes.push({
-          step: c * cycleSteps, len: cycleSteps, pitch: p, vel: 0.4,
-          ...(Math.abs(cents) >= 1 ? { cents } : {}),
+      const pitches = (densityF < 0.3 ? chord.notes.slice(0, 2) : chord.notes)
+        .map((pitch) => {
+          let p = intoRegister(pitch, assignments[2].register[0] ? assignments[2].register : [45, 79]);
+          while (p > rootMidi + 7) p -= 12;
+          while (p < rootMidi - 17) p += 12;
+          return p;
         });
-      });
-      if (densityF > 0.75) {
-        // Ré-attaque harmonique sur le dernier accent du cycle (lift).
-        const lastAccent = Math.max(...bp.rhythm.accents.filter((a) => a > 0), 0);
-        if (lastAccent > 0) {
-          chord.notes.slice(0, 2).forEach((pitch, i) => {
-            const cents = centsOf(chord.cents[i] ?? 0);
-            chordNotes.push({
-              step: c * cycleSteps + lastAccent, len: cycleSteps - lastAccent,
-              pitch: Math.min(rootMidi + 12, intoRegister(pitch, assignments[2].register[0] ? assignments[2].register : [45, 79])),
-              vel: 0.34, ...(Math.abs(cents) >= 1 ? { cents } : {}),
-            });
+      const centsList = chord.cents;
+      const pushChord = (atStep: number, len: number, vel: number, stagger: number) => {
+        // Voicing resserré en comping (3 notes : fondamentale + haut du
+        // voicing) : 4-5 notes à chaque accent = frottements mesurés.
+        const voicing = isDrone || pitches.length <= 3
+          ? pitches : [pitches[0]!, pitches[pitches.length - 2]!, pitches[pitches.length - 1]!];
+        voicing.forEach((p) => {
+          const i = pitches.indexOf(p);
+          const cents = centsOf(centsList[i] ?? 0);
+          // Évitement sur toute la durée tenue, pas seulement l'attaque.
+          const clash = melodyAll.some((m) => m.step < atStep + len
+            && m.step + m.len > atStep && Math.abs(m.pitch - p) <= 1);
+          if (clash && voicing.length > 2) return;
+          chordNotes.push({
+            step: Math.round((atStep + i * stagger) * 1000) / 1000,
+            len: Math.max(0.5, len - i * stagger), pitch: p,
+            vel: Math.round(Math.min(1, vel * (0.94 + hash01(`${seedKey}|chord|${c}|${Math.round(atStep)}|${p}`) * 0.12)) * 100) / 100,
+            ...(Math.abs(cents) >= 1 ? { cents } : {}),
+            ornament: isDrone ? 'bourdon' : 'comping cycle',
           });
+        });
+      };
+      const cycleStart = c * cycleSteps;
+      if (isDrone) {
+        pushChord(cycleStart, cycleSteps * 0.55, 0.4, 0.02);
+        if (densityF > 0.45) pushChord(cycleStart + cycleSteps / 2, cycleSteps * 0.5, 0.33, 0.02);
+      } else {
+        const allAccents = [...bp.rhythm.accents].sort((a, b) => a - b);
+        // Piano/qanun : accords longs ré-attaqués aux accents majeurs
+        // seulement (amapiano/maqâm), guitare : interlocking plus fin.
+        const sparseComp = chordsPreset === 'piano' || chordsPreset === 'epiano' || chordsPreset === 'qanun';
+        const hits = sparseComp
+          ? allAccents.filter((_, i) => i % 2 === 0)
+          : allAccents;
+        const syncopes = densityF > 0.6 && !sparseComp
+          ? hits.slice(0, chordsPreset === 'eguitar' ? 1 : 2).map((a) => (a + 3) % cycleSteps).filter((a) => !hits.includes(a))
+          : densityF > 0.75 && sparseComp && hits.length
+            ? [(hits[hits.length - 1]! + 6) % cycleSteps].filter((a) => !hits.includes(a))
+            : [];
+        for (const pos of [...hits, ...syncopes].sort((a, b) => a - b)) {
+          const onAccent = hits.includes(pos);
+          if (!onAccent && densityF < 0.6) continue;
+          pushChord(cycleStart + pos, Math.min(compLen, cycleSteps - pos),
+            onAccent ? 0.47 : 0.37, onAccent ? 0.035 : -0.03);
         }
+        if (!hits.length) pushChord(cycleStart, compLen, 0.45, 0.035);
       }
     }
     notes[chordsTrack.id] = chordNotes;
@@ -667,19 +789,43 @@ export function applyWorldDeep(
         step: humanStep(n.step, 'counter', bp, project.bpm, L),
       }));
 
-    // -- basse : pattern du candidat, accents toujours, densité de section
+    // -- basse : pattern du candidat, accents toujours, densité de section.
+    // v7 registre : la génération pose la basse autour de rootMidi-12
+    // + degré, sans repli — mesuré en v6 : maqâm 59-71 (médiane 59,
+    // une basse ténor), amapiano log drum 51-68 (méd. 60), raga 56-63,
+    // afrobeat 48-62. D'où le bas-médium gonflé et le sub porté par le
+    // seul kick. Si la médiane dépasse rootMidi-12, toute la ligne
+    // descend d'une octave (classes de hauteur intactes), puis les
+    // extrêmes sont repliés dans [rootMidi-29, rootMidi-5].
+    const bassMedian = (() => {
+      const xs = cand.bass.map((n) => n.midi).sort((a, b) => a - b);
+      return xs.length ? xs[xs.length >> 1] : rootMidi - 24;
+    })();
+    const bassShift = !isFlamenco && bassMedian > rootMidi - 12 ? -12 : 0;
+    const foldBass = (pitch: number): number => {
+      let p = pitch + bassShift;
+      while (p > rootMidi - 5) p -= 12;
+      while (p < rootMidi - 29) p += 12;
+      return p;
+    };
     notes[bassTrack.id] = cand.bass
       .filter((n) => {
         const pos = ((n.step % cycleSteps) + cycleSteps) % cycleSteps;
         return accents.has(pos) || hash01(`${seedKey}|bass|${n.step}`) < 0.15 + densityF * 0.85;
       })
-      .map((n) => ({
-        // Flamenco : basse de guitare brève (2 pas), pas un bourdon
-        // de 4 pas qui remplit tout le compás en 60-120 Hz.
-        step: n.step, len: isFlamenco ? 2 : n.length, pitch: n.midi, vel: 0.88,
-        ...(n.glide ? { slide: true } : {}),
-        ...(Math.abs(n.centsDetune) >= 1 ? { cents: n.centsDetune } : {}),
-      }));
+      .map((n) => {
+        const pos = ((n.step % cycleSteps) + cycleSteps) % cycleSteps;
+        return {
+          // Flamenco : basse de guitare brève (2 pas), pas un bourdon
+          // de 4 pas qui remplit tout le compás en 60-120 Hz.
+          step: n.step, len: isFlamenco ? 2 : n.length,
+          pitch: isFlamenco ? n.midi : foldBass(n.midi),
+          // v7 : accent du cycle devant, appuis derrière (avant : 0,88 partout)
+          vel: Math.round((accents.has(pos) ? 0.92 : 0.79 + hash01(`${seedKey}|bassvel|${n.step}`) * 0.07) * 100) / 100,
+          ...(n.glide ? { slide: true } : {}),
+          ...(Math.abs(n.centsDetune) >= 1 ? { cents: n.centsDetune } : {}),
+        };
+      });
 
     // Ancrage basse : le premier accent de chaque cycle est posé
     // (sam, temps 1 du compás/clave…) si le pattern du blueprint l'évite
@@ -738,9 +884,14 @@ export function applyWorldDeep(
         for (const h of source) {
           const pos = ((h.step % cycleSteps) + cycleSteps) % cycleSteps;
           if (!kept(pos, h.velocity)) continue;
+          // v7 groove : hiérarchie d'accent dans la couche (accent du
+          // cycle devant, contretemps en retrait, pas impairs feutrés)
+          // — les couches monde étaient quasi plates (shekere velSd
+          // 0,08 sur 319-342 frappes en afrobeat/amapiano v6).
+          const shape = accents.has(pos) ? 1.06 : pos % 4 === 2 ? 0.92 : pos % 2 === 1 ? 0.8 : 0.95;
           const note: Note = {
             step: humanStep(c * cycleSteps + pos, role, bp, project.bpm, L),
-            len: 1, pitch: 60, vel: Math.min(1, h.velocity / 127),
+            len: 1, pitch: 60, vel: Math.min(1, (h.velocity / 127) * shape),
             ornament: h.articulation,
           };
           out.push(note);
@@ -755,11 +906,14 @@ export function applyWorldDeep(
           for (const h of template) {
             const pos = ((h.step % cycleSteps) + cycleSteps) % cycleSteps;
             if (!kept(pos, h.velocity)) continue;
+            // v7 : subdivision dosée (avant : chaque frappe doublée au
+            // sommet = shekere mitrailleuse mesurée 342 notes amapiano)
+            if (hash01(`${seedKey}|densify|${role}|${c}|${pos}`) > 0.55) continue;
             const sub = c * cycleSteps + pos + 0.5;
             if (sub < L) {
               const subNote: Note = {
                 step: sub, len: 0.5, pitch: 60,
-                vel: Math.min(1, (h.velocity / 127) * 0.55),
+                vel: Math.min(1, (h.velocity / 127) * 0.45),
                 ornament: 'subdivision densification',
               };
               out.push(subNote);
@@ -829,11 +983,33 @@ export function applyWorldDeep(
     sections.push(outro);
   }
 
+  // v7 : pistes sans aucune note retirées du projet livré (mesuré en
+  // v6 : 3 mortes en afrobeat/maqâm, 6 en raga, 7 en flamenco — kit
+  // trap silencieux, pad chœur en soleá, arpège incongru). Elles
+  // polluaient le mixeur, le rack et le mix mesuré en solo. La fusion
+  // monde×genre réinjecte le kit du genre sur ses propres pistes.
+  const playedIds = new Set<string>();
+  for (const pat of patterns) {
+    for (const [id, ns] of Object.entries(pat.notes)) if (ns.length) playedIds.add(id);
+  }
+  const liveTracks = tracks.filter((t) => playedIds.has(t.id));
+  for (const t of tracks) {
+    if (!playedIds.has(t.id)) silencedTracks.push(`${t.name} (sans note dans le système monde)`);
+  }
+  const livePatterns = patterns.map((pat) => ({
+    ...pat,
+    notes: Object.fromEntries(
+      Object.entries(pat.notes).filter(([id]) => playedIds.has(id))),
+  }));
+  const liveSections = sections.map((sec) => ({
+    ...sec, muted: sec.muted.filter((id) => playedIds.has(id)),
+  }));
+
   const next: Project = {
     ...project,
-    tracks,
-    patterns,
-    sections,
+    tracks: liveTracks,
+    patterns: livePatterns,
+    sections: liveSections,
     chords: chordsMap,
     swing: Math.round(bp.rhythm.swing * 100),
     fx: {
