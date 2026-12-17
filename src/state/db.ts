@@ -196,8 +196,12 @@ export interface BankInfo {
   /** bytes of the file */
   size: number;
   compressed: boolean;
-  presets: Array<{ name: string; bank: number; program: number }>;
+  presets: Array<{ name: string; bank: number; program: number; preset?: string }>;
   importedAt: number;
+  /** 'sfz' = pack installé en OPFS (voir src/packs/), absent = SF2/SF3 IndexedDB */
+  kind?: 'sfz';
+  /** pack du catalogue dont vient cette banque, si connu */
+  packId?: string;
 }
 
 /* ------------------------------------------------------------------ */
