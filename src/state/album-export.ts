@@ -14,6 +14,7 @@ import { saveFile } from '../platform';
 import {
   buildAlbumBundle, safeAlbumName, type AlbumBundleTrack,
 } from '../release/album-bundle';
+import { critiqueAlbum, transitionPlan } from '../agents/album-extensions';
 import { db } from './db';
 
 export interface AlbumExportResult {
@@ -87,10 +88,25 @@ export async function exportAlbumZip(
   const where = await saveFile(
     `${safeAlbumName(albumTitle || 'Album')} (album complet).zip`, bundle.zip, 'application/zip',
   );
+  // Critique d'enchaînement (extensions album) : fluidité, ruptures et
+  // fondus conseillés, dits dans le bilan — l'ordre exporté n'est pas
+  // retouché sans Lorenzo.
+  const facts = rendered.map((t) => ({
+    index: t.index, title: t.title, role: t.role, interlude: t.interlude,
+    bpm: t.bpm, energy: t.interlude ? 0.28 : 0.65,
+  }));
+  const critique = critiqueAlbum(facts);
+  const fades = transitionPlan(facts).filter((t) => t.crossfadeSec > 0);
   return {
     where, albumTitle: albumTitle || 'Album', trackCount: rendered.length,
     totalDurationSec: bundle.totalDurationSec, albumGainDb: bundle.albumGainDb,
-    warnings: bundle.warnings,
+    warnings: [
+      ...bundle.warnings,
+      ...critique.lines,
+      ...(fades.length
+        ? [`Transitions : ${fades.map((t) => `après le titre ${t.afterIndex}, ${t.note}`).join(' ; ')}.`]
+        : []),
+    ],
   };
 }
 

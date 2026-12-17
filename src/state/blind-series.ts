@@ -13,6 +13,7 @@ import {
   axisForRound, createSeries, recordRound, summarizeSeries,
   type BlindSeriesState, type ChallengerAxis,
 } from '../agents/blind-ab-series';
+import { extensionLines } from '../agents/blind-ab-extensions';
 import { genreById } from '../agents/genres';
 import {
   mixMasterMeasured, redoBass, redoDrums, redoHarmony, redoMelody,
@@ -232,6 +233,7 @@ export async function chooseSeriesSide(index: 0 | 1): Promise<string[]> {
   const lines = [
     ...(rt.state.finishReason ? [rt.state.finishReason] : []),
     ...summary.lines,
+    ...extensionLines(rt.state),
     ...(fed ? [`Ta signature a été nourrie par la championne : ${describeSignature(fed)}`] : []),
   ];
   if (rt.champion.id !== st.project.id || rt.champion.updatedAt !== st.project.updatedAt) {
