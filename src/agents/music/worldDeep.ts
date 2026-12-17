@@ -731,9 +731,16 @@ export function applyWorldDeep(
     const DRONE_PRESETS = new Set(['tanpura', 'pad', 'strings', 'organ', 'organfull', 'stringmachine', 'choirmorph', 'glasspad']);
     const chordsPreset = assignments[2].preset;
     const isDrone = DRONE_PRESETS.has(chordsPreset);
+    // v9 boue mesurée v8 (maqâm 42 %, raga 54 % en 120-500, eqLowMid
+    // master déjà au plancher -4) : l'étage est tenu par l'écriture —
+    // qanun 59-66 len 6,4 vol -4,4 et tanpura 56-63 len 8,3 en bloc.
+    // Traditions à bourdon : voicing ouvert (sommet +12), tenue
+    // raccourcie, tanpura en cycle pincé Sa-Pa-Sa' (le geste réel),
+    // basse brève. Flamenco/afro/amapiano hors périmètre.
+    const droneTradition = bp.id === 'maghreb-levant' || bp.id === 'inde';
     const compLen = chordsPreset === 'eguitar' ? 1.8
       : chordsPreset === 'nylon' ? 2.6
-      : chordsPreset === 'qanun' ? 7
+      : chordsPreset === 'qanun' ? 5
       : chordsPreset === 'piano' || chordsPreset === 'epiano' ? 6
       : 4;
     for (let c = 0; !isFlamenco && c < patternCycles; c++) {
@@ -749,15 +756,26 @@ export function applyWorldDeep(
       const pushChord = (atStep: number, len: number, vel: number, stagger: number) => {
         // Voicing resserré en comping (3 notes : fondamentale + haut du
         // voicing) : 4-5 notes à chaque accent = frottements mesurés.
-        const voicing = isDrone || pitches.length <= 3
+        const baseVoicing = isDrone || pitches.length <= 3
           ? pitches : [pitches[0]!, pitches[pitches.length - 2]!, pitches[pitches.length - 1]!];
-        voicing.forEach((p) => {
-          const i = pitches.indexOf(p);
+        // v9 : voicing ouvert maqâm/raga — le sommet monte d'une
+        // octave (classe et cents intacts), l'énergie tenue quitte
+        // le 120-500 pour le 500-2k sans dénaturer le bourdon grave.
+        const voicing = droneTradition && !isDrone && baseVoicing.length >= 2
+          && baseVoicing[baseVoicing.length - 1]! + 12 <= rootMidi + 19
+          ? [...baseVoicing.slice(0, -1), baseVoicing[baseVoicing.length - 1]! + 12]
+          : baseVoicing;
+        voicing.forEach((p0, vi) => {
+          const i = pitches.indexOf(baseVoicing[vi]!);
           const cents = centsOf(centsList[i] ?? 0);
           // Évitement sur toute la durée tenue, pas seulement l'attaque.
-          const clash = melodyAll.some((m) => m.step < atStep + len
-            && m.step + m.len > atStep && Math.abs(m.pitch - p) <= 1);
-          if (clash && voicing.length > 2) return;
+          // Sommet ouvert qui frotte la mélodie : repli à l'octave
+          // d'origine plutôt que note perdue (v9, mesuré au test).
+          const clashes = (pitch: number) => melodyAll.some((m) => m.step < atStep + len
+            && m.step + m.len > atStep && Math.abs(m.pitch - pitch) <= 1);
+          const p = clashes(p0) && p0 - 12 === baseVoicing[vi] && !clashes(p0 - 12)
+            ? p0 - 12 : p0;
+          if (clashes(p) && voicing.length > 2) return;
           chordNotes.push({
             step: Math.round((atStep + i * stagger) * 1000) / 1000,
             len: Math.max(0.5, len - i * stagger), pitch: p,
@@ -768,7 +786,31 @@ export function applyWorldDeep(
         });
       };
       const cycleStart = c * cycleSteps;
-      if (isDrone) {
+      if (chordsPreset === 'tanpura') {
+        // v9 : le tanpura réel pince un cycle Sa-Pa-Sa'-Sa', il ne
+        // tient pas un bloc d'accord (v8 : 56-63 len 8,3 = cœur de
+        // la boue raga 54 %). Notes uniques pincées au quart de
+        // cycle, sommet +12 : le bourdon respire et brille (jawari).
+        const seq = [...new Set(pitches)].sort((a, b) => a - b);
+        const lo = seq[0]!;
+        const hi = seq[seq.length - 1]!;
+        const mid = seq[Math.floor(seq.length / 2)]!;
+        const cycleNotes: Array<[number, number, number]> = [
+          [0, lo, 0.42], [0.25, hi + 12 <= rootMidi + 19 ? hi + 12 : hi, 0.36],
+          [0.5, hi, 0.38], [0.75, mid, 0.33],
+        ];
+        for (const [frac, pitch, vel] of cycleNotes) {
+          if (frac > 0 && densityF < 0.3 && frac !== 0.5) continue;
+          const i = pitches.indexOf(pitch > hi ? pitch - 12 : pitch);
+          const cents = centsOf(centsList[i] ?? 0);
+          chordNotes.push({
+            step: cycleStart + frac * cycleSteps,
+            len: Math.max(1, cycleSteps * 0.3), pitch,
+            vel, ...(Math.abs(cents) >= 1 ? { cents } : {}),
+            ornament: 'bourdon pincé',
+          });
+        }
+      } else if (isDrone) {
         pushChord(cycleStart, cycleSteps * 0.55, 0.4, 0.02);
         if (densityF > 0.45) pushChord(cycleStart + cycleSteps / 2, cycleSteps * 0.5, 0.33, 0.02);
       } else {
@@ -832,7 +874,9 @@ export function applyWorldDeep(
         return {
           // Flamenco : basse de guitare brève (2 pas), pas un bourdon
           // de 4 pas qui remplit tout le compás en 60-120 Hz.
-          step: n.step, len: isFlamenco ? 2 : n.length,
+          // v9 maqâm/raga : basse ténor tenue (méd. 54/56, len 3,5)
+          // = harmoniques dans la boue ; tenue bornée à 2,5 pas.
+          step: n.step, len: isFlamenco ? 2 : droneTradition ? Math.min(n.length, 2.5) : n.length,
           pitch: isFlamenco ? n.midi : foldBass(n.midi),
           // v7 : accent du cycle devant, appuis derrière (avant : 0,88 partout)
           vel: Math.round((accents.has(pos) ? 0.92 : 0.79 + hash01(`${seedKey}|bassvel|${n.step}`) * 0.07) * 100) / 100,
