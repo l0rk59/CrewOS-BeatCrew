@@ -4,6 +4,7 @@ import { planKeyStorage } from './secret-storage';
 import { DEFAULT_AI_GATEWAY, type AiPolicy, type AiProviderId } from '../integration/ai-gateway-config';
 import { quarantineRaw } from './quarantine';
 import { currentDeviceBudgetProfile } from '../integration/device-budgets';
+import { isSubgenreId } from '../agents/subgenre-ids';
 
 export type AgentMode = 'local' | 'claude' | 'gateway';
 
@@ -73,6 +74,12 @@ export interface Settings {
   intelligenceHotGb: number;
   intelligenceWarmGb: number;
   intelligenceColdGb: number;
+  /**
+   * Verrou de style de Lorenzo : sous-genre + intensité fixés à sa
+   * guise, respectés par la crew autonome et les générations (le
+   * prompt/goût/rotation ne les écrasent pas). Absent = automatique.
+   */
+  styleLock?: { subgenre: string; intensity: number };
 }
 
 const KEY = 'beatcrew.settings';
@@ -188,6 +195,14 @@ export function normalizeSettings(raw: unknown): Settings {
   if (p.clearKeyConsent !== undefined) settings.clearKeyConsent = p.clearKeyConsent === true;
   if (p.aiClearKeyConsent !== undefined) settings.aiClearKeyConsent = p.aiClearKeyConsent === true;
   if (typeof p.lastProjectId === 'string' && p.lastProjectId) settings.lastProjectId = p.lastProjectId.slice(0, 200);
+  const lock = typeof p.styleLock === 'object' && p.styleLock !== null && !Array.isArray(p.styleLock)
+    ? p.styleLock as Record<string, unknown> : null;
+  if (lock && typeof lock.subgenre === 'string' && isSubgenreId(lock.subgenre)) {
+    settings.styleLock = {
+      subgenre: lock.subgenre,
+      intensity: num(lock.intensity, 0, 1, 0.7),
+    };
+  }
   return settings;
 }
 

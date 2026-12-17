@@ -8,8 +8,9 @@ import { emptyUsage, type Usage } from '../agents/claude/models';
 import { loadSettings, normalizeSettings, saveSettings, type Settings } from './settings';
 import { onFreeProviderKeyErased, shouldClearAiGatewayKey } from '../integration/free-provider-key-events';
 import { AUTO_CREW_IDLE, type AutoCrewState } from '../integration/auto-crew-state';
+import { RADIO_OFF, type RadioState } from '../integration/radio-state';
 
-export type View = 'agents' | 'sequencer' | 'pianoroll' | 'pads' | 'sampler' | 'mixer' | 'song' | 'project' | 'crewos' | 'studio' | 'settings';
+export type View = 'agents' | 'sequencer' | 'pianoroll' | 'pads' | 'sampler' | 'mixer' | 'song' | 'versions' | 'project' | 'crewos' | 'studio' | 'settings';
 
 /** Brief prérempli depuis CrewOS (idée, note MindCrew, tâche AgentHub). */
 export interface PendingBrief {
@@ -25,6 +26,9 @@ export interface PendingBrief {
   sampling?: 'auto' | 'on' | 'off';
   /** Blueprint musique du monde profond explicite (héros/templates accueil). */
   worldBlueprintId?: string;
+  /** Sous-genre réglable (templates déclinés, héros rap…) + intensité. */
+  subgenre?: string;
+  subgenreIntensity?: number;
 }
 
 export interface Toast {
@@ -65,6 +69,8 @@ export interface AppState {
   sessionReady: boolean;
   /** Crew autonome à l'ouverture : état visible (bannière accueil/Agents). */
   autoCrew: AutoCrewState;
+  /** Radio personnelle (point 5) : flux continu selon humeur. */
+  radio: RadioState;
 
   setView(v: View): void;
   selectTrack(id: string | null): void;
@@ -90,6 +96,7 @@ export interface AppState {
   setPendingBrief(b: PendingBrief | null): void;
   setSessionReady(ready: boolean): void;
   setAutoCrew(state: AutoCrewState): void;
+  setRadio(state: RadioState): void;
 }
 
 let logId = 0;
@@ -125,6 +132,7 @@ export const useStore = create<AppState>()((set, get) => {
     pendingBrief: null,
     sessionReady: !settings.lastProjectId,
     autoCrew: settings.autoCrew ? AUTO_CREW_IDLE : { status: 'off', message: 'Crew autonome en pause : les agents attendent ta demande.' },
+    radio: RADIO_OFF,
 
     setView: (view) => set({ view }),
     selectTrack: (selectedTrackId) => set({ selectedTrackId }),
@@ -211,6 +219,7 @@ export const useStore = create<AppState>()((set, get) => {
     setPendingBrief: (pendingBrief) => set({ pendingBrief }),
     setSessionReady: (sessionReady) => set({ sessionReady }),
     setAutoCrew: (autoCrew) => set({ autoCrew }),
+    setRadio: (radio) => set({ radio }),
   };
 });
 
