@@ -1119,6 +1119,25 @@ function cleanCrew(x: unknown): CrewMeta | undefined {
     ...(cleanVeto(x.veto) ? { veto: cleanVeto(x.veto) } : {}),
     ...(reference ? { reference } : {}),
     ...(progression ? { progression } : {}),
+    ...(isRecord(x.fusion) && optStr(x.fusion.genreA, 60) ? {
+      fusion: {
+        genreA: optStr(x.fusion.genreA, 60) as string,
+        ...(optStr(x.fusion.genreB, 60) ? { genreB: optStr(x.fusion.genreB, 60) as string } : {}),
+        ...(optStr(x.fusion.worldBlueprintId, 80) ? { worldBlueprintId: optStr(x.fusion.worldBlueprintId, 80) as string } : {}),
+        ...(optStr(x.fusion.worldName, 120) ? { worldName: optStr(x.fusion.worldName, 120) as string } : {}),
+        mix: num(x.fusion.mix, 0.5, 0, 1),
+        ...(typeof x.fusion.injectedNotes === 'number' ? { injectedNotes: int(x.fusion.injectedNotes, 0, 0, 100000) } : {}),
+      },
+    } : {}),
+    ...(isRecord(x.album) && optStr(x.album.title, 160) ? {
+      album: {
+        title: optStr(x.album.title, 160) as string,
+        index: int(x.album.index, 1, 1, 99),
+        total: int(x.album.total, 1, 1, 99),
+        role: str(x.album.role, '', 80),
+        ...(x.album.interlude === true ? { interlude: true } : {}),
+      },
+    } : {}),
     ...(ear ? { ear } : {}),
     ...(cleanWorldDeep(x.worldDeep) ? { worldDeep: cleanWorldDeep(x.worldDeep) } : {}),
     ...(cleanTournament(x.tournament) ? { tournament: cleanTournament(x.tournament) } : {}),
