@@ -31,7 +31,7 @@ export function LessonsPanel() {
   };
 
   return (
-    <section className="card" aria-label="Cours intégrés" style={{ marginTop: 12 }}>
+    <section className="card" id="panneau-cours" tabIndex={-1} aria-label="Cours intégrés" style={{ marginTop: 12 }}>
       <div className="row wrap" style={{ alignItems: 'baseline', gap: 8 }}>
         <h3 className="h3" style={{ margin: 0 }}>🎓 Cours de la crew</h3>
         <span className="small muted">

@@ -92,8 +92,8 @@ export function CrewChat() {
   const push = (message: CrewChatMessage) =>
     setMessages((prev) => [...prev, message].slice(-MAX_HISTORY));
 
-  const send = async () => {
-    const text = draft.trim();
+  const send = async (preset?: string) => {
+    const text = (preset ?? draft).trim();
     if (!text || sending || busy) return;
     setDraft('');
     setSending(true);
@@ -148,13 +148,30 @@ export function CrewChat() {
   };
 
   return (
-    <div className="field">
+    <section className="field" id="panneau-discussion" tabIndex={-1} aria-label="Discussion avec la crew">
       <label htmlFor="cv-chat">Discuter avec la crew</label>
       <p className="small muted" role="status">{modelLabel}</p>
+      {messages.length === 0 && (
+        <div>
+          <p className="small muted" style={{ margin: '0 0 8px' }}>
+            Aucune discussion pour l’instant.
+          </p>
+          <div className="row wrap">
+            {['Crée un afrobeat joyeux', 'Que penses-tu du morceau ?'].map((example) => (
+              <button key={example} type="button" className="chip" disabled={busy || sending}
+                onClick={() => void send(example)}>
+                {example}
+              </button>
+            ))}
+          </div>
+        </div>
+      )}
       {messages.length > 0 && (
         <div
           ref={listRef}
           className="cv-chat-history"
+          role="log"
+          aria-live="polite"
           aria-label="Historique de discussion avec la crew"
           style={{ maxHeight: 280, overflowY: 'auto', display: 'flex', flexDirection: 'column', gap: 8, marginBottom: 8 }}
         >
@@ -209,6 +226,6 @@ export function CrewChat() {
           Effacer l’historique local
         </button>
       )}
-    </div>
+    </section>
   );
 }

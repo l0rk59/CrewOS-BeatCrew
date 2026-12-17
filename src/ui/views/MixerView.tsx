@@ -29,24 +29,10 @@ import {
   type EffectsRackState,
 } from '../../integration/effects-rack';
 import { enableMidi, onMidiMessage } from '../../audio/midi-input';
-import { CREW, type AgentId } from '../../agents/types';
+import { StudioHero } from '../StudioHero';
 import { PlayerB } from './PlayerB';
 import { RoutingPanel } from '../Vague6Panel';
 
-
-/** Mini-présence agents (direction C discrète, locale à cette vue). */
-function CrewMini({ ids }: { ids: AgentId[] }) {
-  return (
-    <ul className="sb-crew" aria-label="Agents présents sur cet écran">
-      {ids.map((id) => (
-        <li key={id}>
-          <span className="sb-avatar" style={{ ['--agent' as string]: CREW[id].color }} aria-hidden="true">{CREW[id].name.charAt(0)}</span>
-          <span className="sb-crew-who"><b>{CREW[id].name}</b><span>{CREW[id].role}</span></span>
-        </li>
-      ))}
-    </ul>
-  );
-}
 
 const DELAYS: Array<{ v: number; label: string }> = [
   { v: 1, label: '1/16' },
@@ -490,17 +476,10 @@ export function MixerView() {
   return (
     <div className="view sb-view sb-mix">
       <PlayerB />
-      <header className="sb-hero">
-        <div className="sb-hero-main">
-          <span className="sb-eyebrow">Mix · Équilibre et finition</span>
-          <h2 className="sb-title">Mix</h2>
-          <p className="sb-guide">Volumes, panoramiques et sends d’abord. Touche le nom d’une piste : son rack d’effets s’ouvre, verrouillable paramètre par paramètre.</p>
-          <CrewMini ids={['mix', 'master']} />
-        </div>
-        <div className="sb-hero-side">
-          <span className="sb-stats">{tracks.length} piste{tracks.length > 1 ? 's' : ''}{selected ? ` · sélectionnée : ${selected.name}` : ''}</span>
-        </div>
-      </header>
+      <StudioHero eyebrow="Mix · Équilibre et finition" title="Mix"
+        guide="Volumes, panoramiques et sends d’abord. Touche le nom d’une piste : son rack d’effets s’ouvre, verrouillable paramètre par paramètre." crew={['mix', 'master']}>
+        <span className="sb-stats">{tracks.length} piste{tracks.length > 1 ? 's' : ''}{selected ? ` · sélectionnée : ${selected.name}` : ''}</span>
+      </StudioHero>
       <div className="sb-stage sb-mix-strips">
         <div className="mixer">
           {tracks.map((t) => <Strip key={t.id} track={t} selected={t.id === selectedId} meterRef={meterRef} />)}

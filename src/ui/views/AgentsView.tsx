@@ -365,7 +365,7 @@ export function AgentsView() {
             />
           </div>
 
-          <div className="field">
+          <div className="field" id="panneau-sousgenres" tabIndex={-1}>
             <span className="label" id="lbl-univers">Univers et sous-genre ({SUBGENRES.length} sous-genres réglables)</span>
             <div className="row wrap" role="group" aria-labelledby="lbl-univers">
               {FAMILIES.map((f) => (
