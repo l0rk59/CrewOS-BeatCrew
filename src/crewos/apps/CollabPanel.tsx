@@ -107,7 +107,7 @@ export default function CollabPanel({ projects, onImported }: {
   };
 
   return (
-    <section className="panel" aria-label="Collaboration">
+    <section className="panel" id="panneau-collab" tabIndex={-1} aria-label="Collaboration">
       <h2>👥 Collaboration — partage, invitations, commentaires</h2>
       <p>
         Partage un projet avec un rôle (éditeur, commentateur, lecteur), reçois des
