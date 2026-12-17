@@ -18,8 +18,8 @@ import {
   type SfzRole, type SfzZone,
 } from '../audio/sfz';
 import {
-  CALIBRATION_TARGETS_DB, calibrateFromMeasurements, measureWavLevel,
-  type ZoneMeasurement,
+  CALIBRATION_TARGETS_DB, calibrateFromMeasurements, measureSamplesLevel,
+  measureWavLevel, type WavLevel, type ZoneMeasurement,
 } from './calibrate';
 import type { ManifestPreset, PackManifest, PackStore } from './store';
 
@@ -438,6 +438,34 @@ function targetDbFor(preset: Pick<ManifestPreset, 'bank' | 'role'>): number {
   return CALIBRATION_TARGETS_DB.melodic;
 }
 
+const MEASURE_DECODE_MAX_BYTES = 32 * 1024 * 1024;
+
+/**
+ * Niveau d'un sample compressé (FLAC/Ogg/MP3) via le décodeur de la
+ * plateforme, borné en taille. Null sans décodeur (tests, plateforme
+ * sans FLAC) : la calibration reste alors honnêtement absente.
+ */
+async function measureDecodedLevel(
+  store: PackStore, path: string, zone: SfzZone,
+): Promise<WavLevel | null> {
+  if (typeof OfflineAudioContext === 'undefined') return null;
+  const bytes = await store.read(path).catch(() => null);
+  if (!bytes || bytes.byteLength > MEASURE_DECODE_MAX_BYTES) return null;
+  try {
+    const ctx = new OfflineAudioContext(1, 1, 44100);
+    const buf = await ctx.decodeAudioData(bytes.slice().buffer as ArrayBuffer);
+    const from = Math.max(0, Math.min(buf.length, zone.start));
+    const to = zone.end > from ? Math.min(buf.length, zone.end) : buf.length;
+    const channels: Float32Array[] = [];
+    for (let i = 0; i < Math.min(2, buf.numberOfChannels); i++) {
+      channels.push(buf.getChannelData(i).subarray(from, to));
+    }
+    return measureSamplesLevel(channels, buf.sampleRate);
+  } catch {
+    return null;
+  }
+}
+
 /**
  * Mesure un preset : zones forte (velHi >= 100, sinon la couche la
  * plus forte), réparties sur la tessiture, samples uniques. Rend la
@@ -469,16 +497,23 @@ async function measurePreset(
   for (const zone of picked) {
     if (budget.files >= MEASURE_FILES_PER_PACK) break;
     const actual = index.resolve(zone.samplePath);
-    if (!actual || !/\.wav$/i.test(actual)) continue;
+    if (!actual) continue;
     budget.files++;
-    const bytes = store.readHead
-      ? await store.readHead(`${dataDir}/${actual}`, MEASURE_HEAD_BYTES).catch(() => null)
-      : await store.read(`${dataDir}/${actual}`).catch(() => null);
-    if (!bytes) continue;
-    const level = measureWavLevel(bytes, {
-      startFrame: zone.start,
-      endFrame: zone.end > 0 ? zone.end : undefined,
-    });
+    let level: WavLevel | null = null;
+    if (/\.wav$/i.test(actual)) {
+      const bytes = store.readHead
+        ? await store.readHead(`${dataDir}/${actual}`, MEASURE_HEAD_BYTES).catch(() => null)
+        : await store.read(`${dataDir}/${actual}`).catch(() => null);
+      if (!bytes) continue;
+      level = measureWavLevel(bytes, {
+        startFrame: zone.start,
+        endFrame: zone.end > 0 ? zone.end : undefined,
+      });
+    } else if (/\.(flac|ogg|mp3)$/i.test(actual)) {
+      // FLAC/Ogg (piano Salamander) : mesuré après décodage plateforme
+      // quand il existe ; sinon non mesuré, dit comme tel (pas deviné)
+      level = await measureDecodedLevel(store, `${dataDir}/${actual}`, zone);
+    }
     if (!level) continue;
     measurements.push({
       level,

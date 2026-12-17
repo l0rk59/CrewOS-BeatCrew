@@ -6,6 +6,7 @@
 import { banks } from '../audio/banks';
 import { CONTENT_PACKS, type ContentPack } from './catalog';
 import { autoMapSamples, detectKind, planSelection } from './detect';
+import { asQuotaError, OPFS_UNAVAILABLE, quotaText, warnIfQuotaLow } from './store';
 
 export interface PackProgress {
   received: number;
@@ -55,7 +56,7 @@ interface PackIdentity {
   id: string; name: string; licence: string; attribution: string; source: string;
 }
 
-function resultOfManifest(
+export function resultOfManifest(
   manifest: Awaited<ReturnType<typeof import('./install').installZipPack>>,
   detected?: string,
 ): PackInstallResult {
@@ -85,9 +86,7 @@ async function installSfzStream(
 ): Promise<PackInstallResult> {
   const store = await banks.packStore();
   if (!store) {
-    throw new Error(
-      'Stockage OPFS indisponible sur cet appareil/navigateur : un pack de plusieurs Go ne peut pas être gardé proprement ici (jamais chargé en RAM). Sur le Xiaomi (WebView récente) et Chrome/Edge, OPFS est disponible.',
-    );
+    throw new Error(OPFS_UNAVAILABLE);
   }
   const { installZipPack } = await import('./install');
   const manifest = await installZipPack(source, {
@@ -120,30 +119,13 @@ export async function importPackZip(
 }
 
 /** Import guidé d'un dossier dézippé (webkitdirectory). */
-export async function importPackFolder(
+export function importPackFolder(
   pack: ContentPack,
   files: File[],
   onProgress: (p: PackProgress) => void,
   signal?: AbortSignal,
 ): Promise<PackInstallResult> {
-  const store = await banks.packStore();
-  if (!store) {
-    throw new Error('Stockage OPFS indisponible sur cet appareil/navigateur : le pack ne peut pas être gardé proprement ici.');
-  }
-  const { installFilesPack } = await import('./install');
-  const total = files.reduce((a, f) => a + f.size, 0);
-  const manifest = await installFilesPack(
-    files.map((f) => ({
-      path: (f as File & { webkitRelativePath?: string }).webkitRelativePath || f.name,
-      open: () => fileChunks(f),
-    })),
-    {
-      store, packId: pack.id, name: pack.name, licence: pack.licence,
-      attribution: pack.attribution, source: pack.source, signal,
-      onProgress: (p) => onProgress({ received: p.bytes, total, phase: p.phase, current: p.current }),
-    },
-  );
-  return resultOfManifest(manifest);
+  return installFilesGroup(pack, files, onProgress, signal);
 }
 
 /**
@@ -153,6 +135,22 @@ export async function importPackFolder(
  * (mur CORS GitHub), c'est l'import guidé qui sert.
  */
 export async function downloadAndInstallPack(
+  pack: ContentPack,
+  onProgress: (p: PackProgress) => void,
+  signal?: AbortSignal,
+  onWarning?: (message: string) => void,
+): Promise<PackInstallResult> {
+  // Quota accordé à l'app : persist + ré-estimation + avertissement
+  // non bloquant, jamais un refus (voir store.ts (quota)).
+  if (pack.url) await warnIfQuotaLow(pack.name, pack.sizeBytes, 1.2, onWarning);
+  try {
+    return await downloadAndInstallPackInner(pack, onProgress, signal);
+  } catch (e) {
+    throw asQuotaError(e, pack.name) ?? e;
+  }
+}
+
+async function downloadAndInstallPackInner(
   pack: ContentPack,
   onProgress: (p: PackProgress) => void,
   signal?: AbortSignal,
@@ -200,17 +198,6 @@ export async function downloadAndInstallPack(
   return { bankName: info.name, presets: info.presets.length, stored };
 }
 
-/** Espace réellement libre estimé par l'appareil (ou null si inconnu). */
-export async function storageEstimate(): Promise<{ usage: number; quota: number } | null> {
-  try {
-    const est = await navigator.storage?.estimate?.();
-    if (est && typeof est.quota === 'number') return { usage: est.usage ?? 0, quota: est.quota };
-  } catch {
-    /* inconnu */
-  }
-  return null;
-}
-
 /* ------------------------------------------------------------------ */
 /* Import universel 1 tap : détection automatique du contenu          */
 /* ------------------------------------------------------------------ */
@@ -246,7 +233,7 @@ export function catalogIdentityFor(fileName: string): PackIdentity | null {
     : /big.?rusty/.test(s) ? byId('big-rusty-drums')
     : /karoryfer/.test(s) ? byId('karoryfer-kits')
     : /musescore/.test(s) ? byId('musescore-general-sf3')
-    : /salamander/.test(s) ? byId('salamander-sf2')
+    : /salamander/.test(s) ? byId('salamander-grand-piano')
     : undefined;
   if (!match) return null;
   return {
@@ -333,7 +320,7 @@ async function installFilesGroup(
 ): Promise<PackInstallResult> {
   const store = await banks.packStore();
   if (!store) {
-    throw new Error('Stockage OPFS indisponible sur cet appareil/navigateur : le pack ne peut pas être gardé proprement ici.');
+    throw new Error(OPFS_UNAVAILABLE);
   }
   const { installFilesPack } = await import('./install');
   const total = files.reduce((a, f) => a + f.size, 0);
@@ -419,7 +406,7 @@ export async function importAnything(
       installed.push(await job());
     } catch (e) {
       if (e instanceof DOMException && e.name === 'AbortError') throw e;
-      errors.push(`${label} : ${e instanceof Error ? e.message : String(e)}`);
+      errors.push(`${label} : ${quotaText(e, label)}`);
     }
   };
 

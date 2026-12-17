@@ -21,8 +21,11 @@
 
 import { banks } from '../audio/banks';
 import type { ContentPack } from './catalog';
-import type { PackInstallResult, PackProgress } from './download';
-import type { PackStore } from './store';
+import { resultOfManifest, type PackInstallResult, type PackProgress } from './download';
+import {
+  asQuotaError, OPFS_UNAVAILABLE, warnIfQuotaLow,
+  type PackStore, type StorageLike,
+} from './store';
 
 export interface GithubTreeEntry {
   path: string;
@@ -37,7 +40,9 @@ export interface GithubFile {
 }
 
 /** Extensions utiles aux agents ; le reste (GUI, PDF, images) n'est pas téléchargé. */
-const KEEP = /\.(sfz|wav|flac|ogg|aif|aiff)$/i;
+// .txt inclus : les SFZ à #include (Salamander : Data/notes.txt…) perdraient
+// toutes leurs zones si leurs fichiers inclus n'étaient pas téléchargés.
+const KEEP = /\.(sfz|wav|flac|ogg|aif|aiff|txt)$/i;
 const KEEP_DOC = /(^|\/)(license|licence|copying)(\.|$)/i;
 
 /**
@@ -124,8 +129,10 @@ export interface GithubPackOptions {
   fetchFn?: FetchFn;
   /** concurrence bornée : poli avec GitHub, rapide sur Wi-Fi */
   concurrency?: number;
-  /** espace libre vérifié avant de commencer (octets), si connu */
-  freeBytes?: number | null;
+  /** avertissement quota bas, non bloquant, en français */
+  onWarning?: (message: string) => void;
+  /** injectable pour les tests (persist/estimate) */
+  storage?: StorageLike;
   /** pause coopérative entre fichiers (bannière / réglages) */
   waitIfPaused?: () => Promise<void>;
 }
@@ -146,22 +153,19 @@ export async function downloadGithubPack(
   const fetchFn = opts.fetchFn ?? fetch;
   const store = opts.store ?? (await banks.packStore());
   if (!store) {
-    throw new Error(
-      'Stockage OPFS indisponible sur cet appareil/navigateur : un pack de plusieurs Go ne peut pas être gardé proprement ici. Sur le Xiaomi (WebView récente) et Chrome/Edge, OPFS est disponible.',
-    );
+    throw new Error(OPFS_UNAVAILABLE);
   }
   const { onProgress, signal } = opts;
   onProgress({ received: 0, total: pack.sizeBytes, phase: 'indexation', current: `liste officielle ${repo}` });
   const files = await fetchTree(repo, ref, signal, fetchFn);
   const total = files.reduce((a, f) => a + f.size, 0);
 
-  // Espace disque vérifié AVANT de télécharger des Go : cache de
-  // reprise + pack installé coexistent pendant l'installation.
-  if (opts.freeBytes !== null && opts.freeBytes !== undefined && opts.freeBytes < total * 2.05) {
-    throw new Error(
-      `Espace insuffisant pour ${pack.name} : il faut environ ${Math.ceil((total * 2.05) / 1e9)} Go libres pendant l’installation (téléchargement + pack), l’appareil n’en annonce que ${(opts.freeBytes / 1e9).toFixed(1)} Go. Rien n’a été téléchargé.`,
-    );
-  }
+  // Quota accordé à l'app : persist() demandé, ré-estimation, puis
+  // avertissement seulement si bas. Le facteur 2,05 (cache de
+  // reprise + pack installé coexistent pendant l'installation) ne
+  // bloque plus jamais : le quota WebView (~10 Go) n'est pas
+  // l'espace réel d'un appareil 1 To (bug Lorenzo 2026-12-17).
+  await warnIfQuotaLow(pack.name, total, 2.05, opts.onWarning, opts.storage);
 
   const cacheDir = `dl-${pack.id}`;
   let received = 0;
@@ -202,6 +206,11 @@ export async function downloadGithubPack(
         return;
       } catch (e) {
         if (e instanceof DOMException && e.name === 'AbortError') throw e;
+        // Vrai plein en écriture : pas de retry aveugle, échec
+        // propre et reprenable (les fichiers déjà reçus restent
+        // dans le cache, la reprise repart de là).
+        const quota = asQuotaError(e, pack.name);
+        if (quota) throw quota;
         lastError = e;
         if (attempt < 2) await sleep(800 * (attempt + 1));
       }
@@ -246,21 +255,15 @@ export async function downloadGithubPack(
       signal,
       onProgress: (p) => onProgress({ received: total, total, phase: p.phase, current: p.current }),
     },
-  );
-  const info = banks.registerSfzPack(manifest);
+  ).catch((e: unknown) => {
+    // Quota plein à l'installation : échec FR reprenable, cache
+    // de reprise conservé (supprimé seulement après succès).
+    throw asQuotaError(e, pack.name) ?? e;
+  });
   // Cache de reprise supprimé seulement après installation prouvée.
   await store.remove(cacheDir).catch(() => undefined);
-  return {
-    bankName: info.name,
-    presets: info.presets.length,
-    stored: true,
-    playable: manifest.report.playable,
-    missingSamples: manifest.report.missingSamples,
-    sfzFiles: manifest.report.sfzFiles,
-    calibrated: manifest.report.calibrated,
-    unmeasured: manifest.report.unmeasured,
-    meanConfidence: manifest.report.meanConfidence,
-    uncertain: manifest.report.uncertain,
-    detected: `téléchargé automatiquement depuis le dépôt officiel ${repo} (${files.length} fichiers vérifiés à l’octet près)`,
-  };
+  return resultOfManifest(
+    manifest,
+    `téléchargé automatiquement depuis le dépôt officiel ${repo} (${files.length} fichiers vérifiés à l’octet près)`,
+  );
 }
