@@ -23,6 +23,7 @@ import { startPlayback } from '../../state/session';
 import { sectionSteps } from '../../core/project';
 import { LIVE_TRANSITIONS, loopRangeForSection, type LiveTransitionKind } from '../../integration/live';
 import { Icon } from '../Icon';
+import { barsLabel } from '../format';
 import './versions-live.css';
 
 function BlindSection() {
@@ -214,6 +215,7 @@ function SignatureSection() {
         <button className="btn small" disabled={locked} onClick={() => {
           const derived = deriveSignatureFromCurrent();
           if (derived) setProfile(derived);
+          else useStore.getState().toast('Signature non dérivée : sauvegarde locale impossible (stockage plein ?), rien n’a été changé.', 'error');
         }}>
           <Icon name="wand" /> Dériver depuis ce morceau
         </button>
@@ -226,8 +228,7 @@ function SignatureSection() {
         <input
           type="range" min={0} max={100} step={1} value={Math.round(profile.amount * 100)}
           disabled={locked || !profile.enabled} aria-label="Dosage global de la signature"
-          onChange={(e) => update({ amount: Number(e.target.value) / 100 })}
-          onPointerUp={() => saveSignature(profile)} onKeyUp={() => saveSignature(profile)}
+          onChange={(e) => update({ amount: Number(e.target.value) / 100 }, true)}
         />
         <output>{Math.round(profile.amount * 100)} %</output>
       </label>
@@ -237,8 +238,7 @@ function SignatureSection() {
           <input
             type="range" min={-100} max={100} step={1} value={Math.round(profile[key] * 100)}
             disabled={locked || !profile.enabled} aria-label={`${label} de la signature`}
-            onChange={(e) => update({ [key]: Number(e.target.value) / 100 } as Partial<SignatureProfile>)}
-            onPointerUp={() => saveSignature(profile)} onKeyUp={() => saveSignature(profile)}
+            onChange={(e) => update({ [key]: Number(e.target.value) / 100 } as Partial<SignatureProfile>, true)}
           />
           <output>{profile[key] > 0 ? '+' : ''}{Math.round(profile[key] * 100)} %</output>
         </label>
@@ -275,14 +275,14 @@ function StemsRemixSection() {
       </p>
       <div className="row" style={{ flexWrap: 'wrap' }}>
         <button
-          className="btn" disabled={busy || progress !== null}
+          className="btn" disabled={busy || progress !== null || groups.length === 0}
           onClick={() => runExport('Stems pistes', () => exportStems(project, playMode, patternId,
             (d, t) => setProgress(t ? d / t : 0), (m) => toast(m, 'error')))}
         >
           <Icon name="layers" /> Stems par piste (ZIP)
         </button>
         <button
-          className="btn" disabled={busy || progress !== null}
+          className="btn" disabled={busy || progress !== null || groups.length === 0}
           onClick={() => runExport('Stems groupes', () => exportStemGroups(project, playMode, patternId,
             (d, t) => setProgress(t ? d / t : 0), (m) => toast(m, 'error')))}
         >
@@ -291,14 +291,14 @@ function StemsRemixSection() {
         {progress !== null && <span className="small muted" role="status">Rendu {Math.round(progress * 100)} %…</span>}
       </div>
       <p className="sb-guide">
-        Remix dans un autre sous-genre : les agents gardent tonalité, accords et mélodie,
+        Remix dans un autre style : les agents gardent tonalité, accords et mélodie,
         refont batterie, basse, tempo et structure dans le style cible, puis remesurent
         mix et master (ta signature comprise). L’original reste en réserve pour un duel aveugle.
       </p>
       <div className="row" style={{ flexWrap: 'wrap' }}>
         <select
           value={target} onChange={(e) => setTarget(e.target.value)}
-          aria-label="Sous-genre cible du remix" style={{ minHeight: 48, flex: '1 1 200px' }}
+          aria-label="Style cible du remix" style={{ minHeight: 48, flex: '1 1 200px' }}
         >
           {GENRES.map((g) => (
             <option key={g.id} value={g.id}>
@@ -344,7 +344,7 @@ function LiveSection() {
       const full = project.sections.find((x) => x.id === sec.id)!;
       return sectionSteps(full, project.patterns.find((pt) => pt.id === full.patternId));
     });
-    if (!range) return;
+    if (!range) { toast('Section introuvable dans la forme actuelle : boucle impossible, rien n’a été changé.', 'error'); return; }
     if (loop && loop.from === range.from && loop.to === range.to) {
       engine.setLoopRange(null);
       toast('Boucle de section levée : le morceau repart en lecture normale.');
@@ -368,7 +368,7 @@ function LiveSection() {
         <button className="btn accent" onClick={() => { startPlayback('song', patternId); refresh(); }}>
           <Icon name="play" /> Jouer le morceau
         </button>
-        <button className="btn" onClick={() => { engine.stop(); refresh(); }}>
+        <button className="btn" disabled={!playing} onClick={() => { engine.stop(); refresh(); }}>
           <Icon name="stop" /> Stop
         </button>
         <button className="btn ghost" onClick={() => setView('pads')}>
@@ -382,6 +382,7 @@ function LiveSection() {
       </div>
 
       <h4 style={{ margin: '6px 0 0' }}>Patterns — lancement quantifié</h4>
+      {project.patterns.length === 0 && <p className="small muted">Aucun pattern pour l’instant : génère un morceau, les pads de lancement apparaîtront ici tout seuls.</p>}
       <div className="vl-pads">
         {project.patterns.map((pt) => {
           const active = playing && playMode === 'pattern' && engine.patternId === pt.id && !pending;
@@ -399,13 +400,14 @@ function LiveSection() {
               }}
             >
               {pt.name}
-              <small>{queued ? 'en attente…' : active ? 'en lecture' : `${Math.round(pt.length / 16)} mes.${pt.part ? ` · ${pt.part}` : ''}`}</small>
+              <small>{queued ? 'en attente…' : active ? 'en lecture' : `${barsLabel(pt.length)}${pt.part ? ` · ${pt.part}` : ''}`}</small>
             </button>
           );
         })}
       </div>
 
       <h4 style={{ margin: '6px 0 0' }}>Sections — boucle live</h4>
+      {project.sections.length === 0 && <p className="small muted">Aucune section pour l’instant : la forme du morceau généré donnera les boucles live.</p>}
       <div className="vl-pads">
         {project.sections.map((sec) => {
           const range = loopRangeForSection(project.sections, sec.id, (x) => {
@@ -427,6 +429,7 @@ function LiveSection() {
       </div>
 
       <h4 style={{ margin: '6px 0 0' }}>Familles — mute live (stems en direct)</h4>
+      {groups.length === 0 && <p className="small muted">Aucune piste pour l’instant : les familles (batterie, basse…) apparaîtront avec le morceau.</p>}
       <div className="vl-pads">
         {groups.map((g) => {
           const tracks = project.tracks.filter((t) => g.trackIds.includes(t.id));

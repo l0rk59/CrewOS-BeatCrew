@@ -39,10 +39,14 @@ export function RadioPanel() {
           </button>
         ) : (
           <>
-            <button className="btn primary" disabled={radio.status !== 'playing'} onClick={() => void keepRadioTrack()}>
+            <button className="btn primary" disabled={radio.status !== 'playing'}
+              title={radio.status !== 'playing' ? 'Disponible dès que le morceau joue' : undefined}
+              onClick={() => void keepRadioTrack()}>
               💾 Garder ce morceau
             </button>
-            <button className="btn" disabled={radio.status !== 'playing'} onClick={() => void skipRadioTrack()}>
+            <button className="btn" disabled={radio.status !== 'playing'}
+              title={radio.status !== 'playing' ? 'Disponible dès que le morceau joue' : undefined}
+              onClick={() => void skipRadioTrack()}>
               ⏭ Passer
             </button>
             <button className="btn ghost" onClick={stopRadio}>
