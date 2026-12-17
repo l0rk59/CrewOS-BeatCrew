@@ -1,12 +1,13 @@
 import { sanitizeImportedText } from '../../unified/trustGuards';
 import { readBoundedBody } from '../../integration/ai-gateway';
+import { bytesToBase64Url } from '../../core/base64';
 /**
  * Scopes minimaux : seuls les endpoints réellement appelés
  * (/me/top/tracks, /me/player/recently-played). Pas de bibliothèque, pas
  * de playlists privées, pas d'état de lecture.
  */
 export const SPOTIFY_SCOPES=['user-top-read','user-read-recently-played'];
-const b64url=(u:Uint8Array)=>btoa(String.fromCharCode(...u)).replace(/\+/g,'-').replace(/\//g,'_').replace(/=+$/,'');
+const b64url=bytesToBase64Url;
 export async function pkcePair(){
  const verifier=b64url(crypto.getRandomValues(new Uint8Array(32)));
  const digest=await crypto.subtle.digest('SHA-256',new TextEncoder().encode(verifier));

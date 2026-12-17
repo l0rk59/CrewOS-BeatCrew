@@ -12,6 +12,7 @@ import type {
 } from './types';
 import { MODULE_COLLECTIONS, appIdForCollection } from './module-collections';
 import { APP_LABELS } from './types';
+import { foldText as fold, isRecord as isObj } from '../../core/util';
 
 let counter = 0;
 export function newId(prefix: string): string {
@@ -722,7 +723,6 @@ export interface SearchHit {
   snippet: string;
 }
 
-const fold = (value: string) => value.normalize('NFD').replace(/[̀-ͯ]/g, '').toLowerCase();
 
 export function globalSearch(state: WorkspaceState, query: string, limit = 60): SearchHit[] {
   const tokens = fold(query).split(/\s+/).filter(Boolean);
@@ -818,8 +818,6 @@ export type BundleResult =
   | { ok: true; state: WorkspaceState; summary: string }
   | { ok: false; error: string };
 
-const isObj = (v: unknown): v is Record<string, unknown> =>
-  typeof v === 'object' && v !== null && !Array.isArray(v);
 
 /**
  * Deux profils de validation, un seul schéma :

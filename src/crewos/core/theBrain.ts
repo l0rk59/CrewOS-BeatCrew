@@ -17,9 +17,8 @@ import {
 } from './integratedIntel';
 import { storageDashboard } from './storageIntel';
 import type { WorkspaceState } from './types';
+import { clamp, round2 } from '../../core/util';
 
-const clamp = (v: number, min = 0, max = 1) => Math.min(max, Math.max(min, v));
-const round2 = (v: number) => Math.round(v * 100) / 100;
 
 export interface BrainContext {
   now?: number;

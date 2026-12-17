@@ -1,4 +1,5 @@
 /** Logiques pures phases 2–4 : métriques, groove, droits, MIDI, accords, etc. */
+import { base64ToBytes, bytesToBase64 } from '../../core/base64';
 export interface AudioMetrics { durationSec:number; rmsDb:number; peakDb:number; crestDb:number; correlation:number; bands:{low:number;mid:number;high:number}; }
 const db=(v:number)=>v<=0?-60:Math.max(-60,20*Math.log10(v));
 export function computeAudioMetrics(channels:Float32Array[],sampleRate:number):AudioMetrics{
@@ -43,7 +44,7 @@ export function duplicateKey(name:string,size:number,duration:number){return `${
 export function arrangementEnergy(sections:{energy:number}[]){return sections.length?sections.reduce((a,s)=>a+s.energy,0)/sections.length:0;}
 // Base64 par morceaux : String.fromCharCode(...u) explose la pile sur un
 // backup complet (audio embarqué, plusieurs Mo).
-const b64Chunked=(u:Uint8Array)=>{let bin='';for(let i=0;i<u.length;i+=0x8000)bin+=String.fromCharCode(...u.subarray(i,i+0x8000));return btoa(bin);};
+const b64Chunked=bytesToBase64;
 /**
  * Chiffrement de backup par passphrase (AES-256-GCM, clé PBKDF2).
  * - v2 (écriture actuelle) : PBKDF2-HMAC-SHA-256, 600 000 itérations
@@ -58,7 +59,7 @@ const BACKUP_KDF_ITERATIONS_V1 = 120000;
 const BACKUP_KDF_MAX_ITERATIONS = 2000000;
 const b64DecodeStrict=(s:string):Uint8Array<ArrayBuffer>=>{
  if(!/^[A-Za-z0-9+/]*={0,2}$/.test(s)||s.length%4!==0)throw new Error('Enveloppe chiffrée corrompue (base64).');
- try{return Uint8Array.from(atob(s),c=>c.charCodeAt(0));}catch{throw new Error('Enveloppe chiffrée corrompue (base64).');}
+ try{return base64ToBytes(s);}catch{throw new Error('Enveloppe chiffrée corrompue (base64).');}
 };
 async function deriveBackupKey(passphrase:string,salt:Uint8Array<ArrayBuffer>,iterations:number,usage:'encrypt'|'decrypt'):Promise<CryptoKey>{
  const base=await crypto.subtle.importKey('raw',new TextEncoder().encode(passphrase),'PBKDF2',false,['deriveKey']);
