@@ -38,6 +38,7 @@ import {
 } from './free-provider-ui';
 import { readAutonomyFlags, writeAutonomyFlags } from '../../integration/autonomy-source';
 import { PacksPanel } from '../../packs/PacksPanel';
+import { Chip, Tgl } from '../Chip';
 
 const EFFORTS: Array<{ id: Effort; label: string }> = [
   { id: 'low', label: 'Rapide' },
@@ -111,7 +112,7 @@ function Banks() {
       <div className="row wrap">
         <button className="btn small" disabled={busy} onClick={() => input.current?.click()}>{busy ? <span className="spinner" /> : <Icon name="plus" />} Importer en 1 tap (zip, SFZ+WAV, samples, .sf2/.sf3)</button>
         <input ref={input} type="file" multiple accept=".zip,.sfz,.sf2,.sf3,.wav,.flac,.ogg,.mp3,.aif,.aiff" hidden onChange={(e) => void onFiles([...(e.target.files ?? [])])} aria-label="Importer un pack ou des samples" />
-        <button className={`chip ${s.useBanks ? 'on' : ''}`} aria-pressed={s.useBanks} onClick={() => set({ useBanks: !s.useBanks })} title="Sona choisit alors les instruments acoustiques et les kits acoustiques dans tes banques">Les agents s’en servent</button>
+        <Chip on={s.useBanks} onClick={() => set({ useBanks: !s.useBanks })} title="Sona choisit alors les instruments acoustiques et les kits acoustiques dans tes banques">Les agents s’en servent</Chip>
       </div>
       {list.length > 0 && (
         <div className="col" style={{ gap: 8 }}>
@@ -194,15 +195,15 @@ function AiGatewaySettings() {
         pour le raisonnement lourd non sensible ou autorisé ; ses résultats utiles sont distillés localement. Ollama/LM Studio restent des options avancées désactivées par défaut.
       </p>
       <div className="row wrap">
-        <button className={`chip ${s.aiGatewayEnabled ? 'on' : ''}`} aria-pressed={s.aiGatewayEnabled} onClick={() => set({ aiGatewayEnabled: !s.aiGatewayEnabled })}>
+        <Chip on={s.aiGatewayEnabled} onClick={() => set({ aiGatewayEnabled: !s.aiGatewayEnabled })}>
           AI Gateway {s.aiGatewayEnabled ? 'activé' : 'désactivé'}
-        </button>
+        </Chip>
       </div>
       <div className="field">
         <label>Politique de routage</label>
         <div className="seg" role="group" aria-label="Politique IA" style={{ flexWrap: 'wrap' }}>
           {AI_POLICIES.map((p) => (
-            <button key={p.id} className={s.aiPolicy === p.id ? 'on' : ''} aria-pressed={s.aiPolicy === p.id} onClick={() => set({ aiPolicy: p.id })}>{p.label}</button>
+            <Tgl key={p.id} on={s.aiPolicy === p.id} onClick={() => set({ aiPolicy: p.id })}>{p.label}</Tgl>
           ))}
         </div>
         <p className="tiny muted">Hybride recommandé : intelligence intégrée pour le personnel/sensible, cloud gratuit ponctuel pour le lourd non sensible, distillation locale ensuite.</p>
@@ -741,9 +742,9 @@ export function SettingsView() {
           <div className="field">
             <label>Mode par défaut</label>
             <div className="seg" role="group" aria-label="Mode par défaut">
-              <button className={s.agentMode === 'local' ? 'on' : ''} aria-pressed={s.agentMode === 'local'} onClick={() => set({ agentMode: 'local' })}>Intégrés légers</button>
-              <button className={s.agentMode === 'gateway' ? 'on' : ''} aria-pressed={s.agentMode === 'gateway'} onClick={() => set({ agentMode: 'gateway' })}>Cloud gratuit + outils</button>
-              <button className={s.agentMode === 'claude' ? 'on' : ''} aria-pressed={s.agentMode === 'claude'} onClick={() => set({ agentMode: 'claude' })}>Claude</button>
+              <Tgl on={s.agentMode === 'local'} onClick={() => set({ agentMode: 'local' })}>Intégrés légers</Tgl>
+              <Tgl on={s.agentMode === 'gateway'} onClick={() => set({ agentMode: 'gateway' })}>Cloud gratuit + outils</Tgl>
+              <Tgl on={s.agentMode === 'claude'} onClick={() => set({ agentMode: 'claude' })}>Claude</Tgl>
             </div>
           </div>
           <div className="field">
@@ -811,8 +812,8 @@ export function SettingsView() {
         <div className="card col" style={{ gap: 12 }} id="set-prefs">
           <h2 className="h3">Préférences</h2>
           <div className="row wrap">
-            <button className={`chip ${s.metronome ? 'on' : ''}`} aria-pressed={s.metronome} onClick={() => set({ metronome: !s.metronome })}>Métronome</button>
-            <button className={`chip ${s.frenchNotes ? 'on' : ''}`} aria-pressed={s.frenchNotes} onClick={() => set({ frenchNotes: !s.frenchNotes })}>Notes en Do Ré Mi</button>
+            <Chip on={s.metronome} onClick={() => set({ metronome: !s.metronome })}>Métronome</Chip>
+            <Chip on={s.frenchNotes} onClick={() => set({ frenchNotes: !s.frenchNotes })}>Notes en Do Ré Mi</Chip>
           </div>
           <div className="sep" />
           <h2 className="h3" id="panneau-gouts" tabIndex={-1}>Tes goûts</h2>
