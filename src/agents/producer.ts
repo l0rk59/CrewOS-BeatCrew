@@ -7,8 +7,9 @@ import type { ChordInfo, DrumType, KeySignature, Note, PartKind, Pattern, Projec
 import { Rng } from '../core/random';
 import { DEFAULT_FX, DEFAULT_MASTER, SYNTH_PRESETS } from '../core/presets';
 import { makeSamplerTrack, newSection } from '../core/project';
-import { NOTE_NAMES, NOTE_NAMES_FR, chordName, clamp, keyLabel, mod, transposeInterval } from '../core/theory';
-import { GENRES, genreById, type GenreId, type GenreProfile } from './genres';
+import { NOTE_NAMES_FR, chordName, clamp, keyLabel, mod, transposeInterval } from '../core/theory';
+import { GENRES, genreById, isGenreId, type GenreId, type GenreProfile } from './genres';
+import { planFree, type FreePlan } from './music/free';
 import { applySubgenre, detectSubgenre, subgenreById, type AppliedSubgenre } from './subgenres';
 import { buildKit, makeBass, makeInstrument, recordedBass, recordedInstrument, recordedKit, tuneKit, type InstrumentTrack } from './music/sounds';
 import { chordPart, chordRhythmFor, chooseKey, contrastProgression, generateProgression, isMinorish, padPart, tileProgression, withTurnaround } from './music/harmony';
@@ -59,6 +60,8 @@ export interface PromptHints {
   rolls?: number;
   /** « flamenco × trap », « raga + drill »… : fusion au curseur (mix 0,5 ou % du prompt) */
   fusion?: FusionSpec;
+  /** pilotage tempo en phrase (« lent », « rapide ») : oriente le libre */
+  tempo?: 'lent' | 'rapide';
 }
 
 const WORLD_WORDS: Array<[RegExp, string]> = [
@@ -72,12 +75,16 @@ const WORLD_WORDS: Array<[RegExp, string]> = [
   [/cinematique|orchestral/, 'cinematique'],
 ];
 
+const firstMatch = <T extends string>(words: Array<[RegExp, T]>, t: string) =>
+  words.find(([re]) => re.test(t))?.[1];
+
 /** Un côté d'une fusion écrite : genre connu ou blueprint monde, sinon rien. */
 function fusionSide(word: string): { genre?: GenreId; worldBlueprintId?: string } | null {
   const w = word.toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '');
-  for (const [re, id] of WORLD_WORDS) if (re.test(w)) return { worldBlueprintId: id };
-  for (const [re, id] of GENRE_WORDS) if (re.test(w)) return { genre: id };
-  return null;
+  const worldBlueprintId = firstMatch(WORLD_WORDS, w);
+  if (worldBlueprintId) return { worldBlueprintId };
+  const genre = firstMatch(GENRE_WORDS, w);
+  return genre ? { genre } : null;
 }
 
 const GENRE_WORDS: Array<[RegExp, GenreId]> = [
@@ -136,8 +143,8 @@ export function interpretPrompt(text: string): PromptHints {
   const h: PromptHints = {};
   if (!t.trim()) return h;
   h.subgenre = detectSubgenre(t);
-  for (const [re, id] of GENRE_WORDS) if (re.test(t)) { h.genre = id; break; }
-  for (const [re, id] of MOOD_WORDS) if (re.test(t)) { h.mood = id; break; }
+  h.genre = firstMatch(GENRE_WORDS, t);
+  h.mood = firstMatch(MOOD_WORDS, t);
   const bpm = /(\d{2,3})\s*bpm/.exec(t);
   if (bpm) h.bpm = Math.max(50, Math.min(220, parseInt(bpm[1], 10)));
   const key = /\b(do|ré|re|mi|fa|sol|la|si|[a-g])\s*(#|♯|dièse|b|♭|bémol)?\s*(mineur|majeur|minor|major|min|maj|m)\b/i.exec(text);
@@ -152,7 +159,7 @@ export function interpretPrompt(text: string): PromptHints {
   if (/sans sample|pas de sample/.test(t)) h.sample = false;
   else if (/sample|chop|vinyle|disque|digg|flip/.test(t)) h.sample = true;
   if (/sans (808|basse)|pas de (808|basse)/.test(t)) h.noBass = true;
-  for (const [re, preset] of INSTRUMENT_WORDS) if (re.test(t)) { h.melodyPreset = preset; break; }
+  h.melodyPreset = firstMatch(INSTRUMENT_WORDS, t);
   // Fusion écrite « A × B » / « A + B » : A = base, B dosé (mix = % du
   // prompt si présent, sinon moitié-moitié ; le curseur UI reste précis).
   const fusionMatch = /([a-zà-ÿ][a-zà-ÿ' -]{1,24}?)\s*(?:×|\bx\b|\+)\s*([a-zà-ÿ][a-zà-ÿ' -]{1,24})/i.exec(t);
@@ -176,6 +183,8 @@ export function interpretPrompt(text: string): PromptHints {
       }
     }
   }
+  if (/\blent|ralenti|posé|pose\b/.test(t)) h.tempo = 'lent';
+  else if (/rapide|\bvite\b|speed/.test(t)) h.tempo = 'rapide';
   if (/simple|minimal|[ée]pur[ée]/.test(t)) { h.complexity = 0.2; h.energy = -0.25; }
   if (/complexe|technique|charg[ée]|riche/.test(t)) { h.complexity = 0.9; h.energy = 0.2; }
   if (/roll/.test(t)) h.rolls = 1.8;
@@ -199,6 +208,10 @@ const TAILS: Record<string, string[]> = {
 export function beatName(mood: string, rng: Rng): string {
   return `${rng.pick(NOUNS)} ${rng.pick(TAILS[mood] ?? TAILS.sombre)}`;
 }
+
+/** Ligne de scores Critik « rôle 82/100 · … » pour les journaux. */
+const scoreLine = (scores: Record<string, number>) =>
+  Object.entries(scores).map(([k, v]) => `${k} ${v}/100`).join(' · ');
 
 function drumRefs(tracks: Track[]) {
   return tracks.filter((t) => t.kind === 'drum' && t.drum).map((t) => ({ id: t.id, role: t.role, type: t.drum!.type as DrumType }));
@@ -235,7 +248,7 @@ export async function mixMasterMeasured(
   p = rackResult.project;
   if (rackResult.mode === 'auto') {
     ctx.log('mix', 'done',
-      `Effets réglés automatiquement par les agents (${rackResult.applied} réglage(s) piste(s) + retours reverb/delay${rackResult.skipped ? `, ${rackResult.skipped} ignoré(s) par verrou/bypass` : ''}), avant le mix mesuré et le mastering. Touche-les en manuel dans Mix quand tu veux : tes verrous ne seront jamais écrasés.`,
+      `Effets auto des agents (${rackResult.applied} réglage(s) + retours${rackResult.skipped ? `, ${rackResult.skipped} ignoré(s) par verrou` : ''}), avant mix/mastering mesurés. Tes verrous manuels restent intacts.`,
       rackResult.explanations.join('\n'));
   } else {
     ctx.log('mix', 'info',
@@ -320,7 +333,7 @@ export async function produceBeat(rawBrief: Brief, ctx: AgentContext): Promise<P
   // défauts explicites plutôt qu'un crash opaque dans un tirage pondéré.
   const brief: Brief = {
     ...rawBrief,
-    genre: rawBrief.genre || 'trap',
+    genre: rawBrief.genre || '',
     mood: rawBrief.mood || '',
     structure: rawBrief.structure === 'loop' ? 'loop' : 'song',
     sampling: rawBrief.sampling === 'on' || rawBrief.sampling === 'off' ? rawBrief.sampling : 'auto',
@@ -334,6 +347,33 @@ export async function produceBeat(rawBrief: Brief, ctx: AgentContext): Promise<P
   const seed = brief.seed ?? Math.floor(Math.random() * 1e9);
   const rng = new Rng(seed);
   const hints = interpretPrompt(brief.prompt ?? '');
+  // LIBRE PAR DÉFAUT : sans pilotage explicite (genre/sous-genre/
+  // fusion/blueprint nommés ou réglés, verrou de Lorenzo), les agents
+  // mélangent leurs grammaires internes par graine — aucun genre
+  // imposé, aucune étiquette obligatoire. Une humeur ou un tempo dit
+  // en phrase (« sombre et lent », « festif ») oriente le mélange ;
+  // un genre nommé dans la phrase ou un verrou le remplace toujours.
+  const explicit = [brief.styleLocked, brief.subgenre, brief.fusion,
+    brief.worldBlueprintId, brief.worldDeep, hints.genre, hints.subgenre,
+    hints.fusion].some(Boolean) || !!explicitWorldBlueprint(brief.prompt, {});
+  const freePlan: FreePlan | null = !explicit && (brief.free || !isGenreId(brief.genre))
+    ? planFree(seed, {
+        mood: hints.mood ?? (brief.mood || undefined), tempo: hints.tempo,
+        energy: brief.energy, complexity: brief.complexity, taste: brief.taste?.free,
+      })
+    : null;
+  if (freePlan) {
+    Object.assign(brief, {
+      genre: freePlan.anchorGenre, mood: freePlan.mood,
+      energy: freePlan.energy, complexity: freePlan.complexity,
+      subgenre: freePlan.subgenre, subgenreIntensity: freePlan.subgenreIntensity,
+      fusion: freePlan.fusion, worldBlueprintId: freePlan.worldBlueprintId,
+      worldDeep: !!freePlan.worldBlueprintId,
+    });
+  } else if (!isGenreId(brief.genre)) {
+    // Brief explicite incomplet : repli historique, jamais un crash.
+    brief.genre = hints.genre ?? subgenreById(brief.subgenre)?.genre ?? 'trap';
+  }
   const fusion: FusionSpec | undefined = brief.fusion ?? hints.fusion;
   const fusionMix = fusion ? clampMix(fusion.mix) : 0;
   const worldBp = explicitWorldBlueprint(brief.prompt, {
@@ -348,9 +388,10 @@ export async function produceBeat(rawBrief: Brief, ctx: AgentContext): Promise<P
       ? {
           // Fusion monde×genre : le tempo glisse du genre vers le
           // blueprint au dosage (flamenco×trap à 70 % monde ≈ palo).
-          bpm: fusion?.worldBlueprintId
-            ? Math.round(p.bpm + ((palo?.bpm ?? (worldBp.bpm[0] + worldBp.bpm[1]) / 2) - p.bpm) * fusionMix)
-            : palo?.bpm ?? Math.round((worldBp.bpm[0] + worldBp.bpm[1]) / 2),
+          bpm: Math.round((fusion?.worldBlueprintId
+            ? p.bpm + ((palo?.bpm ?? (worldBp.bpm[0] + worldBp.bpm[1]) / 2) - p.bpm) * fusionMix
+            : palo?.bpm ?? (worldBp.bpm[0] + worldBp.bpm[1]) / 2)
+            * (1 + (freePlan?.tempoBias ?? 0) * 0.1)),
         }
       : {}),
     ...(palo ? { key: { ...p.key, root: palo.root } } : {}),
@@ -361,7 +402,7 @@ export async function produceBeat(rawBrief: Brief, ctx: AgentContext): Promise<P
   // dans le prompt qui contredit le sous-genre du brief le remplace.
   const locked = !!brief.styleLocked;
   let sub = subgenreById(brief.subgenre);
-  let subSource: 'utilisateur' | 'prompt' = 'utilisateur';
+  let subSource: 'utilisateur' | 'prompt' | 'automatique' = freePlan ? 'automatique' : 'utilisateur';
   if (!locked && hints.subgenre && hints.subgenre !== brief.subgenre) {
     if (!sub || sub.id.endsWith('-neutre')) { sub = subgenreById(hints.subgenre); subSource = 'prompt'; }
   }
@@ -385,24 +426,33 @@ export async function produceBeat(rawBrief: Brief, ctx: AgentContext): Promise<P
   const log = ctx.log;
   const full = brief.structure === 'song';
 
-  log('producer', 'start', `Brief reçu : ${applied ? `${applied.subgenre.label} (sous-genre ${subSource === 'prompt' ? 'nommé dans ta demande' : 'réglé par toi'}, intensité ${Math.round(applied.intensity * 100)} %${locked ? ', verrouillé' : ''})` : genre.name}, ambiance ${mood}${brief.prompt ? ` — « ${brief.prompt.slice(0, 140)} »` : ''}. Je réunis l’équipe.`,
-    applied ? `Grammaire du sous-genre appliquée au ${genre.name} de base : ${applied.summary.join(' · ') || 'équilibre de base'}. Batterie, basse, harmonie, mélodie et mix la suivent.` : undefined);
-  if (fusion?.genreB && !fusion.worldBlueprintId) {
-    log('director', 'info', `Fusion au curseur : ${Math.round((1 - fusionMix) * 100)} % ${baseGenre.name} / ${Math.round(fusionMix * 100)} % ${genreById(fusion.genreB).name} — tempo, swing, gammes, progressions, pools de batterie et mix interpolés dans le profil, puis pipeline ordinaire (toujours mesuré).`);
-  } else if (fusion?.worldBlueprintId && worldBp) {
-    log('director', 'info', `Fusion au curseur : ${Math.round(fusionMix * 100)} % ${worldBp.name} / ${Math.round((1 - fusionMix) * 100)} % ${baseGenre.name} — le système monde porte échelle/cycle/forme, le kit et la basse ${baseGenre.name} reviennent en densité dosée sous le cycle.`);
+  const promptSuffix = brief.prompt ? ` — « ${brief.prompt.slice(0, 140)} »` : '';
+  log('producer', 'start',
+    (freePlan
+      ? `Musique libre : ${freePlan.label.slice(8)}`
+      : `Brief reçu : ${applied ? `${applied.subgenre.label} (sous-genre ${subSource === 'prompt' ? 'nommé dans ta demande' : 'réglé par toi'}, intensité ${Math.round(applied.intensity * 100)} %${locked ? ', verrouillé' : ''})` : genre.name}, ambiance ${mood}`)
+    + `${promptSuffix}. Je réunis l’équipe.`,
+    freePlan
+      ? freePlan.detail
+      : applied ? `Grammaire du sous-genre appliquée au ${genre.name} de base : ${applied.summary.join(' · ') || 'équilibre de base'}. Batterie, basse, harmonie, mélodie et mix la suivent.` : undefined);
+  // En libre, le détail est déjà journalisé sans étiquette de genre
+  // en titre : pas de second message « fusion ».
+  if (!freePlan && fusion?.genreB && !fusion.worldBlueprintId) {
+    log('director', 'info', `Fusion au curseur : ${Math.round((1 - fusionMix) * 100)} % ${baseGenre.name} / ${Math.round(fusionMix * 100)} % ${genreById(fusion.genreB).name} — profil interpolé, pipeline mesuré.`);
+  } else if (!freePlan && fusion?.worldBlueprintId && worldBp) {
+    log('director', 'info', `Fusion au curseur : ${Math.round(fusionMix * 100)} % ${worldBp.name} / ${Math.round((1 - fusionMix) * 100)} % ${baseGenre.name} — système monde dominant, kit/basse ${baseGenre.name} dosés dessous.`);
   }
 
   // sampling is decided first: a melodic sample changes the whole direction
   const canSample = !!ctx.render;
   const wantSample = brief.sampling === 'on' || hints.sample === true || (brief.sampling === 'auto' && hints.sample !== false && rng.chance(genre.sampling));
   const useSample = wantSample && canSample;
-  if (wantSample && !canSample) log('producer', 'warn', 'Pas de moteur audio disponible : je fais ce beat sans sample.');
+  if (wantSample && !canSample) log('producer', 'warn', 'Pas de moteur audio : beat sans sample.');
   const digStyle = useSample ? (hints.sample && /break|batterie/.test((brief.prompt ?? '').toLowerCase()) ? 'break' as const : rng.pick(genre.digStyles)) : null;
   const melodicSample = !!digStyle && digStyle !== 'break';
 
   // 0. art direction
-  log('director', 'start', 'J’écris la direction artistique avant que quiconque joue une note…');
+  log('director', 'start', 'Direction artistique…');
   const dir = planDirection(genre, mood, rng, {
     energy, complexity, structure: brief.structure, melodyPreset: hints.melodyPreset, melodicSample,
     taste: brief.taste, referenceProfile: brief.reference?.profile,
@@ -413,17 +463,17 @@ export async function produceBeat(rawBrief: Brief, ctx: AgentContext): Promise<P
   // ne touchent pas à leurs cycles, la batterie du blueprint prime.
   if (worldBp) dir.feel.priors = 0;
   if (brief.taste && (Object.keys(brief.taste.lanes).length || Object.keys(brief.taste.presets).length)) {
-    log('director', 'info', 'Je tiens compte de tes avis précédents sur ce style (sous-styles, instruments et tempo que tu as aimés).');
+    log('director', 'info', 'Je tiens compte de tes avis précédents.');
   }
   if (brief.taste?.explore) {
-    log('director', 'info', `Exploration goût légère : ${brief.taste.explore.reason}. Le brief reste maître, c'est un décalage borné pour apprendre ce que tu gardes.`);
+    log('director', 'info', `Exploration goût légère : ${brief.taste.explore.reason} (décalage borné).`);
   }
   if (brief.taste?.energyLean || brief.taste?.complexityLean) {
     const bits = [
       brief.taste.complexityLean ? `complexité ${brief.taste.complexityLean > 0 ? '+' : ''}${Math.round(brief.taste.complexityLean * 100)} %` : '',
       brief.taste.energyLean ? `énergie ${brief.taste.energyLean > 0 ? '+' : ''}${Math.round(brief.taste.energyLean * 100)} %` : '',
     ].filter(Boolean).join(', ');
-    log('director', 'info', `Tes retouches précédentes sur ce style penchent ce beat : ${bits} (appris sur l’appareil, borné).`);
+    log('director', 'info', `Tes retouches précédentes penchent ce beat : ${bits}.`);
   }
   // a reference track lends its tempo, key, swing and mix colour; nothing of it is copied
   const ref = brief.reference?.profile;
@@ -438,7 +488,7 @@ export async function produceBeat(rawBrief: Brief, ctx: AgentContext): Promise<P
   if (!bpm) {
     const [lo, hi] = genre.bpm;
     const moodShift = mood === 'chill' || mood === 'planant' || mood === 'mélancolique' ? -0.15 : mood === 'énergique' || mood === 'agressif' ? 0.15 : 0;
-    bpm = Math.round(lo + (hi - lo) * clamp(0.5 + (energy - 0.5) * 0.6 + moodShift + (dir.lane.tempo ?? 0) * 0.3 + (applied?.tempoBias ?? 0) * 0.45 + rng.float(-0.2, 0.2)));
+    bpm = Math.round(lo + (hi - lo) * clamp(0.5 + (energy - 0.5) * 0.6 + moodShift + (dir.lane.tempo ?? 0) * 0.3 + (applied?.tempoBias ?? 0) * 0.45 + (freePlan?.tempoBias ?? 0) * 0.35 + rng.float(-0.2, 0.2)));
     // the tempo of the beats the user liked pulls halfway
     if (brief.taste?.bpm) bpm = Math.round(Math.max(lo, Math.min(hi, (bpm + brief.taste.bpm) / 2)));
   }
@@ -465,7 +515,7 @@ export async function produceBeat(rawBrief: Brief, ctx: AgentContext): Promise<P
     );
   }
   log('director', 'done', dir.art.notes[0], [...dir.art.notes.slice(1), '', 'Plan du morceau :', ...dir.art.plan.map((l) => `· ${l}`)].join('\n'));
-  log('producer', 'info', `Plan de production : ${bpm} BPM, swing ${swing} %${dir.feel.swingUnit === 2 && swing > 51 ? ' (sur les croches)' : ''}, ${keyLabel(key)}, ${full ? `morceau de ${dir.form.sections.reduce((a, x) => a + x.bars, 0)} mesures en ${dir.form.sections.length} sections` : 'boucle de 8 mesures'}${useSample ? ', construit autour d’un sample' : ''}. Chaque partie passe un contrôle qualité.`);
+  log('producer', 'info', `Plan : ${bpm} BPM, swing ${swing} %${dir.feel.swingUnit === 2 && swing > 51 ? ' (sur les croches)' : ''}, ${keyLabel(key)}, ${full ? `morceau de ${dir.form.sections.reduce((a, x) => a + x.bars, 0)} mesures en ${dir.form.sections.length} sections` : 'boucle de 8 mesures'}${useSample ? ', construit autour d’un sample' : ''}. Contrôle qualité par partie.`);
 
   await yieldAndCheckAborted(ctx.signal);
 
@@ -499,9 +549,9 @@ export async function produceBeat(rawBrief: Brief, ctx: AgentContext): Promise<P
     recordedInstrument(counterInst, dir.palette.counter, ctx.banks, rng),
   ].filter((x): x is string => !!x);
   if (kitName || recorded.length) {
-    log('sound', 'info', `Je prends dans tes banques de sons : ${[kitName ? `le kit « ${kitName} » pour la batterie acoustique` : '', ...recorded.map((r) => `« ${r} »`)].filter(Boolean).join(', ')}. Des instruments enregistrés, joués à chaque note dans leur nuance.`);
+    log('sound', 'info', `Je prends dans tes banques de sons : ${[kitName ? `le kit « ${kitName} » pour la batterie acoustique` : '', ...recorded.map((r) => `« ${r} »`)].filter(Boolean).join(', ')}. Instruments enregistrés, nuances par note.`);
   }
-  log('sound', 'done', `Kit prêt : ${kit.map((t) => t.name).join(', ')}${bass ? ` + ${bass.name}` : ''}.${tunedCount ? ` ${tunedCount} sons accordés en ${keyLabel(key)}.` : ''} Chaque coup aura ses variantes (comme une main qui ne frappe jamais deux fois pareil).`);
+  log('sound', 'done', `Kit prêt : ${kit.map((t) => t.name).join(', ')}${bass ? ` + ${bass.name}` : ''}.${tunedCount ? ` ${tunedCount} sons accordés en ${keyLabel(key)}.` : ''} Variantes à chaque coup.`);
   await yieldAndCheckAborted(ctx.signal);
 
   // 2. sampling
@@ -537,16 +587,16 @@ export async function produceBeat(rawBrief: Brief, ctx: AgentContext): Promise<P
   }
   if (!digStyle) {
     log('digger', 'info', brief.sampling === 'off' || hints.sample === false
-      ? 'Sampling désactivé dans le brief : je ne digge pas, tout est composé et synthétisé sur l’appareil.'
+      ? 'Sampling désactivé : tout est composé et synthétisé sur l’appareil.'
       : wantSample && !canSample
-        ? 'Sampling demandé mais pas de moteur audio pour presser le disque : je passe mon tour, sans sample inventé.'
-        : 'Pas de sample sur ce beat : la direction tient sans, je garde mes disques pour le prochain.');
+        ? 'Sampling demandé sans moteur audio : pas de sample inventé.'
+        : 'Pas de sample sur ce beat : la direction tient sans.');
   }
   await yieldAndCheckAborted(ctx.signal);
   for (const inst of [chordsInst, melodyInst, counterInst, doubleInst, ambienceInst]) if (inst) tracks.push(inst.track);
 
   // 3. composition, part by part, with quality gates
-  log('arranger', 'start', full ? 'Je découpe le morceau en parties : chacune aura son rôle (entrée, montée, refrain, respiration).' : 'Boucle de 8 mesures : une phrase de 4 mesures, sa réponse, un fill pour relancer.');
+  log('arranger', 'start', full ? 'Je découpe le morceau en parties (entrée, montée, refrain, respiration).' : 'Boucle de 8 mesures : phrase, réponse, fill.');
   await yieldAndCheckAborted(ctx.signal);
   const rolls = (hints.rolls ?? 1) * (0.6 + energy * 0.8) * (applied?.rollsMultiplier ?? 1);
   const kick = tracks.find((t) => t.role === 'kick');
@@ -591,6 +641,9 @@ export async function produceBeat(rawBrief: Brief, ctx: AgentContext): Promise<P
       dig: dig ? { sampleId: dig.sampleId, style: dig.style, bpm: dig.bpm, shift: dig.shift } : undefined,
       vision: dir.art,
       ...(brief.reference ? { reference: brief.reference } : {}),
+      free: freePlan
+        ? { sources: freePlan.sources, label: freePlan.label, mood: freePlan.mood }
+        : undefined,
       ...(applied ? {
         subgenre: {
           id: applied.subgenre.id, family: applied.subgenre.family, label: applied.subgenre.label,
@@ -838,7 +891,7 @@ export async function produceBeat(rawBrief: Brief, ctx: AgentContext): Promise<P
       });
     }
     log('critic', 'done',
-      `Tournoi borné : ${result.evaluated} candidat(s) notes, gagnant global ${result.winner.card.global ?? '—'}/100 (arrêt ${result.stopReason}, ${result.elapsedMs} ms)${result.pareto ? `, variante Pareto ${result.pareto.card.global ?? '—'}/100 conservée pour A/B${result.pareto.strengths.length ? ` (${result.pareto.strengths.join(' ; ')})` : ''}` : ''}. Aucun geste demandé : tu écoutes, tu gardes, tu retouches ou tu jettes.`,
+      `Tournoi borné : ${result.evaluated} candidat(s) notes, gagnant global ${result.winner.card.global ?? '—'}/100 (arrêt ${result.stopReason}, ${result.elapsedMs} ms)${result.pareto ? `, variante Pareto ${result.pareto.card.global ?? '—'}/100 conservée pour A/B${result.pareto.strengths.length ? ` (${result.pareto.strengths.join(' ; ')})` : ''}` : ''}. À toi : écouter, garder, retoucher ou jeter.`,
       journalLines.join('\n'));
   }
 
@@ -854,7 +907,7 @@ export async function produceBeat(rawBrief: Brief, ctx: AgentContext): Promise<P
     const capped = applyRegisterCap(project, genre.id, mood);
     project = capped.project;
     if (capped.folded > 0) {
-      log('melody', 'info', `Registre mélodique borné en aval : ${capped.folded} note(s) repliée(s) d’une octave sous le plafond du style.`);
+      log('melody', 'info', `Registre borné : ${capped.folded} note(s) repliée(s) d’une octave.`);
     }
   }
 
@@ -884,7 +937,7 @@ export async function produceBeat(rawBrief: Brief, ctx: AgentContext): Promise<P
     scores: review.scores, at: Date.now(),
   };
   if (veto.active) {
-    log('critic', 'warn', `Veto critique borné (${veto.maxIterations} relance max, levable par Lorenzo) : ${veto.reasons.join(' ; ')}. Je relance une prise et je garde la meilleure.`, review.lines.join('\n'));
+    log('critic', 'warn', `Veto critique borné (${veto.maxIterations} relance max, levable) : ${veto.reasons.join(' ; ')}. Je relance et garde la meilleure.`, review.lines.join('\n'));
     try {
       let retry: Project;
       if (worldBp) {
@@ -918,13 +971,13 @@ export async function produceBeat(rawBrief: Brief, ctx: AgentContext): Promise<P
           outcome: retryVeto.active ? 'residual' : 'retry-kept',
           initialReasons: veto.reasons, scores: review.scores, at: Date.now(),
         };
-        log('critic', 'done', `Relance veto retenue : ${Object.entries(review.scores).map(([k, v]) => `${k} ${v}/100`).join(' · ')}${retryVeto.active ? ` (veto résiduel : ${retryVeto.reasons.join(' ; ')} — à toi de trancher)` : ', veto levé'}.`, review.lines.join('\n'));
+        log('critic', 'done', `Relance veto retenue : ${scoreLine(review.scores)}${retryVeto.active ? ` (veto résiduel : ${retryVeto.reasons.join(' ; ')} — à toi de trancher)` : ', veto levé'}.`, review.lines.join('\n'));
       } else {
         vetoVerdict = {
           ...vetoVerdict, outcome: 'retry-discarded',
           initialReasons: veto.reasons, scores: review.scores, at: Date.now(),
         };
-        log('critic', 'warn', `Relance veto écartée (pas meilleure : ${Object.entries(retryReview.scores).map(([k, v]) => `${k} ${v}/100`).join(' · ')}) ; je garde la première prise, veto résiduel : ${veto.reasons.join(' ; ')}. À toi de trancher.`, review.lines.join('\n'));
+        log('critic', 'warn', `Relance veto écartée (pas meilleure : ${scoreLine(retryReview.scores)}) ; je garde la première prise, veto résiduel : ${veto.reasons.join(' ; ')}. À toi de trancher.`, review.lines.join('\n'));
       }
     } catch (e) {
       if ((e as Error).name === 'AbortError') throw e;
@@ -956,7 +1009,7 @@ export async function produceBeat(rawBrief: Brief, ctx: AgentContext): Promise<P
       ...(qcScore !== undefined ? {
         qc: {
           score: qcScore,
-          source: `review Critik mesurée sur la prise finale (${Object.entries(review.scores).map(([k, v]) => `${k} ${v}/100`).join(' · ')})`,
+          source: `review Critik mesurée sur la prise finale (${scoreLine(review.scores)})`,
         },
       } : {}),
       ...(similarity ? {
@@ -990,10 +1043,9 @@ export async function produceBeat(rawBrief: Brief, ctx: AgentContext): Promise<P
     }
   }
   project = { ...project, crew: { ...project.crew!, review: review.scores, veto: vetoVerdict } };
-  const scoreLine = Object.entries(review.scores).map(([k, v]) => `${k} ${v}/100`).join(' · ');
-  log('critic', 'done', `Écoute : ${scoreLine}.`, review.lines.join('\n'));
+  log('critic', 'done', `Écoute : ${scoreLine(review.scores)}.`, review.lines.join('\n'));
   log('director', 'done', aAndR(review.scores, dir), review.lines.join('\n'));
-  log('producer', 'done', `« ${project.name} » est prêt : ${dir.lane.name}, ${bpm} BPM, ${keyLabel(composed.key)}, ${tracks.length} pistes. Rien n’est figé : tout se modifie à la main ou en demandant à l’équipe.`,
+  log('producer', 'done', `« ${project.name} » est prêt : ${dir.lane.name}, ${bpm} BPM, ${keyLabel(composed.key)}, ${tracks.length} pistes. Tout reste modifiable.`,
     'Moteur : équipe locale déterministe sur l’appareil (aucun modèle génératif, aucun envoi réseau, coût 0 €). Les notes ci-dessus sont les faits mesurés de cette prise.');
   return project;
 }
@@ -1102,6 +1154,8 @@ function laneFor(p: Project, genre: GenreProfile) {
   return lanesOf(genre.id).find((l) => l.name === p.crew?.vision?.lane);
 }
 
+const complexityOf = (p: Project) => p.crew?.complexity ?? 0.5;
+
 function withPatterns(p: Project, map: (pt: Pattern, i: number) => Record<string, Note[]> | null): Project {
   return { ...p, patterns: p.patterns.map((pt, i) => { const n = map(pt, i); return n ? { ...pt, notes: { ...pt.notes, ...n } } : pt; }) };
 }
@@ -1109,7 +1163,7 @@ function withPatterns(p: Project, map: (pt: Pattern, i: number) => Record<string
 export function redoDrums(p: Project, genre: GenreProfile, rng: Rng, opts: { rolls?: number; density?: number; complexity?: number }): Project {
   const refs = drumRefs(p.tracks);
   const energy = p.crew?.energy ?? 0.5;
-  const complexity = opts.complexity ?? p.crew?.complexity ?? 0.5;
+  const complexity = opts.complexity ?? complexityOf(p);
   const feel = feelFor(p, genre);
   const club = ['house', 'ukg', 'amapiano', 'dnb', 'jerseyclub'].includes(genre.id);
   return withPatterns(p, (pt, i) => {
@@ -1136,7 +1190,7 @@ export function redoBass(p: Project, genre: GenreProfile, rng: Rng, opts: { glid
   const bass = trackByRole(p, 'bass');
   if (!bass) return p;
   const kick = trackByRole(p, 'kick');
-  const complexity = p.crew?.complexity ?? 0.5;
+  const complexity = complexityOf(p);
   return withPatterns(p, (pt, i) => {
     const plan = partPlanOf(p, pt, i);
     const chords = p.chords[pt.id] ?? p.chords[p.patterns[0].id];
@@ -1168,7 +1222,7 @@ export function redoMelody(p: Project, genre: GenreProfile, rng: Rng, opts: { de
   const density = opts.density ?? genre.melody.density;
   const hookBars = Math.max(1, Math.round(hookPt.length / 16));
   const bars = Math.min(8, hookBars);
-  const hook = generateMelody(p.key, tileProgression(hookChords, bars), { bars, style, density, low, high, triplets: genre.melody.triplets, complexity: p.crew?.complexity ?? 0.5 }, rng.fork());
+  const hook = generateMelody(p.key, tileProgression(hookChords, bars), { bars, style, density, low, high, triplets: genre.melody.triplets, complexity: complexityOf(p) }, rng.fork());
   const counter = trackByRole(p, 'counter');
   return withPatterns(p, (pt, i) => {
     const plan = partPlanOf(p, pt, i);
@@ -1177,7 +1231,7 @@ export function redoMelody(p: Project, genre: GenreProfile, rng: Rng, opts: { de
     if (plan.melody === 'none' && pt.part) return null;
     let notes: Note[];
     if (plan.melody === 'variation' || plan.harmony === 'contrast') {
-      notes = generateMelody(p.key, chords, { bars: plan.bars, style, density: density * 0.7, low, high, triplets: 0, complexity: p.crew?.complexity ?? 0.5, motif: hook.motif, variation: true, drafts: 12 }, rng.fork()).notes;
+      notes = generateMelody(p.key, chords, { bars: plan.bars, style, density: density * 0.7, low, high, triplets: 0, complexity: complexityOf(p), motif: hook.motif, variation: true, drafts: 12 }, rng.fork()).notes;
     } else {
       const fitted = fitMelody(p.key, chords, hook.notes, bars, plan.bars, low, high);
       notes = plan.melody === 'thin' ? thinMelody(fitted, plan.bars, chords) : fitted;
@@ -1193,10 +1247,9 @@ export function redoMelody(p: Project, genre: GenreProfile, rng: Rng, opts: { de
 }
 
 export function redoHarmony(p: Project, genre: GenreProfile, rng: Rng): Project {
-  const hookPt = hookPattern(p);
   const lane = laneFor(p, genre);
   const progBars = (lane?.harmonicRhythm ?? 1) < 1 ? 8 : 4;
-  const main = generateProgression(genre, p.key, { bars: progBars, complexity: p.crew?.complexity ?? 0.5, richness: 0.2 }, rng);
+  const main = generateProgression(genre, p.key, { bars: progBars, complexity: complexityOf(p), richness: 0.2 }, rng);
   const contrast = contrastProgression(genre, p.key, main, rng);
   const chordTrack = trackByRole(p, 'chords');
   const counter = trackByRole(p, 'counter');
@@ -1216,7 +1269,6 @@ export function redoHarmony(p: Project, genre: GenreProfile, rng: Rng): Project 
     if (counter && (pt.notes[counter.id]?.length ?? 0) > 0 && !mel) notes[counter.id] = padPart(chords, 57, 81);
     return { ...pt, notes };
   });
-  void hookPt;
   return { ...p, patterns, chords: chordsMap };
 }
 
@@ -1266,7 +1318,7 @@ export function songFromLoop(p: Project, genre: GenreProfile, rng: Rng): Project
     if (part.turnaround) chords = withTurnaround(chords, p.key, genre, bars);
     chordsMap[pt.id] = chords;
     // drums written for the part
-    const d = part.drums === 'none' ? null : generateDrums(genre, refs, { bars, density: (part.energy - 0.6) * 1.2, rolls: 0.6 + part.energy * 0.6, complexity: p.crew?.complexity ?? 0.5, variant: part.kind === 'verse' ? 'B' : 'A', fill: part.kind !== 'outro', mode: part.drums, extras: part.extras, feel, club, switchUp: part.switchUp, takes: 4 }, rng.fork());
+    const d = part.drums === 'none' ? null : generateDrums(genre, refs, { bars, density: (part.energy - 0.6) * 1.2, rolls: 0.6 + part.energy * 0.6, complexity: complexityOf(p), variant: part.kind === 'verse' ? 'B' : 'A', fill: part.kind !== 'outro', mode: part.drums, extras: part.extras, feel, club, switchUp: part.switchUp, takes: 4 }, rng.fork());
     for (const t of p.tracks.filter((x) => x.kind === 'drum')) pt.notes[t.id] = d ? d.notes[t.id] ?? [] : [];
     if (!part.bass) for (const id of role('bass')) pt.notes[id] = [];
     if (part.melody === 'none') for (const id of role('melody')) pt.notes[id] = [];
@@ -1349,7 +1401,7 @@ async function reviseBeatInner(project: Project, instruction: string, ctx: Agent
         key: hints.key,
         structure: p.crew?.structure ?? 'loop',
         sampling: hints.sample === true ? 'on' : hints.sample === false ? 'off' : 'auto',
-        complexity: p.crew?.complexity ?? 0.5,
+        complexity: complexityOf(p),
         energy: p.crew?.energy ?? 0.5,
         prompt: instruction,
         seed,
@@ -1362,7 +1414,7 @@ async function reviseBeatInner(project: Project, instruction: string, ctx: Agent
   const lockExpected = ['808', 'dembow'].includes(genre.bass.style) && !project.crew?.worldDeep;
   const beforeReview = reviewProject(project, { lockExpected });
   const beforeVeto = critiqueVeto(beforeReview.scores, { lockExpected });
-  log('critic', 'info', `J’écoute avant retouche : ${Object.entries(beforeReview.scores).map(([k, v]) => `${k} ${v}/100`).join(' · ')}${beforeVeto.active ? ` (veto en cours : ${beforeVeto.reasons.join(' ; ')})` : ''}.`, beforeReview.lines.join('\n'));
+  log('critic', 'info', `J’écoute avant retouche : ${scoreLine(beforeReview.scores)}${beforeVeto.active ? ` (veto en cours : ${beforeVeto.reasons.join(' ; ')})` : ''}.`, beforeReview.lines.join('\n'));
 
   if (hints.bpm || /plus rapide|acc[ée]l[èe]re|faster|plus vite/.test(t) || /plus lent|ralen|slower|moins vite/.test(t)) {
     const bpm = hints.bpm ?? Math.round(p.bpm + (/plus rapide|acc[ée]l[èe]re|faster|plus vite/.test(t) ? 8 : -8));
@@ -1425,7 +1477,7 @@ async function reviseBeatInner(project: Project, instruction: string, ctx: Agent
     const density = /simple|moins|calme|a[ée]r/.test(t) ? 0.25 : /plus|charg|rapide/.test(t) ? 0.75 : undefined;
     p = redoMelody(p, genre, rng, { density });
     done.push('nouvelle mélodie');
-    log('melody', 'done', 'Nouvelle mélodie écrite ; Critik l’écoutera avec le reste à la fin.');
+    log('melody', 'done', 'Nouvelle mélodie écrite.');
   }
 
   await yieldAndCheckAborted(ctx.signal);
@@ -1452,7 +1504,7 @@ async function reviseBeatInner(project: Project, instruction: string, ctx: Agent
       done.push('nouvelle palette de sons');
       log('sound', 'done', `Nouvelle palette : ${changes.join(' ; ')}. Notes, mix et verrous inchangés.`);
     } else {
-      log('sound', 'warn', 'Aucun timbre synthétisé remplaçable dans ce projet (banques enregistrées ou palette unique) : je ne touche à rien.');
+      log('sound', 'warn', 'Aucun timbre remplaçable ici : je ne touche à rien.');
     }
   }
 
@@ -1460,7 +1512,7 @@ async function reviseBeatInner(project: Project, instruction: string, ctx: Agent
   let sampleRefused = false;
   if (/sample|chop|vinyle|disque|digg|flip/.test(t) && !ctx.render) {
     sampleRefused = true;
-    log('digger', 'warn', 'Pas de moteur audio disponible pour presser un disque : je ne peux pas digger ici, et je ne déguise pas une variation en sample. Le reste de ta demande est traité.');
+    log('digger', 'warn', 'Pas de moteur audio pour digger : pas de sample déguisé, le reste est traité.');
   }
   if (/sample|chop|vinyle|disque|digg|flip/.test(t) && ctx.render) {
     const style = rng.pick(genre.digStyles);
@@ -1524,7 +1576,7 @@ async function reviseBeatInner(project: Project, instruction: string, ctx: Agent
       done.push('mix refait');
       log('mix', 'done', 'Mix refait.', finished.mixLines.join('\n'));
     } else if (done.length > 0) {
-      log('mix', 'info', 'Je rééquilibre le mix après la retouche (effets auto puis niveaux mesurés piste par piste).', finished.mixLines.join('\n'));
+      log('mix', 'info', 'Je rééquilibre le mix après la retouche (niveaux mesurés).', finished.mixLines.join('\n'));
     }
     if (masterAsked || mixAsked) done.push('master refait');
     log('master', 'done', finished.lufs !== undefined ? `Master à ${finished.lufs.toFixed(1)} LUFS.` : 'Master refait.', finished.masterLines.join('\n'));
@@ -1536,7 +1588,7 @@ async function reviseBeatInner(project: Project, instruction: string, ctx: Agent
   } else if (done.length === 0) {
     p = redoMelody(redoDrums(p, genre, rng, {}), genre, rng, {});
     done.push('variation de la batterie et de la mélodie');
-    log('producer', 'info', 'Je n’ai pas repéré de consigne précise : voici une variation. En mode Claude, l’équipe comprend les demandes libres.');
+    log('producer', 'info', 'Consigne imprécise : voici une variation.');
   }
   // Écoute après retouche : si la retouche fait apparaître un motif dur
   // mesuré (veto) qui n'existait pas avant, Critik impose UNE relance avec
@@ -1557,10 +1609,10 @@ async function reviseBeatInner(project: Project, instruction: string, ctx: Agent
       const retryReview = reviewProject(retry.project, { lockExpected });
       const retryVeto = critiqueVeto(retryReview.scores, { lockExpected });
       if (!retryVeto.active || mean(retryReview.scores) > mean(afterReview.scores)) {
-        log('critic', 'done', `Relance retenue : ${Object.entries(retryReview.scores).map(([k, v]) => `${k} ${v}/100`).join(' · ')}${retryVeto.active ? ` (veto résiduel : ${retryVeto.reasons.join(' ; ')})` : ', veto levé'}.`, retryReview.lines.join('\n'));
+        log('critic', 'done', `Relance retenue : ${scoreLine(retryReview.scores)}${retryVeto.active ? ` (veto résiduel : ${retryVeto.reasons.join(' ; ')})` : ', veto levé'}.`, retryReview.lines.join('\n'));
         return retry;
       }
-      log('critic', 'warn', `Relance écartée (pas meilleure : ${Object.entries(retryReview.scores).map(([k, v]) => `${k} ${v}/100`).join(' · ')}) ; je garde la première retouche, veto résiduel : ${afterVeto.reasons.join(' ; ')}. À toi de trancher (undo possible).`, afterReview.lines.join('\n'));
+      log('critic', 'warn', `Relance écartée (pas meilleure : ${scoreLine(retryReview.scores)}) ; je garde la première retouche, veto résiduel : ${afterVeto.reasons.join(' ; ')}. À toi de trancher (undo possible).`, afterReview.lines.join('\n'));
     } catch (e) {
       if ((e as Error).name === 'AbortError') throw e;
       log('critic', 'warn', `Relance impossible (${(e as Error).message}) ; je garde la première retouche. Veto : ${afterVeto.reasons.join(' ; ')}.`);
@@ -1578,10 +1630,3 @@ async function reviseBeatInner(project: Project, instruction: string, ctx: Agent
   return { project: p, summary };
 }
 
-export function genreOptions(): Array<{ id: string; name: string; bpm: string; description: string }> {
-  return GENRES.map((g) => ({ id: g.id, name: g.name, bpm: `${g.bpm[0]}–${g.bpm[1]}`, description: g.description }));
-}
-
-export function keyName(key: KeySignature): string {
-  return `${NOTE_NAMES[key.root]} ${key.scale}`;
-}
