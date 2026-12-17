@@ -286,12 +286,26 @@ export function reviewNotes(tracks: Track[], chords: ChordInfo[], pattern: Patte
   // two parts rubbing on a beat
   let clashes = 0;
   if (chords.length) {
-    const pitched = byRole(PITCHED).map((t) => ({ t, notes: pattern.notes[t.id] ?? [] }));
+    // Balayage par piste triée (avant : toutes les notes relues à
+    // chaque temps). Même condition d'appartenance, même comptage :
+    // une note sonne au temps si step <= beat+0,05 < step+len.
+    const pitched = byRole(PITCHED).map((t) => ({
+      t,
+      notes: [...(pattern.notes[t.id] ?? [])].sort((a, b) => a.step - b.step),
+      next: 0,
+      active: [] as typeof pattern.notes[string],
+    }));
     for (let beat = 0; beat < pattern.length; beat += 4) {
       const c = chordAtStep(chords, beat);
       const sounding: Array<{ track: string; pc: number; pitch: number }> = [];
-      for (const { t, notes } of pitched) {
-        for (const n of notes) if (n.step <= beat + 0.05 && n.step + n.len > beat + 0.05 && !leans.has(`${t.id}|${n.step}`)) sounding.push({ track: t.id, pc: mod(n.pitch, 12), pitch: n.pitch });
+      for (const lane of pitched) {
+        while (lane.next < lane.notes.length && lane.notes[lane.next].step <= beat + 0.05) {
+          lane.active.push(lane.notes[lane.next++]);
+        }
+        lane.active = lane.active.filter((n) => n.step + n.len > beat + 0.05);
+        for (const n of lane.active) {
+          if (!leans.has(`${lane.t.id}|${n.step}`)) sounding.push({ track: lane.t.id, pc: mod(n.pitch, 12), pitch: n.pitch });
+        }
       }
       for (let i = 0; i < sounding.length; i++) {
         for (let j = i + 1; j < sounding.length; j++) {
@@ -322,17 +336,25 @@ export function reviewNotes(tracks: Track[], chords: ChordInfo[], pattern: Patte
   const groove = pattern.cycle
     ? project.tracks.filter((t) => t.kind === 'drum')
     : project.tracks.filter((t) => t.kind === 'drum' && (t.role === 'kick' || t.role === 'snare' || t.role === 'clap'));
-  const sig = (b: number) =>
-    groove
-      .map((t) => (pattern.notes[t.id] ?? []).filter((n) => Math.floor(Math.round(n.step) / cycleSteps) === b).map((n) => Math.round(n.step) - b * cycleSteps).join(','))
-      .join('|');
+  // Signatures par unité précalculées en une passe (avant : sig(b) et
+  // sig(b-2) refiltraient toutes les notes du groove à chaque mesure).
+  const sigParts: string[][] = Array.from({ length: units }, () => groove.map(() => ''));
+  groove.forEach((t, gi) => {
+    const perUnit: string[][] = Array.from({ length: units }, () => []);
+    for (const n of pattern.notes[t.id] ?? []) {
+      const b = Math.floor(Math.round(n.step) / cycleSteps);
+      if (b >= 0 && b < units) perUnit[b].push(String(Math.round(n.step) - b * cycleSteps));
+    }
+    for (let b = 0; b < units; b++) sigParts[b][gi] = perUnit[b].join(',');
+  });
+  const sigs = sigParts.map((parts) => parts.join('|'));
   const silent = groove.map(() => '').join('|');
   let changes = 0;
   let playing = 0;
   for (let b = 2; b < units; b++) {
-    if (sig(b) === silent || sig(b - 2) === silent) continue;
+    if (sigs[b] === silent || sigs[b - 2] === silent) continue;
     playing++;
-    if (sig(b) !== sig(b - 2)) changes++;
+    if (sigs[b] !== sigs[b - 2]) changes++;
   }
   // how busy a part sounds: attacks per track (a chord is one event, however many notes it has)
   let total = 0;

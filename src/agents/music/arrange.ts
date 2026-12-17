@@ -66,6 +66,44 @@ export function evolveRepeats(
     dropBefore(layers.counter, 32);
     dropBefore(layers.double, 32);
     dropBefore(layers.ambience, 32);
+    // Variation mélodique des retours (v6, mesuré : la mélodie du hook
+    // revenait note pour note à l'identique intro/refrain/outro,
+    // similarité spectrale des boucles 0,81-0,96). Un musicien qui
+    // rejoue son motif respire dedans : notes faibles courtes parfois
+    // sautées en seconde moitié, syncopes décalées d'un pas quand la
+    // place est libre, fins de phrase tenues plus longtemps. Aucune
+    // hauteur inventée (harmonie intacte), déterministe par occurrence.
+    if (layers.melody && notes[layers.melody]?.length) {
+      const mel = [...notes[layers.melody]].sort((a, b) => a.step - b.step);
+      const occupied = new Set(mel.map((n) => Math.round(n.step * 2)));
+      const half = src.length / 2;
+      const varied: Note[] = [];
+      mel.forEach((n, i) => {
+        const weak = n.vel < 0.55 && n.len <= 1;
+        if (occurrence === 2 && weak && n.step >= half && i % 2 === 0) return;
+        let step = n.step;
+        let len = n.len;
+        const next = mel[i + 1];
+        const gapAfter = next ? next.step - (n.step + n.len) : 99;
+        if (gapAfter >= 4 && len > 1) len = Math.round(len * 1.25 * 100) / 100;
+        const oddStep = Math.abs(Math.round(step) % 2) === 1 && Math.abs(step - Math.round(step)) < 0.2;
+        if (occurrence >= 2 && oddStep && n.vel < 0.7 && step >= half
+          && !occupied.has(Math.round((step + 1) * 2))) {
+          occupied.delete(Math.round(step * 2));
+          step += 1;
+          occupied.add(Math.round(step * 2));
+        }
+        varied.push({ ...n, step, len });
+        // Retour final : écho discret des notes fortes dans le silence
+        // qui les suit (réponse, pas doublure permanente).
+        if (occurrence >= 3 && n.vel >= 0.8 && gapAfter >= 3
+          && !occupied.has(Math.round((step + 2) * 2))) {
+          varied.push({ ...n, step: step + 2, len: Math.min(1, n.len), vel: Math.round(n.vel * 0.35 * 100) / 100 });
+          occupied.add(Math.round((step + 2) * 2));
+        }
+      });
+      notes[layers.melody] = varied.sort((a, b) => a.step - b.step);
+    }
     if (occurrence >= 3 && layers.melody && notes[layers.melody]) {
       notes[layers.melody] = notes[layers.melody].map((n) => ({ ...n, vel: Math.round(Math.min(1, n.vel * 1.08) * 100) / 100 }));
     }

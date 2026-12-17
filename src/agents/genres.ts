@@ -718,6 +718,7 @@ export const GENRES: GenreProfile[] = [
 ];
 
 export const MOODS: Array<{ id: string; label: string }> = [
+  { id: 'neutre', label: 'Neutre' },
   { id: 'sombre', label: 'Sombre' },
   { id: 'mélancolique', label: 'Mélancolique' },
   { id: 'énergique', label: 'Énergique' },
@@ -752,6 +753,9 @@ export function moodScales(mood: string): Array<[ScaleName, number]> {
       return [['dorian', 2], ['major', 1], ['minor', 1]];
     case 'chill':
       return [['dorian', 2], ['major', 2], ['minor', 1]];
+    case 'neutre':
+      // aucune couleur forcée : dorien/mineur/majeur à chances réelles
+      return [['dorian', 2], ['minor', 2], ['major', 2], ['mixolydian', 1]];
     default:
       return [['minor', 2], ['dorian', 1]];
   }

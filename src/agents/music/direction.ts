@@ -4,13 +4,14 @@
 // does. Every agent follows this direction: it is what makes the drums, the
 // bass, the chords and the melody agree with each other.
 
-import type { ArtDirection, PartKind, SectionFx, TrackRole } from '../../core/types';
+import type { ArtDirection, PartKind, ProductionProfile, SectionFx, TrackRole } from '../../core/types';
 import type { Rng } from '../../core/random';
 import type { ChordRhythm, GenreId, GenreProfile, MelodyStyle } from '../genres';
 import { grooveFamily, type Feel, type GrooveFamily } from './groove';
 import type { TasteBias } from '../taste';
 import { referenceFor, type StyleReference } from './references';
 import { scorePresetChoices } from './sounds';
+import { inspirationEnergyAt, referenceInspiration } from './reference-inspiration';
 
 export interface Lane {
   name: string;
@@ -33,6 +34,9 @@ export interface Lane {
 
 const LANES: Record<GenreId, Lane[]> = {
   trap: [
+    { name: 'Rap neutre', moods: ['neutre'], palette: { chords: ['epiano', 'piano', 'pad', 'guitar'], melody: ['pluck', 'piano', 'guitar', 'flute', 'epiano'], counter: ['pad', 'strings'] }, color: ['neutre', 'équilibré', 'direct'], signature: 'le rap de base : 808 propre, mélodie claire, aucune couleur forcée', harmonicRhythm: 1, counter: 0.45 },
+    { name: 'Cloud rap', moods: ['planant'], palette: { chords: ['glasspad', 'pad', 'epiano', 'nylon'], melody: ['bells', 'pluck', 'celesta', 'flute', 'harp'], counter: ['choiroo', 'pad', 'glasspad'] }, color: ['planant', 'aérien', 'brumeux'], signature: 'arpèges de verre dans une reverb immense, batterie aérée loin derrière', melodyStyle: 'arp', harmonicRhythm: 0.5, counter: 0.5 },
+    { name: 'Rap festif', moods: ['énergique', 'joyeux'], palette: { chords: ['pluck', 'synthkeys', 'organ', 'guitar'], melody: ['marimba', 'pluck', 'brass', 'steelpan', 'flute'], counter: ['pad', 'horns'] }, color: ['festif', 'lumineux', 'bounce'], signature: 'plucks qui rebondissent, cuivres courts sur les temps, 808 qui saute', tempo: 0.3, harmonicRhythm: 1, counter: 0.4 },
     { name: 'Trap sombre', moods: ['sombre', 'agressif'], palette: { chords: ['strings', 'choir', 'darkpad', 'harpsichord', 'pad'], melody: ['bells', 'piano', 'musicbox', 'koto', 'pizzicato', 'celesta'], counter: ['choir', 'strings', 'cello', 'choiroo', 'tubular'] }, color: ['sombre', 'cinématique', 'pesant'], signature: '808 longue qui glisse en fin de phrase, rolls de hi-hats en triolets', harmonicRhythm: 1, counter: 0.6 },
     { name: 'Trap mélodique', moods: ['mélancolique', 'chill', 'romantique'], palette: { chords: ['piano', 'pad', 'strings', 'nylon', 'glasspad'], melody: ['piano', 'guitar', 'flute', 'pluck', 'nylon', 'eguitar', 'harp', 'oud'], counter: ['strings', 'pad', 'cello', 'harp', 'choirmorph'] }, color: ['mélancolique', 'aérien', 'émotionnel'], signature: 'une mélodie qui chante, et un contre-chant qui lui répond au refrain', harmonicRhythm: 1, counter: 0.75 },
     { name: 'Plugg', moods: ['joyeux', 'planant', 'chill'], palette: { chords: ['pad', 'synthkeys', 'glasspad'], melody: ['musicbox', 'bells', 'pluck', 'celesta', 'squarelead'], counter: ['pad', 'choiroo'] }, color: ['rêveur', 'brillant', 'insouciant'], signature: 'boîte à musique très aiguë sur une 808 ronde', tempo: 0.3, harmonicRhythm: 1, counter: 0.3 },
@@ -94,20 +98,25 @@ const LANES: Record<GenreId, Lane[]> = {
 };
 
 // ------------------------------------------------------------------ feel
+//
+// priors (lot D) : seuls les styles joués par de vrais batteurs lisent
+// les probabilités de placement Groove MIDI. Styles programmés
+// (trap/drill/rage/jersey/phonk/afrotrap) et amapiano (log drum absent
+// du corpus) restent à 0 : leur grille est une signature, pas un défaut.
 
 const FEELS: Record<GenreId, Feel> = {
   trap: { family: 'hiphop', pocket: 0.12, loose: 0.08, dynamics: 0.55, realGrooves: 0, realFills: 0, swingUnit: 1 },
   drill: { family: 'hiphop', pocket: 0.15, loose: 0.1, dynamics: 0.5, realGrooves: 0, realFills: 0, swingUnit: 1 },
-  boombap: { family: 'hiphop', pocket: 0.9, loose: 0.55, dynamics: 0.9, realGrooves: 0.5, realFills: 0.7, swingUnit: 2 },
-  lofi: { family: 'soul', pocket: 1, loose: 0.6, dynamics: 0.9, realGrooves: 0.35, realFills: 0.5, swingUnit: 2 },
-  rnb: { family: 'soul', pocket: 0.55, loose: 0.3, dynamics: 0.7, realGrooves: 0.1, realFills: 0.2, swingUnit: 1 },
-  afrobeats: { family: 'afro', pocket: 0.7, loose: 0.35, dynamics: 0.8, realGrooves: 0.25, realFills: 0.5, swingUnit: 1 },
+  boombap: { family: 'hiphop', pocket: 0.9, loose: 0.55, dynamics: 0.9, realGrooves: 0.5, realFills: 0.7, priors: 0.8, swingUnit: 2 },
+  lofi: { family: 'soul', pocket: 1, loose: 0.6, dynamics: 0.9, realGrooves: 0.35, realFills: 0.5, priors: 0.8, swingUnit: 2 },
+  rnb: { family: 'soul', pocket: 0.55, loose: 0.3, dynamics: 0.7, realGrooves: 0.1, realFills: 0.2, priors: 0.6, swingUnit: 1 },
+  afrobeats: { family: 'afro', pocket: 0.7, loose: 0.35, dynamics: 0.8, realGrooves: 0.25, realFills: 0.5, priors: 0.45, swingUnit: 1 },
   amapiano: { family: 'afro', pocket: 0.45, loose: 0.25, dynamics: 0.65, realGrooves: 0, realFills: 0.2, swingUnit: 1 },
   afrotrap: { family: 'afro', pocket: 0.3, loose: 0.15, dynamics: 0.6, realGrooves: 0, realFills: 0.15, swingUnit: 1 },
-  reggaeton: { family: 'latin', pocket: 0.25, loose: 0.12, dynamics: 0.55, realGrooves: 0, realFills: 0.1, swingUnit: 1 },
-  house: { family: 'dance', pocket: 0.35, loose: 0.15, dynamics: 0.7, realGrooves: 0, realFills: 0.25, swingUnit: 1 },
-  ukg: { family: 'dance', pocket: 0.45, loose: 0.2, dynamics: 0.7, realGrooves: 0, realFills: 0.2, swingUnit: 1 },
-  dnb: { family: 'funk', pocket: 0.5, loose: 0.25, dynamics: 0.8, realGrooves: 0, realFills: 0.4, swingUnit: 1 },
+  reggaeton: { family: 'latin', pocket: 0.25, loose: 0.12, dynamics: 0.55, realGrooves: 0, realFills: 0.1, priors: 0.3, swingUnit: 1 },
+  house: { family: 'dance', pocket: 0.35, loose: 0.15, dynamics: 0.7, realGrooves: 0, realFills: 0.25, priors: 0.35, swingUnit: 1 },
+  ukg: { family: 'dance', pocket: 0.45, loose: 0.2, dynamics: 0.7, realGrooves: 0, realFills: 0.2, priors: 0.5, swingUnit: 1 },
+  dnb: { family: 'funk', pocket: 0.5, loose: 0.25, dynamics: 0.8, realGrooves: 0, realFills: 0.4, priors: 0.5, swingUnit: 1 },
   jerseyclub: { family: 'dance', pocket: 0.15, loose: 0.1, dynamics: 0.5, realGrooves: 0, realFills: 0, swingUnit: 1 },
   phonk: { family: 'hiphop', pocket: 0.3, loose: 0.15, dynamics: 0.6, realGrooves: 0, realFills: 0, swingUnit: 1 },
   rage: { family: 'hiphop', pocket: 0.05, loose: 0.05, dynamics: 0.45, realGrooves: 0, realFills: 0, swingUnit: 1 },
@@ -312,6 +321,12 @@ export interface DirectionOptions {
   melodicSample?: boolean;
   /** what the user liked before */
   taste?: TasteBias;
+  /** morceau de référence mesuré : structure/énergie inspirent la forme */
+  referenceProfile?: ProductionProfile;
+  /** sous-genre réglé par Lorenzo : lane imposée (palette/couleur/signature) */
+  laneName?: string;
+  /** sous-genre : rythme harmonique imposé (accords par mesure) */
+  harmonicRhythm?: number;
 }
 
 /** The song form of a style (or the 8-bar loop). */
@@ -332,7 +347,11 @@ function pickLane(genre: GenreProfile, mood: string, rng: Rng, taste?: TasteBias
   if (lanes.length === 0) {
     return { name: genre.name, moods: [], palette: {}, color: [mood], signature: genre.description };
   }
-  return rng.weighted(lanes.map((l) => [l, (l.moods.length === 0 ? 1 : l.moods.includes(mood) ? 4 : 0.5) * (taste?.lanes[l.name] ?? 1)] as const));
+  return rng.weighted(lanes.map((l) => [l, (l.moods.length === 0 ? 1
+    : l.moods.includes(mood) ? 4
+    // la lane neutre est la base sans couleur : elle ne fuit pas dans
+    // les ambiances colorées (sinon « mélancolique » sonne neutre)
+    : l.moods.length === 1 && l.moods[0] === 'neutre' ? 0.05 : 0.5) * (taste?.lanes[l.name] ?? 1)] as const));
 }
 
 /**
@@ -417,9 +436,66 @@ function shapeContrast(form: Form, ref: StyleReference | null): string | null {
   return null;
 }
 
+
+/**
+ * Forme inspirée par la référence (vague 2) : l'ordre et les rôles des
+ * sections restent ceux du genre, mais leurs longueurs relatives et
+ * l'énergie des parties suivent, en mélange borné, la respiration mesurée
+ * du morceau donné (positions relatives, longueurs arrondies à 4 mesures).
+ * Aucune longueur exacte, aucun accord, aucune batterie n'est copié.
+ */
+function shapeFromReference(form: Form, profile: ProductionProfile): string | null {
+  const insp = referenceInspiration(profile);
+  if (!insp.usable) return `Référence : ${insp.summary}.`;
+  const total = form.sections.reduce((a, x) => a + x.bars, 0);
+  if (form.sections.length > 1 && total > 0) {
+    let cursor = 0;
+    const spans = form.sections.map((sec) => {
+      const at = cursor / total;
+      cursor += sec.bars;
+      return { sec, at, share: sec.bars / total };
+    });
+    // Part cible : densité de sections de la référence à cette position,
+    // mélangée 50/50 avec la part du genre, puis renormalisée au total.
+    const raw = spans.map(({ at, share }) => {
+      const refShare = insp.sections
+        .filter((r) => at >= r.at - 0.001 && at < r.at + r.share + 0.001)
+        .reduce((a, r) => a + Math.min(r.share, 0.34), 0);
+      const density = refShare > 0 ? share / Math.max(0.04, refShare) : 1;
+      return share * (0.5 + 0.5 * Math.max(0.45, Math.min(2.2, density)));
+    });
+    const rawTotal = raw.reduce((a, v) => a + v, 0) || 1;
+    spans.forEach(({ sec }, i) => {
+      const bars = Math.round(((raw[i]! / rawTotal) * total) / 4) * 4;
+      sec.bars = Math.max(4, Math.min(24, bars));
+    });
+    // Énergie des parties : courbe mesurée à la position de leur 1re section.
+    const firstAt = new Map<string, number>();
+    let pos = 0;
+    const newTotal = form.sections.reduce((a, x) => a + x.bars, 0) || 1;
+    for (const sec of form.sections) {
+      if (!firstAt.has(sec.part)) firstAt.set(sec.part, (pos + sec.bars / 2) / newTotal);
+      pos += sec.bars;
+    }
+    for (const part of form.parts) {
+      const at = firstAt.get(part.id);
+      if (at === undefined) continue;
+      const target = 0.15 + 0.85 * inspirationEnergyAt(insp, at);
+      part.energy = Math.round(Math.max(0.1, Math.min(1, part.energy * 0.45 + target * 0.55)) * 1000) / 1000;
+    }
+  } else {
+    for (const part of form.parts) {
+      const target = 0.15 + 0.85 * insp.meanEnergy01;
+      part.energy = Math.round(Math.max(0.1, Math.min(1, part.energy * 0.6 + target * 0.4)) * 1000) / 1000;
+    }
+  }
+  return `Référence : ${insp.summary} — longueurs de sections et énergies des parties inspirées de cette respiration (ordre du genre conservé, rien de copié).`;
+}
+
 /** Visio writes the art direction of a new beat. */
 export function planDirection(genre: GenreProfile, mood: string, rng: Rng, o: DirectionOptions): Direction {
-  const lane = pickLane(genre, mood, rng, o.taste);
+  const lane = (o.laneName ? (LANES[genre.id] ?? []).find((l) => l.name === o.laneName) : undefined)
+    ?? pickLane(genre, mood, rng, o.taste);
   const melody = o.melodyPreset ?? pickFrom(lane.palette.melody, genre.melody?.presets, rng, o.taste, mood, 'melody', [], genre.id);
   const chords = pickFrom(lane.palette.chords, genre.chords?.presets, rng, o.taste, mood, 'chords', melody ? [melody] : [], genre.id);
   const counterPreset = pickFrom(lane.palette.counter, genre.counter?.presets, rng, o.taste, mood, 'counter',
@@ -436,14 +512,23 @@ export function planDirection(genre: GenreProfile, mood: string, rng: Rng, o: Di
     if (o.melodicSample && p.kind === 'verse') p.melody = 'none';
   }
   const contrastNote = o.structure === 'song' ? shapeContrast(form, referenceFor(genre.id)) : null;
+  const referenceNote = o.referenceProfile ? shapeFromReference(form, o.referenceProfile) : null;
   const melodyStyle = lane.melodyStyle ?? genre.melody?.style ?? 'hook';
   const chordRhythm = lane.chordRhythm ?? genre.chords?.rhythm ?? 'sustain';
   // anti-cartoon : trap mélancolique et amapiano respirent sur un accord
   // toutes les deux mesures (rythme harmonique 0,5) quand la lane ne
   // l'impose pas déjà — moins de changements = moins d'agitation enfantine
-  const harmonicRhythm = (genre.id === 'amapiano' || (genre.id === 'trap' && mood === 'mélancolique'))
+  const laneHarmonicRhythm = (genre.id === 'amapiano' || (genre.id === 'trap' && mood === 'mélancolique'))
     ? Math.min(lane.harmonicRhythm ?? 1, 0.5)
     : lane.harmonicRhythm ?? 1;
+  // Rythme harmonique mesuré sur la référence : mélange borné avec la lane.
+  const refHarmonicRhythm = o.referenceProfile
+    ? referenceInspiration(o.referenceProfile).harmonicRhythm : null;
+  const harmonicRhythm = o.harmonicRhythm !== undefined
+    ? o.harmonicRhythm
+    : refHarmonicRhythm !== null
+      ? Math.max(0.5, Math.min(2, Math.round(((laneHarmonicRhythm + refHarmonicRhythm) / 2) * 2) / 2))
+      : laneHarmonicRhythm;
   const fam = grooveFamily(feel.family);
 
   const palette: Partial<Record<TrackRole, string>> = {};
@@ -468,6 +553,7 @@ export function planDirection(genre: GenreProfile, mood: string, rng: Rng, o: Di
     ...scoredNotes,
     `Groove appris sur ${fam.bars} mesures de vrais batteurs (${FAMILY_FR[feel.family]}) : ${Math.round(feel.pocket * 100)} % de leur placement, ${Math.round(feel.dynamics * 100)} % de leurs nuances${feel.swingUnit === 2 ? ', swing sur les croches' : ''}.`,
     ...(contrastNote ? [contrastNote] : []),
+    ...(referenceNote ? [referenceNote] : []),
     'Règles pour l’équipe : tout le monde suit la même grille ; notes d’accord sur les temps forts ; la mélodie reste au-dessus des accords ; la basse tombe avec le kick ; une variation toutes les 4 mesures, un fill toutes les 8 ; le refrain est la partie la plus dense, il revient varié (A′) avant le retour final, et un silence dramatique précède chaque refrain/drop.',
   ];
   const art: ArtDirection = {
