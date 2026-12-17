@@ -29,6 +29,7 @@ import {
   blueprintById, blueprintForBrief, generateWorldCandidate,
   type ArrangementSection, type InstrumentSpec, type WorldBlueprint, type WorldCandidate, type WorldExternalEvidence,
 } from '../../crewos/core/worldMusic';
+import { clamp, foldText as norm, hash01 } from '../../core/util';
 
 const WORLD_KEYWORDS = /maqam|maghreb|levant|oud|darbuka|bayati|hijaz|raga|tala|tabla|sitar|bansuri|gamelan|pelog|slendro|kenong|koto|guzheng|shakuhachi|erhu|clave|salsa|montuno|dembow|flamenco|compas|palmas|celtique|reel|jig|bodhran|balkan|aksak|afrobeat|amapiano|log drum|cinematique|orchestral|jazz|swing|walking|classique|latin|caraib|dancehall|afrique|\binde\b|hindoustani|asie/i;
 
@@ -56,15 +57,7 @@ export function patternCycleOf(bp: WorldBlueprint): PatternCycle {
   };
 }
 
-const clamp = (v: number, lo = 0, hi = 1) => Math.max(lo, Math.min(hi, v));
-const norm = (s: string) => s.toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '');
 
-/** Hash déterministe 0..1 (graines filles, gates de densité reproductibles). */
-function hash01(key: string): number {
-  let h = 2166136261;
-  for (let i = 0; i < key.length; i++) { h ^= key.charCodeAt(i); h = Math.imul(h, 16777619); }
-  return ((h >>> 0) % 10000) / 10000;
-}
 
 const centsOf = (totalCents: number) => {
   const c = ((Math.round(totalCents) % 100) + 100) % 100;
@@ -267,11 +260,32 @@ function counterNotes(
 }
 
 /** Geste de transition depuis le texte du blueprint + position dans la forme. */
-function transitionFx(section: ArrangementSection, isPeak: boolean): SectionFx {
+// v8 mesuré WAV : l'impact cinématique (boom 35-80 Hz, 2,4 s, gain
+// 0,9) tombait aux sections sommet de TOUS les blueprints — sub
+// 20-40 Hz à 26 % de l'énergie sur l'extrait amapiano, 9 % sur le
+// raga, alors que le garde-fou spectral (rendus pattern) ne le voit
+// jamais. Il ne reste que là où il est du vocabulaire du genre
+// (cinématique/électro/drill/piano-nuit…) ; club afro/latin :
+// swell (crash inversé) à la place ; traditions acoustiques :
+// aucun geste ajouté, la forme du blueprint suffit. Rap sans
+// blueprint et extraits flamenco inchangés (impact hors extrait).
+const IMPACT_BLUEPRINTS = new Set([
+  'cinematique', 'electro-rock-pop', 'drill-sombre', 'piano-nuit',
+  'guitare-cloud', 'jazz-classique',
+]);
+// amapiano exclu après mesure : deux swells dans l'extrait (entrée
+// log drum + montée) = air 17 % de l'énergie, centroïde 2498 Hz,
+// crête 0 dB — le crash inversé y est un geste cartoon, pas club.
+const SWELL_BLUEPRINTS = new Set(['afrobeat', 'latin-caraibes']);
+
+function transitionFx(section: ArrangementSection, isPeak: boolean, blueprintId: string): SectionFx {
   const t = norm(`${section.transitionIn} ${section.name}`);
   const fx: SectionFx = {};
   if (/riser|montee|acceleration|densification|ouverture/.test(t)) fx.riser = true;
-  if (/impact|drop|sam|gong|appel|cierre|climax/.test(t) || isPeak) fx.impact = true;
+  if (/impact|drop|sam|gong|appel|cierre|climax/.test(t) || isPeak) {
+    if (IMPACT_BLUEPRINTS.has(blueprintId)) fx.impact = true;
+    else if (SWELL_BLUEPRINTS.has(blueprintId)) fx.swell = true;
+  }
   if (/silence|coupure|stop|raréfaction|rarefaction|retrait|respiration/.test(t)) fx.dropLastBeat = true;
   if (/fondu|fade|ritardando|coda|outro/.test(t)) fx.fadeOut = true;
   if (/filtre|filter/.test(t)) fx.filterSweep = true;
@@ -970,7 +984,7 @@ export function applyWorldDeep(
       Math.max(1, Math.round((cycles * cycleSteps) / 16)),
     );
     sec.cycles = cycles;
-    sec.fx = transitionFx(section, plan.part === 'hook' || plan.part === 'drop');
+    sec.fx = transitionFx(section, plan.part === 'hook' || plan.part === 'drop', bp.id);
     sections.push(sec);
   }
   // Résolution : si la forme du blueprint finit au sommet (jhala, final
