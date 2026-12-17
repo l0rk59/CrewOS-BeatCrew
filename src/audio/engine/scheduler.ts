@@ -13,7 +13,7 @@ import { drumVariant, hitVariant } from '../dsp/drums';
 import { dbToGain } from '../../core/theory';
 import type { BufferCache } from './buffers';
 import type { MixGraph } from './graph';
-import { playBass, playBuffer, playModel, playPluginInstrument, playSynth, playZone, type Voice, type ZoneTone } from './voices';
+import { noteVariant, playBass, playBuffer, playModel, playPluginInstrument, playSynth, playZone, type Voice, type ZoneTone } from './voices';
 import { banks } from '../banks';
 import { zonesFor, type SfPreset, type SfZone } from '../soundfont';
 import { SfzSelector } from '../sfz-select';
@@ -308,11 +308,11 @@ export class Scheduler {
     if (track.kind === 'synth' && track.synth?.model) {
       const root = modelRoot(tunedPitch);
       const buf = this.cache.model(track.synth.model, root, modelLayer(e.vel));
-      return playModel(this.ctx, dest, track.synth, { when, end, pitch: tunedPitch, vel: e.vel, ...orn }, buf, root);
+      return playModel(this.ctx, dest, track.synth, { when, end, pitch: tunedPitch, vel: e.vel, variant: noteVariant(track.id, e.step, e.pitch), ...orn }, buf, root);
     }
     if (track.kind === 'synth' && track.synth) {
       if (track.synth.mono) this.mono.get(track.id)?.choke(when);
-      voice = playSynth(this.ctx, dest, track.synth, { when, end, pitch: tunedPitch, vel: e.vel, chain, ...orn }, this.cache.noise());
+      voice = playSynth(this.ctx, dest, track.synth, { when, end, pitch: tunedPitch, vel: e.vel, chain, variant: noteVariant(track.id, e.step, e.pitch), ...orn }, this.cache.noise());
       if (track.synth.mono) this.mono.set(track.id, voice);
       return voice;
     }
@@ -348,7 +348,7 @@ export class Scheduler {
           }
         } else banks.ensure(project);
       }
-      voice = playBass(this.ctx, dest, track.bass, { when, end, pitch: tunedPitch, vel: e.vel, chain, ...orn }, this.cache.noise());
+      voice = playBass(this.ctx, dest, track.bass, { when, end, pitch: tunedPitch, vel: e.vel, chain, variant: noteVariant(track.id, e.step, e.pitch), ...orn }, this.cache.noise());
       this.mono.set(track.id, voice);
       return voice;
     }

@@ -8,6 +8,7 @@ import { BufferCache, fromAudioBuffer, warmInstruments } from './buffers';
 import { MixGraph } from './graph';
 import { Scheduler } from './scheduler';
 import { banks } from '../banks';
+import { stemGroupsOf, type StemGroup } from '../stem-groups';
 import type { SampleStore } from '../samples';
 
 export interface RenderOptions {
@@ -166,5 +167,40 @@ export async function renderStems(
     i++;
   }
   onProgress?.(withNotes.length, withNotes.length);
+  return out;
+}
+
+export interface StemGroupRender {
+  group: StemGroup;
+  audio: AudioData;
+}
+
+/**
+ * Stems par famille (batterie, basse, musique, voix/samples, FX) :
+ * un rendu réel par groupe, mix de pistes inclus, master neutre —
+ * même honnêteté que les stems piste par piste.
+ */
+export async function renderStemGroups(
+  project: Project,
+  opts: Omit<RenderOptions, 'tracks' | 'neutralMaster'>,
+  onProgress?: (done: number, total: number) => void,
+): Promise<StemGroupRender[]> {
+  const groups = stemGroupsOf(project);
+  const out: StemGroupRender[] = [];
+  let warned = false;
+  for (let i = 0; i < groups.length; i++) {
+    onProgress?.(i, groups.length);
+    const audio = await renderProject(project, {
+      ...opts, tracks: new Set(groups[i].trackIds), neutralMaster: true,
+      onWarning: (message) => {
+        if (warned) return;
+        warned = true;
+        if (opts.onWarning) opts.onWarning(message);
+        else console.warn(message);
+      },
+    });
+    out.push({ group: groups[i], audio });
+  }
+  onProgress?.(groups.length, groups.length);
   return out;
 }
