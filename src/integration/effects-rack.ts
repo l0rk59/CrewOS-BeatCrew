@@ -11,6 +11,7 @@ import { genreById, isGenreId, type GenreProfile } from '../agents/genres';
 import { applySubgenre, subgenreById } from '../agents/subgenres';
 import { fuseGenreProfiles } from '../agents/music/fusion';
 import { blueprintById, type WorldBlueprint } from '../crewos/core/worldMusic';
+import { clamp01 } from '../core/util';
 
 export type EffectsMode = 'auto' | 'assisted' | 'manual';
 
@@ -287,7 +288,6 @@ export function fxContextOf(project: Project): { genre?: GenreProfile; blueprint
   };
 }
 
-const clamp01 = (v: number) => Math.max(0, Math.min(1, v));
 
 /**
  * Profondeur par rôle (v4, espace 3D) : 0 = premier plan, 1 = fond.
