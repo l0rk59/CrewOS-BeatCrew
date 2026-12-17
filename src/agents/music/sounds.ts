@@ -303,12 +303,10 @@ export interface InstrumentTrack {
  * imported a bank that has them (General MIDI program), Sona takes them there.
  * Synth leads, pads and 808s stay BeatCrew's own.
  */
-const RECORDED_FIRST = new Set([
-  'piano', 'epiano', 'wurli', 'harpsichord', 'clav', 'celesta', 'bells', 'musicbox', 'vibraphone', 'marimba',
-  'organ', 'jazzorgan', 'accordion', 'harmonica', 'nylon', 'guitar', 'eguitar', 'cello', 'pizzicato', 'harp',
-  'strings', 'choir', 'choiroo', 'brass', 'horns', 'sax', 'clarinet', 'flute', 'koto', 'kalimba', 'steelpan',
-  'oud', 'qanun', 'sitar', 'guzheng', 'balafon', 'xylophone', 'glockenspiel', 'tubular', 'organfull',
-]);
+const RECORDED_FIRST = new Set(('piano epiano wurli harpsichord clav celesta bells musicbox vibraphone marimba '
+  + 'organ jazzorgan accordion harmonica nylon guitar eguitar cello pizzicato harp '
+  + 'strings choir choiroo brass horns sax clarinet flute koto kalimba steelpan '
+  + 'oud qanun sitar guzheng balafon xylophone glockenspiel tubular organfull').split(' '));
 
 /** The General MIDI kits each style prefers, best first (0 Standard, 8 Room, 16 Power, 32 Jazz, 40 Brush). */
 const KIT_PROGRAMS: Partial<Record<GenreId, number[]>> = {
@@ -324,15 +322,22 @@ const KIT_PROGRAMS: Partial<Record<GenreId, number[]>> = {
 };
 
 /**
- * Plays a melodic instrument from the user's banks when one fits (most of
- * the time: the modelled instruments still come back now and then).
+ * Plays a melodic instrument from the user's banks when one fits.
+ * Préférence enregistré réelle (vague réalisme) : 100 % quand un pack
+ * installé couvre la famille — avant, un tirage 85 % écartait
+ * l'enregistré une fois sur sept même installé, et la synthèse
+ * « trop fausse » revenait au hasard. Exceptions : choix manuel déjà
+ * posé sur la piste (bank existante) ou instrument interne attaché
+ * par Lorenzo (le scheduler le jouerait de toute façon) : on ne
+ * touche à rien. `rng` gardé pour compatibilité d'appel, inutilisé.
  * Returns what was taken, for the log.
  */
-export function recordedInstrument(inst: InstrumentTrack | undefined, preset: string | undefined, banks: BankFinder | undefined, rng: Rng): string | null {
+export function recordedInstrument(inst: InstrumentTrack | undefined, preset: string | undefined, banks: BankFinder | undefined, _rng?: Rng): string | null {
   const synth = inst?.track.kind === 'synth' ? inst.track.synth : undefined;
   if (!banks || !synth || !preset || !RECORDED_FIRST.has(preset)) return null;
+  if (synth.bank || inst?.track.plugins?.some((pl) => !pl.bypass)) return null;
   const program = GM_PROGRAM[preset];
-  if (program === undefined || !rng.chance(0.85)) return null;
+  if (program === undefined) return null;
   const ref = banks.program(program);
   if (!ref) return null;
   synth.bank = ref;
@@ -351,10 +356,13 @@ const RECORDED_BASS_PROGRAMS: Record<string, number[]> = {
   mutedbass: [35, 33],
 };
 
-export function recordedBass(track: Track | null | undefined, banks: BankFinder | undefined, rng: Rng): string | null {
+export function recordedBass(track: Track | null | undefined, banks: BankFinder | undefined, _rng?: Rng): string | null {
   if (!banks || !track?.bass) return null;
+  // même règle que recordedInstrument : 100 % si couvert, choix
+  // manuel (bank déjà posée / instrument attaché) préservé
+  if (track.bass.bank || track.plugins?.some((pl) => !pl.bypass)) return null;
   const programs = RECORDED_BASS_PROGRAMS[track.bass.preset];
-  if (!programs || !rng.chance(0.85)) return null;
+  if (!programs) return null;
   for (const program of programs) {
     const ref = banks.program(program);
     if (ref) {

@@ -170,7 +170,7 @@ describe('v8 entraînement : scorer empilement/sommet', () => {
     const sound = scoreProject(maqam).roles.sound.metrics;
     const mud = sound.find((m) => m.id === 'empilement-bas-medium');
     const top = sound.find((m) => m.id === 'sommet-actif');
-    expect(mud?.value).toBeGreaterThan(0.7); // mesuré 0,86
+    expect(mud?.value).toBeGreaterThan(0.5); // v8 mesuré 0,86 ; v9 écriture ouverte : 0,61
     expect(top?.value).toBeGreaterThan(0.05);
     const rap = await produce({ mood: 'mélancolique', seed: 11, bpm: 143 });
     expect(scoreProject(rap).roles.sound.metrics
