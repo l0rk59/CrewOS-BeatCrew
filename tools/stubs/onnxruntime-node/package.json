@@ -1,0 +1,1 @@
+{"name":"onnxruntime-node","version":"0.0.0-stub","description":"Stub vide : le runtime ONNX Node (301 Mo) est inutile dans le navigateur/WebView/Electron renderer ; seul onnxruntime-web est embarqué. Voir src/localai/.","main":"index.js","types":"index.d.ts","license":"MIT"}

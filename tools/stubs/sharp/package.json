@@ -1,0 +1,1 @@
+{"name":"sharp","version":"0.0.0-stub","description":"Stub vide : sharp (traitement image Node, ~28 Mo avec @img) est inutile dans le navigateur/WebView ; Transformers.js web ne l importe pas. Voir src/localai/.","main":"index.js","types":"index.d.ts","license":"Apache-2.0"}
