@@ -117,6 +117,13 @@ export interface AiRouteRequest {
   /** tâche lourde (long contexte, raisonnement) : candidate au cloud gratuit */
   heavy?: boolean;
   localAvailable: boolean;
+  /**
+   * Modèle embarqué opt-in prêt sur l'appareil (Qwen2.5 0.5B via
+   * le runtime ONNX de src/localai) : compte comme local pour le
+   * routage, provenance 'local', usages bornés (brief→JSON,
+   * critique courte — jamais les notes ni les outils).
+   */
+  embeddedLocalAvailable?: boolean;
   cloudAvailable: boolean;
   /** l'utilisateur vient d'autoriser explicitement un envoi cloud */
   userApprovedCloud?: boolean;
@@ -137,37 +144,40 @@ const SENSITIVE: ReadonlySet<AiSensitivity> = new Set(['personal', 'private-note
  */
 export function routeAiTask(req: AiRouteRequest): AiRoute {
   const sensitive = SENSITIVE.has(req.sensitivity);
+  const embeddedOnly = !req.localAvailable && req.embeddedLocalAvailable === true;
+  const localAvailable = req.localAvailable || embeddedOnly;
+  const localNote = embeddedOnly ? ' (modèle embarqué opt-in, sur l’appareil)' : '';
   // Notes privées et audio brut : jamais de cloud, même avec un drapeau
   // d'approbation (trop facile à poser par erreur dans un appelant).
   if (req.sensitivity === 'private-notes' || req.sensitivity === 'raw-audio') {
-    if (req.localAvailable) return { target: 'local', reason: 'Notes privées/audio brut : IA locale uniquement, sans exception.' };
+    if (localAvailable) return { target: 'local', reason: `Notes privées/audio brut : IA locale uniquement, sans exception${localNote}.` };
     return { target: 'rules', reason: 'Notes privées/audio brut et pas d’IA locale : règles locales, aucun envoi cloud.' };
   }
   if (sensitive && req.userApprovedCloud !== true) {
-    if (req.localAvailable) return { target: 'local', reason: 'Données sensibles : IA locale uniquement.' };
+    if (localAvailable) return { target: 'local', reason: `Données sensibles : IA locale uniquement${localNote}.` };
     return { target: 'rules', reason: 'Données sensibles et pas d’IA locale : règles locales, aucun envoi cloud.' };
   }
   if (req.policy === 'local') {
-    return req.localAvailable
-      ? { target: 'local', reason: 'Politique locale uniquement.' }
+    return localAvailable
+      ? { target: 'local', reason: `Politique locale uniquement${localNote}.` }
       : { target: 'rules', reason: 'Politique locale et pas d’IA locale joignable : règles locales.' };
   }
   if (req.policy === 'ask' && req.userApprovedCloud !== true) {
-    if (req.localAvailable && !req.heavy) return { target: 'local', reason: 'Tâche légère traitée en local sans déranger.' };
+    if (localAvailable && !req.heavy) return { target: 'local', reason: 'Tâche légère traitée en local sans déranger.' };
     if (req.cloudAvailable) return { target: 'ask', reason: 'Politique « demander » : autorisation requise avant le cloud gratuit.' };
-    return req.localAvailable
+    return localAvailable
       ? { target: 'local', reason: 'Pas de cloud configuré : IA locale.' }
       : { target: 'rules', reason: 'Aucun moteur IA configuré : règles locales.' };
   }
   if (req.policy === 'cloud' || req.userApprovedCloud === true) {
     if (req.cloudAvailable) return { target: 'cloud', reason: req.userApprovedCloud === true ? 'Envoi cloud autorisé explicitement.' : 'Politique cloud gratuit en priorité.' };
-    return req.localAvailable
+    return localAvailable
       ? { target: 'local', reason: 'Cloud indisponible : repli sur l’IA locale.' }
       : { target: 'rules', reason: 'Cloud indisponible : règles locales.' };
   }
   // hybride
   if (req.heavy && req.cloudAvailable) return { target: 'cloud', reason: 'Tâche lourde non sensible : cloud gratuit.' };
-  if (req.localAvailable) return { target: 'local', reason: 'Hybride : local d’abord.' };
+  if (localAvailable) return { target: 'local', reason: `Hybride : local d’abord${localNote}.` };
   if (req.cloudAvailable) return { target: 'cloud', reason: 'Hybride : pas d’IA locale, cloud gratuit pour du non sensible.' };
   return { target: 'rules', reason: 'Aucun moteur IA configuré : règles locales.' };
 }

@@ -305,7 +305,15 @@ function roleSuggestion(track: Track, project: Project): Array<Omit<EffectSugges
   const bassDrive = blueprint ? blueprint.mix.saturationDrive : genre ? genre.mix.bassDrive : 0.2;
   const drumDrive = genre ? genre.mix.drumDrive : 0.15;
   const chorusMix = blueprint ? blueprint.mix.chorusMix : 0.16;
-  const widthMix = blueprint ? Math.max(0.1, Math.min(0.7, blueprint.mix.width * 0.5)) : 0.42;
+  // Largeur par rôle (audit v3 : side/mid 0,015-0,026, cible 0,04-0,08 ;
+  // l'ancien 0,42 uniforme écrasait les widths du ruleMix). La copie
+  // side est passe-haut 250 Hz : le grave reste mono.
+  const widthMix = blueprint ? Math.max(0.1, Math.min(0.7, blueprint.mix.width * 0.5))
+    : track.role === 'counter' ? 0.8
+    : track.role === 'pad' ? 0.85
+    : track.role === 'chords' ? 0.65
+    : track.role === 'arp' ? 0.75
+    : 0.5;
   const compMix = blueprint
     ? Math.max(0.12, Math.min(0.55, (blueprint.mix.compression.ratio - 1) / 4))
     : 0.3;
@@ -352,6 +360,7 @@ function roleSuggestion(track: Track, project: Project): Array<Omit<EffectSugges
         { effect: 'reverb', params: { reverb: send(melancholic ? 0.32 : 0.26) }, reason: `Profondeur ${source}${melancholic ? ', ambiance mélancolique' : ''}, motif devant` },
         { effect: 'delay', params: { delay: echo(0.24) }, reason: `Delay tempo-sync du ${source} pour répondre au motif` },
         { effect: 'chorus', params: { chorus: r3(chorusMix) }, reason: `Chorus du ${source}, vie stéréo sans flou` },
+        { effect: 'width', params: { width: blueprint ? r3(widthMix) : 0.5 }, reason: `Largeur mélodie du ${source}, mono-safe` },
         { effect: 'eq', params: { lowCut: 140, eqMid: -0.8, eqHigh: 0.7 }, reason: 'Place pour kick/basse et présence douce' },
       ]);
     case 'counter':
@@ -368,7 +377,9 @@ function roleSuggestion(track: Track, project: Project): Array<Omit<EffectSugges
       return withPalette([
         // lowCut borné à 2000 par normalizeProject : 6500 ne survivait
         // pas au round-trip (révélé quand le rack est entré dans le pipeline).
-        { effect: 'eq', params: { lowCut: 1200, eqHigh: -0.6 }, reason: 'Hats précis sans agressivité' },
+        // eqHigh par genre (audit v3) : trap-family adoucie (aigus >6 kHz
+        // à 3,6 %), afro/amapiano éclaircies (air à préserver).
+        { effect: 'eq', params: { lowCut: 1200, eqHigh: genre && ['trap', 'drill', 'afrotrap', 'phonk', 'rage', 'jerseyclub'].includes(genre.id) ? -2 : genre && ['afrobeats', 'amapiano'].includes(genre.id) ? 1.5 : -0.6 }, reason: 'Hats précis sans agressivité' },
         { effect: 'delay', params: { delay: echo(0.08) }, reason: `Micro-écho rythmique du ${source}` },
         { effect: 'transient', params: { transient: 0.35 }, reason: 'Attaque nette, groove lisible' },
       ]);

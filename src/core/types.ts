@@ -103,6 +103,13 @@ export interface BankRef {
   program: number;
   /** the preset's name, kept so a project still says what it was played with */
   name: string;
+  /**
+   * Preset SFZ : chemin du .sfz dans le pack. Plusieurs presets SFZ
+   * partagent le même programme GM approché (bank=1 mélodique,
+   * bank=128 kit) ; ce champ les distingue. Absent = banque SF2/SF3,
+   * les anciens projets restent valides tels quels.
+   */
+  preset?: string;
 }
 
 export type Wave = 'sine' | 'square' | 'sawtooth' | 'triangle';
@@ -243,6 +250,11 @@ export interface BassPatch {
   tone: number;
   /** dB */
   gain: number;
+  /**
+   * Basse enregistrée d'une banque importée (SFZ/SF2) ; sans elle, ou
+   * si la banque n'est pas sur cet appareil, la basse BeatCrew joue.
+   */
+  bank?: BankRef;
 }
 
 export type SamplerMode = 'oneshot' | 'chromatic' | 'slices';

@@ -47,7 +47,15 @@ export interface EmbeddedIntelligenceBudget {
   maxCpuSliceMs: number;
   /** Plafond mémoire du RAG/cache/statistiques embarqués. */
   maxRamMb: number;
-  /** Plafond de tout modèle/classifieur/embedding livré dans l'app. */
+  /**
+   * Plafond de tout modèle/classifieur/embedding LIVRÉ dans le
+   * bundle (APK/installateur). Les modèles opt-in téléchargés
+   * après activation explicite (src/localai : e5-small 135 Mo,
+   * Qwen2.5 0.5B 490 Mo, en OPFS sur le stockage de l'utilisateur)
+   * ne sont PAS livrés dans l'app et ne comptent pas ici ; seul le
+   * runtime ONNX WASM (~27 Mo, ligne explicite du budget bundle)
+   * est embarqué. Tranché le 2026-12-17 : aucun poids livré.
+   */
   maxEmbeddedModelMb: number;
   maxRagDocuments: number;
   maxCacheEntries: number;
@@ -80,7 +88,7 @@ export const EMBEDDED_COMPONENTS: EmbeddedComponent[] = [
   { id: 'personal-learning', label: 'Apprentissage goût/feedback/statistiques', kind: 'personal-statistics', defaultEnabled: true, externalAppRequired: false, budget: 'agrégats compacts, pas de dataset brut en RAM' },
   { id: 'light-rag', label: 'Mémoire/RAG lexical léger', kind: 'rag', defaultEnabled: true, externalAppRequired: false, budget: '≤ 2 000 docs indexés, recherche bornée' },
   { id: 'cloud-distillation-cache', label: 'Cache + distillation cloud gratuit', kind: 'distillation', defaultEnabled: true, externalAppRequired: false, budget: '≤ 512 entrées, réutilisation locale' },
-  { id: 'tiny-embedded-models', label: 'Minuscules classifieurs/embeddings embarqués', kind: 'tiny-model', defaultEnabled: false, externalAppRequired: false, budget: 'seulement si ≤ 25 Mo et benchmark supérieur au lexical' },
+  { id: 'tiny-embedded-models', label: 'Modèles opt-in téléchargés (runtime ONNX embarqué)', kind: 'tiny-model', defaultEnabled: false, externalAppRequired: false, budget: 'aucun poids livré (≤ 25 Mo bundle) ; e5/Qwen téléchargés en opt-in explicite vers OPFS, fallback lexical/règles' },
   { id: 'wasm-webgpu', label: 'WebAssembly/WebGPU optionnel', kind: 'wasm-webgpu', defaultEnabled: false, externalAppRequired: false, budget: 'fallback CPU obligatoire, jamais requis' },
 ];
 
@@ -199,7 +207,7 @@ export interface RuntimeAdapter {
 
 export const RUNTIME_ADAPTERS: RuntimeAdapter[] = [
   { runtime: 'rules', label: 'Intelligence intégrée BeatCrew', defaultBaseUrl: '', openAiCompatible: false, defaultEnabled: true, externalAppRequired: false, notes: 'Socle par défaut : symbolique, règles expertes, RAG léger, statistiques, cache et distillation.' },
-  { runtime: 'onnx', label: 'Minuscule modèle embarqué (option mesurée)', defaultBaseUrl: '', openAiCompatible: false, defaultEnabled: false, externalAppRequired: false, notes: 'Seulement classifieur/embedding ≤ 25 Mo, benchmarké, fallback lexical/CPU.' },
+  { runtime: 'onnx', label: 'Runtime ONNX embarqué, modèles opt-in (src/localai)', defaultBaseUrl: '', openAiCompatible: false, defaultEnabled: false, externalAppRequired: false, notes: 'Transformers.js + WASM local dans l’app, aucun poids livré ; e5-small (WASM) et Qwen2.5 0.5B (WebGPU shader-f16) téléchargés seulement sur activation explicite, fallback lexical/règles obligatoire.' },
   { runtime: 'ollama', label: 'Ollama (avancé externe)', defaultBaseUrl: 'http://localhost:11434/v1', openAiCompatible: true, defaultEnabled: false, externalAppRequired: true, notes: 'Option désactivée par défaut ; jamais requise, surtout sur PC peu puissant.' },
   { runtime: 'lmstudio', label: 'LM Studio (avancé externe)', defaultBaseUrl: 'http://localhost:1234/v1', openAiCompatible: true, defaultEnabled: false, externalAppRequired: true, notes: 'Option désactivée par défaut ; jamais requise.' },
   { runtime: 'llamacpp', label: 'llama.cpp server (avancé externe)', defaultBaseUrl: 'http://localhost:8080/v1', openAiCompatible: true, defaultEnabled: false, externalAppRequired: true, notes: 'Option désactivée par défaut ; binaire externe non requis.' },
@@ -246,6 +254,118 @@ export function searchRag(documents: RagDocument[], query: string, limit = 8): A
     if (doc.kind === 'taste') score *= 1.25;
     return { doc, score: Math.round(score * 100) / 100, why: hits.join(', ') || 'similarité lexicale' };
   }).filter((r) => r.score > 1).sort((a, b) => b.score - a.score).slice(0, Math.max(1, Math.min(50, limit)));
+}
+
+/**
+ * Recherche hybride : lexical actuel + cosinus e5 si le modèle
+ * opt-in est prêt sur l'appareil. Jamais bloquante : modèle absent,
+ * en erreur ou lent = résultats lexicaux inchangés. Les embeddings
+ * de passages sont cachés (id + empreinte du texte) et pré-indexés
+ * en idle par preindexRagEmbeddings.
+ */
+export type RagEmbedder = (texts: string[], kind: 'query' | 'passage') => Promise<number[][]>;
+
+const ragEmbeddingCache = new Map<string, number[]>();
+const RAG_EMBEDDING_CACHE_MAX = 512;
+
+function ragDocKey(doc: RagDocument): string {
+  const text = `${doc.title}\n${doc.text}\n${doc.tags.join(' ')}`;
+  let hash = 2166136261;
+  for (let i = 0; i < text.length; i++) {
+    hash ^= text.charCodeAt(i);
+    hash = Math.imul(hash, 16777619);
+  }
+  return `${doc.id}:${(hash >>> 0).toString(16)}`;
+}
+
+async function defaultRagEmbedder(texts: string[], kind: 'query' | 'passage'): Promise<number[][]> {
+  // Import dynamique : le runtime IA locale (et son worker) reste
+  // hors du graphe initial, chargé seulement si on cherche.
+  const runtime = await import('../localai/runtime');
+  return runtime.embedLocal(texts, kind);
+}
+
+async function embedPassages(
+  documents: RagDocument[],
+  embedder: RagEmbedder,
+): Promise<Map<string, number[]>> {
+  const out = new Map<string, number[]>();
+  const missing: RagDocument[] = [];
+  for (const doc of documents.slice(0, 200)) {
+    const cached = ragEmbeddingCache.get(ragDocKey(doc));
+    if (cached) out.set(doc.id, cached);
+    else missing.push(doc);
+  }
+  for (let i = 0; i < missing.length; i += 32) {
+    const batch = missing.slice(i, i + 32);
+    const vectors = await embedder(
+      batch.map((d) => `${d.title}. ${d.text} ${d.tags.join(' ')}`.slice(0, 1_500)),
+      'passage',
+    );
+    batch.forEach((doc, j) => {
+      const vector = vectors[j];
+      if (!vector?.length) return;
+      out.set(doc.id, vector);
+      ragEmbeddingCache.set(ragDocKey(doc), vector);
+      while (ragEmbeddingCache.size > RAG_EMBEDDING_CACHE_MAX) {
+        const first = ragEmbeddingCache.keys().next().value as string | undefined;
+        if (!first) break;
+        ragEmbeddingCache.delete(first);
+      }
+    });
+  }
+  return out;
+}
+
+/** Pré-indexation idle des embeddings de passages (best effort). */
+export function preindexRagEmbeddings(
+  documents: RagDocument[],
+  embedder: RagEmbedder = defaultRagEmbedder,
+): Promise<void> {
+  return new Promise((resolve) => {
+    const run = () => {
+      void embedPassages(documents, embedder).then(() => resolve(), () => resolve());
+    };
+    const idle = (globalThis as { requestIdleCallback?: (cb: () => void, opts?: { timeout: number }) => void })
+      .requestIdleCallback;
+    if (idle) idle(run, { timeout: 5_000 });
+    else setTimeout(run, 250);
+  });
+}
+
+export async function searchRagHybrid(
+  documents: RagDocument[],
+  query: string,
+  limit = 8,
+  embedder: RagEmbedder = defaultRagEmbedder,
+): Promise<Array<{ doc: RagDocument; score: number; why: string }>> {
+  const lexical = searchRag(documents, query, Math.max(limit, 20));
+  if (!query.trim() || !documents.length) return lexical.slice(0, limit);
+  try {
+    const [queryVectors, passageVectors] = await Promise.all([
+      embedder([query.slice(0, 500)], 'query'),
+      embedPassages(documents, embedder),
+    ]);
+    const queryVector = queryVectors[0];
+    if (!queryVector?.length || !passageVectors.size) return lexical.slice(0, limit);
+    const byId = new Map(lexical.map((r) => [r.doc.id, r]));
+    const merged = documents.flatMap((doc) => {
+      const vector = passageVectors.get(doc.id);
+      const lex = byId.get(doc.id);
+      if (!vector && !lex) return [];
+      const cos = vector ? cosineSimilarity(queryVector, vector) : 0;
+      // Le sens ne fait entrer un document que s'il est réellement
+      // proche ; sinon le lexical décide seul, comme avant.
+      if (!lex && cos < 0.35) return [];
+      const score = Math.round(((lex?.score ?? 0) + Math.max(0, cos) * 10) * 100) / 100;
+      const why = [lex?.why, vector ? `sens:${cos.toFixed(2)}` : ''].filter(Boolean).join(', ');
+      return [{ doc, score, why }];
+    });
+    return merged.sort((a, b) => b.score - a.score).slice(0, Math.max(1, Math.min(50, limit)));
+  } catch {
+    // Modèle absent/en erreur : lexical actuel, sans bruit.
+    return lexical.slice(0, limit);
+  }
 }
 
 /* ------------------------------------------------------- cache/distillation */
