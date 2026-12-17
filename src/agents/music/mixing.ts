@@ -98,6 +98,10 @@ export function targetFor(role: TrackRole, genre: GenreProfile): number {
   // le kick ne masque plus tout), shaker/hat remontent à -6,5 et les
   // percussions à -8 pour rendre l'air >6 kHz qui manquait.
   if (['afrobeats', 'amapiano'].includes(genre.id)) {
+    // v7 essayé puis reverté mesuré : cible basse -4 = RMS afro
+    // -17,0→-18,1 et part de sub en hausse relative (le garde-fou
+    // re-booste). La cible -2 reste, le corps en excès est coupé
+    // par le garde-fou spectral (bodyCut) là où il est mesuré.
     if (role === 'bass') t = -2;
     if (role === 'hat') t = -8.5;
     if (role === 'openhat') t = -8.5;
@@ -437,7 +441,18 @@ export function spectralTargetsFor(genreId: string, blueprint: boolean | string 
   if (blueprint === 'flamenco-celtique-balkan') {
     return { sub: [0, 0.15], body: [0.05, 0.65], air: [0, 0.02], width: [0.01, 0.09] };
   }
-  if (blueprint) return { sub: [0.15, 0.5], body: [0.03, 0.35], air: [0, 0.012], width: [0.02, 0.09] };
+  // v7 mesuré sur WAV : les cibles blueprint génériques (sub jusqu'à
+  // 50 %, largeur dès 0,02) laissaient afrobeat/amapiano s'effondrer
+  // dans le grave une fois la basse repliée à son vrai registre
+  // (centroïde 639→261 / 826→172 Hz, side/mid 0,074→0,021 /
+  // 0,041→0,018 vs v6). Ce sont des genres club : cibles du genre.
+  // Pour les autres blueprints, pas de plancher de sub forcé sur un
+  // oud/tanpura (13-14 % mesurés, c'est leur nature) et largeur
+  // plancher relevée (raga 0,014, maqâm 0,017 mesurés).
+  if (blueprint === 'afrobeat' || blueprint === 'amapiano') {
+    return { sub: [0.25, 0.4], body: [0.14, 0.32], air: [0.003, 0.014], width: [0.04, 0.08] };
+  }
+  if (blueprint) return { sub: [0.08, 0.45], body: [0.03, 0.35], air: [0, 0.012], width: [0.025, 0.09] };
   if (TRAP_FAMILY.includes(genreId)) return { sub: [0.45, 0.55], body: [0.16, 0.32], air: [0, 0.012], width: [0.04, 0.08] };
   if (genreId === 'afrobeats' || genreId === 'amapiano') return { sub: [0.25, 0.4], body: [0.14, 0.32], air: [0.003, 0.014], width: [0.04, 0.08] };
   return { sub: [0.25, 0.55], body: [0.1, 0.34], air: [0, 0.015], width: [0.03, 0.08] };
@@ -504,6 +519,10 @@ export function spectralGuardrail(
   const bodyAim = Math.min(targets.body[1] - 0.02, targets.body[0] + 0.04);
   const bodyBoost = shares.low < targets.body[0]
     ? Math.min(4, shareDb(shares.low, bodyAim) * strength) : 0;
+  // v7 : corps en excès jamais coupé avant (seul le boost existait) —
+  // amapiano mesuré 36 % en 60-120 Hz pour une cible ≤32, afro 33 %.
+  const bodyCut = shares.low > targets.body[1] + 0.02
+    ? Math.min(3, -shareDb(shares.low, Math.max(0.05, targets.body[1] - 0.04)) * 0.6 * strength) : 0;
   let airCut = 0;
   if (shares.air > targets.air[1] || shares.air > airAim * 1.6) airCut = Math.min(9, -shareDb(shares.air, airAim) * strength);
   const airBoost = shares.air < targets.air[0] ? 1 : 0;
@@ -536,6 +555,13 @@ export function spectralGuardrail(
         if (!locked?.has('volume')) m.volume = r1(clamp(m.volume - Math.min(6.5, 1.1 * subCut), -40, 6));
         if (!locked?.has('eqLow')) m.eqLow = r1(clamp(m.eqLow - Math.min(3.5, 0.55 * subCut), -6, 6));
       }
+    }
+    if (bodyCut > 0.15 && !locked?.has('eqLow')) {
+      if (t.role === 'bass') {
+        m.eqLow = r1(clamp(m.eqLow - bodyCut, -6, 6));
+        if (!locked?.has('volume')) m.volume = r1(clamp(m.volume - Math.min(2, 0.5 * bodyCut), -40, 6));
+      }
+      if (t.role === 'kick') m.eqLow = r1(clamp(m.eqLow - Math.min(2, 0.6 * bodyCut), -6, 6));
     }
     if (subBoost > 0.15 && t.role === 'bass' && !locked?.has('volume')) {
       m.volume = r1(clamp(m.volume + Math.min(2, 0.5 * subBoost), -40, 6));
@@ -637,6 +663,34 @@ export function spectralGuardrail(
     }
     moved = true;
     lines.push(`corps 60-120 Hz à ${(shares.low * 100).toFixed(1)} % (cible ${Math.round(targets.body[0] * 100)}-${Math.round(targets.body[1] * 100)} %) → eqLow basse/kick levés (harmonique 2/knock)${tilt ? `, tilt eqLow master -${tilt.toFixed(1)} dB pour tenir le sub` : ''}${mudCut ? `, boue 120-500 (${(shares.lowMid * 100).toFixed(1)} %) eqLowMid master -${mudCut.toFixed(1)} dB` : ''}.`);
+  }
+  // v7 : boue 120-500 coupée indépendamment du corps — avant, le
+  // mudCut ne vivait que dans la branche bodyBoost, donc jamais
+  // déclenché pour maqâm (53 % en 120-500, corps dans la cible) ni
+  // raga (62 %). Seuil haut (34 %) et coupe bornée : le corps de
+  // guitare flamenco (25-50 %) n'est pas une boue à effacer.
+  if (shares.lowMid > 0.34) {
+    const mudCut = Math.min(2, -shareDb(shares.lowMid, 0.28) * 0.6 * strength);
+    if (mudCut > 0.15) {
+      master.eqLowMid = r1(clamp((master.eqLowMid ?? 0) - mudCut, -4, 1.2));
+      moved = true;
+      lines.push(`boue 120-500 Hz à ${(shares.lowMid * 100).toFixed(1)} % de l’énergie → eqLowMid master ${master.eqLowMid >= 0 ? '+' : ''}${master.eqLowMid.toFixed(1)} dB (coupe bornée, le corps reste).`);
+    }
+  }
+  // v7 : présence 2-6 kHz sans garde-fou avant (afrobeat mesuré
+  // 13,9 % en v6 contre 0,5-7 % pour les autres univers : shekere/
+  // cuivres/guitare agressifs). Coupe master bornée seulement.
+  if (shares.presence > 0.09) {
+    const presCut = Math.min(2, -shareDb(shares.presence, 0.07) * 0.5 * strength);
+    if (presCut > 0.15) {
+      master.eqPresence = r1(clamp((master.eqPresence ?? 0) - presCut, -4, 4));
+      moved = true;
+      lines.push(`présence 2-6 kHz à ${(shares.presence * 100).toFixed(1)} % de l’énergie → eqPresence master ${master.eqPresence >= 0 ? '+' : ''}${master.eqPresence.toFixed(1)} dB (dureté reculée, air intact).`);
+    }
+  }
+  if (bodyCut > 0.15) {
+    moved = true;
+    lines.push(`corps 60-120 Hz en excès à ${(shares.low * 100).toFixed(1)} % (cible ${Math.round(targets.body[0] * 100)}-${Math.round(targets.body[1] * 100)} %) → eqLow basse/kick et fader basse reculés (le grave ne masque plus le reste).`);
   }
   if (sparseAirCut > 0.15) {
     moved = true;
