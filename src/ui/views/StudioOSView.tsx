@@ -28,7 +28,9 @@ import {
   loraPreparationManifest,
   routeIntelligence,
   RUNTIME_ADAPTERS,
+  preindexRagEmbeddings,
   searchRag,
+  searchRagHybrid,
   type HardwareProfile,
   type RagDocument,
 } from '../../integration/local-intelligence';
@@ -230,7 +232,22 @@ export function StudioOSView() {
       text: `${s.source} ${s.bpm ?? ''} ${s.key ?? ''}`, tags: [s.source], updatedAt: new Date(s.createdAt).toISOString(),
     })),
   ], [project, library, spotifyProfile]);
-  const ragResults = useMemo(() => searchRag(ragDocs, ragQuery), [ragDocs, ragQuery]);
+  // Lexical immédiat, puis hybride lexical+cosinus e5 si le modèle
+  // opt-in est prêt (sinon résultats lexicaux inchangés).
+  const lexicalRagResults = useMemo(() => searchRag(ragDocs, ragQuery), [ragDocs, ragQuery]);
+  const [hybridRag, setHybridRag] = useState<{ key: string; results: typeof lexicalRagResults } | null>(null);
+  const ragKey = `${ragQuery}\n${ragDocs.map((d) => d.id).join(',')}`;
+  const ragResults = hybridRag?.key === ragKey ? hybridRag.results : lexicalRagResults;
+  useEffect(() => { void preindexRagEmbeddings(ragDocs); }, [ragDocs]);
+  useEffect(() => {
+    let alive = true;
+    const timer = setTimeout(() => {
+      void searchRagHybrid(ragDocs, ragQuery).then((results) => {
+        if (alive) setHybridRag({ key: ragKey, results });
+      }).catch(() => undefined);
+    }, 350);
+    return () => { alive = false; clearTimeout(timer); };
+  }, [ragDocs, ragQuery, ragKey]);
   const route = routeIntelligence({
     sensitivity: 'personal',
     qualityNeed: 80,
