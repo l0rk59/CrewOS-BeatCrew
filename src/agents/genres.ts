@@ -82,6 +82,13 @@ export interface GenreProfile {
   /** chance the digger samples a record when sampling is "auto" */
   sampling: number;
   digStyles: DigStyle[];
+  /**
+   * Fusion genre×genre uniquement (music/fusion.ts) : presets du genre B
+   * injectés dans les pools de lane du genre A, dosés par `share`
+   * (part de B). Sans ce champ, la direction ne voyait que la palette
+   * de la lane A : une fusion à 75 % gardait le timbre de A.
+   */
+  paletteBlend?: { share: number; chords: string[]; melody: string[]; counter: string[] };
   structure: SectionTemplate[];
   mix: { lufs: number; lofi: number; reverbSize: number; delaySteps: number; sidechain: number; drumDrive: number; bassDrive: number; glue: number };
   moods: string[];

@@ -52,10 +52,12 @@ const LANES: Record<GenreId, Lane[]> = {
     { name: 'Boom bap sombre', moods: ['sombre', 'agressif', 'épique'], palette: { chords: ['piano', 'strings', 'harpsichord'], melody: ['piano', 'strings', 'cello', 'horns'], counter: ['strings', 'cello'] }, color: ['sombre', 'brut', 'new-yorkais'], signature: 'boucle de piano mineur, batterie sèche et lourde', harmonicRhythm: 1, counter: 0.3 },
   ],
   lofi: [
+    { name: 'Lo-fi neutre', moods: ['neutre'], palette: { chords: ['epiano', 'piano', 'wurli', 'nylon'], melody: ['flute', 'epiano', 'guitar', 'kalimba', 'clarinet'], counter: ['pad', 'strings'] }, color: ['feutré', 'équilibré', 'direct'], signature: 'le lo-fi de base : accords jazzy feutrés, aucune couleur forcée', harmonicRhythm: 1, counter: 0.35 },
     { name: 'Lo-fi jazzy', moods: ['chill', 'planant'], palette: { chords: ['epiano', 'wurli', 'vibraphone', 'nylon'], melody: ['flute', 'kalimba', 'musicbox', 'vibraphone', 'sax', 'celesta', 'harmonica', 'mbira'], counter: ['pad', 'choiroo'] }, color: ['feutré', 'vinyle', 'nostalgique'], signature: 'craquements de vinyle, accords de septième, batterie paresseuse derrière le temps', harmonicRhythm: 1, counter: 0.35 },
     { name: 'Lo-fi mélancolique', moods: ['mélancolique', 'romantique'], palette: { chords: ['piano', 'epiano', 'nylon', 'wurli', 'handpan', 'harp'], melody: ['kalimba', 'guitar', 'flute', 'nylon', 'celesta', 'clarinet'], counter: ['pad', 'strings'] }, color: ['pluvieux', 'intime', 'nostalgique'], signature: 'piano feutré, mélodie simple qui revient comme un souvenir', harmonicRhythm: 1, counter: 0.35 },
   ],
   rnb: [
+    { name: 'R&B neutre', moods: ['neutre'], palette: { chords: ['epiano', 'pad', 'wurli', 'synthkeys'], melody: ['epiano', 'flute', 'pluck', 'eguitar'], counter: ['pad', 'strings'] }, color: ['soyeux', 'équilibré', 'direct'], signature: 'le R&B de base : accords riches, snaps, aucune couleur forcée', harmonicRhythm: 1, counter: 0.45 },
     { name: 'R&B nocturne', moods: ['romantique', 'planant'], palette: { chords: ['epiano', 'pad', 'wurli', 'glasspad', 'stringmachine', 'fmkeys'], melody: ['epiano', 'bells', 'flute', 'eguitar', 'celesta', 'fmkeys'], counter: ['pad', 'strings', 'choiroo'] }, color: ['sensuel', 'nocturne', 'soyeux'], signature: 'accords de neuvième, snaps, 808 douce qui glisse', harmonicRhythm: 1, counter: 0.5 },
     { name: 'Trap soul', moods: ['mélancolique', 'chill'], palette: { chords: ['pad', 'epiano', 'guitar', 'nylon', 'glasspad'], melody: ['guitar', 'pluck', 'flute', 'nylon', 'eguitar'], counter: ['pad', 'choiroo'] }, color: ['mélancolique', 'enveloppant', 'moderne'], signature: 'guitare réverbérée, hi-hats en triolets, basse qui respire', harmonicRhythm: 1, counter: 0.4 },
   ],
@@ -492,13 +494,39 @@ function shapeFromReference(form: Form, profile: ProductionProfile): string | nu
   return `Référence : ${insp.summary} — longueurs de sections et énergies des parties inspirées de cette respiration (ordre du genre conservé, rien de copié).`;
 }
 
+/**
+ * Pool de lane dosé fusion (lot A) : sans paletteBlend, la palette de
+ * lane telle quelle ; en fusion genre×genre, les presets du genre B
+ * entrent dans le pool en duplication pondérée par sa part — avant,
+ * une fusion à 75 % gardait le timbre de la lane A.
+ */
+function blendedPool(
+  lanePool: string[] | undefined,
+  genre: GenreProfile,
+  role: 'melody' | 'chords' | 'counter',
+): string[] | undefined {
+  const blend = genre.paletteBlend;
+  if (!blend || !lanePool?.length) return lanePool;
+  const copies = (share: number) => Math.round(4 * share);
+  const expand = (xs: string[], n: number) =>
+    Array.from({ length: n }, () => [...new Set(xs)]).flat();
+  const pool = [
+    ...expand(lanePool, copies(1 - blend.share)),
+    ...expand(blend[role], copies(blend.share)),
+  ];
+  return pool.length ? pool : lanePool;
+}
+
 /** Visio writes the art direction of a new beat. */
 export function planDirection(genre: GenreProfile, mood: string, rng: Rng, o: DirectionOptions): Direction {
   const lane = (o.laneName ? (LANES[genre.id] ?? []).find((l) => l.name === o.laneName) : undefined)
     ?? pickLane(genre, mood, rng, o.taste);
-  const melody = o.melodyPreset ?? pickFrom(lane.palette.melody, genre.melody?.presets, rng, o.taste, mood, 'melody', [], genre.id);
-  const chords = pickFrom(lane.palette.chords, genre.chords?.presets, rng, o.taste, mood, 'chords', melody ? [melody] : [], genre.id);
-  const counterPreset = pickFrom(lane.palette.counter, genre.counter?.presets, rng, o.taste, mood, 'counter',
+  const melodyPool = blendedPool(lane.palette.melody, genre, 'melody');
+  const chordsPool = blendedPool(lane.palette.chords, genre, 'chords');
+  const counterPool = blendedPool(lane.palette.counter, genre, 'counter');
+  const melody = o.melodyPreset ?? pickFrom(melodyPool, genre.melody?.presets, rng, o.taste, mood, 'melody', [], genre.id);
+  const chords = pickFrom(chordsPool, genre.chords?.presets, rng, o.taste, mood, 'chords', melody ? [melody] : [], genre.id);
+  const counterPreset = pickFrom(counterPool, genre.counter?.presets, rng, o.taste, mood, 'counter',
     [melody, chords].filter((x): x is string => !!x), genre.id);
   const feel = { ...feelOf(genre.id) };
   // a busier, more adventurous brief loosens the drummer a little
@@ -537,9 +565,9 @@ export function planDirection(genre: GenreProfile, mood: string, rng: Rng, o: Di
   if (counter && counterPreset) palette.counter = counterPreset;
 
   const scoredNotes = ([
-    ['mélodie', melody, lane.palette.melody ?? genre.melody?.presets, 'melody', []],
-    ['accords', chords, lane.palette.chords ?? genre.chords?.presets, 'chords', melody ? [melody] : []],
-    ['contre-chant', counterPreset, lane.palette.counter ?? genre.counter?.presets, 'counter',
+    ['mélodie', melody, melodyPool ?? genre.melody?.presets, 'melody', []],
+    ['accords', chords, chordsPool ?? genre.chords?.presets, 'chords', melody ? [melody] : []],
+    ['contre-chant', counterPreset, counterPool ?? genre.counter?.presets, 'counter',
       [melody, chords].filter((x): x is string => !!x)],
   ] as const).flatMap(([label, preset, pool, role, chosen]) => {
     if (!preset || !pool?.length) return [];
