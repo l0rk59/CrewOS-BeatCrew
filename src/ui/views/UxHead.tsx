@@ -21,7 +21,7 @@ export function UxHead({ eyebrow, title, guide, sections }: {
     </div>
       <nav className="ux-jump" aria-label={`Sections de ${title}`}>
         {sections.map((s) => (
-          <button key={s.id} type="button" className="chip"
+          <button key={s.id} className="chip"
             onClick={() => document.getElementById(s.id)?.scrollIntoView({
               block: 'start',
               behavior: window.matchMedia('(prefers-reduced-motion: reduce)').matches

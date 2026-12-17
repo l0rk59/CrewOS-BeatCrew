@@ -9,6 +9,7 @@ import { Icon } from '../Icon';
 import { StudioHero } from '../StudioHero';
 import { PlayerB } from './PlayerB';
 import { AudioVoicePanel, SongMapsPanel } from '../Vague6Panel';
+import { Chip } from '../Chip';
 
 
 const FX: Array<{ key: keyof SectionFx; label: string }> = [
@@ -103,7 +104,7 @@ export function SongView() {
           const pattern = project.patterns.find((p) => p.id === s.patternId);
           const here = playMode === 'song' && pos >= starts[i] && pos < starts[i] + sectionSteps(s, pattern);
           return (
-            <button type="button" key={s.id} className={`sec ${s.id === sel?.id ? 'sel' : ''}`} style={{ width: Math.max(80, sectionSteps(s, pattern) * 9 / 16), flexGrow: sectionSteps(s, pattern) }} aria-pressed={s.id === sel?.id} onClick={() => setSelId(s.id)}>
+            <button key={s.id} className={`sec ${s.id === sel?.id ? 'sel' : ''}`} style={{ width: Math.max(80, sectionSteps(s, pattern) * 9 / 16), flexGrow: sectionSteps(s, pattern) }} aria-pressed={s.id === sel?.id} onClick={() => setSelId(s.id)}>
               <b>{s.name}</b>
               <span>{sectionLabel(s)} · {pattern?.name ?? '?'}</span>
               <span className="sb-sec-time">à {formatClock(stepPositionSeconds(project, starts[i]))}</span>
@@ -152,10 +153,10 @@ export function SongView() {
               {project.tracks.map((t) => {
                 const muted = sel.muted.includes(t.id);
                 return (
-                  <button key={t.id} className={`chip ${muted ? '' : 'on'}`} aria-pressed={!muted} aria-label={`${t.name} jouée dans la section ${sel.name}`} onClick={() => edit((s) => { s.muted = muted ? s.muted.filter((x) => x !== t.id) : [...s.muted, t.id]; })}>
+                  <Chip key={t.id} on={!(muted)} aria-pressed={!muted} aria-label={`${t.name} jouée dans la section ${sel.name}`} onClick={() => edit((s) => { s.muted = muted ? s.muted.filter((x) => x !== t.id) : [...s.muted, t.id]; })}>
                     <span className="dot" style={{ background: muted ? 'var(--faint)' : t.color }} />
                     {t.name}
-                  </button>
+                  </Chip>
                 );
               })}
             </div>
@@ -164,7 +165,7 @@ export function SongView() {
             <label>Transitions</label>
             <div className="row wrap">
               {FX.map((f) => (
-                <button key={f.key} className={`chip ${sel.fx[f.key] ? 'on' : ''}`} aria-pressed={sel.fx[f.key]} onClick={() => edit((s) => { s.fx = { ...s.fx, [f.key]: !s.fx[f.key] }; })}>{f.label}</button>
+                <Chip key={f.key} on={sel.fx[f.key]} onClick={() => edit((s) => { s.fx = { ...s.fx, [f.key]: !s.fx[f.key] }; })}>{f.label}</Chip>
               ))}
             </div>
           </div>

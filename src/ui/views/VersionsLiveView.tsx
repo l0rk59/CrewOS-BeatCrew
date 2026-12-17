@@ -25,6 +25,7 @@ import { LIVE_TRANSITIONS, loopRangeForSection, type LiveTransitionKind } from '
 import { Icon } from '../Icon';
 import { barsLabel } from '../format';
 import './versions-live.css';
+import { Chip } from '../Chip';
 
 function BlindSection() {
   const busy = useStore((s) => s.busy);
@@ -121,8 +122,8 @@ function SeriesBlock({ busy }: { busy: boolean }) {
         <div className="row" style={{ flexWrap: 'wrap' }}>
           <div className="row" role="group" aria-label="Nombre de rounds">
             {[3, 5, 7].map((n) => (
-              <button key={n} className={`chip ${rounds === n ? 'on' : ''}`} aria-pressed={rounds === n}
-                onClick={() => setRounds(n)}>{n} rounds max</button>
+              <Chip key={n} on={rounds === n}
+                onClick={() => setRounds(n)}>{n} rounds max</Chip>
             ))}
           </div>
           <button className="btn accent sb-cta" disabled={busy}
@@ -207,18 +208,18 @@ function SignatureSection() {
         mesuré. Verrouillé, il est figé et obligatoire ; tes verrous manuels par piste restent prioritaires.
       </p>
       <div className="row" style={{ flexWrap: 'wrap' }}>
-        <button
-          className={`chip ${profile.enabled ? 'on' : ''}`} aria-pressed={profile.enabled} disabled={locked}
+        <Chip
+          on={profile.enabled} disabled={locked}
           onClick={() => update({ enabled: !profile.enabled }, true)}
         >
           {profile.enabled ? 'Signature active' : 'Activer la signature'}
-        </button>
-        <button
-          className={`chip ${locked ? 'on' : ''}`} aria-pressed={locked}
+        </Chip>
+        <Chip
+          on={locked}
           onClick={() => update({ locked: !locked, enabled: true }, true)}
         >
           <Icon name="key" /> {locked ? 'Verrouillée (figée)' : 'Verrouiller'}
-        </button>
+        </Chip>
         <button className="btn small" disabled={locked} onClick={() => {
           const derived = deriveSignatureFromCurrent();
           if (derived) setProfile(derived);

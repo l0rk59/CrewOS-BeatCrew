@@ -298,7 +298,6 @@
 .cv-strip-wrap { margin: 0 -4px; }
 @media (min-width: 1024px) { .cv-strip-wrap { display: none; } }
 
-.cv-label { font-size: 0.78rem; color: var(--muted); text-transform: uppercase; letter-spacing: 0.05em; font-weight: 700; }
 .cv-prompt { width: 100%; min-height: 76px; font-size: 1rem; border-radius: 14px; padding: 12px 14px; background: var(--panel2); }
 .cv-prompt:focus { border-color: var(--accent); }
 
@@ -384,32 +383,6 @@
 .cv-cta .btn { width: 100%; min-height: 54px; font-size: 1.02rem; border-radius: 14px; }
 @media (min-width: 1100px) { .cv-cta .btn { min-height: 50px; } }
 
-/* ---- post-génération : le morceau né, écoute + exports en avant ---- */
-.cv-postgen {
-  border: 1px solid var(--accent);
-  /* fond plein (pas de dégradé) : texte mesurable par axe (CI #7) */
-  background: #241e44;
-  border-radius: 16px;
-  padding: 14px;
-  display: flex;
-  flex-direction: column;
-  gap: 10px;
-}
-.cv-postgen-title { display: flex; align-items: baseline; gap: 10px; flex-wrap: wrap; }
-.cv-postgen-title b { font-size: 1.05rem; }
-.cv-postgen-title span { color: var(--muted); font-size: 0.86rem; }
-.cv-postgen-actions { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
-.cv-postgen-actions .btn { min-height: 50px; border-radius: 12px; font-weight: 650; }
-.cv-postgen-actions .btn.primary { grid-column: 1 / -1; min-height: 54px; font-size: 1rem; }
-@media (min-width: 641px) {
-  .cv-postgen-actions { grid-template-columns: repeat(4, 1fr); }
-  .cv-postgen-actions .btn.primary { grid-column: auto; }
-}
-@media (min-width: 1400px) {
-  .cv-postgen-actions { grid-template-columns: 1fr 1fr; }
-  .cv-postgen-actions .btn.primary { grid-column: 1 / -1; }
-}
-
 /* ---- fil d'activité ---- */
 .cv-activity-head { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
 .cv-activity-head h3 { flex: 1; min-width: 90px; }
@@ -453,6 +426,9 @@
 
 /* retouches rapides + chat */
 .cv-quick { display: flex; flex-wrap: wrap; gap: 7px; }
+.cv-chat-history { max-height: 280px; overflow: auto; display: flex; flex-direction: column; gap: 8px; margin-bottom: 8px; }
+.cv-msg { align-self: flex-start; max-width: 88%; padding: 8px 10px; border-radius: 12px; background: var(--surface, #171a21); border: 1px solid var(--border, #2c313c); }
+.cv-msg-user { align-self: flex-end; background: var(--accent); color: #06251f; }
 .cv-chatbar { display: flex; gap: 8px; align-items: flex-end; }
 .cv-chatbar textarea { flex: 1; min-height: 48px; border-radius: 13px; font-size: 1rem; background: var(--panel2); }
 .cv-chatbar .btn { min-height: 48px; padding: 0 18px; border-radius: 13px; font-weight: 650; }
