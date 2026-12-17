@@ -23,6 +23,19 @@ const version = require(join(app, 'package.json')).version;
 // rcedit (icon and version info in the .exe) needs Windows or Wine
 const editExe = process.platform === 'win32' || process.env.BEATCREW_EDIT_EXE === '1';
 
+// Signature Windows (point 8) : certificat de Lorenzo via variables
+// d'environnement (WIN_CSC_LINK = chemin ou URL du .pfx, WIN_CSC_KEY_PASSWORD),
+// jamais dans le dépôt. Sans certificat : build non signé dit franchement,
+// SmartScreen avertira « éditeur inconnu » mais l'app fonctionne.
+const winCert = process.env.WIN_CSC_LINK || process.env.CSC_LINK;
+const winCertPassword = process.env.WIN_CSC_KEY_PASSWORD || process.env.CSC_KEY_PASSWORD;
+if (!winCert) {
+  console.log('CrewOS BeatCrew : signature Windows NON configurée (WIN_CSC_LINK absent) — installateur non signé. Voir docs/PUBLICATION.md.');
+}
+// Publication/mises à jour : manifeste latest.json généré par
+// scripts/release-manifest.mjs et lu par l'app (src/platform/update.ts).
+const updateUrl = process.env.CREWOS_UPDATE_URL;
+
 const config = {
   appId: 'fr.lorenzo.crewosbeatcrew',
   productName: 'CrewOS BeatCrew',
@@ -37,16 +50,23 @@ const config = {
       ? [{ target: 'nsis', arch: ['x64'] }, { target: 'portable', arch: ['x64'] }]
       : [{ target: 'portable', arch: ['x64'] }, { target: 'zip', arch: ['x64'] }],
     icon: join(root, 'build', 'icon.png'),
-    signAndEditExecutable: editExe,
+    // Avec certificat, l'exe est signé + métadonnées éditées (rcedit).
+    signAndEditExecutable: editExe || !!winCert,
+    publisherName: 'Lorenzo',
+    ...(winCert ? { certificateFile: winCert, certificatePassword: winCertPassword } : {}),
   },
   nsis: {
     oneClick: false,
     perMachine: false,
     allowToChangeInstallationDirectory: true,
+    // Paquet différentiel : mises à jour plus légères quand le manifeste
+    // de release le permet (génère le .blockmap à côté de l'installateur).
+    differentialPackage: true,
     artifactName: 'CrewOS-BeatCrew-Setup-${version}.exe',
     shortcutName: 'CrewOS BeatCrew',
   },
   portable: { artifactName: 'CrewOS-BeatCrew-${version}-portable.exe' },
+  ...(updateUrl ? { publish: [{ provider: 'generic', url: updateUrl }] } : {}),
   linux: { target: [{ target: 'AppImage', arch: ['x64'] }], category: 'Audio', icon: join(root, 'build', 'icon.png'), artifactName: 'CrewOS-BeatCrew-${version}.AppImage' },
   mac: { target: [{ target: 'dmg' }], category: 'public.app-category.music', icon: join(root, 'build', 'icon.png'), artifactName: 'CrewOS-BeatCrew-${version}.dmg' },
 };
