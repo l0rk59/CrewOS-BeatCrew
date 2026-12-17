@@ -99,3 +99,59 @@ describe('correction + harmonies + vocoder', () => {
     expect(brute.report.steps).toHaveLength(0);
   });
 });
+
+import { micErrorMessage, pickMicMimeType } from '../src/audio/mic-errors';
+import { decodeWav, encodeWav } from '../src/audio/dsp/wav';
+import { addTake, autoComp } from '../src/core/audio-track';
+
+describe('vague 2 lot B : voix de bout en bout', () => {
+  it('non-voisé : correction/harmonies sautées et dites, pas d’artefact', () => {
+    let seed = 12345;
+    const noise: AudioData = { sampleRate: SR, channels: [Float32Array.from(
+      { length: SR / 2 }, () => {
+        seed = (seed * 1664525 + 1013904223) >>> 0;
+        return (seed / 4294967296 - 0.5) * 0.3;
+      })] };
+    const { report } = processVoice(noise, defaultAudioSettings('choeur'), key);
+    expect(report.warnings.join(' ')).toContain('non détectée');
+    expect(report.steps.join(' ')).not.toContain('harmonies');
+  });
+
+  it('silence et clipping signalés honnêtement', () => {
+    const silent: AudioData = { sampleRate: SR, channels: [new Float32Array(SR / 2)] };
+    expect(processVoice(silent, defaultAudioSettings('naturelle'), key).report.warnings.join(' '))
+      .toContain('quasi silencieuse');
+    const clipped = tone(220, 0.5, 1.4);
+    expect(processVoice(clipped, defaultAudioSettings('naturelle'), key).report.warnings.join(' '))
+      .toContain('clippée');
+  });
+
+  it('export WAV de la voix traitée : aller-retour décodable, harmonies présentes', () => {
+    const { audio } = processVoice(tone(174.61, 0.5), defaultAudioSettings('choeur'), key);
+    const wav = encodeWav(audio, 24);
+    const back = decodeWav(wav);
+    expect(back).not.toBeNull();
+    expect(back!.channels).toHaveLength(2);
+    expect(back!.channels[0]!.length).toBe(audio.channels[0]!.length);
+    expect(Math.max(...back!.channels[0]!.map(Math.abs))).toBeGreaterThan(0.05);
+  });
+
+  it('comping auto : la meilleure prise gagne sur la plage', () => {
+    let settings = defaultAudioSettings('naturelle');
+    settings = addTake(settings, { id: 't1', name: 'A', sampleId: 's1', startStep: 0, lenSteps: 64, offsetSec: 0, rating: 0.4, createdAt: 1 });
+    settings = addTake(settings, { id: 't2', name: 'B', sampleId: 's2', startStep: 0, lenSteps: 64, offsetSec: 0, rating: 0.9, createdAt: 2 });
+    const comped = autoComp(settings, 0, 64);
+    expect(comped.comp).toHaveLength(1);
+    expect(comped.comp[0]!.takeId).toBe('t2');
+  });
+
+  it('erreurs micro FR actionnables + choix de format', () => {
+    const err = (name: string) => Object.assign(new Error('x'), { name });
+    expect(micErrorMessage(err('NotAllowedError'))).toContain('autorise le micro');
+    expect(micErrorMessage(err('NotFoundError'))).toContain('Aucun micro');
+    expect(micErrorMessage(err('NotReadableError'))).toContain('occupé');
+    expect(micErrorMessage(err('SecurityError'))).toContain('https');
+    expect(pickMicMimeType((m) => m === 'audio/mp4')).toBe('audio/mp4');
+    expect(pickMicMimeType(() => false)).toBeUndefined();
+  });
+});

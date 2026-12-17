@@ -50,15 +50,12 @@ describe('P1-1 Spotify StudioOS = flux durci CrewOS', () => {
     })).toThrow(/state/i);
   });
 
-  it('StudioOSView : mêmes clés session que la finalisation CrewOS, démo désactivée', () => {
+  it('StudioOSView : même session partagée que la finalisation CrewOS, démo désactivée', () => {
     const studio = read('src/ui/views/StudioOSView.tsx');
-    for (const key of ['spotify-verifier', 'spotify-state', 'spotify-client-id', 'spotify-redirect']) {
-      expect(studio).toContain(`sessionStorage.setItem('${key}'`);
-    }
-    expect(studio).not.toContain("sessionStorage.setItem('beatcrew.spotify.verifier'");
-    expect(studio).toContain('pkcePair()');
-    expect(studio).toContain('spotifyOAuthState()');
-    expect(studio).toContain('spotifyAuthUrl(');
+    // Vague 2 lot B : pending OAuth persistant partagé (startSpotifyOAuth),
+    // plus de clés sessionStorage locales divergentes.
+    expect(studio).toContain('startSpotifyOAuth(');
+    expect(studio).not.toContain("sessionStorage.setItem('spotify-verifier'");
     expect(studio).toContain('disabled={DEMO}');
     expect(studio).toContain('OAuth Spotify désactivé');
   });
