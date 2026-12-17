@@ -253,6 +253,7 @@ export function RightsPanel({ records, saveData }: { records: ModuleRecord[]; sa
 /** HearingGuard mesuré (point 7) : dose automatique sur niveau master réel. */
 function MeasuredHearing() {
   const [, setTick] = useState(0);
+  const bump = () => setTick((t) => t + 1);
   useEffect(() => {
     const timer = window.setInterval(() => setTick((t) => t + 1), 5000);
     return () => window.clearInterval(timer);
@@ -269,20 +270,20 @@ function MeasuredHearing() {
       <div className="form-row">
         <label>Calibration : 0 dBFS ≈ {settings.calibrationDb} dBA
           <input type="range" min={80} max={115} step={1} value={settings.calibrationDb}
-            onChange={(e) => updateHearingSettings({ calibrationDb: Number(e.target.value) })} />
+            onChange={(e) => { updateHearingSettings({ calibrationDb: Number(e.target.value) }); bump(); }} />
         </label>
         <label>
           <input type="checkbox" checked={settings.comfortCapEnabled}
-            onChange={(e) => updateHearingSettings({ comfortCapEnabled: e.target.checked })} />
+            onChange={(e) => { updateHearingSettings({ comfortCapEnabled: e.target.checked }); bump(); }} />
           Plafond de confort automatique
         </label>
         <label>Plafond : {settings.comfortCapDbA} dBA estimés
           <input type="range" min={70} max={95} step={1} value={settings.comfortCapDbA}
-            onChange={(e) => updateHearingSettings({ comfortCapDbA: Number(e.target.value) })} />
+            onChange={(e) => { updateHearingSettings({ comfortCapDbA: Number(e.target.value) }); bump(); }} />
         </label>
         <label>Rappel de pause : {settings.breakAfterMinutes} min continues
           <input type="range" min={15} max={240} step={15} value={settings.breakAfterMinutes}
-            onChange={(e) => updateHearingSettings({ breakAfterMinutes: Number(e.target.value) })} />
+            onChange={(e) => { updateHearingSettings({ breakAfterMinutes: Number(e.target.value) }); bump(); }} />
         </label>
       </div>
       <p className="muted">
