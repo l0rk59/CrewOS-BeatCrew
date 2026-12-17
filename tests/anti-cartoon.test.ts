@@ -355,7 +355,9 @@ describe('garde-fou spectral en parts d’énergie (itération v3)', () => {
     expect(spectralTargetsFor('trap').sub).toEqual([0.45, 0.55]);
     expect(spectralTargetsFor('afrobeats').sub).toEqual([0.25, 0.4]);
     expect(spectralTargetsFor('amapiano').air[1]).toBeGreaterThanOrEqual(0.014);
-    expect(spectralTargetsFor('trap', true).width[0]).toBeLessThan(0.04);
+    // v8 : plancher largeur blueprint relevé à 0,04 (raga morceau
+    // quasi mono 0,014 avec l'ancien plancher 0,025, reps 0,040)
+    expect(spectralTargetsFor('trap', true).width[0]).toBe(0.04);
   });
 });
 
