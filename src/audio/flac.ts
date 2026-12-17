@@ -4,6 +4,7 @@
 // 16/24 bits. Le même flux est encapsulé en Ogg FLAC (RFC 9639 §10.1) :
 // conteneur Ogg, codec FLAC sans perte — ce n'est pas du Vorbis/Opus.
 import type { AudioData } from '../core/types';
+import { bytesToBase64 } from '../core/base64';
 
 export type FlacBitDepth = 16 | 24;
 
@@ -40,11 +41,7 @@ function vorbisComments(meta: FlacMeta, pictureAsComment = false): string[] {
   if (meta.aiGenerated) out.push('AI_GENERATED=yes');
   if (pictureAsComment && meta.coverPng?.length) {
     const body = pictureBody(meta.coverPng);
-    let bin = '';
-    for (let i = 0; i < body.length; i += 0x8000) {
-      bin += String.fromCharCode(...body.subarray(i, i + 0x8000));
-    }
-    out.push(`METADATA_BLOCK_PICTURE=${btoa(bin)}`);
+    out.push(`METADATA_BLOCK_PICTURE=${bytesToBase64(body)}`);
   }
   out.push('ENCODER=BeatCrew');
   return out;

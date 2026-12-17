@@ -19,6 +19,7 @@
 // silencieusement prétendu supporté.
 
 import type { SfZone } from './soundfont';
+import { clamp } from '../core/util';
 
 /**
  * Calibration de niveau SFZ par rapport au chemin SoundFont.
@@ -194,9 +195,6 @@ function num(ops: Opcodes, name: string, dflt: number): number {
   return Number.isFinite(v) ? v : dflt;
 }
 
-function clamp(v: number, lo: number, hi: number): number {
-  return Math.max(lo, Math.min(hi, v));
-}
 
 function zoneOf(ops: Opcodes, sfzPath: string, index: number, report: SfzReport): SfzZone | null {
   const sample = ops.get('sample');

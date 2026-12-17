@@ -10,6 +10,7 @@
 import { strToU8, zipSync } from 'fflate';
 import type { AudioData } from '../core/types';
 import { sha256Hex } from '../sync/engine';
+import { safeFileName as safeName } from '../core/util';
 import { generateCover, verifyPng } from './cover';
 import { measureLoudness } from './dsp/analysis';
 import { decodeWav, encodeWav } from './dsp/wav';
@@ -66,9 +67,6 @@ export interface OneTapBundle {
 
 const AI_COMMENT = 'Créé avec BeatCrew : composition générée avec l’assistance d’agents d’IA (AI-generated content), puis éditable par l’utilisateur.';
 
-function safeName(s: string): string {
-  return s.replace(/[\\/:*?"<>|]+/g, '').replace(/\s+/g, ' ').trim().slice(0, 60) || 'beat';
-}
 
 export async function buildOneTapBundle(
   audio: AudioData,

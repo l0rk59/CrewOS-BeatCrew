@@ -16,6 +16,7 @@ import {
   mergeVersions, parseSyncBundle, sha256Hex,
   type MergeReport, type SyncVersion, type VersionStore,
 } from '../sync/engine';
+import { base64UrlToBytes, bytesToBase64Url } from '../core/base64';
 
 // ------------------------------------------------------------------ rôles
 
@@ -234,18 +235,8 @@ export interface CollabInvite {
   expiresAt: number;
 }
 
-const b64url = (text: string): string => {
-  const bytes = new TextEncoder().encode(text);
-  let bin = '';
-  for (const b of bytes) bin += String.fromCharCode(b);
-  return btoa(bin).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
-};
-const unb64url = (s: string): string => {
-  const bin = atob(s.replace(/-/g, '+').replace(/_/g, '/'));
-  const bytes = new Uint8Array(bin.length);
-  for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
-  return new TextDecoder().decode(bytes);
-};
+const b64url = (text: string): string => bytesToBase64Url(new TextEncoder().encode(text));
+const unb64url = (s: string): string => new TextDecoder().decode(base64UrlToBytes(s));
 
 function randomToken(): string {
   const bytes = new Uint8Array(18);
