@@ -22,7 +22,8 @@ import { pitchShift } from '../audio/dsp/edit';
 import { audioToMidi } from '../audio/audio-to-midi';
 import { freezeTrack, unfreezeTrack } from '../state/freeze';
 import { useStore } from '../state/store';
-import { pickFile } from '../platform';
+import { pickFile, saveFile } from '../platform';
+import { encodeWav } from '../audio/dsp/wav';
 import { Icon } from './Icon';
 
 const stepSecOf = (bpm: number) => 60 / Math.max(20, bpm) / 4;
@@ -110,22 +111,53 @@ export function AudioVoicePanel() {
       clipRoot = key.confidence > 0.2 ? key.root : undefined;
       confidence = Math.max(tempo.confidence, key.confidence);
     } catch { /* analyse optionnelle */ }
-    const meta = samples.add(audio, { name, source, bpm: clipBpm });
+    // Automatique partout : la prise brute est conservée, le clip audible
+    // est déjà traité (preset de la piste) sans bouton à toucher. Preset
+    // « brute » = aucun traitement, dit tel quel.
+    let clipAudio = audio;
+    let processNote = 'preset brute : aucun traitement';
+    if (settings.preset !== 'brute') {
+      try {
+        const { audio: processed, report } = processVoice(audio, settings, project.key);
+        clipAudio = processed;
+        processNote = report.steps.length
+          ? `traitée auto (${report.steps.join(' · ')})${report.warnings.length ? ` — ${report.warnings.join(' ; ')}` : ''}`
+          : 'aucun traitement applicable';
+      } catch (e) {
+        processNote = `traitement auto impossible (${(e as Error).message}) : prise brute posée`;
+      }
+    }
+    const rawMeta = samples.add(audio, { name, source, bpm: clipBpm });
+    const clipMeta = clipAudio === audio ? rawMeta
+      : samples.add(clipAudio, { name: `${name} (traité)`, source: 'render' });
     const duration = audio.channels[0]!.length / audio.sampleRate;
     const take = {
-      id: uid('take'), name, sampleId: meta.id, startStep: fromStep,
+      id: uid('take'), name, sampleId: rawMeta.id, startStep: fromStep,
       lenSteps: Math.max(0.25, duration / stepSec), offsetSec: 0,
       rating: rateTake(audio), createdAt: nowMs(),
     };
     const align = alignProposal({
       clipBpm, projectBpm: project.bpm, clipRoot, projectRoot: project.key.root, confidence,
     });
-    editSettings(track.id, 'take', (s) => ({ ...addTake(s, take, stepSec), align }));
+    editSettings(track.id, 'take', (s) => {
+      const withTake = addTake(s, take, stepSec);
+      // Le clip pointe sur la version traitée, la prise garde le brut.
+      const clips = withTake.clips.map((c) =>
+        c.takeId === take.id ? { ...c, sampleId: clipMeta.id } : c);
+      // Comping automatique : dès 2 prises sur la même plage, la mieux
+      // notée joue (modifiable ensuite prise par prise).
+      const overlapping = withTake.takes.filter((t) =>
+        t.startStep < take.startStep + take.lenSteps && t.startStep + t.lenSteps > take.startStep);
+      const comped = overlapping.length > 1
+        ? autoComp({ ...withTake, clips }, take.startStep, take.startStep + take.lenSteps)
+        : { ...withTake, clips };
+      return { ...comped, align };
+    });
     useStore.getState().update((p) => {
-      p.library = [...new Set([...(p.library ?? []), meta.id])];
+      p.library = [...new Set([...(p.library ?? []), rawMeta.id, clipMeta.id])];
     });
     useStore.getState().bumpSamples();
-    setMessage(`« ${name} » posé à ${bars(fromStep)} (note auto ${Math.round(take.rating * 100)} %). ${align.reason}`);
+    setMessage(`« ${name} » posée à ${bars(fromStep)} (note auto ${Math.round(take.rating * 100)} %), ${processNote}. Original brut conservé dans la prise. ${align.reason}`);
   };
 
   const importClip = async () => {
@@ -179,6 +211,10 @@ export function AudioVoicePanel() {
     if (!MicRecorder.supported()) { setMessage('Micro non disponible ici (navigateur ou démo web). Importe un fichier audio à la place.'); return; }
     const win = punchWindow(settings);
     const recorder = new MicRecorder();
+    recorder.onMaxDuration = () => {
+      setMessage('Enregistrement arrêté automatiquement après 10 minutes (sécurité) : prise conservée.');
+      void stopRecording();
+    };
     setBusy('Ouverture du micro…');
     try {
       await recorder.start();
@@ -208,7 +244,7 @@ export function AudioVoicePanel() {
         : `Enregistrement après décompte ${settings.countInBars} mesure(s) — touche Stop quand tu as fini.`);
     } catch (e) {
       recorder.cancel();
-      setMessage(`Micro refusé ou indisponible : ${(e as Error).message}`);
+      setMessage((e as Error).message);
     } finally { setBusy(''); }
   };
 
@@ -241,7 +277,10 @@ export function AudioVoicePanel() {
   const processSelected = () => {
     if (!track || !settings) return;
     const clip = settings.clips[settings.clips.length - 1];
-    const entry = clip ? samples.get(clip.sampleId) : undefined;
+    // Toujours repartir de la prise brute : retraiter le clip déjà traité
+    // empilerait correction sur correction.
+    const take = clip?.takeId ? settings.takes.find((t) => t.id === clip.takeId) : undefined;
+    const entry = samples.get(take?.sampleId ?? clip?.sampleId);
     if (!clip || !entry) { setMessage('Aucun clip à traiter : importe ou enregistre d’abord.'); return; }
     setBusy('Traitement voix local…');
     try {
@@ -256,11 +295,25 @@ export function AudioVoicePanel() {
       });
       useStore.getState().bumpSamples();
       setMessage(report.steps.length
-        ? `Voix traitée (${report.steps.join(' · ')}). F0 médiane ${report.medianF0 ? `${Math.round(report.medianF0)} Hz` : 'non voisée'}, crête ${report.peakBeforeDb.toFixed(1)} → ${report.peakAfterDb.toFixed(1)} dB. Original conservé dans la prise.`
+        ? `Voix retraitée depuis la prise brute (${report.steps.join(' · ')}). F0 médiane ${report.medianF0 ? `${Math.round(report.medianF0)} Hz` : 'non voisée'}, crête ${report.peakBeforeDb.toFixed(1)} → ${report.peakAfterDb.toFixed(1)} dB.${report.warnings.length ? ` ${report.warnings.join(' ; ')}.` : ''} Original conservé dans la prise.`
         : 'Preset brute : aucun traitement appliqué, clip inchangé en substance.');
     } catch (e) {
       setMessage((e as Error).message);
     } finally { setBusy(''); }
+  };
+
+  const exportVoiceWav = async () => {
+    if (!track || !settings) return;
+    const clip = settings.clips[settings.clips.length - 1];
+    const entry = clip ? samples.get(clip.sampleId) : undefined;
+    if (!clip || !entry) { setMessage('Aucun clip voix à exporter : enregistre ou importe d’abord.'); return; }
+    try {
+      const where = await saveFile(`${(clip.name ?? track.name).replace(/[^\wà-ÿ -]/gi, '') || 'voix'}.wav`,
+        encodeWav(entry.data, 24), 'audio/wav');
+      setMessage(where ? `Voix exportée en WAV 24 bits (${where}). Le morceau complet et les stems restent dans Projet.` : 'Export annulé.');
+    } catch (e) {
+      setMessage((e as Error).message);
+    }
   };
 
   const applyAlign = () => {
@@ -370,7 +423,8 @@ export function AudioVoicePanel() {
               </button>
             )}
             <button className="btn" disabled={!!busy} onClick={() => void importClip()}><Icon name="upload" /> Importer un clip</button>
-            <button className="btn" disabled={!!busy} onClick={processSelected}><Icon name="wand" /> Traiter la voix (auto)</button>
+            <button className="btn" disabled={!!busy} onClick={processSelected}><Icon name="wand" /> Retraiter depuis la prise brute</button>
+            <button className="btn" disabled={!!busy} onClick={() => void exportVoiceWav()}><Icon name="download" /> Exporter la voix (WAV)</button>
             <button className="btn" disabled={!!busy} onClick={toMidi}><Icon name="piano" /> Audio → MIDI</button>
           </div>
           <div className="row wrap">
