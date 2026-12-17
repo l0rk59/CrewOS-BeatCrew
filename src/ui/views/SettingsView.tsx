@@ -4,6 +4,7 @@ import { useStore } from '../../state/store';
 import { DEMO, confirmAction, openExternal, platform, secretStoreKind } from '../../platform';
 import { keyStorageWarning } from '../../state/secret-storage';
 import { Icon } from '../Icon';
+import { formatBytesFr } from '../format';
 import { UxHead } from './UxHead';
 import { grooveSummary } from '../../agents/music/groove';
 import { tasteCount, tasteRecap } from '../../agents/taste';
@@ -69,11 +70,7 @@ function Notices() {
   );
 }
 
-function fmtSize(bytes: number): string {
-  if (bytes >= 1e9) return `${(bytes / 1e9).toFixed(2).replace('.', ',')} Go`;
-  if (bytes >= 1e6) return `${(bytes / 1e6).toFixed(1).replace('.', ',')} Mo`;
-  return `${Math.max(1, Math.round(bytes / 1e3))} ko`;
-}
+const fmtSize = (bytes: number): string => formatBytesFr(bytes, 1);
 
 /** The recorded instruments the user adds: SoundFont banks kept on the device. */
 function Banks() {
@@ -818,7 +815,7 @@ export function SettingsView() {
             <button className={`chip ${s.frenchNotes ? 'on' : ''}`} aria-pressed={s.frenchNotes} onClick={() => set({ frenchNotes: !s.frenchNotes })}>Notes en Do Ré Mi</button>
           </div>
           <div className="sep" />
-          <h2 className="h3">Tes goûts</h2>
+          <h2 className="h3" id="panneau-gouts" tabIndex={-1}>Tes goûts</h2>
           <p className="small muted">
             Chaque verdict apprend aux agents : garder/jeter une proposition de la crew,
             « J’aime » / « Pas pour moi », retouches demandées, verrous manuels.
