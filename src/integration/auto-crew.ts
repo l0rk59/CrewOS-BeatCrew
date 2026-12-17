@@ -9,8 +9,8 @@
 // locaux, effets auto, mix, mastering) vit dans state/session.ts.
 
 import type { Brief } from '../agents/types';
-import { favouriteMood, favouriteSubgenre, topAffinityGenre, type Taste } from '../agents/taste';
-import { subgenreById, subgenreFor } from '../agents/subgenres';
+import { favouriteMood, favouriteSubgenre, moodTasteScore, subgenreTasteScore, topAffinityGenre, type Taste } from '../agents/taste';
+import { SUBGENRES, subgenreById, subgenreFor } from '../agents/subgenres';
 import { GENRES, GENRE_IDS } from '../agents/genres';
 import { WORLD_BLUEPRINTS_DEEP } from '../crewos/core/worldMusic';
 
@@ -179,11 +179,39 @@ export function chooseAutoBrief(
     : rotation[slotIndex]!;
   const profile = GENRES.find((g) => g.id === slot.genre);
   const moods = profile?.moods ?? ['sombre'];
-  const mood = favouriteMood(taste, slot.genre) ?? moods[((day % moods.length) + moods.length) % moods.length]!;
+  // Goût exploité dans les deux sens (inf3) : une ambiance rejetée
+  // (score ≤ -2) n'est plus reproposée en rotation ; on avance dans la
+  // rotation jusqu'à une ambiance non rejetée (repli : la première).
+  const rotatedMood = (() => {
+    for (let k = 0; k < moods.length; k++) {
+      const candidate = moods[(((day + k) % moods.length) + moods.length) % moods.length]!;
+      if (moodTasteScore(taste, slot.genre, candidate) > -2) return candidate;
+    }
+    return moods[0]!;
+  })();
+  const mood = favouriteMood(taste, slot.genre) ?? rotatedMood;
   // Emplacement « ton goût » : si un sous-genre est appris (verdicts),
   // c'est lui qui joue — grammaire comprise, pas juste le genre.
-  const favSub = slot.kind === 'taste' ? subgenreById(favouriteSubgenre(taste)?.id) : undefined;
-  const slotSub = favSub ?? subgenreFor(slot.genre, mood);
+  // inf3 : sur un emplacement genre aussi, si le sous-genre favori
+  // appartient au genre du jour, il joue (le genre de rotation reste,
+  // seule la couleur suit l'oreille) au lieu d'attendre l'emplacement
+  // goût 1 jour sur 32. Un sous-genre rejeté (≤ -2) est remplacé par
+  // le neutre du même genre (ou genre pur), dit dans le label.
+  const fav = subgenreById(favouriteSubgenre(taste)?.id);
+  const favSub = slot.kind === 'taste'
+    ? fav
+    : (fav && fav.genre === slot.genre ? fav : undefined);
+  let slotSub = favSub ?? subgenreFor(slot.genre, mood);
+  let avoidedSub: string | null = null;
+  if (!favSub && slotSub && subgenreTasteScore(taste, slotSub.id) <= -2) {
+    // Neutre du MÊME genre seulement : appliquer la grammaire d'un
+    // autre genre au profil du jour serait un mensonge de label.
+    // Sans neutre compatible, on retire le sous-genre (genre pur).
+    const neutral = SUBGENRES.find((x) => x.genre === slot.genre && x.mood === 'neutre'
+      && subgenreTasteScore(taste, x.id) > -2);
+    avoidedSub = slotSub.label;
+    slotSub = neutral && neutral.id !== slotSub.id ? neutral : undefined;
+  }
   let energy = ENERGY_ROTATION[((day % ENERGY_ROTATION.length) + ENERGY_ROTATION.length) % ENERGY_ROTATION.length]!;
   const complexity = COMPLEXITY_ROTATION[(((day * 3) % COMPLEXITY_ROTATION.length) + COMPLEXITY_ROTATION.length) % COMPLEXITY_ROTATION.length]!;
   const blueprint = slot.worldBlueprintId
@@ -193,10 +221,14 @@ export function chooseAutoBrief(
     energy = Math.round(Math.max(blueprint.energy[0], Math.min(blueprint.energy[1], energy)) * 100) / 100;
   }
   return {
-    label: favSub ? `${favSub.label} — ton sous-genre préféré (tes « J’aime »)` : slot.label,
+    label: favSub
+      ? `${favSub.label} — ton sous-genre préféré (tes « J’aime »)`
+      : avoidedSub
+        ? `${slot.label} — ${avoidedSub} évité (tu l’as rejeté), couleur neutre ou genre pur à la place`
+        : slot.label,
     brief: {
       genre: favSub?.genre ?? slot.genre,
-      mood: favSub?.mood ?? mood,
+      mood: favSub?.mood ?? (avoidedSub && slotSub ? slotSub.mood : mood),
       ...(slotSub ? { subgenre: slotSub.id, subgenreIntensity: 0.7 } : {}),
       structure: 'song',
       sampling: 'auto',

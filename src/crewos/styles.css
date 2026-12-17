@@ -186,19 +186,6 @@ legend { font-weight: 700; padding: 0 0.4rem; }
 .suggestion-chip small { color: var(--muted); }
 
 /* ---------- Hub ---------- */
-.search-box { display: flex; flex-direction: column; gap: 0.4rem; }
-.search-results {
-  list-style: none; margin: 0; padding: 0.4rem;
-  background: var(--panel); border: 1px solid var(--border); border-radius: var(--radius);
-  display: flex; flex-direction: column;
-}
-.search-results button {
-  width: 100%; text-align: left; background: none; border: none; cursor: pointer;
-  padding: 0.55rem 0.7rem; border-radius: 10px;
-  display: flex; flex-direction: column;
-}
-.search-results button:hover { background: var(--panel-2); }
-.search-results span { color: var(--muted); font-size: 0.88rem; }
 .app-grid {
   display: grid; grid-template-columns: repeat(auto-fill, minmax(210px, 1fr)); gap: 0.9rem;
 }

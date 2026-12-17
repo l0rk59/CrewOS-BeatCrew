@@ -455,6 +455,16 @@ async function callJson(
   }
 }
 
+const asRecord = (v: unknown): Record<string, unknown> =>
+  (typeof v === 'object' && v !== null ? v : {}) as Record<string, unknown>;
+
+/** Racine + premier message d'une réponse chat OpenAI-compatible. */
+function firstChoiceMessage(data: unknown): { root: Record<string, unknown>; message: Record<string, unknown> } {
+  const root = asRecord(data);
+  const choices = Array.isArray(root.choices) ? root.choices : [];
+  return { root, message: asRecord(asRecord(choices[0]).message) };
+}
+
 function headers(apiKey: string): Record<string, string> {
   const h: Record<string, string> = { 'content-type': 'application/json' };
   const key = apiKey.trim();
@@ -493,16 +503,13 @@ export async function aiChat(
     opts.signal,
     meta,
   );
-  const root = (typeof data === 'object' && data !== null ? data : {}) as Record<string, unknown>;
-  const choices = Array.isArray(root.choices) ? root.choices : [];
-  const first = (typeof choices[0] === 'object' && choices[0] !== null ? choices[0] : {}) as Record<string, unknown>;
-  const message = (typeof first.message === 'object' && first.message !== null ? first.message : {}) as Record<string, unknown>;
+  const { root, message } = firstChoiceMessage(data);
   let text = '';
   if (typeof message.content === 'string') text = message.content;
   else if (Array.isArray(message.content)) {
     text = message.content
       .map((part) => {
-        const p = (typeof part === 'object' && part !== null ? part : {}) as Record<string, unknown>;
+        const p = asRecord(part);
         return typeof p.text === 'string' ? p.text : '';
       })
       .join('');
@@ -584,15 +591,12 @@ export async function aiChatWithTools(
     opts.signal,
     meta,
   );
-  const root = (typeof data === 'object' && data !== null ? data : {}) as Record<string, unknown>;
-  const choices = Array.isArray(root.choices) ? root.choices : [];
-  const first = (typeof choices[0] === 'object' && choices[0] !== null ? choices[0] : {}) as Record<string, unknown>;
-  const message = (typeof first.message === 'object' && first.message !== null ? first.message : {}) as Record<string, unknown>;
+  const { root, message } = firstChoiceMessage(data);
   const text = typeof message.content === 'string' ? message.content.trim().slice(0, MAX_RESPONSE_CHARS) : '';
   const rawCalls = Array.isArray(message.tool_calls) ? message.tool_calls : [];
   const toolCalls: AiToolCall[] = rawCalls.slice(0, 16).flatMap((raw, i) => {
-    const call = (typeof raw === 'object' && raw !== null ? raw : {}) as Record<string, unknown>;
-    const fn = (typeof call.function === 'object' && call.function !== null ? call.function : {}) as Record<string, unknown>;
+    const call = asRecord(raw);
+    const fn = asRecord(call.function);
     const name = typeof fn.name === 'string' ? fn.name.slice(0, 64) : '';
     if (!name) return [];
     return [{
@@ -638,11 +642,11 @@ export async function testAiConnection(
     opts.fetchFn ?? ((input, init) => fetch(input, init)),
     opts.timeoutMs ?? 15000,
   );
-  const root = (typeof data === 'object' && data !== null ? data : {}) as Record<string, unknown>;
+  const root = asRecord(data);
   const list = Array.isArray(root.data) ? root.data : [];
   const models = list
     .map((m) => {
-      const row = (typeof m === 'object' && m !== null ? m : {}) as Record<string, unknown>;
+      const row = asRecord(m);
       return typeof row.id === 'string' ? row.id.slice(0, 200) : '';
     })
     .filter(Boolean)
@@ -685,9 +689,9 @@ export async function aiEmbedding(
     opts.timeoutMs ?? 30000,
     opts.signal,
   );
-  const root = (typeof data === 'object' && data !== null ? data : {}) as Record<string, unknown>;
+  const root = asRecord(data);
   const rows = Array.isArray(root.data) ? root.data : [];
-  const first = (typeof rows[0] === 'object' && rows[0] !== null ? rows[0] : {}) as Record<string, unknown>;
+  const first = asRecord(rows[0]);
   const embedding = Array.isArray(first.embedding)
     ? first.embedding.filter((v): v is number => typeof v === 'number' && Number.isFinite(v)).slice(0, 8192)
     : [];

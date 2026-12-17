@@ -6,6 +6,7 @@
 
 import { CREW, type AgentId, type Brief } from '../agents/types';
 import type { Project } from '../core/types';
+import { cleanControlText as clean } from '../core/util';
 
 export type AutonomyLevel = 0 | 1 | 2 | 3 | 4;
 
@@ -105,8 +106,6 @@ export function defaultAutonomousState(now = new Date()): AutonomousState {
 
 const clampInt = (v: unknown, lo: number, hi: number, fallback: number) =>
   typeof v === 'number' && Number.isFinite(v) ? Math.max(lo, Math.min(hi, Math.round(v))) : fallback;
-const clean = (v: unknown, max: number, fallback = '') =>
-  typeof v === 'string' ? [...v].map((ch) => (ch.charCodeAt(0) < 32 || ch.charCodeAt(0) === 127 ? ' ' : ch)).join('').trim().slice(0, max) || fallback : fallback;
 
 /** Relecture défensive de l'état autonome persisté localement. */
 export function normalizeAutonomousState(raw: unknown, now = new Date()): AutonomousState {
