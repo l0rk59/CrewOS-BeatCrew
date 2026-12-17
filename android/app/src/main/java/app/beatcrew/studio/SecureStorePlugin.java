@@ -39,7 +39,9 @@ public class SecureStorePlugin extends Plugin {
             "free-provider-groq",
             "free-provider-openrouter-free",
             "free-provider-gemini",
-            "free-provider-cloudflare"));
+            "free-provider-cloudflare",
+            // refresh token Spotify personnel (PKCE, jamais exporté)
+            "spotify-refresh-token"));
 
     private boolean allowed(String name) {
         return name != null && ALLOWED_NAMES.contains(name);

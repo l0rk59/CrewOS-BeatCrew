@@ -1,0 +1,6 @@
+# Copier en android/key.properties (gitignoré, jamais commité) et remplir
+# avec TON keystore. Voir docs/PUBLICATION.md pour créer le keystore.
+storeFile=/chemin/vers/crewos-beatcrew.jks
+storePassword=
+keyAlias=crewos-beatcrew
+keyPassword=
