@@ -18,6 +18,7 @@
 // parole (lyrics/paroles) ne transite : les payloads sont expurgés.
 
 import { sanitizeMeshPayload } from './crewmesh';
+import { base64UrlToBytes, bytesToBase64Url } from '../core/base64';
 
 export type MeshTransportMessageType =
   | 'hello' | 'heartbeat' | 'task' | 'result' | 'checkpoint' | 'ack';
@@ -164,18 +165,12 @@ function canonical(value: unknown): string {
   return `{${entries.map(([k, v]) => `${JSON.stringify(k)}:${canonical(v)}`).join(',')}}`;
 }
 
-function toBase64Url(bytes: Uint8Array): string {
-  let s = '';
-  for (const b of bytes) s += String.fromCharCode(b);
-  return btoa(s).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
-}
+const toBase64Url = bytesToBase64Url;
 
 function fromBase64Url(text: string): Uint8Array | null {
   if (!/^[A-Za-z0-9_-]+$/.test(text)) return null;
   try {
-    const b64 = text.replace(/-/g, '+').replace(/_/g, '/').padEnd(Math.ceil(text.length / 4) * 4, '=');
-    const raw = atob(b64);
-    return Uint8Array.from(raw, (c) => c.charCodeAt(0));
+    return base64UrlToBytes(text.padEnd(Math.ceil(text.length / 4) * 4, '='));
   } catch {
     return null;
   }

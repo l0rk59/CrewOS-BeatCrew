@@ -5,6 +5,7 @@
 // Ledger avant tout usage. Les offres gratuites changent : les conditions
 // du fournisseur au moment de l'usage font foi.
 import { isLocalAiHost, normalizeAiBaseUrl, readBoundedBody } from './ai-gateway';
+import { bytesToBase64 } from '../core/base64';
 
 /** Hôtes officiels épinglés pour les fournisseurs nommés à clé. */
 export const CLOUD_MUSIC_PINNED_HOSTS: Partial<Record<CloudMusicProviderId, string>> = {
@@ -299,9 +300,7 @@ export async function runCloudMusicJob(input: {
     if (contentType.includes('audio/')) {
       const bytes = await readBoundedBody(response, 64 * 1024 * 1024, controller.signal);
       if (!bytes.length) return { status: 'failed', message: 'Audio cloud vide, refusé.', rightsLedgerEntry };
-      let binary = '';
-      for (let i = 0; i < bytes.length; i += 8192) binary += String.fromCharCode(...bytes.subarray(i, i + 8192));
-      return { status: 'quarantine', audioBase64: btoa(binary), message: 'Audio reçu en quarantaine : QC, droits et écoute avant import.', rightsLedgerEntry };
+      return { status: 'quarantine', audioBase64: bytesToBase64(bytes), message: 'Audio reçu en quarantaine : QC, droits et écoute avant import.', rightsLedgerEntry };
     }
     const jsonBytes = await readBoundedBody(response, 96 * 1024 * 1024, controller.signal);
     let json: Record<string, unknown>;

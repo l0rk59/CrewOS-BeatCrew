@@ -4,6 +4,7 @@
 // diagnostics expurgés, backup/migrations/rollback et aide FR.
 
 import type { CrewModel } from './model-runtime';
+import { SECRET_KEY_RE as SECRET_KEY } from '../core/util';
 
 export type CompletenessStatus = 'implemente' | 'partiel' | 'validation-appareil' | 'manuel-approbation';
 
@@ -250,7 +251,6 @@ export function normalizeGenerationQueue(raw: unknown): GenerationJob[] {
 
 /* ------------------------------------------------------------- diagnostics */
 
-const SECRET_KEY = /(api[-_]?key|secret|token(?!s)|password|credential|authorization|private[-_]?key)/i;
 
 export function redactDiagnostics(value: unknown, depth = 0): unknown {
   if (depth > 6) return '[tronqué]';

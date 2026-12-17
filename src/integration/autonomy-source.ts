@@ -16,6 +16,7 @@
 // réglages) lit/écrit via ce module. Les anciennes clés CrewOS sont
 // migrées une fois (kill posé là-bas reste posé) puis ignorées.
 
+import { defaultLocalStorage as defaultStorage } from '../core/util';
 export const AUTONOMOUS_STATE_KEY = 'beatcrew.autonomous-studio.v1';
 const LEGACY_LEVEL_KEY = 'crewos-autonomy';
 const LEGACY_KILL_KEY = 'crewos-autonomy-kill';
@@ -38,13 +39,6 @@ export interface AutonomySnapshot extends AutonomyFlags {
 
 type StorageLike = Pick<Storage, 'getItem' | 'setItem'>;
 
-function defaultStorage(): StorageLike | null {
-  try {
-    return typeof localStorage !== 'undefined' ? localStorage : null;
-  } catch {
-    return null;
-  }
-}
 
 function readState(storage: StorageLike): Record<string, unknown> {
   try {
