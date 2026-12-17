@@ -13,6 +13,13 @@ interface SecureStorePlugin {
   set(o: { name: string; value: string }): Promise<{ value: boolean }>;
 }
 const AndroidSecureStore = registerPlugin<SecureStorePlugin>('SecureStore');
+
+/** Deep links beatcrew:// + navigateur système (AppLinksPlugin.java). */
+interface AppLinksPlugin {
+  openExternal(o: { url: string }): Promise<void>;
+  addListener(event: 'deepLink', cb: (data: { url: string }) => void): Promise<{ remove(): Promise<void> }>;
+}
+const AndroidAppLinks = registerPlugin<AppLinksPlugin>('AppLinks');
 const onAndroid = () => Capacitor.isNativePlatform() && Capacitor.getPlatform() === 'android';
 
 interface NativeBridge {
@@ -29,6 +36,8 @@ interface NativeBridge {
   secretGet?(name: string): Promise<string | null>;
   secretSet?(name: string, value: string): Promise<boolean>;
   onDeepLink?(callback: (url: string) => void): () => void;
+  downloadAndInstallUpdate?(url: string, sha256: string, size: number, fileName: string):
+    Promise<{ ok: boolean; message?: string; error?: string }>;
   platform: string;
 }
 
@@ -163,12 +172,30 @@ export function pickFile(accept: string, multiple = false): Promise<File[]> {
 
 /** Deep links natifs validés par la coquille ; le renderer revalide avant navigation. */
 export function onNativeDeepLink(callback: (url: string) => void): () => void {
-  return window.beatcrewNative?.onDeepLink?.(callback) ?? (() => undefined);
+  if (window.beatcrewNative?.onDeepLink) return window.beatcrewNative.onDeepLink(callback);
+  if (onAndroid()) {
+    // Android : AppLinksPlugin relaie beatcrew:// (dont retour OAuth
+    // Spotify), y compris à froid (événement retenu jusqu'à l'abonnement).
+    let removed = false;
+    let handle: { remove(): Promise<void> } | undefined;
+    void AndroidAppLinks.addListener('deepLink', (data) => {
+      if (typeof data?.url === 'string' && data.url.length <= 4096) callback(data.url);
+    }).then((h) => { handle = h; if (removed) void h.remove(); }).catch(() => undefined);
+    return () => { removed = true; void handle?.remove().catch(() => undefined); };
+  }
+  return () => undefined;
 }
 
 export function openExternal(url: string): void {
   if (window.beatcrewNative) void window.beatcrewNative.openExternal(url);
-  else window.open(url, '_blank', 'noopener');
+  else if (onAndroid()) {
+    // Navigateur système obligatoire pour OAuth : window.open dans la
+    // WebView naviguerait l'app elle-même. Repli honnête si le plugin
+    // natif est absent (ancien APK) : nouvel onglet.
+    void AndroidAppLinks.openExternal({ url }).catch(() => {
+      window.open(url, '_blank', 'noopener');
+    });
+  } else window.open(url, '_blank', 'noopener');
 }
 
 let storeKind: SecretStoreKind = 'none';

@@ -290,6 +290,7 @@ export async function startAutoDownloads(deps: AutoDownloadDeps): Promise<void> 
         current: item.label,
         received: 0,
         total: item.pack?.sizeBytes || null,
+        totalApprox: item.pack?.sizeApprox ?? false,
         queue: plan.slice(plan.indexOf(item) + 1).map((i) => i.label),
         message: null,
       });
