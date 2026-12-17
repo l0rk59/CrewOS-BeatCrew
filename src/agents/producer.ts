@@ -9,6 +9,7 @@ import { DEFAULT_FX, DEFAULT_MASTER, SYNTH_PRESETS } from '../core/presets';
 import { makeSamplerTrack, newSection } from '../core/project';
 import { NOTE_NAMES, NOTE_NAMES_FR, chordName, clamp, keyLabel, mod, transposeInterval } from '../core/theory';
 import { GENRES, genreById, type GenreId, type GenreProfile } from './genres';
+import { applySubgenre, detectSubgenre, subgenreById, type AppliedSubgenre } from './subgenres';
 import { buildKit, makeBass, makeInstrument, recordedBass, recordedInstrument, recordedKit, tuneKit, type InstrumentTrack } from './music/sounds';
 import { chordPart, chordRhythmFor, chooseKey, contrastProgression, generateProgression, isMinorish, padPart, tileProgression, withTurnaround } from './music/harmony';
 import { generateDrums } from './music/drums';
@@ -26,6 +27,7 @@ import { scoreProject } from './music/scoring';
 import { runTournament } from './music/tournament';
 import type { AgentId } from './types';
 import { candidateFeatures, predictReward } from './taste';
+import { applySignature, type SignatureProfile } from './signature';
 import { expectedPocketOf, type Feel } from './music/groove';
 import { yieldAndCheckAborted, type AgentContext, type Brief } from './types';
 import { ensureTrainedData } from './trained-data';
@@ -34,6 +36,7 @@ import {
   type EffectsRackState,
 } from '../integration/effects-rack';
 import { applyWorldDeep, explicitWorldBlueprint } from './music/worldDeep';
+import { applyFusionDosage, clampMix, fuseGenreProfiles, type FusionSpec } from './music/fusion';
 import { generateWorldCandidate, type WorldExternalEvidence } from '../crewos/core/worldMusic';
 import {
   buildExternalEvidence, chordRootFingerprint, chordRootsFromNames,
@@ -44,6 +47,8 @@ import {
 export interface PromptHints {
   genre?: string;
   mood?: string;
+  /** sous-genre nommé dans la demande (« cloud », « rap festif »…) */
+  subgenre?: string;
   bpm?: number;
   key?: KeySignature;
   sample?: boolean;
@@ -52,6 +57,27 @@ export interface PromptHints {
   energy?: number;
   complexity?: number;
   rolls?: number;
+  /** « flamenco × trap », « raga + drill »… : fusion au curseur (mix 0,5 ou % du prompt) */
+  fusion?: FusionSpec;
+}
+
+const WORLD_WORDS: Array<[RegExp, string]> = [
+  [/flamenco|compas|palmas/, 'flamenco-celtique-balkan'],
+  [/raga|tala|tabla|sitar|hindoustani/, 'inde'],
+  [/maqam|bayati|hijaz|oud|darbuka/, 'maghreb-levant'],
+  [/gamelan|pelog|slendro/, 'gamelan'],
+  [/salsa|clave|montuno/, 'latin-caraibes'],
+  [/celtique|reel|jig|bodhran/, 'celtique'],
+  [/balkan|aksak/, 'balkan-aksak'],
+  [/cinematique|orchestral/, 'cinematique'],
+];
+
+/** Un côté d'une fusion écrite : genre connu ou blueprint monde, sinon rien. */
+function fusionSide(word: string): { genre?: GenreId; worldBlueprintId?: string } | null {
+  const w = word.toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '');
+  for (const [re, id] of WORLD_WORDS) if (re.test(w)) return { worldBlueprintId: id };
+  for (const [re, id] of GENRE_WORDS) if (re.test(w)) return { genre: id };
+  return null;
 }
 
 const GENRE_WORDS: Array<[RegExp, GenreId]> = [
@@ -109,6 +135,7 @@ export function interpretPrompt(text: string): PromptHints {
   const t = text.toLowerCase();
   const h: PromptHints = {};
   if (!t.trim()) return h;
+  h.subgenre = detectSubgenre(t);
   for (const [re, id] of GENRE_WORDS) if (re.test(t)) { h.genre = id; break; }
   for (const [re, id] of MOOD_WORDS) if (re.test(t)) { h.mood = id; break; }
   const bpm = /(\d{2,3})\s*bpm/.exec(t);
@@ -126,6 +153,29 @@ export function interpretPrompt(text: string): PromptHints {
   else if (/sample|chop|vinyle|disque|digg|flip/.test(t)) h.sample = true;
   if (/sans (808|basse)|pas de (808|basse)/.test(t)) h.noBass = true;
   for (const [re, preset] of INSTRUMENT_WORDS) if (re.test(t)) { h.melodyPreset = preset; break; }
+  // Fusion écrite « A × B » / « A + B » : A = base, B dosé (mix = % du
+  // prompt si présent, sinon moitié-moitié ; le curseur UI reste précis).
+  const fusionMatch = /([a-zà-ÿ][a-zà-ÿ' -]{1,24}?)\s*(?:×|\bx\b|\+)\s*([a-zà-ÿ][a-zà-ÿ' -]{1,24})/i.exec(t);
+  if (fusionMatch) {
+    const sideA = fusionSide(fusionMatch[1]);
+    const sideB = fusionSide(fusionMatch[2]);
+    if (sideA && sideB && (sideA.genre || sideB.genre)) {
+      const pct = /(\d{1,3})\s*%/.exec(t);
+      const mix = pct ? clampMix(parseInt(pct[1], 10) / 100) : 0.5;
+      if (sideB.worldBlueprintId) {
+        h.fusion = { worldBlueprintId: sideB.worldBlueprintId, mix };
+        if (sideA.genre) h.genre = sideA.genre;
+      } else if (sideA.worldBlueprintId && sideB.genre) {
+        // « flamenco × trap » écrit dans l'autre sens : le monde reste B,
+        // le genre la base, dosage inversé pour garder le sens du %.
+        h.fusion = { worldBlueprintId: sideA.worldBlueprintId, mix: clampMix(1 - mix) };
+        h.genre = sideB.genre;
+      } else if (sideA.genre && sideB.genre && sideA.genre !== sideB.genre) {
+        h.fusion = { genreB: sideB.genre, mix };
+        h.genre = sideA.genre;
+      }
+    }
+  }
   if (/simple|minimal|[ée]pur[ée]/.test(t)) { h.complexity = 0.2; h.energy = -0.25; }
   if (/complexe|technique|charg[ée]|riche/.test(t)) { h.complexity = 0.9; h.energy = 0.2; }
   if (/roll/.test(t)) h.rolls = 1.8;
@@ -134,6 +184,7 @@ export function interpretPrompt(text: string): PromptHints {
 
 const NOUNS = ['Brume', 'Néon', 'Orage', 'Cendre', 'Velours', 'Béton', 'Comète', 'Mirage', 'Écho', 'Givre', 'Asphalte', 'Ombre', 'Vertige', 'Éclipse', 'Sirène', 'Rivière', 'Fumée', 'Satellite', 'Pluie', 'Lueur'];
 const TAILS: Record<string, string[]> = {
+  neutre: ['du quartier', 'en ligne droite', 'du quotidien', 'sans détour', 'de la ville'],
   sombre: ['de minuit', 'sans retour', 'du sous-sol', 'en noir', 'des bas-fonds'],
   'mélancolique': ['de novembre', 'sous la pluie', 'd’hier', 'en sourdine', 'du quai'],
   'énergique': ['en feu', 'à pleine vitesse', 'du dancefloor', 'sous tension', 'du stade'],
@@ -175,6 +226,7 @@ export async function mixMasterMeasured(
     patternId?: string;
     reference?: Brief['reference'];
     tasteFx?: { reverb?: number; delay?: number };
+    signature?: SignatureProfile;
   } = {},
 ): Promise<{ project: Project; mixLines: string[]; masterLines: string[]; lufs?: number; target?: number }> {
   const rack: EffectsRackState = ctx.effectsRack ?? defaultEffectsRackState();
@@ -214,6 +266,14 @@ export async function mixMasterMeasured(
       tasteFx.reverb !== undefined ? `reverb ≈ ${Math.round(tasteFx.reverb * 100)} %` : '',
       tasteFx.delay !== undefined ? `delay ≈ ${Math.round(tasteFx.delay * 100)} %` : '',
     ].filter(Boolean).join(', ')}) : appris de tes réglages verrouillés, à mi-chemin du mix auto, verrous exacts intacts.`);
+  }
+  // Signature sonore personnelle (point 2) : dosée par Lorenzo,
+  // appliquée par les agents AVANT la mesure, verrous manuels épargnés.
+  const signature = opts.signature ?? ctx.signature;
+  if (signature?.enabled) {
+    const signed = applySignature(p, signature);
+    p = signed.project;
+    if (signed.lines.length) ctx.log('mix', 'info', signed.lines[0]);
   }
   const lockedOf = (track: Track): ReadonlySet<string> => {
     const locked = new Set<string>(track.mixer.lockedFxParams ?? []);
@@ -274,28 +334,64 @@ export async function produceBeat(rawBrief: Brief, ctx: AgentContext): Promise<P
   const seed = brief.seed ?? Math.floor(Math.random() * 1e9);
   const rng = new Rng(seed);
   const hints = interpretPrompt(brief.prompt ?? '');
-  const worldBp = explicitWorldBlueprint(brief.prompt, brief);
+  const fusion: FusionSpec | undefined = brief.fusion ?? hints.fusion;
+  const fusionMix = fusion ? clampMix(fusion.mix) : 0;
+  const worldBp = explicitWorldBlueprint(brief.prompt, {
+    worldBlueprintId: fusion?.worldBlueprintId ?? brief.worldBlueprintId,
+    worldDeep: brief.worldDeep,
+  });
   const palo = worldBp?.id === 'flamenco-celtique-balkan'
     ? flamencoPalo(brief.prompt ?? '', brief.mood) : null;
   const withWorldTempo = (p: Project): Project => ({
     ...p,
     ...(!brief.bpm && !hints.bpm && worldBp
-      ? { bpm: palo?.bpm ?? Math.round((worldBp.bpm[0] + worldBp.bpm[1]) / 2) }
+      ? {
+          // Fusion monde×genre : le tempo glisse du genre vers le
+          // blueprint au dosage (flamenco×trap à 70 % monde ≈ palo).
+          bpm: fusion?.worldBlueprintId
+            ? Math.round(p.bpm + ((palo?.bpm ?? (worldBp.bpm[0] + worldBp.bpm[1]) / 2) - p.bpm) * fusionMix)
+            : palo?.bpm ?? Math.round((worldBp.bpm[0] + worldBp.bpm[1]) / 2),
+        }
       : {}),
     ...(palo ? { key: { ...p.key, root: palo.root } } : {}),
   });
-  const genre = genreById(hints.genre ?? brief.genre);
-  const mood = hints.mood ?? (brief.mood || defaultMood(genre, rng));
+  // Sous-genre réglé par Lorenzo (ou nommé dans la demande) : sa
+  // grammaire s'applique au genre de base et tous les agents la suivent.
+  // Verrouillé = le brief prime sur le prompt ; sinon un genre nommé
+  // dans le prompt qui contredit le sous-genre du brief le remplace.
+  const locked = !!brief.styleLocked;
+  let sub = subgenreById(brief.subgenre);
+  let subSource: 'utilisateur' | 'prompt' = 'utilisateur';
+  if (!locked && hints.subgenre && hints.subgenre !== brief.subgenre) {
+    if (!sub || sub.id.endsWith('-neutre')) { sub = subgenreById(hints.subgenre); subSource = 'prompt'; }
+  }
+  if (!locked && sub && hints.genre && hints.genre !== sub.genre && !hints.subgenre) sub = undefined;
+  const applied: AppliedSubgenre | null = sub
+    ? applySubgenre(genreById(sub.genre), sub, brief.subgenreIntensity ?? 0.7)
+    : null;
+  const baseGenre = applied?.profile ?? genreById(fusion ? brief.genre : locked ? brief.genre : hints.genre ?? brief.genre);
+  const genre = fusion?.genreB && !fusion.worldBlueprintId
+    ? fuseGenreProfiles(baseGenre, genreById(fusion.genreB), fusionMix)
+    : baseGenre;
+  const mood = locked
+    ? (brief.mood || sub?.mood || defaultMood(genre, rng))
+    : hints.mood ?? (brief.mood || sub?.mood || defaultMood(genre, rng));
   // Penchants appris des retouches de Lorenzo sur ce style (« plus
   // simple », « plus calme »…) : décalage borné, jamais un brief écrasé.
-  const energy = clamp(brief.energy + (hints.energy ?? 0) + (brief.taste?.energyLean ?? 0)
+  const energy = clamp(brief.energy + (applied?.energyOffset ?? 0) + (hints.energy ?? 0) + (brief.taste?.energyLean ?? 0)
     + (brief.taste?.explore?.energyOffset ?? 0));
-  const complexity = clamp((hints.complexity ?? brief.complexity) + (brief.taste?.complexityLean ?? 0)
+  const complexity = clamp((hints.complexity ?? brief.complexity) + (applied?.complexityOffset ?? 0) + (brief.taste?.complexityLean ?? 0)
     + (brief.taste?.explore?.complexityOffset ?? 0));
   const log = ctx.log;
   const full = brief.structure === 'song';
 
-  log('producer', 'start', `Brief reçu : ${genre.name}, ambiance ${mood}${brief.prompt ? ` — « ${brief.prompt.slice(0, 140)} »` : ''}. Je réunis l’équipe.`);
+  log('producer', 'start', `Brief reçu : ${applied ? `${applied.subgenre.label} (sous-genre ${subSource === 'prompt' ? 'nommé dans ta demande' : 'réglé par toi'}, intensité ${Math.round(applied.intensity * 100)} %${locked ? ', verrouillé' : ''})` : genre.name}, ambiance ${mood}${brief.prompt ? ` — « ${brief.prompt.slice(0, 140)} »` : ''}. Je réunis l’équipe.`,
+    applied ? `Grammaire du sous-genre appliquée au ${genre.name} de base : ${applied.summary.join(' · ') || 'équilibre de base'}. Batterie, basse, harmonie, mélodie et mix la suivent.` : undefined);
+  if (fusion?.genreB && !fusion.worldBlueprintId) {
+    log('director', 'info', `Fusion au curseur : ${Math.round((1 - fusionMix) * 100)} % ${baseGenre.name} / ${Math.round(fusionMix * 100)} % ${genreById(fusion.genreB).name} — tempo, swing, gammes, progressions, pools de batterie et mix interpolés dans le profil, puis pipeline ordinaire (toujours mesuré).`);
+  } else if (fusion?.worldBlueprintId && worldBp) {
+    log('director', 'info', `Fusion au curseur : ${Math.round(fusionMix * 100)} % ${worldBp.name} / ${Math.round((1 - fusionMix) * 100)} % ${baseGenre.name} — le système monde porte échelle/cycle/forme, le kit et la basse ${baseGenre.name} reviennent en densité dosée sous le cycle.`);
+  }
 
   // sampling is decided first: a melodic sample changes the whole direction
   const canSample = !!ctx.render;
@@ -307,7 +403,15 @@ export async function produceBeat(rawBrief: Brief, ctx: AgentContext): Promise<P
 
   // 0. art direction
   log('director', 'start', 'J’écris la direction artistique avant que quiconque joue une note…');
-  const dir = planDirection(genre, mood, rng, { energy, complexity, structure: brief.structure, melodyPreset: hints.melodyPreset, melodicSample, taste: brief.taste });
+  const dir = planDirection(genre, mood, rng, {
+    energy, complexity, structure: brief.structure, melodyPreset: hints.melodyPreset, melodicSample,
+    taste: brief.taste, referenceProfile: brief.reference?.profile,
+    laneName: applied && applied.intensity >= 0.2 ? applied.subgenre.lane : undefined,
+    harmonicRhythm: applied && applied.intensity >= 0.35 ? applied.subgenre.grammar.harmonicRhythm : undefined,
+  });
+  // Univers monde validés (maqâm/raga/flamenco…) : les priors Groove MIDI
+  // ne touchent pas à leurs cycles, la batterie du blueprint prime.
+  if (worldBp) dir.feel.priors = 0;
   if (brief.taste && (Object.keys(brief.taste.lanes).length || Object.keys(brief.taste.presets).length)) {
     log('director', 'info', 'Je tiens compte de tes avis précédents sur ce style (sous-styles, instruments et tempo que tu as aimés).');
   }
@@ -334,14 +438,16 @@ export async function produceBeat(rawBrief: Brief, ctx: AgentContext): Promise<P
   if (!bpm) {
     const [lo, hi] = genre.bpm;
     const moodShift = mood === 'chill' || mood === 'planant' || mood === 'mélancolique' ? -0.15 : mood === 'énergique' || mood === 'agressif' ? 0.15 : 0;
-    bpm = Math.round(lo + (hi - lo) * clamp(0.5 + (energy - 0.5) * 0.6 + moodShift + (dir.lane.tempo ?? 0) * 0.3 + rng.float(-0.2, 0.2)));
+    bpm = Math.round(lo + (hi - lo) * clamp(0.5 + (energy - 0.5) * 0.6 + moodShift + (dir.lane.tempo ?? 0) * 0.3 + (applied?.tempoBias ?? 0) * 0.45 + rng.float(-0.2, 0.2)));
     // the tempo of the beats the user liked pulls halfway
     if (brief.taste?.bpm) bpm = Math.round(Math.max(lo, Math.min(hi, (bpm + brief.taste.bpm) / 2)));
   }
   const rolledSwing = Math.round(rng.float(genre.swing[0], genre.swing[1]));
   const refSwing = ref && ref.gridFit >= 0.5 ? (dir.feel.swingUnit === 2 ? ref.swing8 : ref.swing16) : undefined;
   if (refSwing !== undefined) taken.push('le swing');
-  const swing = refSwing !== undefined ? Math.round(Math.max(50, Math.min(68, refSwing))) : rolledSwing;
+  // Swing appris en A/B aveugle : décalage borné ±3, la référence prime.
+  const swing = refSwing !== undefined ? Math.round(Math.max(50, Math.min(68, refSwing)))
+    : Math.round(Math.max(50, Math.min(75, rolledSwing + (brief.taste?.swingLean ?? 0))));
   let keyWish = brief.key ?? hints.key;
   if (!keyWish && ref && ref.key.confidence >= 0.25) {
     // the reference's tonic and mode, in the scale of that mode the style prefers
@@ -349,13 +455,13 @@ export async function produceBeat(rawBrief: Brief, ctx: AgentContext): Promise<P
     keyWish = { root: ref.key.root, scale: scales[0]?.[0] ?? (ref.key.minor ? 'minor' : 'major') };
     taken.push('la tonalité');
   }
-  const key = chooseKey(genre, mood, rng, keyWish);
+  const key = chooseKey(genre, mood, rng, keyWish, applied && applied.intensity >= 0.2 ? applied.subgenre.grammar.scaleFamily : undefined);
   if (ref && brief.reference) {
     const keyName = ref.key.confidence >= 0.25 ? `${NOTE_NAMES_FR[ref.key.root]} ${ref.key.minor ? 'mineur' : 'majeur'}` : 'tonalité incertaine';
     log(
       'director',
       'info',
-      `Morceau de référence « ${brief.reference.name} » : ${ref.bpm} BPM, ${keyName}, swing ${Math.max(ref.swing8, ref.swing16)} %, ${ref.loudness.lufs} LUFS, punch ${ref.loudness.psrDb} dB, largeur ${(ref.stereo.width * 100).toFixed(1)} %. J’en prends ${[...taken, 'la couleur du mix'].join(', ')} ; aucune note ni aucun son n’en est copié.`,
+      `Morceau de référence « ${brief.reference.name} » : ${ref.bpm} BPM, ${keyName}, swing ${Math.max(ref.swing8, ref.swing16)} %, ${ref.loudness.lufs} LUFS, punch ${ref.loudness.psrDb} dB, largeur ${(ref.stereo.width * 100).toFixed(1)} %. J’en prends ${[...taken, 'la structure et l’énergie (respiration mesurée, longueurs arrondies)', 'la couleur du mix'].join(', ')} ; aucune note, aucun accord, aucune batterie ni aucun son n’en est copié.`,
     );
   }
   log('director', 'done', dir.art.notes[0], [...dir.art.notes.slice(1), '', 'Plan du morceau :', ...dir.art.plan.map((l) => `· ${l}`)].join('\n'));
@@ -442,7 +548,7 @@ export async function produceBeat(rawBrief: Brief, ctx: AgentContext): Promise<P
   // 3. composition, part by part, with quality gates
   log('arranger', 'start', full ? 'Je découpe le morceau en parties : chacune aura son rôle (entrée, montée, refrain, respiration).' : 'Boucle de 8 mesures : une phrase de 4 mesures, sa réponse, un fill pour relancer.');
   await yieldAndCheckAborted(ctx.signal);
-  const rolls = (hints.rolls ?? 1) * (0.6 + energy * 0.8);
+  const rolls = (hints.rolls ?? 1) * (0.6 + energy * 0.8) * (applied?.rollsMultiplier ?? 1);
   const kick = tracks.find((t) => t.role === 'kick');
   const composed = composeSong({
     genre, dir, key, energy, complexity, rolls, log, rng: rng.fork(),
@@ -485,7 +591,21 @@ export async function produceBeat(rawBrief: Brief, ctx: AgentContext): Promise<P
       dig: dig ? { sampleId: dig.sampleId, style: dig.style, bpm: dig.bpm, shift: dig.shift } : undefined,
       vision: dir.art,
       ...(brief.reference ? { reference: brief.reference } : {}),
+      ...(applied ? {
+        subgenre: {
+          id: applied.subgenre.id, family: applied.subgenre.family, label: applied.subgenre.label,
+          intensity: applied.intensity, locked, source: subSource, grammar: applied.summary,
+        },
+      } : {}),
       ...(composed.numerals ? { progression: composed.numerals } : {}),
+      ...(fusion ? {
+        fusion: {
+          genreA: baseGenre.id,
+          ...(fusion.genreB && !fusion.worldBlueprintId ? { genreB: fusion.genreB } : {}),
+          ...(fusion.worldBlueprintId ? { worldBlueprintId: fusion.worldBlueprintId, worldName: worldBp?.name } : {}),
+          mix: fusionMix,
+        },
+      } : {}),
       ...(composed.ear ? { ear: { valence: composed.ear.valence, target: composed.ear.target.valence, tension: composed.ear.tension, color: composed.ear.color } } : {}),
     },
     createdAt: now,
@@ -516,12 +636,41 @@ export async function produceBeat(rawBrief: Brief, ctx: AgentContext): Promise<P
     feedbackEvidence ? { feedback: feedbackEvidence } : {},
   );
   let worldSeed = `produceBeat|${seed}`;
-  if (worldBp) {
-    project = withWorldTempo(project);
-    const deep = applyWorldDeep(project, worldBp, {
-      seed: worldSeed, energy, externalEvidence: generationEvidence,
+  // Monde (+ dosage fusion éventuel) en un seul endroit : prise initiale,
+  // variantes du tournoi et relance veto passent par le même chemin, donc
+  // la fusion dosée est identique partout (déterministe par graine).
+  const worldProject = (seedKey: string): { project: Project; deep: ReturnType<typeof applyWorldDeep>; dosageMessage?: string } => {
+    const base = withWorldTempo(preWorldProject);
+    const deep = applyWorldDeep(base, worldBp!, {
+      seed: seedKey, energy, externalEvidence: generationEvidence,
     });
-    project = deep.project;
+    if (!fusion?.worldBlueprintId) return { project: deep.project, deep };
+    const dosed = applyFusionDosage(base, deep.project, fusionMix, seedKey, {
+      genreName: baseGenre.name, worldName: worldBp!.name,
+    });
+    const p = dosed.project;
+    return {
+      deep,
+      dosageMessage: dosed.report.message,
+      project: {
+        ...p,
+        crew: p.crew ? {
+          ...p.crew,
+          fusion: {
+            genreA: baseGenre.id,
+            worldBlueprintId: fusion.worldBlueprintId,
+            worldName: worldBp!.name,
+            mix: fusionMix,
+            injectedNotes: dosed.report.injectedNotes,
+          },
+        } : p.crew,
+      },
+    };
+  };
+  if (worldBp) {
+    const { project: worldMade, deep, dosageMessage } = worldProject(worldSeed);
+    project = worldMade;
+    if (dosageMessage) log('harmony', 'info', dosageMessage);
     log(
       'harmony',
       'done',
@@ -544,10 +693,7 @@ export async function produceBeat(rawBrief: Brief, ctx: AgentContext): Promise<P
       for (let i = 0; i < seedKey.length; i++) { h ^= seedKey.charCodeAt(i); h = Math.imul(h, 16777619); }
       return new Rng((h >>> 0) || 1);
     };
-    const worldBase = worldBp ? withWorldTempo(preWorldProject) : preWorldProject;
-    const worldVariant = (seedKey: string): Project => applyWorldDeep(worldBase, worldBp!, {
-      seed: seedKey, energy, externalEvidence: generationEvidence,
-    }).project;
+    const worldVariant = (seedKey: string): Project => worldProject(seedKey).project;
     const repairArrangement = (p: Project, rng: Rng): Project => ({
       ...p,
       patterns: p.patterns.map((pt) => {
@@ -714,9 +860,10 @@ export async function produceBeat(rawBrief: Brief, ctx: AgentContext): Promise<P
     patternId: composed.patterns[0].id,
     reference: brief.reference,
     tasteFx: brief.taste?.fx,
+    signature: brief.signature ?? ctx.signature,
   });
   project = finished.project;
-  log('mix', 'done', `Mix réglé (${project.tracks.length} pistes).`, finished.mixLines.join('\n'));
+  log('mix', 'done', `Mix réglé (${project.tracks.length} pistes)${applied ? ` selon la grammaire ${applied.subgenre.label} (reverb ${genre.mix.reverbSize.toFixed(1)}, delay ${genre.mix.delaySteps} pas, cible ${genre.mix.lufs.toFixed(1)} LUFS)` : ''}.`, finished.mixLines.join('\n'));
   log('master', 'done', finished.lufs !== undefined ? `Volume final ${finished.lufs.toFixed(1)} LUFS (cible ${(finished.target ?? genre.mix.lufs).toFixed(1)}).` : 'Chaîne master réglée.', finished.masterLines.join('\n'));
   await yieldAndCheckAborted(ctx.signal);
 
@@ -737,8 +884,7 @@ export async function produceBeat(rawBrief: Brief, ctx: AgentContext): Promise<P
     try {
       let retry: Project;
       if (worldBp) {
-        const base = withWorldTempo(preWorldProject);
-        retry = applyWorldDeep(base, worldBp, { seed: `produceBeat|${seed}|veto1`, energy, externalEvidence: generationEvidence }).project;
+        retry = worldProject(`produceBeat|${seed}|veto1`).project;
       } else {
         const retryRng = new Rng((seed ^ 0x51ab3) >>> 0);
         retry = redoBass(redoMelody(redoHarmony(redoDrums(project, genre, retryRng, {}), genre, retryRng), genre, retryRng, {}), genre, retryRng, {});
@@ -749,6 +895,7 @@ export async function produceBeat(rawBrief: Brief, ctx: AgentContext): Promise<P
         patternId: retry.patterns[0].id,
         reference: brief.reference,
         tasteFx: brief.taste?.fx,
+        signature: brief.signature ?? ctx.signature,
       });
       retry = retryFinished.project;
       const retryReview = reviewProject(retry, { lockExpected, expectedPocket: pocketExpected(dir.feel, worldBp?.rhythm.humanizeMs) });
@@ -944,7 +1091,7 @@ function rangeOf(t: Track | undefined, fallback: [number, number]): [number, num
 function feelFor(p: Project, genre: GenreProfile): Feel {
   const base = feelOf(genre.id);
   const v = p.crew?.vision?.feel;
-  return v ? { ...base, family: v.family as Feel['family'], pocket: v.pocket, loose: v.loose, dynamics: v.dynamics, realGrooves: v.realGrooves, realFills: v.realFills } : base;
+  return v ? { ...base, family: v.family as Feel['family'], pocket: v.pocket, loose: v.loose, dynamics: v.dynamics, realGrooves: v.realGrooves, realFills: v.realFills, priors: p.crew?.worldDeep ? 0 : base.priors } : base;
 }
 
 function laneFor(p: Project, genre: GenreProfile) {
