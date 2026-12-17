@@ -51,6 +51,17 @@ export interface Settings {
    * depuis la bannière d'accueil ou les réglages.
    */
   autoCrew: boolean;
+  /**
+   * Téléchargement automatique des packs de contenu et des modèles IA
+   * locale (défaut : activé, demande de Lorenzo 2026-12-17 « sa serait
+   * bien que ce soit fait en automatique »). En arrière-plan dès
+   * l'ouverture, progression discrète, pause/annulation faciles,
+   * reprise après coupure, jamais sur données mobiles détectées ni
+   * économie de données sans son feu vert explicite.
+   */
+  autoDownloads: boolean;
+  /** Palier de contenu visé par le téléchargement automatique. */
+  autoDownloadTier: 'essentiel' | 'monde' | 'complet';
   /** Local Intelligence Max : RAG/outils/benchmarks locaux prioritaires */
   localIntelligenceEnabled: boolean;
   /** Spotify TasteBridge : Client ID public de l'app Spotify de Lorenzo */
@@ -89,6 +100,8 @@ export const DEFAULT_SETTINGS: Settings = {
   aiApiKey: '',
   autonomyLevel: 2,
   autoCrew: true,
+  autoDownloads: true,
+  autoDownloadTier: 'complet',
   localIntelligenceEnabled: true,
   spotifyClientId: '',
   spotifyRedirectUri: '',
@@ -157,6 +170,10 @@ export function normalizeSettings(raw: unknown): Settings {
       ? (p.autonomyLevel as 0 | 1 | 2 | 3 | 4) : DEFAULT_SETTINGS.autonomyLevel,
     // Absent (anciens réglages) = activée : l'automatique est le défaut.
     autoCrew: p.autoCrew !== false,
+    // Absent = activé (zéro geste par défaut) ; seul un refus explicite coupe.
+    autoDownloads: p.autoDownloads !== false,
+    autoDownloadTier: (['essentiel', 'monde', 'complet'] as const).includes(p.autoDownloadTier as 'essentiel' | 'monde' | 'complet')
+      ? (p.autoDownloadTier as 'essentiel' | 'monde' | 'complet') : DEFAULT_SETTINGS.autoDownloadTier,
     localIntelligenceEnabled: bool(p.localIntelligenceEnabled, DEFAULT_SETTINGS.localIntelligenceEnabled),
     spotifyClientId: typeof p.spotifyClientId === 'string' ? p.spotifyClientId.trim().slice(0, 128) : '',
     spotifyRedirectUri: typeof p.spotifyRedirectUri === 'string' ? p.spotifyRedirectUri.trim().slice(0, 512) : '',

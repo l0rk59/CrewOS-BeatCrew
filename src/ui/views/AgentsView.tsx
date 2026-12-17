@@ -15,7 +15,7 @@ import { CREW, type AgentEvent, type Brief, type SamplingChoice, type Structure 
 import { NOTE_NAMES_FR, SCALE_LABELS, keyLabel } from '../../core/theory';
 import type { ReferenceTrack, ScaleName } from '../../core/types';
 import { analyseReference, describeReference } from '../../audio/reference';
-import { askCrew, generateBeat, loadTaste, quickAction, rateBeat, stopCrew } from '../../state/session';
+import { generateBeat, loadTaste, quickAction, rateBeat, stopCrew } from '../../state/session';
 import { chooseAutoBrief } from '../../integration/auto-crew';
 import { useStore } from '../../state/store';
 import { modelInfo } from '../../agents/claude/models';
@@ -26,6 +26,7 @@ import { AgentAvatar, CrewPresence, CrewStrip } from './CrewPresence';
 import './agents-crew.css';
 import { PlayerB } from './PlayerB';
 import { AutoCrewBanner } from './AutoCrewBanner';
+import { CrewChat } from './CrewChat';
 
 const QUICK: Array<{ id: Parameters<typeof quickAction>[0]; label: string }> = [
   { id: 'drums', label: 'Nouvelle batterie' },
@@ -205,7 +206,6 @@ export function AgentsView() {
     const wanted = pending?.worldBlueprintId ?? crewChoice?.brief.worldBlueprintId;
     return wanted && ALL_MUSIC_BLUEPRINTS.some((b) => b.id === wanted) ? wanted : '';
   });
-  const [chat, setChat] = useState('');
   const [reference, setReference] = useState<ReferenceTrack | null>(null);
   const [refState, setRefState] = useState<{ busy: boolean; error: string }>({ busy: false, error: '' });
   const [feedFilter, setFeedFilter] = useState<FeedFilter>('tout');
@@ -286,12 +286,6 @@ export function AgentsView() {
     if (window.innerWidth < 1100) setTimeout(() => crewRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' }), 50);
   };
 
-  const send = () => {
-    const t = chat.trim();
-    if (!t || busy) return;
-    setChat('');
-    void askCrew(t);
-  };
 
   // Barre post-génération : écoute et export sans quitter l'écran Créer.
   const generated = !busy && (!!project.genre || log.some((e) => e.agent === 'producer' && e.kind === 'done'));
@@ -618,27 +612,7 @@ export function AgentsView() {
             </div>
           </div>
 
-          <div className="field">
-            <label htmlFor="cv-chat">Parler à l’équipe</label>
-            <div className="cv-chatbar">
-              <textarea
-                id="cv-chat"
-                placeholder={claudeOk ? 'Demande ce que tu veux à Maestro et son équipe…' : 'Demande un changement : « plus sombre », « refais la batterie avec plus de rolls », « passe à 150 bpm »…'}
-                value={chat}
-                onChange={(e) => setChat(e.target.value)}
-                onKeyDown={(e) => {
-                  if (e.key === 'Enter' && !e.shiftKey) {
-                    e.preventDefault();
-                    send();
-                  }
-                }}
-                rows={1}
-              />
-              <button className="btn primary" disabled={busy || !chat.trim()} onClick={send}>
-                <Icon name="send" /> Envoyer
-              </button>
-            </div>
-          </div>
+          <CrewChat />
         </section>
       </div>
     </div>
