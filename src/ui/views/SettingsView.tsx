@@ -6,7 +6,7 @@ import { keyStorageWarning } from '../../state/secret-storage';
 import { Icon } from '../Icon';
 import { UxHead } from './UxHead';
 import { grooveSummary } from '../../agents/music/groove';
-import { tasteCount } from '../../agents/taste';
+import { tasteCount, tasteRecap } from '../../agents/taste';
 import { loadTaste, resetTaste } from '../../state/session';
 import { referencesHeard } from '../../agents/music/references';
 import { ensureTrainedData } from '../../agents/trained-data';
@@ -820,8 +820,13 @@ export function SettingsView() {
           <div className="sep" />
           <h2 className="h3">Tes goûts</h2>
           <p className="small muted">
-            Après chaque beat, « J’aime » ou « Pas pour moi » apprend à Visio les sous-styles, les instruments et les tempos que tu préfères, style par style. Tout reste sur cet appareil. {tasteCount(loadTaste()) ? `${tasteCount(loadTaste())} avis enregistrés.` : 'Aucun avis pour l’instant.'}
+            Chaque verdict apprend aux agents : garder/jeter une proposition de la crew,
+            « J’aime » / « Pas pour moi », retouches demandées, verrous manuels.
+            Tout reste sur cet appareil. {tasteCount(loadTaste()) ? `${tasteCount(loadTaste())} avis enregistrés.` : 'Aucun avis pour l’instant.'}
           </p>
+          <ul className="small" aria-label="Ce que les agents ont appris de toi">
+            {tasteRecap(loadTaste()).map((line) => <li key={line}>{line}</li>)}
+          </ul>
           <div className="row wrap">
             <button className="chip" onClick={() => { resetTaste(); useStore.getState().toast('Goûts effacés : Visio repart de zéro.'); }}>Effacer mes goûts</button>
           </div>
