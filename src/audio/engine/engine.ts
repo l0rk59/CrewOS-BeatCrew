@@ -12,6 +12,8 @@ import { Scheduler } from './scheduler';
 import { disconnectWhenEnded, playBuffer, type Voice } from './voices';
 import { clampSeekStep, GenerationGate, resyncStep } from './transport';
 import { banks } from '../banks';
+import { drumSound } from '../../core/presets';
+import { nextBarStep, transitionPlan, type LiveTransitionKind } from '../../integration/live';
 
 type Listener = () => void;
 
@@ -45,6 +47,10 @@ export class AudioEngine {
   mode: PlayMode = 'pattern';
   patternId: string | undefined;
   metronome = false;
+  /** pattern en attente de lancement quantifié à la mesure (live, point 4) */
+  pendingPattern: { patternId: string; atStep: number } | null = null;
+  /** boucle de section en mode morceau (live, point 4), pas absolus */
+  loopRange: { from: number; to: number } | null = null;
   private suspendTimer: ReturnType<typeof setTimeout> | null = null;
   /** le gate master est ouvert (false après un stop depuis la pause) */
   private gateOpen = true;
@@ -179,6 +185,8 @@ export class AudioEngine {
       }
       this.mode = mode;
       this.patternId = patternId;
+      this.pendingPattern = null;
+      this.loopRange = null;
       this.bpm = project.bpm;
       this.tempoSnapshot = { bpm: project.bpm, tempoMap: project.tempoMap };
       this.clipFresh = true;
@@ -204,6 +212,8 @@ export class AudioEngine {
   }
 
   stop(): void {
+    this.pendingPattern = null;
+    this.loopRange = null;
     // invalidate any start still warming up: it must not begin after this
     this.gate.invalidate();
     this.startingToken = null;
@@ -401,8 +411,18 @@ export class AudioEngine {
       // the automation windows in between were never scheduled: start fresh
       this.autoFresh = true;
     }
-    const untilStep = this.stepAtTime(ctx.currentTime + LOOKAHEAD);
-    if (untilStep <= this.nextStep) return;
+    let untilStep = this.stepAtTime(ctx.currentTime + LOOKAHEAD);
+    // Live : ne jamais planifier au-delà de la bascule quantifiée ni de
+    // la fin de boucle de section — les notes d'après appartiennent au
+    // nouveau pattern / au début de la boucle.
+    if (this.pendingPattern) untilStep = Math.min(untilStep, this.pendingPattern.atStep);
+    if (this.loopRange && this.mode === 'song' && this.nextStep < this.loopRange.to) {
+      untilStep = Math.min(untilStep, this.loopRange.to);
+    }
+    if (untilStep <= this.nextStep) {
+      this.maybeLiveSwitch(project);
+      return;
+    }
     const L = Math.max(1, this.loopLen);
     let a = this.nextStep;
     while (a < untilStep) {
@@ -428,6 +448,113 @@ export class AudioEngine {
       a = b;
     }
     this.nextStep = untilStep;
+    this.maybeLiveSwitch(project);
+  }
+
+  /**
+   * Bascule live à la mesure (pattern en attente) ou rebouclage de
+   * section, sans couper les queues : ré-ancrage exact sur le temps
+   * fort, puis planification immédiate du nouveau départ dans la
+   * fenêtre d'avance. Aucune note de l'ancien pattern n'a été
+   * planifiée au-delà de la frontière (plafond dans tick).
+   */
+  private maybeLiveSwitch(project: Project): void {
+    if (!this.playing || !this.ctx) return;
+    if (this.pendingPattern && this.nextStep >= this.pendingPattern.atStep) {
+      const atTime = this.stepTime(this.pendingPattern.atStep);
+      const patternId = this.pendingPattern.patternId;
+      this.pendingPattern = null;
+      this.loopRange = null;
+      this.mode = 'pattern';
+      this.patternId = patternId;
+      this.loopLen = playLength(project, 'pattern', patternId);
+      this.anchorTime = atTime;
+      this.anchorStep = 0;
+      this.nextStep = 0;
+      this.autoFresh = true;
+      this.clipFresh = true;
+      this.emit();
+      this.tick();
+      return;
+    }
+    if (this.loopRange && this.mode === 'song' && this.nextStep >= this.loopRange.to) {
+      const atTime = this.stepTime(this.loopRange.to);
+      this.anchorTime = atTime;
+      this.anchorStep = this.loopRange.from;
+      this.nextStep = this.loopRange.from;
+      this.autoFresh = true;
+      this.clipFresh = true;
+      this.emit();
+      this.tick();
+    }
+  }
+
+  /**
+   * Lance un pattern quantifié à la prochaine mesure (live). À
+   * l'arrêt, démarre tout de suite. Retourne le pas de bascule, ou
+   * -1 si démarrage immédiat.
+   */
+  queuePattern(patternId: string): number {
+    if (!this.playing || this.paused) {
+      void this.play('pattern', patternId, 0, 0);
+      return -1;
+    }
+    const atStep = nextBarStep(Math.max(this.nextStep, this.absolutePosition()));
+    this.pendingPattern = { patternId, atStep };
+    this.emit();
+    return atStep;
+  }
+
+  cancelQueuedPattern(): void {
+    if (this.pendingPattern) { this.pendingPattern = null; this.emit(); }
+  }
+
+  /** Boucle une section du morceau (null = lecture normale). */
+  setLoopRange(range: { from: number; to: number } | null): void {
+    this.loopRange = range && range.to > range.from ? range : null;
+    this.emit();
+  }
+
+  /**
+   * Transition DJ directe, quantifiée : filtre master, riser et/ou
+   * impact synthétisés, blanc de drop sur le gate — planifiés sur
+   * l'horloge audio au prochain temps fort. Faux si pas en lecture.
+   */
+  liveTransition(kind: LiveTransitionKind): boolean {
+    if (!this.playing || this.paused || !this.ctx || !this.graph || !this.cache) return false;
+    const plan = transitionPlan(kind);
+    const startStep = nextBarStep(Math.max(this.nextStep, this.absolutePosition()));
+    const endStep = startStep + plan.bars * 16;
+    const t0 = Math.max(this.ctx.currentTime, this.stepTime(startStep));
+    const t1 = this.stepTime(endStep);
+    if (plan.sweep) {
+      const sweep = this.graph.master.sweep.frequency;
+      sweep.cancelScheduledValues(t0);
+      sweep.setValueAtTime(plan.sweep[0], t0);
+      sweep.exponentialRampToValueAtTime(Math.max(40, plan.sweep[1]), Math.max(t0 + 0.05, t1 - 0.02));
+      sweep.setValueAtTime(20000, t1);
+    }
+    if (plan.riser) {
+      const seconds = Math.max(0.2, t1 - t0);
+      const buf = this.cache.drum(drumSound('riser', { decay: Math.max(0.2, Math.min(3, seconds / 3.2)), seed: 9 }));
+      playBuffer(this.ctx, this.graph.fxInput, buf, { when: t0, rate: 1, gain: 0.8 });
+    }
+    if (plan.dropLastBeat) {
+      const beatSec = (t1 - t0) / (plan.bars * 4);
+      const gate = this.graph.master.gate.gain;
+      gate.cancelScheduledValues(t1 - beatSec);
+      gate.setValueAtTime(1, Math.max(this.ctx.currentTime, t1 - beatSec));
+      gate.linearRampToValueAtTime(0.0001, t1 - beatSec + 0.015);
+      gate.setValueAtTime(0.0001, Math.max(t1 - beatSec + 0.015, t1 - 0.01));
+      gate.linearRampToValueAtTime(1, t1 + 0.01);
+      this.gateOpen = true;
+    }
+    if (plan.impact) {
+      const buf = this.cache.drum(drumSound('impact', { seed: 11 }));
+      playBuffer(this.ctx, this.graph.fxInput, buf, { when: t1, rate: 1, gain: 0.9 });
+    }
+    this.emit();
+    return true;
   }
 
   /** The count-in: one click per beat, the first of each bar higher. */
@@ -500,6 +627,11 @@ export class AudioEngine {
     });
   }
 
+  /** Inclinaison du téléphone → filtre/pan master live ; null = neutre. */
+  setLiveTilt(filter01: number | null, pan = 0): void {
+    this.graph?.master.liveTilt(filter01, pan);
+  }
+
   stopPreview(): void {
     if (this.previewVoice && this.ctx) this.previewVoice.choke(this.ctx.currentTime);
     this.previewVoice = null;
@@ -522,6 +654,22 @@ export class AudioEngine {
     return peakLevel(this.meterBuf);
   }
 
+  /** Niveau RMS master réel en dBFS (après volume + plafond confort), pour HearingGuard. */
+  masterRmsDb(): number {
+    if (!this.graph) return -Infinity;
+    const buf = new Float32Array(2048);
+    this.graph.master.analyser.getFloatTimeDomainData(buf);
+    let sum = 0;
+    for (const v of buf) sum += v * v;
+    const rms = Math.sqrt(sum / buf.length);
+    return rms > 0 ? 20 * Math.log10(rms) : -Infinity;
+  }
+
+  /** Plafond de confort HearingGuard (dB d'atténuation ≤0, null = aucun). */
+  setComfortCapDb(db: number | null): void {
+    this.graph?.master.setComfortCapDb(db);
+  }
+
   /**
    * A stream of the master output (resampling to the microphone recorder).
    * One destination is created and reused: connecting a fresh one on every
@@ -531,12 +679,12 @@ export class AudioEngine {
   masterStream(): MediaStream | null {
     if (!this.ctx || !this.graph) return null;
     if (this.streamDest && this.streamDest.stream.getAudioTracks().some((t) => t.readyState === 'ended')) {
-      this.graph.master.output.disconnect(this.streamDest);
+      this.graph.master.comfort.disconnect(this.streamDest);
       this.streamDest = null;
     }
     if (!this.streamDest) {
       this.streamDest = this.ctx.createMediaStreamDestination();
-      this.graph.master.output.connect(this.streamDest);
+      this.graph.master.comfort.connect(this.streamDest);
     }
     return this.streamDest.stream;
   }

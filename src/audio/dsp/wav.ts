@@ -16,11 +16,15 @@ export interface WavInfo {
   software?: string;
   /** ICRD, YYYY-MM-DD */
   date?: string;
+  /** ICOP */
+  copyright?: string;
+  /** ISRC (extension LIST/INFO lue par les outils pro) */
+  isrc?: string;
 }
 
 function infoChunk(info: WavInfo): Uint8Array {
   const fields: Array<[string, string | undefined]> = [
-    ['INAM', info.title], ['IART', info.artist], ['IGNR', info.genre], ['ICMT', info.comment], ['ISFT', info.software], ['ICRD', info.date],
+    ['INAM', info.title], ['IART', info.artist], ['IGNR', info.genre], ['ICMT', info.comment], ['ISFT', info.software], ['ICRD', info.date], ['ICOP', info.copyright], ['ISRC', info.isrc],
   ];
   const enc = new TextEncoder();
   const parts: Uint8Array[] = [];

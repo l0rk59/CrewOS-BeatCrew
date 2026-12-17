@@ -462,6 +462,8 @@ export interface VoiceProcessReport {
   peakBeforeDb: number;
   peakAfterDb: number;
   steps: string[];
+  /** limites mesurées de cette prise (silence, clipping, non-voisé) */
+  warnings: string[];
 }
 
 /**
@@ -474,14 +476,27 @@ export function processVoice(
   audio: AudioData, settings: AudioTrackSettings, key: KeySignature,
 ): { audio: AudioData; report: VoiceProcessReport } {
   const steps: string[] = [];
+  const warnings: string[] = [];
   const peakBefore = Math.max(...audio.channels.map((c) => peakOf(c)), 1e-9);
+  const seconds = (audio.channels[0]?.length ?? 0) / Math.max(1, audio.sampleRate);
+  if (seconds < 0.15) warnings.push('prise très courte (< 0,15 s) : traitement minimal');
+  if (peakBefore < 0.005) warnings.push('prise quasi silencieuse : vérifie le micro et le gain d’entrée');
+  if (peakBefore > 0.99) warnings.push('prise clippée (crête > -0,1 dB) : baisse le gain d’entrée, la distorsion ne se répare pas');
   let current = cloneAudio(audio);
   if (settings.denoise > 0.01) { current = denoiseAudio(current, settings.denoise); steps.push(`denoise ${Math.round(settings.denoise * 100)} %`); }
   if (settings.deesser > 0.01) { current = deessAudio(current, settings.deesser); steps.push(`de-esser ${Math.round(settings.deesser * 100)} %`); }
   if (settings.autoLevel) { current = autoLevelAudio(current); steps.push('niveau auto -18 dBFS RMS'); }
   let meanCorrectionCents = 0;
   let frames = trackF0(current);
-  if (settings.pitchCorrect.enabled && settings.pitchCorrect.strength > 0.01) {
+  // Non-voisé (bruit, percussion, silence) : corriger/harmoniser une F0
+  // absente fabriquerait des artefacts. On saute et on le dit.
+  const voicedBefore = f0Summary(frames).voicedRatio;
+  const unvoiced = voicedBefore < 0.08;
+  if (unvoiced && (settings.pitchCorrect.enabled || settings.harmonies.third > 0.01
+    || settings.harmonies.fifth > 0.01 || settings.harmonies.octave > 0.01)) {
+    warnings.push('voix chantée/parlée non détectée : correction et harmonies sautées (pas d’artefact fabriqué)');
+  }
+  if (!unvoiced && settings.pitchCorrect.enabled && settings.pitchCorrect.strength > 0.01) {
     const corrected = correctPitchToScale(current, key, settings.pitchCorrect.strength, settings.pitchCorrect.retuneMs);
     current = corrected.audio;
     meanCorrectionCents = corrected.meanCorrectionCents;
@@ -489,7 +504,7 @@ export function processVoice(
     steps.push(`correction gamme ${Math.round(settings.pitchCorrect.strength * 100)} % (${meanCorrectionCents.toFixed(0)} cents moy.)`);
   }
   const h = settings.harmonies;
-  if (h.third > 0.01 || h.fifth > 0.01 || h.octave > 0.01) {
+  if (!unvoiced && (h.third > 0.01 || h.fifth > 0.01 || h.octave > 0.01)) {
     current = addHarmonies(current, key, h);
     steps.push('harmonies tierce/quinte/octave');
   }
@@ -505,7 +520,7 @@ export function processVoice(
       medianF0: summary.medianF0, voicedRatio: summary.voicedRatio,
       meanCorrectionCents, rating: rateTake(audio),
       peakBeforeDb: 20 * Math.log10(peakBefore), peakAfterDb: 20 * Math.log10(peakAfter),
-      steps,
+      steps, warnings,
     },
   };
 }
