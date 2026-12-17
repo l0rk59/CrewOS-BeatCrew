@@ -34,6 +34,15 @@ function timbreWave(ctx: BaseAudioContext, timbre: Timbre, pitch: number): { wav
 }
 
 
+/** Constantes anti-cartoon 808/log drum (exportées pour tests ciblés).
+ * Itération v3 mesurée : fondamental ~49 Hz = 57 % de l'énergie du mix,
+ * 60-120 Hz à 10 % contre 28 % en référence trap. Les harmoniques 2/3
+ * deviennent de vraies composantes (sinus 0,36/0,18, fondamental 0,80)
+ * pour répartir l'énergie vers 60-500 Hz au lieu de la concentrer
+ * sous 60 Hz ; tau resserré 0,25-0,36 s. */
+export const BASS_808 = { gritHighpassHz: 150, tauMin: 0.25, tauMax: 0.36, fund: 0.8, harm2: 0.36, harm3: 0.18 } as const;
+export const LOG_DRUM = { dropSemitones: 4, dropTau: 0.035, knockHz: 580, knockGain: 0.45, bodyHz: 250 } as const;
+
 export interface Voice {
   /** scheduled end of the sound (context time) */
   end: number;
@@ -246,7 +255,7 @@ export function playZone(ctx: BaseAudioContext, dest: AudioNode, patch: ZoneTone
     const filt = ctx.createBiquadFilter();
     filt.type = patch.filterType;
     filt.Q.value = patch.reso;
-    filt.frequency.value = Math.min(18000, patch.cutoff * (keyTrack ? Math.pow(f / 261.6, 0.3) : 1) * (0.8 + 0.4 * n.vel));
+    filt.frequency.value = Math.min(18000, patch.cutoff * (keyTrack ? Math.pow(f / 261.6, 0.3) : 1) * (0.65 + 0.7 * Math.pow(n.vel, 1.5)));
     filt.connect(dest);
     input = filt;
     nodes.push(filt);
@@ -264,27 +273,40 @@ export function playZone(ctx: BaseAudioContext, dest: AudioNode, patch: ZoneTone
   src.playbackRate.value = Math.max(0.05, Math.min(16, zoneRate(z, n.pitch)));
   const start = Math.max(0, Math.min(buffer.length - 2, z.start)) / sr;
   const endFrame = z.end < 0 ? buffer.length : Math.max(z.start + 2, Math.min(buffer.length, z.end));
-  const looped = z.loop && z.loopEnd > z.loopStart + 8 && z.loopEnd <= buffer.length;
+  // loopEnd 0 (SFZ sans loop_end) = boucler jusqu'à la fin du sample
+  const loopEndFrame = z.loopEnd > z.loopStart + 8 ? Math.min(z.loopEnd, buffer.length) : buffer.length;
+  const looped = z.loop && loopEndFrame > z.loopStart + 8;
   if (looped) {
     src.loop = true;
     src.loopStart = z.loopStart / sr;
-    src.loopEnd = z.loopEnd / sr;
+    src.loopEnd = loopEndFrame / sr;
   }
   const env = ctx.createGain();
-  const level = dbToGain(patch.gain - z.attenuation) * (0.15 + 0.85 * n.vel * n.vel) * 0.7;
+  // SFZ : gain signé (volume + calibration) et courbe amp_veltrack ;
+  // SF2/SF3 : atténuation et courbe historique, inchangées
+  const velCurve = z.velTrack !== undefined
+    ? Math.pow(Math.max(0.001, Math.min(1, n.vel)), 1.5 * z.velTrack)
+    : 0.15 + 0.85 * n.vel * n.vel;
+  const level = dbToGain(patch.gain - z.attenuation + (z.gainDb ?? 0)) * velCurve * 0.7;
   const when = n.when;
   const end = Math.max(when + 0.01, n.end);
   // the track can soften the attack (swells), never sharpen the recording
   const attack = Math.max(0.001, Math.min(4, Math.max(z.attack, patch.attack)));
   const hold = Math.min(4, z.hold);
-  const release = Math.max(0.02, Math.min(6, Math.max(z.release, patch.release * 0.5)));
+  // release SFZ non clampée à 6 s (releaseCap=30) : la relâche longue
+  // d'un instrument enregistré fait partie du son adulte
+  const release = Math.max(0.02, Math.min(z.releaseCap ?? 6, Math.max(z.release, patch.release * 0.5)));
   env.gain.setValueAtTime(0, when);
   env.gain.linearRampToValueAtTime(level, when + attack);
   env.gain.setValueAtTime(level, when + attack + hold);
   env.gain.setTargetAtTime(level * z.sustain, when + attack + hold, Math.max(0.005, z.decay / 3));
-  // a sample without a loop ends when it ends
-  const natural = looped ? Infinity : when + (endFrame / sr - start) / src.playbackRate.value;
-  const releaseAt = Math.min(end, natural);
+  // a sample without a loop ends when it ends ; one_shot (SFZ) ignore
+  // la fin de note et va au bout du sample, comme un coup de batterie.
+  // loop_sustain : WebAudio ne sait pas sortir de la boucle à la
+  // relâche (loop n'est pas un AudioParam) ; la boucle continue sous
+  // le fondu de release, différence inaudible sous le fondu, dite ici.
+  const natural = looped && !z.oneShot ? Infinity : when + (endFrame / sr - start) / src.playbackRate.value;
+  const releaseAt = z.oneShot ? natural : Math.min(end, natural);
   env.gain.setTargetAtTime(0, releaseAt, release / 3);
   const stopAt = Math.min(natural, releaseAt + release * 2.5) + 0.02;
   src.connect(env).connect(input);
@@ -320,7 +342,8 @@ export function playModel(ctx: BaseAudioContext, dest: AudioNode, patch: SynthPa
     const filt = ctx.createBiquadFilter();
     filt.type = patch.filterType;
     filt.Q.value = patch.reso;
-    filt.frequency.value = Math.min(18000, patch.cutoff * Math.pow(f / 261.6, 0.3) * (0.8 + 0.4 * n.vel));
+    // brillance continue selon la vélocité (pas de saut de couche)
+    filt.frequency.value = Math.min(18000, patch.cutoff * Math.pow(f / 261.6, 0.3) * (0.65 + 0.7 * Math.pow(n.vel, 1.5)));
     filt.connect(dest);
     input = filt;
     nodes.push(filt);
@@ -579,38 +602,72 @@ export function playBass(ctx: BaseAudioContext, dest: AudioNode, patch: BassPatc
   let relTau = 0.02;
 
   switch (patch.type) {
-    case '808': {
-      const o = addOsc('sine', 1, 1);
-      addOsc('triangle', 2, 0.12);
+    case '808':
+    case '808par': {
+      // anti-cartoon : sub propre intact + copie saturée en parallèle
+      // passe-haut 150 Hz (le grit vit au-dessus du sub, mono et net en
+      // dessous) + harmoniques 2/3 discrètes pour exister sur petit
+      // haut-parleur sans gonfler le 20-60 Hz. Tau borné 0,28-0,40 s :
+      // avant decay/3,2 tenait ~0,47 s et le sub écrasait la mesure.
+      if (chainIn !== env) (chainIn as WaveShaperNode).curve = null; // pas de saturation série du sub
+      const o = addOsc('sine', 1, BASS_808.fund);
+      addOsc('sine', 2, BASS_808.harm2);
+      addOsc('sine', 3, BASS_808.harm3);
       o.frequency.setValueAtTime(f * (1 + patch.punch * 1.2), when);
       o.frequency.setTargetAtTime(f, when, 0.012);
-      lp.frequency.value = 700 + patch.tone * 5500;
+      const grit = ctx.createOscillator();
+      grit.type = 'sawtooth';
+      grit.frequency.value = f;
+      const shaper = ctx.createWaveShaper();
+      shaper.curve = driveCurve(Math.min(1, 0.3 + patch.drive * 0.7));
+      shaper.oversample = '2x';
+      const gritHp = ctx.createBiquadFilter();
+      gritHp.type = 'highpass';
+      gritHp.frequency.value = BASS_808.gritHighpassHz;
+      const gritGain = ctx.createGain();
+      gritGain.gain.value = (patch.type === '808par' ? 0.16 : 0.08) + patch.drive * 0.32;
+      grit.connect(shaper).connect(gritHp).connect(gritGain).connect(mix);
+      nodes.push(grit, shaper, gritHp, gritGain);
+      oscs.push({ node: grit, mult: 1 });
+      sources.push(grit);
+      lp.frequency.value = 900 + patch.tone * 5000;
       env.gain.setValueAtTime(0, when);
       env.gain.linearRampToValueAtTime(peak, when + 0.004);
-      env.gain.setTargetAtTime(0, when + 0.06, Math.max(0.05, patch.decay / 3.2));
+      env.gain.setTargetAtTime(0, when + 0.06, Math.max(BASS_808.tauMin, Math.min(BASS_808.tauMax, patch.decay / 4.2)));
       relTau = 0.025;
       break;
     }
     case 'log': {
+      // anti-cartoon : chute de 4 demi-tons en tau ~35 ms (avant ×1,9 en
+      // 8 ms = laser de jeu vidéo), knock bois 580 Hz gain 0,45, corps
+      // résonant 250 Hz — un tronc creux frappé, pas un bip
       const o = addOsc('sine', 1, 1);
-      addOsc('triangle', 2, 0.28);
-      // the wooden knock of the log drum on top of its tone
+      addOsc('triangle', 2, 0.22);
+      addOsc('sine', 3.01, 0.08);
       const knock = ctx.createBufferSource();
       knock.buffer = noise;
       const kb = ctx.createBiquadFilter();
       kb.type = 'bandpass';
-      kb.frequency.value = 850;
-      kb.Q.value = 2.5;
+      kb.frequency.value = LOG_DRUM.knockHz;
+      kb.Q.value = 1.8;
       const kg = ctx.createGain();
-      kg.gain.setValueAtTime(0.9 * n.vel, when);
-      kg.gain.setTargetAtTime(0, when, 0.009);
+      kg.gain.setValueAtTime(LOG_DRUM.knockGain * n.vel, when);
+      kg.gain.setTargetAtTime(0, when, 0.014);
       knock.connect(kb).connect(kg).connect(mix);
       nodes.push(knock, kb, kg);
       sources.push(knock);
-      addOsc('sine', 3.01, 0.12);
-      o.frequency.setValueAtTime(f * 1.9, when);
-      o.frequency.setTargetAtTime(f, when, 0.008);
-      lp.frequency.value = 1300 + patch.tone * 3000;
+      const body = ctx.createOscillator();
+      body.type = 'sine';
+      body.frequency.value = LOG_DRUM.bodyHz;
+      const bg = ctx.createGain();
+      bg.gain.setValueAtTime(0.22 * n.vel, when);
+      bg.gain.setTargetAtTime(0, when, 0.05);
+      body.connect(bg).connect(mix);
+      nodes.push(body, bg);
+      sources.push(body);
+      o.frequency.setValueAtTime(f * Math.pow(2, LOG_DRUM.dropSemitones / 12), when);
+      o.frequency.setTargetAtTime(f, when, LOG_DRUM.dropTau);
+      lp.frequency.value = 1100 + patch.tone * 2600;
       env.gain.setValueAtTime(0, when);
       env.gain.linearRampToValueAtTime(peak, when + 0.002);
       env.gain.setTargetAtTime(0, when + 0.01, Math.max(0.03, patch.decay / 3.5));
@@ -794,9 +851,14 @@ export function playBass(ctx: BaseAudioContext, dest: AudioNode, patch: BassPatc
       break;
     }
     case 'muted': {
-      // paume sur les cordes : thump grave court, presque pas d'harmoniques
-      addOsc('sine', 1, 0.95);
-      addOsc('triangle', 1, 0.35);
+      // paume sur les cordes : thump grave court. Harmoniques 2/3
+      // réelles (audit v3 afro : sub 52 % contre cible 25-40, corps
+      // 60-120 famélique) : la corde mutée chante quand même à
+      // l'octave, sinon tout son poids tombe sous 60 Hz.
+      addOsc('sine', 1, 0.85);
+      addOsc('triangle', 1, 0.3);
+      addOsc('sine', 2, 0.32);
+      addOsc('sine', 3, 0.13);
       lp.frequency.value = 320 + patch.tone * 700;
       const thump = ctx.createBufferSource();
       thump.buffer = noise;
@@ -830,41 +892,13 @@ export function playBass(ctx: BaseAudioContext, dest: AudioNode, patch: BassPatc
       nodes.push(mod, modGain);
       oscs.push({ node: mod, mult: 3.97 });
       sources.push(mod);
-      carrier.frequency.setValueAtTime(f * 1.7, when);
-      carrier.frequency.setTargetAtTime(f, when, 0.009);
+      carrier.frequency.setValueAtTime(f * Math.pow(2, 4.5 / 12), when);
+      carrier.frequency.setTargetAtTime(f, when, 0.032);
       lp.frequency.value = 1500 + patch.tone * 3200;
       env.gain.setValueAtTime(0, when);
       env.gain.linearRampToValueAtTime(peak, when + 0.002);
       env.gain.setTargetAtTime(0, when + 0.01, Math.max(0.03, patch.decay / 3.4));
       relTau = 0.03;
-      break;
-    }
-    case '808par': {
-      // 808 saturation PARALLÈLE : sub propre intact + copie saturée
-      // filtrée en parallèle (le grave reste mono et net, le grit dessus)
-      const o = addOsc('sine', 1, 1);
-      o.frequency.setValueAtTime(f * (1 + patch.punch * 1.1), when);
-      o.frequency.setTargetAtTime(f, when, 0.012);
-      const grit = ctx.createOscillator();
-      grit.type = 'sawtooth';
-      grit.frequency.value = f;
-      const shaper = ctx.createWaveShaper();
-      shaper.curve = driveCurve(Math.min(1, 0.35 + patch.drive * 0.65));
-      shaper.oversample = '2x';
-      const gritHp = ctx.createBiquadFilter();
-      gritHp.type = 'highpass';
-      gritHp.frequency.value = 180;
-      const gritGain = ctx.createGain();
-      gritGain.gain.value = 0.12 + patch.drive * 0.4;
-      grit.connect(shaper).connect(gritHp).connect(gritGain).connect(mix);
-      nodes.push(grit, shaper, gritHp, gritGain);
-      oscs.push({ node: grit, mult: 1 });
-      sources.push(grit);
-      lp.frequency.value = 900 + patch.tone * 6000;
-      env.gain.setValueAtTime(0, when);
-      env.gain.linearRampToValueAtTime(peak, when + 0.004);
-      env.gain.setTargetAtTime(0, when + 0.06, Math.max(0.05, patch.decay / 3.2));
-      relTau = 0.025;
       break;
     }
   }
