@@ -250,7 +250,7 @@ describe('façade runtime', () => {
     expect(workers).toHaveLength(0);
     const state = await probeModelState('e5-small');
     expect(state.status).toBe('unavailable');
-    expect(state.reason).toMatch(/non téléchargé/);
+    expect(state.reason).toMatch(/pas encore téléchargé.*automatiquement/);
   });
 
   it('timeout : worker terminé, erreur dite', async () => {

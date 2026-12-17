@@ -72,11 +72,11 @@ describe('pipeline : rack avant mix/master mesurés, livré = mesuré', () => {
       },
       { log: () => undefined, samples: new SampleStore(), effectsRack: defaultEffectsRackState() },
     );
-    // Palette mix flamenco : decay 2 s, pré-delay 30 ms, delay 0,5 → 2 pas.
-    expect(project.fx.reverbSize).toBe(2);
-    expect(project.fx.reverbPredelayMs).toBe(30);
+    // Palette mix flamenco : decay 1,6 s, pré-delay 24 ms, delay 0,5 → 2 pas.
+    expect(project.fx.reverbSize).toBe(1.6);
+    expect(project.fx.reverbPredelayMs).toBe(24);
     expect(project.fx.delaySteps).toBe(2);
-    expect(project.fx.delayFeedback).toBe(0.24);
+    expect(project.fx.delayFeedback).toBe(0.14);
   });
 
   it('suggestions genre-aware, sans confiance inventée', () => {
