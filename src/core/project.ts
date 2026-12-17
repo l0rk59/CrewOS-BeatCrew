@@ -1098,6 +1098,13 @@ function cleanCrew(x: unknown): CrewMeta | undefined {
   }
   const reference = cleanReference(x.reference);
   const progression = optStr(x.progression, 500);
+  const veto = cleanVeto(x.veto);
+  const worldDeep = cleanWorldDeep(x.worldDeep);
+  const tournament = cleanTournament(x.tournament);
+  const sub = isRecord(x.subgenre) ? x.subgenre : null;
+  const free = isRecord(x.free) && Array.isArray(x.free.sources) ? x.free : null;
+  const fusion = isRecord(x.fusion) ? x.fusion : null;
+  const album = isRecord(x.album) ? x.album : null;
   const ear = isRecord(x.ear)
     ? {
         valence: num(x.ear.valence, 0, -1, 1),
@@ -1106,40 +1113,52 @@ function cleanCrew(x: unknown): CrewMeta | undefined {
         color: num(x.ear.color, 0, 0, 1),
       }
     : undefined;
-  return {
+  const subgenre = sub && optStr(sub.id, 60) ? {
+    id: optStr(sub.id, 60) as string,
+    family: str(sub.family, '', 40), label: str(sub.label, '', 120),
+    intensity: num(sub.intensity, 0.7, 0, 1), locked: sub.locked === true,
+    source: oneOf(sub.source, ['utilisateur', 'prompt', 'automatique', 'goût'] as const, 'automatique'),
+    grammar: strList(sub.grammar, 16, 120),
+  } : undefined;
+  const freeMeta = free ? {
+    sources: (free.sources as unknown[]).slice(0, 4).flatMap((v) => {
+      const id = isRecord(v) ? optStr(v.id, 80) : undefined;
+      return id ? [{
+        kind: oneOf((v as Record<string, unknown>).kind,
+          ['genre', 'subgenre', 'world'] as const, 'genre'),
+        id, share: num((v as Record<string, unknown>).share, 0, 0, 1),
+      }] : [];
+    }),
+    label: str(free.label, '', 160), mood: str(free.mood, '', 40),
+  } : undefined;
+  const fusionMeta = fusion && optStr(fusion.genreA, 60) ? {
+    genreA: optStr(fusion.genreA, 60) as string,
+    genreB: optStr(fusion.genreB, 60),
+    worldBlueprintId: optStr(fusion.worldBlueprintId, 80),
+    worldName: optStr(fusion.worldName, 120),
+    mix: num(fusion.mix, 0.5, 0, 1),
+    injectedNotes: typeof fusion.injectedNotes === 'number'
+      ? int(fusion.injectedNotes, 0, 0, 100000) : undefined,
+  } : undefined;
+  const albumMeta = album && optStr(album.title, 160) ? {
+    title: optStr(album.title, 160) as string,
+    index: int(album.index, 1, 1, 99), total: int(album.total, 1, 1, 99),
+    role: str(album.role, '', 80),
+    interlude: album.interlude === true ? true : undefined,
+  } : undefined;
+  const out: CrewMeta = {
     energy: num(x.energy, 0.5, 0, 1),
     complexity: num(x.complexity, 0.5, 0, 1),
     seed: int(x.seed, 1, 0, 4294967295),
     structure: x.structure === 'song' ? 'song' : 'loop',
-    ...(dig ? { dig } : {}),
-    ...(vision ? { vision } : {}),
-    ...(review ? { review } : {}),
-    ...(cleanVeto(x.veto) ? { veto: cleanVeto(x.veto) } : {}),
-    ...(reference ? { reference } : {}),
-    ...(progression ? { progression } : {}),
-    ...(isRecord(x.fusion) && optStr(x.fusion.genreA, 60) ? {
-      fusion: {
-        genreA: optStr(x.fusion.genreA, 60) as string,
-        ...(optStr(x.fusion.genreB, 60) ? { genreB: optStr(x.fusion.genreB, 60) as string } : {}),
-        ...(optStr(x.fusion.worldBlueprintId, 80) ? { worldBlueprintId: optStr(x.fusion.worldBlueprintId, 80) as string } : {}),
-        ...(optStr(x.fusion.worldName, 120) ? { worldName: optStr(x.fusion.worldName, 120) as string } : {}),
-        mix: num(x.fusion.mix, 0.5, 0, 1),
-        ...(typeof x.fusion.injectedNotes === 'number' ? { injectedNotes: int(x.fusion.injectedNotes, 0, 0, 100000) } : {}),
-      },
-    } : {}),
-    ...(isRecord(x.album) && optStr(x.album.title, 160) ? {
-      album: {
-        title: optStr(x.album.title, 160) as string,
-        index: int(x.album.index, 1, 1, 99),
-        total: int(x.album.total, 1, 1, 99),
-        role: str(x.album.role, '', 80),
-        ...(x.album.interlude === true ? { interlude: true } : {}),
-      },
-    } : {}),
-    ...(ear ? { ear } : {}),
-    ...(cleanWorldDeep(x.worldDeep) ? { worldDeep: cleanWorldDeep(x.worldDeep) } : {}),
-    ...(cleanTournament(x.tournament) ? { tournament: cleanTournament(x.tournament) } : {}),
   };
+  for (const [k, v] of Object.entries({
+    dig, vision, review, veto, reference, progression, subgenre,
+    free: freeMeta, fusion: fusionMeta, album: albumMeta, ear, worldDeep, tournament,
+  })) {
+    if (v !== undefined) (out as unknown as Record<string, unknown>)[k] = v;
+  }
+  return out;
 }
 
 /** Journal de tournoi relu du stockage/import : borné, formes connues. */
