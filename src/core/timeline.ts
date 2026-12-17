@@ -22,8 +22,8 @@ export type PlayMode = 'pattern' | 'song';
  * comprises). Le premier temps kick/basse et la première boucle
  * restent intacts : c'est l'ancre.
  */
-export const LOOP_VEL_MAX = 0.06;
-export const LOOP_OFFSET_MAX = 0.014;
+export const LOOP_VEL_MAX = 0.1;
+export const LOOP_OFFSET_MAX = 0.032;
 
 function loopHash(seed: string): number {
   let h = 2166136261;
@@ -47,17 +47,17 @@ export function loopVariation(
   // (signe opposé placement/dynamique, corrélation négative mesurée).
   const offset = anchor
     ? 0
-    : Math.max(-LOOP_OFFSET_MAX, Math.min(LOOP_OFFSET_MAX, -arc * 0.009 + (r1 - 0.5) * 0.008));
+    : Math.max(-LOOP_OFFSET_MAX, Math.min(LOOP_OFFSET_MAX, -arc * 0.02 + (r1 - 0.5) * 0.016));
   // Dynamique : même arc (la boucle respire d'un bloc), réponse au
   // placement, résidu indépendant réduit de moitié.
   const velFactor = Math.max(
     1 - LOOP_VEL_MAX,
-    Math.min(1 + LOOP_VEL_MAX, 1 + arc * 0.03 - offset * 1.6 + (r2 - 0.5) * 0.03),
+    Math.min(1 + LOOP_VEL_MAX, 1 + arc * 0.05 - offset * 1.6 + (r2 - 0.5) * 0.05),
   );
   return {
     vel: Math.max(0.03, Math.min(1, note.vel * velFactor)),
     offset,
-    drop: loop >= 2 && ghost && r1 < 0.08,
+    drop: loop >= 2 && ghost && r1 < 0.12,
   };
 }
 

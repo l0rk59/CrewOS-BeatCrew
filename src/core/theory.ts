@@ -100,8 +100,17 @@ export function nameToMidi(input: string | number): number | null {
   return (oct + 1) * 12 + pc;
 }
 
+const scalePcCache = new Map<string, number[]>();
+/** Classes de hauteur de la gamme. Tableau en cache partagé : lecture seule. */
 export function scalePitchClasses(key: KeySignature): number[] {
-  return SCALES[key.scale].map((i) => mod(key.root + i, 12));
+  const id = `${key.root}|${key.scale}`;
+  let pcs = scalePcCache.get(id);
+  if (!pcs) {
+    pcs = SCALES[key.scale].map((i) => mod(key.root + i, 12));
+    if (scalePcCache.size > 64) scalePcCache.clear();
+    scalePcCache.set(id, pcs);
+  }
+  return pcs;
 }
 
 export function isInScale(pitch: number, key: KeySignature): boolean {

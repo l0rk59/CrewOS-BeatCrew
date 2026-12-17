@@ -687,8 +687,38 @@ export interface CrewMeta {
   };
   /** the reference track the beat was made after (measurements only) */
   reference?: ReferenceTrack;
+  /**
+   * Sous-genre réellement appliqué (grammaire journalisée) : id, famille,
+   * intensité, source du choix et écarts appliqués au genre de base.
+   */
+  subgenre?: {
+    id: string;
+    family: string;
+    label: string;
+    intensity: number;
+    locked: boolean;
+    source: 'utilisateur' | 'prompt' | 'automatique' | 'goût';
+    grammar: string[];
+  };
   /** the hook's progression in numerals ("i bVI iv V") */
   progression?: string;
+  /** fusion de genres au curseur réellement appliquée (dosage de B) */
+  fusion?: {
+    genreA: string;
+    genreB?: string;
+    worldBlueprintId?: string;
+    worldName?: string;
+    mix: number;
+    injectedNotes?: number;
+  };
+  /** place du titre dans un album automatique (arc, interludes) */
+  album?: {
+    title: string;
+    index: number;
+    total: number;
+    role: string;
+    interlude?: boolean;
+  };
   /** what the musical ear heard in the hook: -1 dark .. +1 bright, tension, colour */
   ear?: { valence: number; target: number; tension: number; color: number };
   /** deep world-music system actually propagated into notes/patterns */
@@ -733,6 +763,13 @@ export interface CrewMeta {
     sections?: Array<{
       name: string; part: string; density: number; tension: number; transitionIn: string;
     }>;
+  };
+  /** deltas de signature personnelle appliqués (idempotence, point 2) */
+  signatureApplied?: {
+    profileHash: string;
+    master: Partial<Record<keyof MasterSettings, number>>;
+    fx: Partial<Record<keyof FxReturns, number>>;
+    tracks: Record<string, Partial<Record<keyof ChannelSettings, number>>>;
   };
   /** journal du tournoi borné au stade notes (vague 3) */
   tournament?: {

@@ -138,6 +138,18 @@ export default function App({ embeddedRoute, hideSidebar = false, onRouteChange 
     </>
   );
 
+  const crewMain = (<>
+        {route.app === 'hub' && <Hub />}
+        {route.app === 'samplevault' && <SampleVault />}
+        {route.app === 'ideacatcher' && <IdeaCatcher />}
+        {route.app === 'mindcrew' && <MindCrew />}
+        {route.app === 'agenthub' && <AgentHub />}
+        {route.app === 'releasedeck' && <ReleaseDeck />}
+        {route.app === 'earlab' && <EarLab />}
+        {route.app === 'syncbridge' && <SyncBridge />}
+        {route.app === 'aigateway' && <AiGateway />}
+        {PHASE_MODULES.some((m) => m.id === route.app) && <Suspense fallback={<p role="status">Chargement du module…</p>}><PhaseModule appId={route.app} /></Suspense>}
+      </>);
   return (
     <div className={`shell${hideSidebar ? ' shell-embedded' : ''}${a11y.large ? ' a11y-large' : ''}${a11y.motion ? ' a11y-reduce-motion' : ''}${a11y.contrast ? ' a11y-contrast' : ''}`}>
       {!hideSidebar && (<nav className="sidebar" aria-label="Modules CrewOS">
@@ -200,18 +212,14 @@ export default function App({ embeddedRoute, hideSidebar = false, onRouteChange 
           {controls}
         </div>
       )}
-      <main className="main">
-        {route.app === 'hub' && <Hub />}
-        {route.app === 'samplevault' && <SampleVault />}
-        {route.app === 'ideacatcher' && <IdeaCatcher />}
-        {route.app === 'mindcrew' && <MindCrew />}
-        {route.app === 'agenthub' && <AgentHub />}
-        {route.app === 'releasedeck' && <ReleaseDeck />}
-        {route.app === 'earlab' && <EarLab />}
-        {route.app === 'syncbridge' && <SyncBridge />}
-        {route.app === 'aigateway' && <AiGateway />}
-        {PHASE_MODULES.some((m) => m.id === route.app) && <Suspense fallback={<p role="status">Chargement du module…</p>}><PhaseModule appId={route.app} /></Suspense>}
-      </main>
+      {/* hideSidebar = embarqué dans la coquille unifiée, qui porte déjà
+          l'unique landmark main : div ici, main en CrewOS autonome. */}
+      {hideSidebar ? (
+        <div className="main">{crewMain}</div>
+      ) : (
+        <main className="main">{crewMain}</main>
+      )}
+
     </div>
   );
 }
