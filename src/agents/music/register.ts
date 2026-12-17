@@ -20,6 +20,7 @@ export function melodicCapFor(genreId: string, mood: string): [number, number] |
     ['trap', 'drill', 'phonk', 'rage', 'afrotrap'].includes(genreId)
     && ['sombre', 'mélancolique', 'agressif'].includes(mood)
   ) return [60, 79];
+  if (['trap', 'drill', 'phonk', 'rage', 'afrotrap'].includes(genreId)) return [60, 81];
   return null;
 }
 

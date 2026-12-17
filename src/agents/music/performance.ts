@@ -12,18 +12,22 @@
 // Cette couche s'applique après le tournoi, avant le mix mesuré :
 // le mix entend donc la prise interprétée. Déterministe (rng seedé),
 // bornée (aucune note ne traverse un pas), réversible à la main
-// (ce ne sont que des step/vel/len dans les patterns).
+// (ce ne sont que des step/vel/len dans les patterns). Invariant :
+// décaler une attaque ne prolonge jamais la note au-delà de sa fin
+// écrite — sinon une nappe plaquée en retard déborde sur l'accord
+// suivant et frotte en demi-ton contre lui (régression v6 : pocket
+// pad porté à 0,10, harmonie mesurée 63 sur trap joyeux graine 1004).
 
 import type { Note, Project, TrackRole } from '../../core/types';
 import type { Rng } from '../../core/random';
 
 /** Pocket de base par rôle, en pas de double-croche (positif = laid-back). */
 const POCKET: Partial<Record<TrackRole, number>> = {
-  melody: 0.035,
-  counter: 0.05,
-  chords: 0.015,
-  pad: 0.06,
-  arp: -0.015,
+  melody: 0.06,
+  counter: 0.085,
+  chords: 0.025,
+  pad: 0.1,
+  arp: -0.025,
   sample: 0.02,
   chops: 0.01,
 };
@@ -41,7 +45,7 @@ const clamp = (v: number, lo: number, hi: number) => Math.max(lo, Math.min(hi, v
  * réelle (entre deux silences), pas dans la mesure. Borné ±3,5 %.
  */
 export function phraseArcFactor(t: number): number {
-  return 0.965 + 0.07 * Math.sin(Math.PI * clamp(t, 0, 1));
+  return 0.94 + 0.12 * Math.sin(Math.PI * clamp(t, 0, 1));
 }
 
 /** Répétition de la même hauteur : léger relâchement, borné -5 %. */
@@ -114,7 +118,7 @@ export function applyPerformance(
       // Dérive lente corrélée par piste : le placement glisse comme
       // chez un musicien, il ne saute pas au hasard note à note.
       const driftPhase = rng.float(0, Math.PI * 2);
-      const driftAmp = rng.float(0.008, 0.016);
+      const driftAmp = rng.float(0.018, 0.034);
       const pocket = (POCKET[track.role] ?? 0) * laidBack;
 
       // Groupes d'accords (même pas) pour l'étalement et la voicing.
@@ -181,25 +185,25 @@ export function applyPerformance(
             const group = groups.get(Math.round(n.step * 4)) ?? [n];
             if (group.length > 1) {
               const rank = [...group].sort((a, b) => a.pitch - b.pitch).indexOf(n);
-              offset += rank * (track.role === 'pad' ? 0.02 : 0.012);
+              offset += rank * (track.role === 'pad' ? 0.035 : 0.025);
             }
           }
           // Entrée de phrase : on se pose, légèrement derrière. Après
           // une vraie respiration (>= 8 pas), la reprise se pose encore
           // un cheveu plus tard : on ne rentre pas en trombe.
           if (phraseStart && (track.role === 'melody' || track.role === 'counter')) {
-            offset += restBefore >= 8 ? 0.032 : 0.02;
+            offset += restBefore >= 8 ? 0.055 : 0.035;
           }
         }
         // Calée sur le kick, la basse ne dérive pas : le dialogue
         // kick/basse tient au placement commun.
         if (!locked) {
           offset += Math.sin(driftPhase + (n.step / Math.max(16, pattern.length)) * Math.PI * 2) * driftAmp;
-          offset += rng.gauss() * 0.008;
+          offset += rng.gauss() * 0.016;
         }
         // Le premier temps reste l'ancre du morceau.
-        if (Math.round(n.step) % 16 === 0 && track.role === 'bass') offset = clamp(offset, -0.02, 0.03);
-        offset = clamp(offset, -0.09, 0.12);
+        if (Math.round(n.step) % 16 === 0 && track.role === 'bass') offset = clamp(offset, -0.03, 0.045);
+        offset = clamp(offset, -0.14, 0.18);
 
         // Dynamique de phrase : arc de 2 mesures (poids réduit) × arc
         // de la phrase réelle, accent d'entrée courte, reprise douce
@@ -240,7 +244,7 @@ export function applyPerformance(
             vel *= rank === byPitch.length - 1 ? 1.06 : rank === 0 ? 1.0 : 0.92;
           }
         }
-        vel = clamp(vel * (1 + rng.gauss() * 0.02), 0.05, 1);
+        vel = clamp(vel * (1 + rng.gauss() * 0.035), 0.05, 1);
 
         // Imperfection corrélée : la dynamique et le placement bougent
         // ensemble (note portée = un cheveu devant, note relâchée =
@@ -248,7 +252,7 @@ export function applyPerformance(
         // le kick ne bouge pas : le dialogue tient au placement commun.
         const velFactor = n.vel > 0.01 ? vel / n.vel : 1;
         if (!locked) {
-          offset = clamp(offset - clamp(velFactor - 1, -0.12, 0.12) * 0.07, -0.09, 0.12);
+          offset = clamp(offset - clamp(velFactor - 1, -0.12, 0.12) * 0.1, -0.14, 0.18);
           if (Math.round(n.step) % 16 === 0 && track.role === 'bass') {
             offset = clamp(offset, -0.02, 0.03);
           }
@@ -258,13 +262,20 @@ export function applyPerformance(
         // le silence, plus franchement avant une longue reprise.
         const breath = phraseEnd && n.len > 1 && track.role !== 'pad';
         if (breath) breaths++;
-        const len = breath ? n.len * (restAfter >= 8 ? 0.86 : 0.92) : n.len;
+        const step = clamp(n.step + offset, 0, Math.max(0, pattern.length - 0.01));
+        // Attaque en retard = durée raccourcie d'autant : la fin écrite
+        // (changement d'accord, respiration, fin de phrase) ne bouge
+        // pas. Sans cela, une note tenue jusqu'à la barre de mesure
+        // (nappe len 15,9) déborde sur l'accord suivant dès que le
+        // pocket dépasse la marge laissée par l'écriture.
+        const late = Math.max(0, step - n.step);
+        const len = Math.max(0.05, (breath ? n.len * (restAfter >= 8 ? 0.86 : 0.92) : n.len) - late);
 
         notes++;
         offsets.push(offset);
         vels.push(vel);
         velFactors.push(velFactor);
-        return { ...n, step: clamp(n.step + offset, 0, Math.max(0, pattern.length - 0.01)), vel, len };
+        return { ...n, step, vel, len };
       });
       outNotes[track.id] = played.sort((a, b) => a.step - b.step);
     }
