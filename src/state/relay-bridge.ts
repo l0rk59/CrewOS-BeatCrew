@@ -38,70 +38,79 @@ export interface RelayMeta {
   lastReport: string | null;
 }
 
-const EMPTY_META: RelayMeta = { lastSyncAt: null, lastAttemptAt: null, lastError: null, lastReport: null };
-
 // Secrets de session (repli sans coffre) — jamais persistés en clair.
 const sessionSecrets = new Map<string, string>();
 
+function trySet(key: string, value: string): boolean {
+  try { localStorage.setItem(key, value); return true; } catch { return false; }
+}
+
+function readJson<T>(key: string): T | null {
+  try { return JSON.parse(localStorage.getItem(key) ?? 'null') as T | null; }
+  catch { return null; }
+}
+
 export function loadRelayConfig(): RelayConfig {
-  try {
-    const raw = JSON.parse(localStorage.getItem(CONFIG_KEY) ?? 'null') as Partial<RelayConfig> | null;
-    if (!raw) return { ...EMPTY_RELAY_CONFIG };
-    return {
-      url: typeof raw.url === 'string' ? raw.url : '',
-      autoSync: raw.autoSync !== false,
-    };
-  } catch { return { ...EMPTY_RELAY_CONFIG }; }
+  const raw = readJson<Partial<RelayConfig>>(CONFIG_KEY);
+  return raw
+    ? { url: typeof raw.url === 'string' ? raw.url : '', autoSync: raw.autoSync !== false }
+    : { ...EMPTY_RELAY_CONFIG };
 }
 
 export function saveRelayConfig(config: RelayConfig): boolean {
-  try { localStorage.setItem(CONFIG_KEY, JSON.stringify(config)); return true; }
-  catch { return false; }
+  return trySet(CONFIG_KEY, JSON.stringify(config));
 }
 
 export function loadRelayMeta(): RelayMeta {
-  try {
-    const raw = JSON.parse(localStorage.getItem(META_KEY) ?? 'null') as Partial<RelayMeta> | null;
-    const num = (v: unknown) => (typeof v === 'number' && Number.isFinite(v) ? v : null);
-    const str = (v: unknown) => (typeof v === 'string' ? v : null);
-    return {
-      lastSyncAt: num(raw?.lastSyncAt), lastAttemptAt: num(raw?.lastAttemptAt),
-      lastError: str(raw?.lastError), lastReport: str(raw?.lastReport),
-    };
-  } catch { return { ...EMPTY_META }; }
+  const raw = readJson<Partial<RelayMeta>>(META_KEY);
+  const num = (v: unknown) => (typeof v === 'number' && Number.isFinite(v) ? v : null);
+  const str = (v: unknown) => (typeof v === 'string' ? v : null);
+  return {
+    lastSyncAt: num(raw?.lastSyncAt), lastAttemptAt: num(raw?.lastAttemptAt),
+    lastError: str(raw?.lastError), lastReport: str(raw?.lastReport),
+  };
+}
+
+function setRelayError(lastError: string): void {
+  saveRelayMeta({ ...loadRelayMeta(), lastError });
 }
 
 function saveRelayMeta(meta: RelayMeta): void {
-  try { localStorage.setItem(META_KEY, JSON.stringify(meta)); } catch { /* dit par l'état, pas bloquant */ }
+  trySet(META_KEY, JSON.stringify(meta)); // échec dit par l'état, pas bloquant
 }
 
 export function loadOutbox(): RelayOutbox {
   const raw = (() => { try { return localStorage.getItem(OUTBOX_KEY); } catch { return null; } })();
   if (!raw) return new RelayOutbox();
   try {
-    return RelayOutbox.restore(raw);
+    const box = RelayOutbox.restore(raw);
+    if (box.droppedOnRestore > 0) {
+      setRelayError(`File d’envoi : ${box.droppedOnRestore} entrée(s) illisible(s) écartée(s), reste conservé. Une synchro régénérera les manquantes.`);
+    }
+    return box;
   } catch {
     // File illisible : ne pas la jeter en silence (enveloppes chiffrées
-    // peut-être récupérables à la main) — copie de côté + erreur dite.
-    try { localStorage.setItem(`${OUTBOX_KEY}-corrompue`, raw); } catch { /* stockage plein : dit ci-dessous */ }
-    saveRelayMeta({
-      ...loadRelayMeta(),
-      lastError: 'File d’envoi illisible : copie conservée sous « crewos-relay-outbox-corrompue », file repartie à vide. Les enveloppes non parties devront être régénérées par une synchro.',
-    });
+    // peut-être récupérables à la main) — copie de côté + erreur dite,
+    // puis file vide persistée : avant, chaque lecture (toutes les
+    // 15 s, par projet) re-copiait et réécrivait l'erreur.
+    const copied = trySet(`${OUTBOX_KEY}-corrompue`, raw);
+    if (copied) trySet(OUTBOX_KEY, new RelayOutbox().serialize());
+    setRelayError(copied
+      ? 'File d’envoi illisible : copie sous « crewos-relay-outbox-corrompue », file repartie à vide, enveloppes à régénérer par synchro.'
+      : 'File d’envoi illisible, copie impossible (stockage plein ?) : original laissé en place, libère de l’espace puis resynchronise.');
     return new RelayOutbox();
   }
 }
 
 export function saveOutbox(box: RelayOutbox): boolean {
-  try { localStorage.setItem(OUTBOX_KEY, box.serialize()); return true; }
-  catch { return false; }
+  return trySet(OUTBOX_KEY, box.serialize());
 }
 
 /** Où vivent jeton/clés, dit honnêtement à l'écran. */
 export function relaySecretStorageNote(): string {
   return hasSecureStore()
-    ? 'Jeton et clés de projet : gardés dans le coffre chiffré du système (jamais dans le relais, jamais en clair).'
-    : 'Pas de coffre système sur cette plateforme : jeton et clés restent en mémoire pour la session seulement, à recoller à la réouverture. Jamais stockés en clair.';
+    ? 'Jeton et clés : coffre chiffré du système (jamais en clair, jamais dans le relais).'
+    : 'Pas de coffre système ici : jeton et clés en mémoire de session seulement, à recoller à la réouverture.';
 }
 
 async function getSecret(name: string): Promise<string> {
@@ -133,7 +142,17 @@ export interface RelayRunResult {
  * conservés), push de la file. Toute erreur est traduite en FR et la
  * file est persistée dans tous les cas.
  */
-export async function runRelaySync(projectId: string, displayName: string): Promise<RelayRunResult> {
+// Synchros sérialisées : un tour manuel pendant un tour auto chargeait
+// la même file deux fois et le dernier save écrasait les enveloppes de
+// l'autre. Un seul tour à la fois, les suivants attendent leur tour.
+let syncChain: Promise<unknown> = Promise.resolve();
+export function runRelaySync(projectId: string, displayName: string): Promise<RelayRunResult> {
+  const run = syncChain.then(() => runRelaySyncOnce(projectId, displayName));
+  syncChain = run.catch(() => undefined);
+  return run;
+}
+
+async function runRelaySyncOnce(projectId: string, displayName: string): Promise<RelayRunResult> {
   const config = loadRelayConfig();
   const verdict = validateRelayUrl(config.url);
   if (!verdict.ok) throw new Error(verdict.error);
@@ -162,18 +181,18 @@ export async function runRelaySync(projectId: string, displayName: string): Prom
     }).catch(() => [] as PresenceEntry[]);
     const queuePersisted = saveOutbox(outbox);
     if (!queuePersisted) {
-      report.message += ' ⚠️ File d’envoi non persistée (stockage plein ?) : les enveloppes restantes repartiront seulement si l’app reste ouverte.';
+      report.message += ' ⚠️ File non persistée (stockage plein ?) : garde l’app ouverte pour qu’elle parte.';
     }
     saveRelayMeta({
       lastAttemptAt: meta.lastAttemptAt, lastSyncAt: Date.now(),
-      lastError: queuePersisted ? null : 'File d’envoi non persistée (stockage plein ?) après synchro réussie.',
+      lastError: queuePersisted ? null : 'File d’envoi non persistée (stockage plein ?).',
       lastReport: report.message,
     });
     return { report, capabilities, presence, appliedProjects: applied.appliedProjects };
   } catch (e) {
     const queuePersisted = saveOutbox(outbox); // la file (backoff/lettres mortes) survit à l'échec
-    const fr = relayErrorFr(e) + (queuePersisted ? '' : ' ⚠️ En plus, la file n’a pas pu être persistée (stockage plein ?) : garde l’app ouverte.');
-    saveRelayMeta({ ...loadRelayMeta(), lastError: fr });
+    const fr = relayErrorFr(e) + (queuePersisted ? '' : ' ⚠️ File non persistée (stockage plein ?) : garde l’app ouverte.');
+    setRelayError(fr);
     throw new Error(fr, { cause: e });
   }
 }
@@ -218,10 +237,10 @@ export function startRelayAutoSync(opts: {
       if (stopped) return;
       const key = await getProjectKey(projectId);
       const box = loadOutbox();
-      const futureRetries = box.list()
+      const retries = box.list()
         .filter((e) => e.state === 'pending' && e.nextRetryAt > Date.now())
         .map((e) => e.nextRetryAt);
-      const nextRetryAt = futureRetries.length ? Math.min(...futureRetries) : null;
+      const nextRetryAt = retries.length ? Math.min(...retries) : null;
       const decision = shouldAutoSync({
         config, hasTokenAndKey: Boolean(token && key),
         online: typeof navigator === 'undefined' ? true : navigator.onLine,
