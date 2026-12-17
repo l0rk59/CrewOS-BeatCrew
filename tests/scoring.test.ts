@@ -208,13 +208,13 @@ describe('musique du monde : jugée sur son blueprint, jamais en hip-hop', () =>
 describe('suite d’évaluation versionnée', () => {
   it('genres, blueprints, 33 sous-genres, fusions, goût simulé, cas limites, ids uniques', () => {
     const briefs = evalBriefs();
-    expect(EVAL_SUITE_VERSION).toBe('eval-notes-v2');
+    expect(EVAL_SUITE_VERSION).toBe('eval-notes-v4');
     expect(briefs.filter((b) => b.group === 'genre')).toHaveLength(60);
     expect(briefs.filter((b) => b.group === 'world')).toHaveLength(48);
     expect(briefs.filter((b) => b.group === 'subgenre')).toHaveLength(66);
     expect(new Set(briefs.filter((b) => b.group === 'subgenre').map((b) => b.brief.subgenre)).size).toBe(33);
-    expect(briefs.filter((b) => b.group === 'fusion')).toHaveLength(24);
-    expect(briefs.filter((b) => b.group === 'taste')).toHaveLength(6);
+    expect(briefs.filter((b) => b.group === 'fusion')).toHaveLength(28);
+    expect(briefs.filter((b) => b.group === 'taste')).toHaveLength(8);
     expect(briefs.filter((b) => b.group === 'taste').every((b) => b.brief.taste)).toBe(true);
     expect(briefs.filter((b) => b.group === 'edge').length).toBeGreaterThanOrEqual(10);
     expect(new Set(briefs.map((b) => b.id)).size).toBe(briefs.length);
@@ -225,6 +225,9 @@ describe('suite d’évaluation versionnée', () => {
       'melodie-melangee', 'basse-retiree', 'cycle-casse', 'densite-effondree',
       'accords-retires', 'melodie-quantifiee', 'harmonie-transposee',
       'velocites-aplaties', 'sections-aplaties', 'bpm-decoupe',
+      'break-vide', 'surcharge-couches', 'melodie-monotone',
+      'mitraillette-melodie', 'polyphonie-impossible', 'registre-injouable',
+      'sans-respiration',
     ]);
   });
 

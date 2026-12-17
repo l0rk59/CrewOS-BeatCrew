@@ -118,11 +118,13 @@ describe('parseur SFZ', () => {
   });
 
   it('paliers sans double comptage VSCO2/VCSL', () => {
-    // Monde = essentiel + VCSL seul (pas VSCO2 + VCSL)
-    expect(tierBytes('monde')).toBeLessThan(6.6e9);
-    expect(tierBytes('monde')).toBeGreaterThan(6.1e9);
-    expect(tierBytes('complet')).toBeGreaterThan(10.5e9);
-    expect(tierBytes('complet')).toBeLessThan(11.5e9);
+    // Essentiel = SF3 seul ; Monde = cœur de beat (~2,3 Go, pas VCSL) ;
+    // Complet = Monde + VCSL seul (pas VSCO2 + VCSL) + kits restants
+    expect(tierBytes('essentiel')).toBeLessThan(60e6);
+    expect(tierBytes('monde')).toBeGreaterThan(2.0e9);
+    expect(tierBytes('monde')).toBeLessThan(2.6e9);
+    expect(tierBytes('complet')).toBeGreaterThan(11e9);
+    expect(tierBytes('complet')).toBeLessThan(12.5e9);
   });
 });
 
