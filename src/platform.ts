@@ -3,6 +3,7 @@
 
 import { Capacitor, registerPlugin } from '@capacitor/core';
 import { createSerializedWriter, type SecretStoreKind, type SerializedWriter } from './state/secret-storage';
+import { bytesToBase64 } from './core/base64';
 
 export type { SecretStoreKind };
 
@@ -100,12 +101,6 @@ export const platform = {
   },
 };
 
-function toBase64(bytes: Uint8Array): string {
-  let s = '';
-  const chunk = 0x8000;
-  for (let i = 0; i < bytes.length; i += chunk) s += String.fromCharCode(...bytes.subarray(i, i + chunk));
-  return btoa(s);
-}
 
 /**
  * Saves a file where the user can find it. Returns a short description of
@@ -121,7 +116,7 @@ export async function saveFile(name: string, data: Uint8Array, mime: string): Pr
     const { Share } = await import('@capacitor/share');
     // Dossier d'export dédié : file_paths.xml n'expose que cache/exports/
     // au FileProvider, pas tout le cache ni le stockage externe (audit S5).
-    const written = await Filesystem.writeFile({ path: `exports/${name.split('/').pop()}`, data: toBase64(data), directory: Directory.Cache, recursive: true });
+    const written = await Filesystem.writeFile({ path: `exports/${name.split('/').pop()}`, data: bytesToBase64(data), directory: Directory.Cache, recursive: true });
     try {
       await Share.share({ title: name, files: [written.uri], dialogTitle: 'Enregistrer ou envoyer' });
       return 'partagé';

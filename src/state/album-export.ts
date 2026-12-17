@@ -51,6 +51,7 @@ export async function exportAlbumZip(
   const ids = [...new Set(trackIds)].filter(Boolean);
   if (!ids.length) throw new Error('Export album : aucun titre à exporter (fabrique ou ouvre un album d’abord).');
   const rendered: AlbumBundleTrack[] = [];
+  const facts: Array<{ index: number; title: string; role: string; interlude?: boolean; bpm: number; root: number; energy: number }> = [];
   let albumTitle = opts.albumTitle ?? '';
   let genre: string | undefined;
   let mood: string | undefined;
@@ -69,6 +70,14 @@ export async function exportAlbumZip(
     const audio = await renderProject(project, {
       mode: 'song', sampleRate: 44100, tail: 2, samples: store,
     });
+    facts.push({
+      index: album?.index ?? i + 1,
+      title: project.name, role: album?.role ?? 'titre', interlude: album?.interlude,
+      bpm: project.bpm, root: project.key.root,
+      // Énergie réelle du brief d'arc (crew.energy), jamais inventée :
+      // avant inf3, 0,65/0,28 en dur faussaient la fluidité affichée.
+      energy: Number.isFinite(project.crew?.energy) ? project.crew!.energy : 0.6,
+    });
     rendered.push({
       index: album?.index ?? i + 1,
       title: project.name.replace(new RegExp(`^${albumTitle.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')} — \\d+ `), ''),
@@ -81,6 +90,16 @@ export async function exportAlbumZip(
       ...(missing.length ? { missingSamples: missing } : {}),
     });
   }
+  // Indices en double (deux albums de même titre fusionnés par la
+  // découverte, titres recopiés) : renumérotation dans l'ordre
+  // d'export, dite — sinon tracklist et critique se contredisent.
+  const seenIndex = new Set<number>();
+  let renumbered = false;
+  rendered.forEach((t, i) => {
+    if (seenIndex.has(t.index)) renumbered = true;
+    seenIndex.add(t.index);
+    if (renumbered) { t.index = i + 1; facts[i]!.index = i + 1; }
+  });
   opts.onProgress?.(ids.length, ids.length, 'Assemblage du ZIP d’album (pochette, tracklist, manifeste)…');
   const bundle = buildAlbumBundle({
     albumTitle: albumTitle || 'Album', artist: 'Lorenzo', genre, mood, tracks: rendered,
@@ -91,10 +110,6 @@ export async function exportAlbumZip(
   // Critique d'enchaînement (extensions album) : fluidité, ruptures et
   // fondus conseillés, dits dans le bilan — l'ordre exporté n'est pas
   // retouché sans Lorenzo.
-  const facts = rendered.map((t) => ({
-    index: t.index, title: t.title, role: t.role, interlude: t.interlude,
-    bpm: t.bpm, energy: t.interlude ? 0.28 : 0.65,
-  }));
   const critique = critiqueAlbum(facts);
   const fades = transitionPlan(facts).filter((t) => t.crossfadeSec > 0);
   return {
@@ -102,9 +117,10 @@ export async function exportAlbumZip(
     totalDurationSec: bundle.totalDurationSec, albumGainDb: bundle.albumGainDb,
     warnings: [
       ...bundle.warnings,
+      ...(renumbered ? ['Indices de titres en double détectés : renumérotés dans l’ordre d’export (deux albums de même titre ?).'] : []),
       ...critique.lines,
       ...(fades.length
-        ? [`Transitions : ${fades.map((t) => `après le titre ${t.afterIndex}, ${t.note}`).join(' ; ')}.`]
+        ? [`Transitions conseillées (non appliquées dans le ZIP, titres entiers) : ${fades.map((t) => `après le titre ${t.afterIndex}, ${t.note}`).join(' ; ')}.`]
         : []),
     ],
   };

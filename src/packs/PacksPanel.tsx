@@ -8,6 +8,7 @@ import { useEffect, useRef, useState } from 'react';
 import { useStore } from '../state/store';
 import { banks } from '../audio/banks';
 import { useBanks } from '../ui/hooks';
+import { formatBytesFr } from '../ui/format';
 import { confirmAction, openExternal } from '../platform';
 import { CONTENT_PACKS, TIER_LABELS, tierBytes, type ContentPack } from './catalog';
 import {
@@ -21,11 +22,7 @@ import {
   autoDownloadState, subscribeAutoDownloads, type AutoDownloadState,
 } from './auto-state';
 
-function fmt(bytes: number): string {
-  if (bytes >= 1e9) return `${(bytes / 1e9).toFixed(2).replace('.', ',')} Go`;
-  if (bytes >= 1e6) return `${(bytes / 1e6).toFixed(0)} Mo`;
-  return `${Math.max(1, Math.round(bytes / 1e3))} ko`;
-}
+const fmt = formatBytesFr;
 
 const PHASE_LABELS: Record<PackProgress['phase'], string> = {
   telechargement: 'téléchargement',
@@ -161,7 +158,7 @@ export function PacksPanel() {
   };
 
   return (
-    <div className="card col" style={{ gap: 12 }} id="set-packs">
+    <div className="card col" style={{ gap: 12 }} id="panneau-telechargements" tabIndex={-1} aria-label="Téléchargements automatiques et packs de contenu">
       <h2 className="h3">Packs de contenu (ton stockage, tes sons)</h2>
       <p className="small muted">
         L’app reste légère ; le contenu vit sur ton appareil et se télécharge tout seul en

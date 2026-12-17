@@ -42,7 +42,9 @@ export function albumPreflight(tracks: AlbumTrackDelivery[]): AlbumPreflight {
   const add = (label: string, status: ReleaseCheck['status'], detail: string) =>
     checks.push({ label, status, detail });
   const sorted = [...tracks].sort((a, b) => a.index - b.index);
-  const totalDurationSec = sorted.reduce((s, t) => s + t.durationSec, 0);
+  const finiteDuration = (t: AlbumTrackDelivery) =>
+    Number.isFinite(t.durationSec) && t.durationSec > 0 ? t.durationSec : 0;
+  const totalDurationSec = sorted.reduce((sum, t) => sum + finiteDuration(t), 0);
 
   add('Nombre de titres', sorted.length >= 2 ? 'ok' : 'blocker',
     sorted.length >= 2 ? `${sorted.length} titres` : 'un album/EP demande au moins 2 titres');
@@ -54,15 +56,16 @@ export function albumPreflight(tracks: AlbumTrackDelivery[]): AlbumPreflight {
   const dupTitle = titles.filter((v, i) => v && titles.indexOf(v) !== i);
   add('Titres', dupTitle.length ? 'warning' : 'ok',
     dupTitle.length ? `titres identiques : ${[...new Set(dupTitle)].join(', ')} (les plateformes les confondent)` : 'titres distincts');
-  const short = sorted.filter((t) => !t.interlude && t.durationSec < 30);
+  const short = sorted.filter((t) => !t.interlude && finiteDuration(t) < 30);
   add('Durées', short.length ? 'warning' : 'ok',
     short.length
       ? `${short.length} titre(s) sous 30 s hors interlude : ${short.map((t) => t.title).join(', ')}`
-      : `durée totale ${Math.floor(totalDurationSec / 60)} min ${String(Math.round(totalDurationSec % 60)).padStart(2, '0')}`);
+      : `durée totale ${Math.floor(Math.round(totalDurationSec) / 60)} min ${String(Math.round(totalDurationSec) % 60).padStart(2, '0')}`);
 
   const isrcs = sorted.map((t) => t.isrc).filter(Boolean) as string[];
   const badIsrc = isrcs.filter((c) => !validateIsrc(c).ok);
-  const dupIsrc = isrcs.filter((v, i) => isrcs.indexOf(v) !== i);
+  const normalizedIsrcs = isrcs.map((c) => validateIsrc(c).normalized ?? c.trim().toUpperCase());
+  const dupIsrc = normalizedIsrcs.filter((v, i) => normalizedIsrcs.indexOf(v) !== i);
   add('ISRC par titre',
     badIsrc.length || dupIsrc.length ? 'blocker' : isrcs.length === sorted.length ? 'ok' : 'warning',
     badIsrc.length ? `ISRC invalide(s) : ${badIsrc.join(', ')}`
@@ -70,7 +73,7 @@ export function albumPreflight(tracks: AlbumTrackDelivery[]): AlbumPreflight {
         : isrcs.length === sorted.length ? 'un ISRC valide par titre'
           : `${isrcs.length}/${sorted.length} ISRC renseignés : le distributeur attribuera les manquants`);
 
-  const measured = sorted.filter((t) => !t.interlude && t.measuredLufs !== undefined);
+  const measured = sorted.filter((t) => !t.interlude && t.measuredLufs !== undefined && Number.isFinite(t.measuredLufs));
   let loudnessSpreadDb: number | null = null;
   if (measured.length >= 2) {
     const values = measured.map((t) => t.measuredLufs!);
@@ -81,11 +84,14 @@ export function albumPreflight(tracks: AlbumTrackDelivery[]): AlbumPreflight {
     add('Cohérence loudness', 'warning',
       `${measured.length}/${sorted.filter((t) => !t.interlude).length} titres mesurés : mesure les autres avant dépôt (rien n’est estimé ici)`);
   }
-  const hotPeak = sorted.filter((t) => (t.truePeakDb ?? -99) > -1);
-  add('True-peak', hotPeak.length ? 'warning' : 'ok',
+  const peakMeasured = sorted.filter((t) => t.truePeakDb !== undefined && Number.isFinite(t.truePeakDb));
+  const hotPeak = peakMeasured.filter((t) => t.truePeakDb! > -1);
+  add('True-peak', hotPeak.length || peakMeasured.length < sorted.length ? 'warning' : 'ok',
     hotPeak.length
       ? `${hotPeak.length} titre(s) au-dessus de -1 dBTP : risque à l’encodage plateforme`
-      : 'tous les titres mesurés sous -1 dBTP');
+      : peakMeasured.length === sorted.length
+        ? 'tous les titres mesurés sous -1 dBTP'
+        : `${peakMeasured.length}/${sorted.length} titres mesurés en true-peak : les autres ne sont pas vérifiés (rien n’est estimé ici)`);
   add('Langue / paroles', 'ok', 'zxx — instrumental, aucune parole dans les métadonnées');
   add('Mention IA', 'ok', 'contenu assisté par IA déclaré sur chaque titre');
 
