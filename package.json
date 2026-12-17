@@ -30,7 +30,10 @@
     "e2e:core": "node e2e/core.mjs",
     "e2e:a11y": "node e2e/a11y.mjs",
     "e2e:smoke": "node e2e/smoke.mjs --quick",
-    "eval:notes": "jiti scripts/eval/harness.ts --mutants"
+    "eval:notes": "jiti scripts/eval/harness.ts --mutants",
+    "release:manifest": "node scripts/release-manifest.mjs",
+    "signing:check": "node scripts/signing-check.mjs",
+    "eval:sousgenres": "jiti scripts/eval/sousgenres.ts"
   },
   "devDependencies": {
     "@capacitor/android": "^9.1.0",

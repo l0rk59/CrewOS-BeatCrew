@@ -61,7 +61,10 @@ const grandTotal = sum(rows);
 console.log(`Graphe initial (${initialRows.length} fichiers) : ${Math.round(initialTotal.bytes / 1024)} Ko, gzip ${Math.round(initialTotal.gzip / 1024)} Ko — ${initialRows.map((r) => r.f).join(', ')}`);
 console.log(`Total JS+CSS (${rows.length} fichiers) : ${Math.round(grandTotal.bytes / 1024)} Ko, gzip ${Math.round(grandTotal.gzip / 1024)} Ko.`);
 
-const ENTRY_MAX = 420_000, ENTRY_GZIP_MAX = 140_000, ANY_MAX = 550_000, ENTRY_CSS_MAX = 90_000;
+// Vague 2 lot A (2026-12-17) : templates+blueprints sortis de l'entrée
+// (import dynamique au clic) — entrée 410 -> 393 Ko, graphe initial
+// 487 -> 471 Ko, gzip initial 146 -> 140 Ko. Plafonds resserrés.
+const ENTRY_MAX = 405_000, ENTRY_GZIP_MAX = 132_000, ANY_MAX = 550_000, ENTRY_CSS_MAX = 90_000;
 // Plafonds vague 4, mesurés sur le build du 2026-12-16 : graphe initial
 // 441 Ko / gzip 138 Ko, total 2 662 Ko / gzip 819 Ko (voir README).
 // ~10 % de marge, ratchet ensuite.
@@ -71,7 +74,7 @@ const ENTRY_MAX = 420_000, ENTRY_GZIP_MAX = 140_000, ANY_MAX = 550_000, ENTRY_CS
 // la normalisation/migration du projet restauré au boot) ; toutes les
 // surfaces lourdes restent paresseuses (Vague6Panel ~42 Ko, voix/FLAC/
 // import MIDI en chunks lazy). Gzip initial inchangé sous le plafond.
-const INITIAL_MAX = 500_000, INITIAL_GZIP_MAX = 155_000;
+const INITIAL_MAX = 485_000, INITIAL_GZIP_MAX = 148_000;
 // Vague 5 (2026-12-16) : total gzip 910 → 945 Ko, justifié par du code
 // fonctionnel réel en chunks paresseux (exécuteurs modules ~49 Ko,
 // ResourceHunter, crew/autonomie sources uniques, cloud auto,
@@ -116,7 +119,36 @@ const INITIAL_MAX = 500_000, INITIAL_GZIP_MAX = 155_000;
 // récap goût appris, quarantaine corpus libre, planificateur
 // grands modèles + job par tuiles. Graphe initial inchangé
 // (487 Ko / gzip 146 Ko). Aucune dépendance ajoutée. Ratchet ensuite.
-const TOTAL_MAX = 3_735_000, TOTAL_GZIP_MAX = 1_190_000;
+// Lot D vague 2 (2026-12-17) : total 3 735 -> 3 765 Ko, gzip
+// 1 190 -> 1 200 Ko, mesurés 3 755 Ko / gzip 1 194 Ko. Justifié par
+// les moteurs réels des modules autrefois « aperçu » en chunks
+// paresseux (module-engines ~18 Ko + panneau moteurs, priors Groove
+// MIDI) ; graphe initial inchangé (487 Ko / gzip 146 Ko), entrée
+// sous plafond. Aucune dépendance ajoutée. Ratchet ensuite.
+// Fusion vague 2 lots A+B+C+D (2026-12-17) : total 3 765 -> 3 820 Ko,
+// gzip 1 200 -> 1 225 Ko, mesurés 3 718 Ko / gzip 1 185 Ko au build
+// de fusion (3 807 501 o / gzip 1 213 018 o au check complet).
+// Justifié par du code réel en chunks paresseux : synchro DAG +
+// historique, export un tap vérifié + pochette, référence audio,
+// Spotify PKCE complet, voix automatique, moteurs modules, priors
+// Groove. Graphe initial en baisse (471 Ko / gzip 140 Ko, lot A).
+// Aucune dépendance ajoutée. Ratchet ensuite.
+// Fusion points 1-8 + sous-genres (2026-12-17) : total 3 820 -> 4 000 Ko,
+// gzip 1 225 -> 1 280 Ko, mesurés 3 983 603 o / gzip 1 272 882 o.
+// Justifié par du code fonctionnel réel en chunks paresseux : radio
+// personnelle, cours intégrés, versions/live, album automatique, fusion
+// de genres, capteurs téléphone-instrument, voix fredonnée, stems/remix,
+// signature sonore, sortie pro (pochette/vidéo/métadonnées/splits),
+// collaboration signée, sauvegarde chiffrée, santé auditive, grammaires
+// de sous-genres. La fusion avait d'abord fait fuiter radio/genres,
+// sous-genres et le catalogue modules dans l'entrée (446 Ko, graphe
+// initial 526 Ko) : modules légers radio-state / subgenre-ids /
+// module-collections, entrée revenue à 398 Ko et graphe initial à
+// 477 Ko, sous leurs plafonds inchangés — le premier écran ne paie
+// rien, seul l'embarqué grossit (+2,6 Ko de duplication des modules
+// légers dans les chunks paresseux, prix du split). Aucune dépendance
+// ajoutée. Ratchet ensuite.
+const TOTAL_MAX = 4_000_000, TOTAL_GZIP_MAX = 1_280_000;
 // WASM ONNX assumé et affiché : +~27 Mo dans l'APK/installateur
 // (ort-wasm-simd-threaded.asyncify.wasm 26,86 Mo + factory .mjs
 // 53 Ko), asyncify seul — le .jsep.wasm n'est pas requis en

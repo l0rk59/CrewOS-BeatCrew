@@ -17,16 +17,20 @@ const server = createServer(async (req, res) => {
   catch { res.writeHead(404); res.end(); }
 });
 await new Promise((r) => server.listen(0, '127.0.0.1', r));
-const browser = await chromium.launch({ args: ['--autoplay-policy=no-user-gesture-required'] });
+const browser = await chromium.launch({
+  args: ['--autoplay-policy=no-user-gesture-required'],
+  // Chromium système quand le navigateur Playwright n'est pas installé
+  ...(process.env.PLAYWRIGHT_CHROMIUM_PATH ? { executablePath: process.env.PLAYWRIGHT_CHROMIUM_PATH } : {}),
+});
 const page = await browser.newPage();
 const errors = [];
 page.on('pageerror', (e) => errors.push(e.message));
 await page.goto(`http://127.0.0.1:${server.address().port}/`);
 await page.waitForSelector('.app');
 for (const job of jobs) {
-  const [genre, seed, sampling = 'off', mood = ''] = job.split(':');
+  const [genre, seed, sampling = 'off', mood = '', subgenre = '', intensity = ''] = job.split(':');
   const t0 = Date.now();
-  await page.evaluate(([g, s, smp, m]) => window.__beatcrew.generateBeat({ genre: g, mood: m, structure: 'song', sampling: smp, complexity: 0.6, energy: 0.6, seed: Number(s) }, false), [genre, seed, sampling, mood]);
+  await page.evaluate(([g, s, smp, m, sub, inten]) => window.__beatcrew.generateBeat({ genre: g, mood: m, structure: 'song', sampling: smp, complexity: 0.55, energy: 0.6, seed: Number(s), ...(sub ? { subgenre: sub, subgenreIntensity: inten ? Number(inten) : 0.85 } : {}) }, false), [genre, seed, sampling, mood, subgenre, intensity]);
   await page.waitForFunction(() => !window.__beatcrew.useStore.getState().busy, null, { timeout: 180000, polling: 250 });
   const bars = Number(process.env.DEMO_BARS || 0);
   const info = await page.evaluate(async (bars) => {
@@ -47,9 +51,9 @@ for (const job of jobs) {
     for (let i = 0; i < bytes.length; i += 0x8000) b64 += String.fromCharCode.apply(null, bytes.subarray(i, i + 0x8000));
     return { b64: btoa(b64), name: p.name, bpm: p.bpm, key: p.key, progression: p.crew?.progression ?? '', ear: p.crew?.ear ?? null, chords: (p.chords[p.patterns.find((x) => x.part === 'hook' || x.part === 'drop')?.id ?? p.patterns[0].id] ?? []).map((c) => c.name).join(' '), lane: p.crew?.vision?.lane ?? '', seconds: n / 44100, peak, sections: p.sections.map((s) => `${s.name} (${s.bars})`).join(' → '), review: p.crew?.review ?? null, master: p.master, log: bc.useStore.getState().log.filter((e) => e.agent === 'master' || e.agent === 'mix').map((e) => e.text + (e.detail ? ' || ' + e.detail.split('\n').filter((l) => /Compar|Après|arrête|grave|médium|présence|aigu/.test(l)).join(' | ') : '')).slice(-3) };
   }, bars);
-  const file = join(outDir, `${tag}-${genre}${mood ? `-${mood.normalize('NFD').replace(/[\u0300-\u036f]/g, '')}` : ''}${jobs.filter((j) => j.split(":")[0] === genre).length > 1 ? `-${seed}` : ""}.wav`);
+  const file = join(outDir, `${tag}-${subgenre || genre}${!subgenre && mood ? `-${mood.normalize('NFD').replace(/[\u0300-\u036f]/g, '')}` : ''}.wav`);
   await writeFile(file, Buffer.from(info.b64, 'base64'));
-  console.log(JSON.stringify({ tag, genre, mood, name: info.name, bpm: info.bpm, key: info.key, progression: info.progression, chords: info.chords, ear: info.ear, lane: info.lane, seconds: Math.round(info.seconds), peak: info.peak.toFixed(2), review: info.review, sections: info.sections, ms: Date.now() - t0, file, master: info.master, log: info.log }));
+  console.log(JSON.stringify({ tag, genre, mood, subgenre, name: info.name, bpm: info.bpm, key: info.key, progression: info.progression, chords: info.chords, ear: info.ear, lane: info.lane, seconds: Math.round(info.seconds), peak: info.peak.toFixed(2), review: info.review, sections: info.sections, ms: Date.now() - t0, file, master: info.master, log: info.log }));
 }
 console.log('errors', JSON.stringify(errors));
 await browser.close();
