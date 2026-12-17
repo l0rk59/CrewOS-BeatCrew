@@ -165,7 +165,18 @@ const INITIAL_MAX = 485_000, INITIAL_GZIP_MAX = 148_000;
 // album/A-B/scellé/pro. Graphe initial inchangé (467 Ko / gzip 138 Ko),
 // entrée inchangée : le premier écran ne paie rien. Aucune dépendance
 // ajoutée, aucun serveur déployé. Ratchet ensuite.
-const TOTAL_MAX = 4_120_000, TOTAL_GZIP_MAX = 1_325_000;
+// Vague réalisme des instruments (2026-12-17, lots A-D + intégration) :
+// total 4 120 -> 4 145 Ko, gzip 1 325 -> 1 345 Ko, mesurés
+// 4 133 626 o / gzip 1 338 868 o après factorisations (geste basse
+// partagé, choke partagé, tables compactes, hash partagé ; regroupement
+// de chunks essayé et rejeté : il tirait le lazy dans le graphe initial).
+// Justifié par du code fonctionnel réel en chunks paresseux : modèles
+// physiques mélodiques/drums/vents/cordes, interprétation par famille,
+// packs enregistrés, branchements round-robin/soutenus. Graphe initial
+// inchangé (463 Ko / gzip 139 Ko), entrée inchangée : le premier écran
+// ne paie rien. BLOQUANT à valider avant push : ce relèvement est le
+// prix de la vague, pas un blanc-seing — ratchet ensuite.
+const TOTAL_MAX = 4_145_000, TOTAL_GZIP_MAX = 1_345_000;
 // WASM ONNX assumé et affiché : +~27 Mo dans l'APK/installateur
 // (ort-wasm-simd-threaded.asyncify.wasm 26,86 Mo + factory .mjs
 // 53 Ko), asyncify seul — le .jsep.wasm n'est pas requis en

@@ -34,7 +34,8 @@
     "release:manifest": "node scripts/release-manifest.mjs",
     "signing:check": "node scripts/signing-check.mjs",
     "eval:sousgenres": "jiti scripts/eval/sousgenres.ts",
-    "eval:inf-son": "jiti scripts/eval/inf-son.ts"
+    "eval:inf-son": "jiti scripts/eval/inf-son.ts",
+    "eval:libre": "jiti scripts/eval/libre.ts"
   },
   "devDependencies": {
     "@capacitor/android": "^9.1.0",

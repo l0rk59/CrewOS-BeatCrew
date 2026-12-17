@@ -65,11 +65,19 @@ async function open(ctxOpts) {
 }
 
 // five destinations; Studio and Projet have sub-menus
-const WHERE = { 'Séquenceur': ['Studio', 'Séquenceur'], 'Piano roll': ['Studio', 'Piano roll'], Pads: ['Studio', 'Pads'], Sampler: ['Studio', 'Sampler'], Mixeur: ['Mix et effets', 'Mixeur BeatCrew'], Morceau: ['Studio', 'Morceau'], Projet: ['Accueil', 'Projet BeatCrew'], 'Réglages': ['Réglages', 'Réglages BeatCrew'], Agents: ['Agents', 'Agents BeatCrew'] };
+const WHERE = { 'Séquenceur': ['Studio', 'Séquenceur'], 'Piano roll': ['Studio', 'Piano roll'], Pads: ['Studio', 'Pads'], Sampler: ['Studio', 'Sampler'], Mixeur: ['Studio', 'Mixeur'], Morceau: ['Studio', 'Morceau'], Projet: ['Écouter', 'Projet et exports'], 'Réglages': ['Plus', "Réglages de l’app"], Agents: ['Créer', 'Créer avec la crew'] };
 async function go(page, screen) {
   const [group, sub] = WHERE[screen];
-  await page.locator('.unified-nav button', { hasText: group }).first().click();
-  if (sub) await page.locator('.unified-subnav button', { hasText: sub }).first().click();
+  await page.locator('.unified-nav > .unified-rail-group > button', { hasText: group }).first().click();
+  await page.waitForTimeout(250);
+  if (sub) {
+    const row = page.locator('.tab-list button:visible, .unified-subnav-rail button:visible', { hasText: sub }).first();
+    if (!(await row.isVisible().catch(() => false))) {
+      await page.locator('.unified-nav > .unified-rail-group > button', { hasText: group }).first().click();
+      await page.waitForTimeout(250);
+    }
+    await row.click();
+  }
   await page.waitForTimeout(350);
 }
 
