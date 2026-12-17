@@ -12,14 +12,7 @@ import { DESTINATIONS, PRIMARY_MOBILE, type Surface } from './navigation';
  * entrée ≤420 Ko) : transport, menu ⋯, panneau « Plus », DawHome.
  * La bottom nav elle-même reste dans la coquille (premier rendu).
  */
-const PLUS_SUBTITLES: Record<string, string> = {
-  bibliotheque: 'Samples, voix et plugins internes',
-  idees: 'Capturer et faire mûrir tes idées',
-  release: 'Sorties, boutique et droits',
-  spotify: 'Goûts, ressources gratuites et genres',
-  runtime: 'Modèles locaux, appareils et cloud consenti',
-  reglages: 'Audio, sauvegarde et diagnostics',
-};
+
 
 export interface A11yPrefs { large?: boolean; motion?: boolean; contrast?: boolean }
 
@@ -145,14 +138,30 @@ export function MiniTransport({ onAgents }: { onAgents?: () => void }) {
 }
 
 const SECTION_COLORS = ['#5b4bdb', '#0f766e', '#92400e', '#be185d', '#166534', '#1d4ed8', '#6d28d9', '#b91c1c'];
-const DAW_TOOLS: { label: string; sub: string; icon: string; surface: Surface; dest: string }[] = [
-  { label: 'Séquenceur', sub: 'Steps & groove', icon: '▦', surface: { kind: 'beatcrew', view: 'sequencer' }, dest: 'studio' },
-  { label: 'Pads', sub: 'Jouer au doigt', icon: '▩', surface: { kind: 'beatcrew', view: 'pads' }, dest: 'studio' },
-  { label: 'Piano roll', sub: 'Notes & accords', icon: '▤', surface: { kind: 'beatcrew', view: 'pianoroll' }, dest: 'studio' },
-  { label: 'Sampler', sub: 'Chop & voix', icon: '∿', surface: { kind: 'beatcrew', view: 'sampler' }, dest: 'studio' },
-  { label: 'Mixeur', sub: 'Niveaux & effets', icon: '≋', surface: { kind: 'beatcrew', view: 'mixer' }, dest: 'mix' },
-  { label: 'Morceau', sub: 'Sections & arrangement', icon: '▬', surface: { kind: 'beatcrew', view: 'song' }, dest: 'studio' },
-];
+type DawShortcut = { label: string; sub: string; icon: string; surface: Surface; dest: string };
+const dawShortcuts = (rows: readonly (readonly [string, string, string])[]): DawShortcut[] =>
+  rows.flatMap(([dest, label, icon]) => {
+    const found = DESTINATIONS.find((d) => d.id === dest)?.surfaces.find((x) => x.label === label);
+    return found ? [{ label, sub: found.sub, icon, surface: found.surface, dest }] : [];
+  });
+const DAW_TOOLS = dawShortcuts([
+  ['studio', 'Séquenceur', '▦'], ['studio', 'Pads', '▩'], ['studio', 'Piano roll', '▤'],
+  ['studio', 'Sampler', '∿'], ['mix', 'Mixeur', '≋'], ['studio', 'Morceau', '▬'],
+]);
+
+/**
+ * Nouveautés en 1 tap depuis l'accueil : chaque bouton arrive
+ * directement sur son panneau (ancre), mobile et PC. Rien à chercher
+ * en bas d'un écran, rien de retiré ailleurs.
+ */
+const DAW_NOUVEAUTES = dawShortcuts([
+  ['agents', 'Album automatique', '💿'], ['agents', 'Fusion de genres', '🧬'],
+  ['agents', 'Sous-genres et humeur', '🎚️'], ['agents', 'Radio personnelle', '📻'],
+  ['agents', 'Discussion avec la crew', '💬'], ['agents', 'Cours de la crew', '🎓'],
+  ['studio', 'A/B aveugle + série', '⚔️'], ['runtime', 'Relais collab chiffré', '🔐'],
+  ['reglages', 'Sauvegarde scellée', '🛡️'], ['release', 'Sortie pro', '🚀'],
+  ['mix', 'Santé auditive', '🦻'], ['reglages', 'Téléchargements automatiques', '⬇️'],
+]);
 
 interface RecentProject { id: string; name: string; genre?: string; bpm: number; updatedAt: number }
 
@@ -191,16 +200,22 @@ export function DawHome({ sessionReady, onGo, onCreate, onCapture, onPickBluepri
   const selectedTrackId = useBeatCrewStore((s) => s.selectedTrackId);
   const selectTrack = useBeatCrewStore((s) => s.selectTrack);
   const [recents, setRecents] = useState<RecentProject[] | null>(null);
+  const [learned, setLearned] = useState<string[] | null>(null);
 
+  // Récents + récap d'apprentissage (avant enfoui dans Réglages → Tes
+  // goûts), en imports paresseux, relus quand un morceau se termine.
   useEffect(() => {
-    if (!sessionReady) return;
+    if (!sessionReady || busy) return;
     let alive = true;
     void import('../state/db')
       .then(({ db }) => (db.available() ? db.listProjects() : []))
       .then((list) => { if (alive) setRecents([...list].sort((a, b) => b.updatedAt - a.updatedAt).slice(0, 6)); })
       .catch(() => { if (alive) setRecents([]); });
+    void import('../state/session')
+      .then(({ tasteRecapLines }) => { if (alive) setLearned(tasteRecapLines()); })
+      .catch(() => { if (alive) setLearned([]); });
     return () => { alive = false; };
-  }, [sessionReady, project.id]);
+  }, [sessionReady, busy, project.id]);
 
   const pattern = project.patterns.find((p) => p.id === patternId) ?? project.patterns[0];
   // Durée réelle (source unique core/project) : mesures × 16 pas ou
@@ -246,6 +261,21 @@ export function DawHome({ sessionReady, onGo, onCreate, onCapture, onPickBluepri
             <button type="button" className="daw-cta" onClick={onCreate}>Créer un morceau</button>
             <button type="button" onClick={() => onGo({ kind: 'beatcrew', view: 'project' }, 'accueil')}>Projet / Export</button>
             <button type="button" onClick={onCapture}>+ Idée express</button>
+          </div>
+        </section>
+
+        <section className="daw-panel">
+          <div className="daw-panel-head">
+            <h2>Nouveautés en 1 tap</h2>
+          </div>
+          <div className="daw-tools daw-nouveautes">
+            {DAW_NOUVEAUTES.map((n) => (
+              <button key={n.label} type="button" onClick={() => onGo(n.surface, n.dest)}>
+                <span className="daw-tool-icon" aria-hidden="true">{n.icon}</span>
+                <span className="daw-tool-label">{n.label}</span>
+                <small>{n.sub}</small>
+              </button>
+            ))}
           </div>
         </section>
 
@@ -398,6 +428,15 @@ export function DawHome({ sessionReady, onGo, onCreate, onCapture, onPickBluepri
           })}
         </ul>
         <button type="button" className="daw-cta daw-crew-cta" onClick={onCreate}>Créer avec la crew</button>
+        <div className="daw-shortcuts daw-learned">
+          <h3>Appris de toi</h3>
+          {learned?.length
+            ? <ul>{learned.slice(0, 4).map((line) => <li key={line}>{line}</li>)}</ul>
+            : <p role="status">{learned === null ? 'Lecture de tes verdicts…' : 'Récap illisible : Réglages → Tes goûts.'}</p>}
+          <button type="button" className="daw-link" onClick={() => onGo({ kind: 'beatcrew', view: 'settings', anchor: 'panneau-gouts' }, 'reglages')}>
+            Tes goûts en détail
+          </button>
+        </div>
         <div className="daw-shortcuts">
           <h3>Raccourcis clavier</h3>
           <ul>
@@ -455,7 +494,7 @@ export function PlusPanel({ destId, sessionReady, onGo }: {
             onClick={() => onGo(d.surfaces[0]!.surface, d.id)}>
             <span aria-hidden="true">{d.icon}</span>
             <span className="unified-plus-label">{d.label}</span>
-            <small>{PLUS_SUBTITLES[d.id] ?? ''} · {d.surfaces.length} écrans</small>
+            <small>{d.sub} · {d.surfaces.length} écrans</small>
           </button>
         ))}
         <button type="button" disabled={!sessionReady}

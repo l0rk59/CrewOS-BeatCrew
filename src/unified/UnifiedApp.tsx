@@ -38,10 +38,6 @@ function makeSurfaces() {
   };
 }
 
-const MOBILE_TITLE: Record<string, string> = {
-  accueil: 'Accueil', agents: 'Agents', studio: 'Studio', mix: 'Mix',
-};
-
 const ONBOARDING_KEY = 'crewos-beatcrew-onboarding-v1';
 /** Même clé que CrewOS : les réglages a11y suivent dans toute la coquille. */
 const A11Y_KEY = 'crewos-a11y';
@@ -104,6 +100,9 @@ function Shell() {
   const [notice, setNotice] = useState('');
   const [surfaces, setSurfaces] = useState(makeSurfaces);
   const pendingGoRef = useRef<{ surface: Surface; destId?: string } | null>(null);
+  // Ancre profonde (album, relais, discussion…) : jeton pour annuler
+  // une recherche d'élément devenue obsolète par une navigation plus récente.
+  const anchorTokenRef = useRef(0);
   const [onboarded, setOnboarded] = useState(() =>
     loadLocalText(ONBOARDING_KEY, '', 'l’onboarding unifié') === 'done');
   const [a11y, setA11y] = useState<A11yPrefs>(loadA11y);
@@ -188,9 +187,29 @@ function Shell() {
     setNotice('');
     setMenuOpen(false);
     setPlusOpen(false);
-    // Un seul scroller de contenu : chaque écran s'ouvre en haut.
-    mainRef.current?.scrollTo(0, 0);
-    document.getElementById('unified-main')?.focus({ preventScroll: true });
+    // Ancre profonde : arriver directement sur le panneau demandé
+    // (album en bas des Agents, relais en bas de SyncBridge…), pas en
+    // haut d'écran à chercher. La surface peut être un chunk paresseux
+    // et le panneau lui-même lazy : on réessaie jusqu'à ~3 s, puis on
+    // le dit franchement au lieu de laisser Lorenzo chercher.
+    const anchor = next.kind === 'unified' ? undefined : next.anchor;
+    const token = ++anchorTokenRef.current;
+    if (!anchor) {
+      mainRef.current?.scrollTo(0, 0);
+      document.getElementById('unified-main')?.focus({ preventScroll: true });
+    } else {
+      let tries = 0;
+      const seek = () => {
+        if (anchorTokenRef.current !== token) return;
+        const el = document.getElementById(anchor);
+        if (el) {
+          el.scrollIntoView({ block: 'start' });
+          el.focus({ preventScroll: true });
+        } else if (++tries < 60) window.setTimeout(seek, 50);
+        else setNotice('Panneau non retrouvé : tu es au bon écran, fais défiler pour le voir.');
+      };
+      window.setTimeout(seek, 30);
+    }
     return true;
   };
 
@@ -231,7 +250,8 @@ function Shell() {
         );
       } else if (detail.destId) {
         const d = DESTINATIONS.find((x) => x.id === detail.destId);
-        if (d) goRef.current(d.surfaces[0]!.surface, d.id);
+        const target = d?.surfaces.find((x) => x.surface.kind !== 'unified' && x.surface.anchor === detail.anchor);
+        if (d) goRef.current(target?.surface ?? d.surfaces[0]!.surface, d.id);
       }
     };
     window.addEventListener(UNIFIED_NAVIGATE_EVENT, onNavigate);
@@ -323,7 +343,7 @@ function Shell() {
       <div className="unified-top" role="region" aria-label="Barre CrewOS BeatCrew">
         <div className="unified-mobile-brand">
           <span aria-hidden="true">🎛️</span>
-          <strong>{plusOpen ? 'Plus' : MOBILE_TITLE[dest.id] ?? dest.label}</strong>
+          <strong>{plusOpen ? 'Plus' : PRIMARY_MOBILE.find((p) => p.id === dest.id)?.label ?? dest.label}</strong>
         </div>
         <div className="unified-search">
           <label className="unified-sr" htmlFor="unified-search">Recherche globale</label>
@@ -351,7 +371,7 @@ function Shell() {
                 <div className="unified-hits unified-empty" role="status">
                   <p>Aucun résultat pour « {query.trim()} ». Les accents sont facultatifs, essaie :</p>
                   <div className="unified-search-suggest">
-                    {['samples', 'idée', 'droits', 'mix', 'agents'].map((w) => (
+                    {['album', 'radio', 'relais', 'samples', 'idée'].map((w) => (
                       <button key={w} type="button" onClick={() => { setQuery(w); setActiveHit(0); searchRef.current?.focus(); }}>{w}</button>
                     ))}
                   </div>
@@ -508,6 +528,7 @@ function Shell() {
             <li><strong>Publier</strong> : Sorties et droits → Préparer une sortie, puis Droits et licences.</li>
             <li><strong>Ton goût</strong> : Spotify et ressources → Ton goût Spotify.</li>
             <li><strong>Sauvegarder</strong> : Réglages → Sauvegardes, ou Accueil → Projet et exports.</li>
+            <li><strong>Nouveautés</strong> : album, fusion, radio, discussion, cours, sous-genres (Agents), A/B + série (Studio), relais, scellée, sortie pro, santé, téléchargements auto — Ctrl+K.</li>
           </ul>
           <button type="button" onClick={() => setShowHelp(false)}>Fermer l’aide</button>
         </section>

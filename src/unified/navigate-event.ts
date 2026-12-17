@@ -9,6 +9,8 @@ export interface UnifiedNavigateDetail {
   beatView?: string;
   /** destination unifiée demandée (accueil, studio, mix, agents…) */
   destId?: string;
+  /** ancre de panneau dans la destination (panneau-sante, panneau-album…) */
+  anchor?: string;
 }
 
 export function requestUnifiedNavigate(detail: UnifiedNavigateDetail): void {

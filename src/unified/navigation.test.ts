@@ -47,3 +47,47 @@ describe('recherche globale : accents, classement, focus', () => {
     expect(vault.filter((h) => h.label === 'SampleVault')).toHaveLength(1);
   });
 });
+
+describe('nouveautés découvrables en 1 tap (lot UX)', () => {
+  const workspace = { samples: [], ideas: [], notes: [], releases: [] } as never;
+  const project = { name: 'Projet X', tracks: [] } as never;
+  const cases: Array<[string, string, string]> = [
+    // [requête tapée, libellé attendu, ancre du panneau]
+    ['album', 'Album automatique', 'panneau-album'],
+    ['fusion', 'Fusion de genres', 'panneau-fusion'],
+    ['sous-genre', 'Sous-genres et humeur', 'panneau-sousgenres'],
+    ['radio', 'Radio personnelle', 'panneau-radio'],
+    ['discussion', 'Discussion avec la crew', 'panneau-discussion'],
+    ['cours', 'Cours de la crew', 'panneau-cours'],
+    ['relais', 'Relais collab chiffré', 'panneau-relais'],
+    ['scellee', 'Sauvegarde scellée', 'panneau-scellee'],
+    ['sortie pro', 'Sortie pro', 'panneau-sortie-pro'],
+    ['sante auditive', 'Santé auditive', 'panneau-sante'],
+    ['oreilles', 'Santé auditive', 'panneau-sante'],
+    ['telechargements', 'Téléchargements automatiques', 'panneau-telechargements'],
+    ['packs', 'Téléchargements automatiques', 'panneau-telechargements'],
+    ['duel aveugle', 'A/B aveugle + série', 'ab-aveugle'],
+    ['serie rounds', 'A/B aveugle + série', 'ab-aveugle'],
+  ];
+  for (const [query, label, anchor] of cases) {
+    it(`« ${query} » trouve ${label} avec son ancre`, () => {
+      const hit = unifiedSearch(query, workspace, project).find((h) => h.label === label);
+      expect(hit, `aucun résultat « ${label} » pour « ${query} »`).toBeTruthy();
+      expect(hit!.surface).toMatchObject({ anchor });
+    });
+  }
+  it('chaque nouveauté a une entrée de navigation directe (pas seulement la recherche)', () => {
+    const labels = DESTINATIONS.flatMap((d) => d.surfaces.map((s) => s.label));
+    for (const label of [
+      'Album automatique', 'Fusion de genres', 'Sous-genres et humeur', 'Radio personnelle',
+      'Discussion avec la crew', 'Cours de la crew', 'Relais collab chiffré',
+      'Sauvegarde scellée', 'Sortie pro', 'Santé auditive',
+      'Téléchargements automatiques', 'A/B aveugle + série',
+    ]) expect(labels).toContain(label);
+  });
+  it('aucune ancre en double dans la navigation', () => {
+    const anchors = DESTINATIONS.flatMap((d) => d.surfaces.map((s) =>
+      s.surface.kind === 'unified' ? undefined : s.surface.anchor)).filter(Boolean);
+    expect(new Set(anchors).size).toBe(anchors.length);
+  });
+});
