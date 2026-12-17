@@ -203,6 +203,24 @@ function clipCurve(ceiling: number): Float32Array<ArrayBuffer> {
   return c;
 }
 
+/**
+ * Pose une courbe sur un WaveShaper sans jamais la reposer à l'identique :
+ * certains moteurs (rendu offline hors navigateur) refusent une seconde
+ * assignation de `curve` sur le même nœud. Clé = identité du réglage ;
+ * si le moteur refuse quand même un changement, l'ancienne courbe reste
+ * (dégradation douce) au lieu d'un crash du rendu.
+ */
+const assignedCurves = new WeakMap<WaveShaperNode, string>();
+export function assignCurve(node: WaveShaperNode, key: string, curve: Float32Array<ArrayBuffer> | null): void {
+  if (assignedCurves.get(node) === key) return;
+  try {
+    node.curve = curve;
+    assignedCurves.set(node, key);
+  } catch {
+    // moteur strict : la courbe déjà posée reste en place
+  }
+}
+
 // Quelques variantes seulement (fréquence d'échantillonnage × quantité de
 // lofi), mais borné comme les autres caches audio (audit P4).
 const vinylCache = new LruCache<number, AudioData>({ maxEntries: 8, maxWeight: 32 * 1024 * 1024, weightOf: audioBytes });
@@ -711,7 +729,7 @@ export class ChannelStrip {
     const crush = bypass ? 0 : s.crush ?? 0;
     this.rewire(!bypass && s.drive > 0.001, !bypass && s.comp > 0.001, crush > 0.001);
     if (crush > 0.001 && Math.abs(crush - this.lastCrush) > 0.001) {
-      this.crusher!.curve = crushCurve(crush);
+      assignCurve(this.crusher!, `crush|${crush.toFixed(3)}`, crushCurve(crush));
       this.lastCrush = crush;
     }
     setSmooth(this.hp.frequency, Math.max(10, s.lowCut), c, immediate);
@@ -721,7 +739,7 @@ export class ChannelStrip {
     setSmooth(this.high.gain, bypass ? 0 : s.eqHigh, c, immediate);
     if (Math.abs(s.drive - this.lastDrive) > 0.001) {
       this.satIn.gain.value = 1;
-      this.shaper.curve = s.drive > 0.001 ? driveCurve(s.drive * 0.65) : null;
+      assignCurve(this.shaper, `drive|${(s.drive * 0.65).toFixed(3)}`, s.drive > 0.001 ? driveCurve(s.drive * 0.65) : null);
       this.shaper.oversample = s.drive > 0.001 ? '2x' : 'none';
       this.lastDrive = s.drive;
     }
@@ -729,7 +747,7 @@ export class ChannelStrip {
     setSmooth(this.comp.threshold, -s.comp * 32, c, immediate);
     setSmooth(this.comp.ratio, 1 + s.comp * 7, c, immediate);
     setSmooth(this.comp.attack, Math.max(0.001, 0.006 - transient * 0.004), c, immediate);
-    setSmooth(this.makeup.gain, dbToGain(s.comp * 9 - s.drive * 3 + transient * 1.5), c, immediate);
+    setSmooth(this.makeup.gain, dbToGain(s.comp * 6 - s.drive * 3 + transient * 1.5), c, immediate);
     if (s.chorus > 0.001 || this.chorusWet) setSmooth(this.ensureChorus().gain, bypass ? 0 : s.chorus * 0.55, c, immediate);
     const width = bypass ? 0 : s.width ?? 0;
     if (width > 0.001 || this.side) setSmooth(this.ensureSide().gain, width * 0.7, c, immediate);
@@ -832,7 +850,7 @@ export class ChannelStrip {
           const mix = clamp(v('mix', 0.3), 0, 1);
           const drive = clamp(v('drive', 0.3), 0, 1);
           this.rewire(true, this.wiredComp, this.wiredCrush);
-          this.shaper.curve = driveCurve(0.55);
+          assignCurve(this.shaper, 'drive|0.550', driveCurve(0.55));
           this.shaper.oversample = '4x';
           this.lastDrive = -1; // le mixer reprendra la main au détachement
           bind(inst, 'drive', this.satIn.gain, (x) => 0.25 + clamp(x, 0, 1) * mix * 2.2, 0.3);
@@ -910,7 +928,7 @@ export class ChannelStrip {
         setSmooth(this.comp.ratio, 1 + s.comp * 7, c, false);
         setSmooth(this.comp.attack, Math.max(0.001, 0.006 - (s.transient ?? 0) * 0.004), c, false);
         setSmooth(this.comp.release, 0.14, c, false);
-        setSmooth(this.makeup.gain, dbToGain(s.comp * 9 - s.drive * 3 + (s.transient ?? 0) * 1.5), c, false);
+        setSmooth(this.makeup.gain, dbToGain(s.comp * 6 - s.drive * 3 + (s.transient ?? 0) * 1.5), c, false);
       }
       if (!has('saturation')) {
         this.satIn.gain.value = 1;
@@ -1018,6 +1036,12 @@ export class MasterBus {
    */
   readonly gate: GainNode;
   readonly sweep: BiquadFilterNode;
+  /**
+   * Plafond de confort HearingGuard (point 7) : atténuation après le
+   * volume, avant l'analyseur et la sortie — le niveau mesuré est donc
+   * celui réellement entendu. Neutre (1) par défaut et en export.
+   */
+  readonly comfort: GainNode;
   private glue: DynamicsCompressorNode;
   private glueMakeup: GainNode;
   private low: BiquadFilterNode;
@@ -1131,6 +1155,7 @@ export class MasterBus {
     this.autoPan = c.createStereoPanner();
     this.autoGain = c.createGain();
     this.output = c.createGain();
+    this.comfort = c.createGain();
     this.analyser = c.createAnalyser();
     this.analyser.fftSize = 2048;
     this.vinylGain = c.createGain();
@@ -1171,8 +1196,17 @@ export class MasterBus {
     this.inserts.output.connect(this.limiter);
     this.limiter.connect(this.clipIn).connect(this.clip).connect(this.gate)
       .connect(this.autoFilter).connect(this.autoPan).connect(this.autoGain).connect(this.output);
-    if (!(ctx instanceof OfflineAudioContext)) this.output.connect(this.analyser);
-    this.output.connect(destination);
+    this.output.connect(this.comfort);
+    if (!(ctx instanceof OfflineAudioContext)) this.comfort.connect(this.analyser);
+    this.comfort.connect(destination);
+  }
+
+  /** Plafond de confort en dB d'atténuation (≤0), rampe douce anti-clic. */
+  setComfortCapDb(db: number | null): void {
+    const gain = db === null ? 1 : Math.pow(10, Math.min(0, Math.max(-24, db)) / 20);
+    const t = this.ctx.currentTime;
+    this.comfort.gain.cancelScheduledValues(t);
+    this.comfort.gain.setTargetAtTime(gain, t, 0.05);
   }
 
   apply(m: MasterSettings, immediate = false): void {
@@ -1180,13 +1214,13 @@ export class MasterBus {
     const c = this.ctx;
     setSmooth(this.glue.threshold, -m.glue * 22, c, immediate);
     setSmooth(this.glue.ratio, 1 + m.glue * 2.5, c, immediate);
-    setSmooth(this.glueMakeup.gain, dbToGain(m.glue * 5), c, immediate);
+    setSmooth(this.glueMakeup.gain, dbToGain(m.glue * 6.5), c, immediate);
     setSmooth(this.low.gain, m.eqLow, c, immediate);
     setSmooth(this.lowMid.gain, m.eqLowMid ?? 0, c, immediate);
     setSmooth(this.presence.gain, m.eqPresence ?? 0, c, immediate);
     setSmooth(this.high.gain, m.eqHigh, c, immediate);
     if (Math.abs(m.saturation - this.lastSat) > 0.001) {
-      this.sat.curve = m.saturation > 0.001 ? tapeCurve(m.saturation) : null;
+      assignCurve(this.sat, `tape|${m.saturation.toFixed(3)}`, m.saturation > 0.001 ? tapeCurve(m.saturation) : null);
       this.sat.oversample = m.saturation > 0.001 ? '2x' : 'none';
       this.satIn.gain.value = m.saturation > 0.001 ? 0.5 : 1;
       // copie parallèle douce + sec compensé (glue mesurée v4)
@@ -1205,11 +1239,27 @@ export class MasterBus {
     const ceiling = Math.max(-12, Math.min(0, m.ceiling));
     setSmooth(this.limiter.threshold, ceiling - 2, c, immediate);
     if (ceiling !== this.lastCeiling) {
-      this.clip.curve = clipCurve(dbToGain(ceiling));
+      assignCurve(this.clip, `clip|${ceiling.toFixed(3)}`, clipCurve(dbToGain(ceiling)));
       this.lastCeiling = ceiling;
     }
     setSmooth(this.output.gain, dbToGain(m.volume), c, immediate);
     this.lofi = m.lofi;
+  }
+
+  /**
+   * Téléphone-instrument : inclinaison live → filtre + pan master
+   * (autoFilter/autoPan, après le limiteur). null = neutre (20 kHz, centre).
+   * Si une automation master dessinée joue, le scheduler la réécrit :
+   * elle prime, c'est voulu et dit dans l'UI.
+   */
+  liveTilt(filter01: number | null, pan: number): void {
+    const t = this.ctx.currentTime;
+    const freq = filter01 === null
+      ? 20000
+      : 240 * Math.pow(20000 / 240, Math.max(0, Math.min(1, filter01)));
+    this.autoFilter.frequency.setTargetAtTime(freq, t, 0.045);
+    this.autoPan.pan.setTargetAtTime(
+      filter01 === null ? 0 : Math.max(-1, Math.min(1, pan)) * 0.7, t, 0.045);
   }
 
   /**
@@ -1366,12 +1416,12 @@ export class MasterBus {
           bind(inst, 'width', this.widthRL.gain, (x) => (1 - clamp(x, 0, 1.5)) / 2, 0.95);
           bind(inst, 'ceiling', this.limiter.threshold, (x) => clamp(x, -6, 0) - 2, -1);
           const ceiling = clamp(v('ceiling', -1), -6, 0);
-          this.clip.curve = clipCurve(dbToGain(ceiling));
+          assignCurve(this.clip, `clip|${ceiling.toFixed(3)}`, clipCurve(dbToGain(ceiling)));
           this.lastCeiling = ceiling;
           break;
         }
         case 'saturation': {
-          this.sat.curve = tapeCurve(0.5);
+          assignCurve(this.sat, 'tape|0.500', tapeCurve(0.5));
           this.sat.oversample = '4x';
           this.lastSat = -1;
           this.satBlend.gain.value = 0.45;
@@ -1442,7 +1492,7 @@ export class MasterBus {
         const ceiling = Math.max(-12, Math.min(0, m.ceiling));
         setSmooth(this.limiter.threshold, ceiling - 2, c, false);
         if (ceiling !== this.lastCeiling) {
-          this.clip.curve = clipCurve(dbToGain(ceiling));
+          assignCurve(this.clip, `clip|${ceiling.toFixed(3)}`, clipCurve(dbToGain(ceiling)));
           this.lastCeiling = ceiling;
         }
       }
@@ -1455,7 +1505,7 @@ export class MasterBus {
       if (!has('saturation')) {
         setSmooth(this.satTone.frequency, 6500, c, false);
         setSmooth(this.satOut.gain, 1, c, false);
-        this.sat.curve = m.saturation > 0.001 ? tapeCurve(m.saturation) : null;
+        assignCurve(this.sat, `tape|${m.saturation.toFixed(3)}`, m.saturation > 0.001 ? tapeCurve(m.saturation) : null);
         this.sat.oversample = m.saturation > 0.001 ? '2x' : 'none';
         this.satIn.gain.value = m.saturation > 0.001 ? 0.5 : 1;
         this.satBlend.gain.value = tapeBlend(m.saturation);
@@ -1466,7 +1516,7 @@ export class MasterBus {
       if (!has('compressor')) {
         setSmooth(this.glue.attack, 0.03, c, false);
         setSmooth(this.glue.release, 0.2, c, false);
-        setSmooth(this.glueMakeup.gain, dbToGain(m.glue * 5), c, false);
+        setSmooth(this.glueMakeup.gain, dbToGain(m.glue * 6.5), c, false);
       }
     }
     this.pluginBindings = bindings;
