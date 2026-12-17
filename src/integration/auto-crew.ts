@@ -9,7 +9,8 @@
 // locaux, effets auto, mix, mastering) vit dans state/session.ts.
 
 import type { Brief } from '../agents/types';
-import { favouriteMood, topAffinityGenre, type Taste } from '../agents/taste';
+import { favouriteMood, favouriteSubgenre, topAffinityGenre, type Taste } from '../agents/taste';
+import { subgenreById, subgenreFor } from '../agents/subgenres';
 import { GENRES, GENRE_IDS } from '../agents/genres';
 import { WORLD_BLUEPRINTS_DEEP } from '../crewos/core/worldMusic';
 
@@ -143,7 +144,31 @@ const COMPLEXITY_ROTATION = [0.4, 0.55, 0.7, 0.85, 0.5, 0.65, 0.35, 0.75];
  * quand elle existe, sinon rotation des ambiances du genre — jamais
  * « mélancolique » imposée. Énergie bornée à la plage du blueprint.
  */
-export function chooseAutoBrief(taste: Taste, now: number): { brief: Brief; label: string } {
+export function chooseAutoBrief(
+  taste: Taste, now: number,
+  styleLock?: { subgenre: string; intensity: number },
+): { brief: Brief; label: string } {
+  const day0 = Math.floor(now / 86400000);
+  // Verrou de Lorenzo : son sous-genre, tous les jours, sans discussion
+  // (ni rotation musique du monde, ni goût ne passent devant).
+  const lockedSub = styleLock ? subgenreById(styleLock.subgenre) : undefined;
+  if (lockedSub && styleLock) {
+    return {
+      label: `${lockedSub.label} — ton verrou de style`,
+      brief: {
+        genre: lockedSub.genre,
+        mood: lockedSub.mood,
+        subgenre: lockedSub.id,
+        subgenreIntensity: styleLock.intensity,
+        styleLocked: true,
+        structure: 'song',
+        sampling: 'auto',
+        energy: 0.6,
+        complexity: 0.55,
+        seed: day0 * 7919 + 17,
+      },
+    };
+  }
   const day = Math.floor(now / 86400000);
   const rotation = autoCrewRotation();
   const choice = tasteChoiceGenre(taste);
@@ -155,6 +180,10 @@ export function chooseAutoBrief(taste: Taste, now: number): { brief: Brief; labe
   const profile = GENRES.find((g) => g.id === slot.genre);
   const moods = profile?.moods ?? ['sombre'];
   const mood = favouriteMood(taste, slot.genre) ?? moods[((day % moods.length) + moods.length) % moods.length]!;
+  // Emplacement « ton goût » : si un sous-genre est appris (verdicts),
+  // c'est lui qui joue — grammaire comprise, pas juste le genre.
+  const favSub = slot.kind === 'taste' ? subgenreById(favouriteSubgenre(taste)?.id) : undefined;
+  const slotSub = favSub ?? subgenreFor(slot.genre, mood);
   let energy = ENERGY_ROTATION[((day % ENERGY_ROTATION.length) + ENERGY_ROTATION.length) % ENERGY_ROTATION.length]!;
   const complexity = COMPLEXITY_ROTATION[(((day * 3) % COMPLEXITY_ROTATION.length) + COMPLEXITY_ROTATION.length) % COMPLEXITY_ROTATION.length]!;
   const blueprint = slot.worldBlueprintId
@@ -164,10 +193,11 @@ export function chooseAutoBrief(taste: Taste, now: number): { brief: Brief; labe
     energy = Math.round(Math.max(blueprint.energy[0], Math.min(blueprint.energy[1], energy)) * 100) / 100;
   }
   return {
-    label: slot.label,
+    label: favSub ? `${favSub.label} — ton sous-genre préféré (tes « J’aime »)` : slot.label,
     brief: {
-      genre: slot.genre,
-      mood,
+      genre: favSub?.genre ?? slot.genre,
+      mood: favSub?.mood ?? mood,
+      ...(slotSub ? { subgenre: slotSub.id, subgenreIntensity: 0.7 } : {}),
       structure: 'song',
       sampling: 'auto',
       energy,

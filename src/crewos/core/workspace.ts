@@ -10,7 +10,7 @@ import type {
   ActivityEvent, AgentTask, AppId, ChecklistItem, EntityKind, EntityRef,
   Idea, InboxItem, ModuleCollection, ModuleRecord, Note, Relation, Release, Sample, SharedFile, WorkspaceState,
 } from './types';
-import { MODULE_COLLECTIONS, moduleByCollection } from './modules';
+import { MODULE_COLLECTIONS, appIdForCollection } from './module-collections';
 import { APP_LABELS } from './types';
 
 let counter = 0;
@@ -642,11 +642,11 @@ export function reducer(state: WorkspaceState, action: Action): WorkspaceState {
     }
 
     case 'module/add': {
-      const r = action.record; const def = moduleByCollection(r.collection);
+      const r = action.record; const ownerApp = appIdForCollection(r.collection);
       const linkedRefs = r.linkedIds.map((id) => findRef(state, 'sample', id) ?? findRef(state, 'idea', id) ?? findRef(state, 'note', id) ?? findRef(state, 'task', id) ?? findRef(state, 'release', id) ?? findRef(state, 'file', id) ?? findRef(state, 'module', id)).filter((x): x is EntityRef => Boolean(x));
       const next: WorkspaceState = { ...state, [r.collection]: [r, ...(state[r.collection] ?? [])],
         relations: [...linkedRefs.map((ref) => rel(ref, { kind: 'module' as const, id: r.id, label: r.title }, 'relié à')), ...state.relations],
-        inbox: [inboxMsg(r.sourceApp, def?.id ?? 'hub', `${r.title} créé`, `Nouveau élément dans ${APP_LABELS[r.sourceApp]}.`, { kind: 'module', id: r.id, label: r.title }), ...state.inbox],
+        inbox: [inboxMsg(r.sourceApp, ownerApp ?? 'hub', `${r.title} créé`, `Nouveau élément dans ${APP_LABELS[r.sourceApp]}.`, { kind: 'module', id: r.id, label: r.title }), ...state.inbox],
         activity: [act(r.sourceApp, `« ${r.title} » créé dans ${APP_LABELS[r.sourceApp]}.`, { kind: 'module', id: r.id, label: r.title }), ...state.activity] };
       return r.collection === 'automations' || r.collection === 'snapshots' ? next : applyAutomations(next, `module-created ${r.collection}`);
     }
@@ -742,8 +742,8 @@ export function globalSearch(state: WorkspaceState, query: string, limit = 60): 
   for (const r of state.releases) push(refOf('release', r), 'releasedeck', `${r.status}${r.releaseDate ? ` · sortie ${r.releaseDate}` : ''}`, `${r.title} ${r.artist} ${r.status} ${r.platforms.join(' ')}`);
   for (const f of state.files) push(refOf('file', f), 'syncbridge', `${f.kind} · ${f.sizeBytes} octets`, `${f.name} ${f.kind} ${f.sourceApp}`);
   for (const c of MODULE_COLLECTIONS) for (const m of state[c] ?? []) {
-    const def = moduleByCollection(c);
-    push({ kind: 'module', id: m.id, label: m.title }, def?.id ?? 'hub', `${APP_LABELS[def?.id ?? 'hub']} · ${m.status} · ${m.notes.slice(0, 70)}`, `${m.title} ${m.status} ${m.notes} ${m.tags.join(' ')} ${JSON.stringify(m.data)} ${def?.id ?? ''}`);
+    const ownerApp = appIdForCollection(c);
+    push({ kind: 'module', id: m.id, label: m.title }, ownerApp ?? 'hub', `${APP_LABELS[ownerApp ?? 'hub']} · ${m.status} · ${m.notes.slice(0, 70)}`, `${m.title} ${m.status} ${m.notes} ${m.tags.join(' ')} ${JSON.stringify(m.data)} ${ownerApp ?? ''}`);
   }
   return scored.sort((a, b) => b.score - a.score).slice(0, Math.max(1, limit)).map((x) => x.hit);
 }
