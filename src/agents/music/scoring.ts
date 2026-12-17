@@ -532,7 +532,11 @@ function scoreSound(ctx: Ctx): MetricScore[] {
         for (let j = i + 1; j < here.length; j++) {
           if (here[i].id === here[j].id) continue;
           soundingPairs++;
-          if (Math.abs(here[i].pitch - here[j].pitch) <= 1) masked++;
+          // v7 : frottement = demi-ton exact. L'unisson (diff 0) est
+          // une doublure d'épaississement, pas un frottement — le
+          // compter écrasait la métrique à 6-21/100 pour presque tous
+          // les genres (pad+accords en unisson par construction).
+          if (Math.abs(here[i].pitch - here[j].pitch) === 1) masked++;
         }
       }
     }
@@ -580,6 +584,28 @@ function scoreSound(ctx: Ctx): MetricScore[] {
     out.push(metric('kit', 'Piliers du kit joués (kick / snare-clap / hats)', have / 3,
       bandScore(have / 3, 0.99, 1.1, 0.4), 0.9, 'notes', { detail: `${have}/3 piliers` }));
   }
+  // v7 entraînement : deux angles morts mesurés sur les preuves v6 —
+  // pistes mortes portées par les univers monde (jusqu'à 7 en flamenco)
+  // et collisions preset+pan (amapiano : 3 rôles piano au même pan).
+  // Le tournoi ne pouvait pas les éviter : il ne les voyait pas.
+  const deadShare = ctx.project.tracks.length
+    ? ctx.project.tracks.filter((t) => !ctx.uses.some(({ pattern }) => (pattern.notes[t.id]?.length ?? 0) > 0)).length
+      / ctx.project.tracks.length
+    : 0;
+  out.push(metric('pistes-mortes', 'Part de pistes sans aucune note jouée', deadShare,
+    bandScore(deadShare, -0.02, 0.08, 0.06, 0.35), 0.8, 'pistes (symbolique)',
+    { target: [0, 0.08], detail: `${Math.round(deadShare * ctx.project.tracks.length)}/${ctx.project.tracks.length} pistes mortes` }));
+  const pitchedPlayed = played.filter((t) => ['melody', 'counter', 'chords', 'arp', 'pad'].includes(t.role) && t.synth);
+  let collisions = 0;
+  for (let i = 0; i < pitchedPlayed.length; i++) {
+    for (let j = i + 1; j < pitchedPlayed.length; j++) {
+      if (pitchedPlayed[i].synth?.preset === pitchedPlayed[j].synth?.preset
+        && Math.abs(pitchedPlayed[i].mixer.pan - pitchedPlayed[j].mixer.pan) < 0.08) collisions++;
+    }
+  }
+  out.push(metric('collisions', 'Collisions preset+pan entre rôles pitchés', collisions,
+    bandScore(collisions, -0.4, 0.4, 0.7, 1.6), 0.8, 'pistes (symbolique)',
+    { target: [0, 0], detail: collisions ? `${collisions} paire(s) même preset au même pan` : 'aucune' }));
   // Placement stéréo symbolique (réglages, pas audio) : centre pour le bas,
   // ouverture pour le reste — ni tout mono, ni tout aux extrêmes.
   const pans = played.map((t) => Math.abs(t.mixer.pan));
@@ -609,10 +635,39 @@ function scoreHarmony(ctx: Ctx): MetricScore[] {
         bandScore(0, 0.9, 1, 0.3), 1.4, 'blueprint monde (cents)',
         { detail: 'aucune note pitchée : harmonie absente, mesurée' }));
     }
-    const chordDensity = densityPerUnit(ctx, ['chords', 'pad', 'arp']);
+    // v7 : attaques distinctes (pas distincts), pas notes — un voicing
+    // de 4 notes compé sur 4 accents vaut 4 attaques, pas 16 ; l'unité
+    // annoncée était déjà « attaques/cycle », la mesure comptait les notes.
+    const chordTracks = tracksOf(ctx, ['chords', 'pad', 'arp']);
+    let attackSteps = 0;
+    let chordLenSum = 0;
+    let chordNoteCount = 0;
+    let cycleUnits = 0;
+    for (const { pattern, bars } of ctx.uses) {
+      const steps = new Set<number>();
+      for (const t of chordTracks) {
+        for (const n of pattern.notes[t.id] ?? []) {
+          steps.add(Math.round(n.step)); // étalement de voicing < 0,5 pas = une attaque
+          chordLenSum += n.len;
+          chordNoteCount++;
+        }
+      }
+      const cycles = Math.max(1, pattern.length / Math.max(4, ctx.blueprint.rhythm.cycleSteps));
+      attackSteps += (steps.size / cycles) * (bars / Math.max(1, pattern.length / 16));
+      cycleUnits += bars / Math.max(1, pattern.length / 16);
+    }
+    const chordDensity = cycleUnits > 0 ? attackSteps / cycleUnits : 0;
     out.push(metric('bourdon', 'Présence harmonique par cycle (accords/bourdon)', chordDensity,
-      bandScore(chordDensity, 1, 8, 1.2, 8), 0.9, 'notes/cycle',
+      bandScore(chordDensity, 1, 8, 1.2, 8), 0.9, 'attaques distinctes/cycle',
       { unit: 'attaques/cycle', target: [1, 8] }));
+    if (chordNoteCount > 0) {
+      // v7 : bloc tenu un cycle entier (26-28 pas mesurés afro/amapiano
+      // v6) = nappe bas-médium ; un bourdon respiré reste admis.
+      const meanLen = chordLenSum / chordNoteCount;
+      out.push(metric('sustain-accords', 'Durée moyenne des notes d’accords (pas)', meanLen,
+        bandScore(meanLen, 0.8, 10, 1.5, 14), 0.7, 'notes',
+        { unit: 'pas', target: [1, 10] }));
+    }
     return out;
   }
   // Fit des notes fortes à l'accord (même définition que critic.reviewNotes,
@@ -892,7 +947,9 @@ function scoreMelodyRole(ctx: Ctx): MetricScore[] {
 
 /** Bandes de lock basse/kick selon le style de basse (pas « toujours plus »). */
 const LOCK_BANDS: Record<string, [number, number]> = {
-  '808': [0.62, 0.95], drill808: [0.5, 0.92], dembow: [0.6, 0.95],
+  // v7 : la 808 drill glisse ENTRE les kicks (lock mesuré 0,25-0,28
+  // en rap-drill) — la bande [0,5-0,92] punissait le geste du style.
+  '808': [0.62, 0.95], drill808: [0.2, 0.7], dembow: [0.6, 0.95],
   walking: [0.3, 0.8], offbeat: [0.05, 0.45], afro: [0.35, 0.85],
   log: [0.3, 0.8], reese: [0.4, 0.9], garage: [0.35, 0.85],
 };
@@ -931,6 +988,14 @@ function scoreBass(ctx: Ctx): MetricScore[] {
     const rootShare = bass.filter((n) => [0, 7].includes(mod(n.pitch - ctx.project.key.root, 12))).length / bass.length;
     out.push(metric('racines', 'Basse sur tonique/quinte du système', rootShare,
       bandScore(rootShare, 0.3, 0.85, 0.4, 0.3), 0.5, 'blueprint monde', { target: [0.55, 0.98] }));
+    // v7 : registre de la basse monde — angle mort mesuré (maqâm
+    // médiane MIDI 59, log drum amapiano 60 en v6 : une « basse »
+    // ténor que le scorer notait sans la voir).
+    const sortedPitches = bass.map((n) => n.pitch).sort((a, b) => a - b);
+    const medianPitch = sortedPitches[sortedPitches.length >> 1] ?? 0;
+    out.push(metric('registre', 'Registre médian de la basse monde (MIDI)', medianPitch,
+      bandScore(medianPitch, 36, 55, 7, 9), 0.9, 'notes',
+      { unit: 'MIDI', target: [38, 54], detail: `médiane ${medianPitch}, plage ${sortedPitches[0]}-${sortedPitches[sortedPitches.length - 1]}` }));
     const glideShare = bass.filter((n) => n.slide).length / bass.length;
     const glideTarget = ctx.blueprint.bass.glideProbability;
     out.push(metric('glides', 'Part de glides vs blueprint', glideShare,
@@ -986,7 +1051,7 @@ function scoreBass(ctx: Ctx): MetricScore[] {
     { target: [low, high], unit: 'MIDI', detail: `registre du style ${low}–${high} (tolérance +7)` }));
   const densityBand: Record<string, [number, number]> = {
     '808': [1.5, 5], drill808: [1.5, 5], walking: [3, 8], offbeat: [3, 6],
-    dembow: [2, 5], afro: [3, 7], log: [2.5, 7], reese: [1.5, 5], garage: [2.5, 7],
+    dembow: [2, 5], afro: [3, 7], log: [2.5, 7], reese: [0.8, 3.5], garage: [2.5, 7],
   };
   const [dlo, dhi] = densityBand[ctx.genre.bass.style] ?? [1.5, 6];
   out.push(metric('densite', 'Densité de basse par mesure vs style', density,
@@ -1084,8 +1149,11 @@ function scoreDrumsRole(ctx: Ctx): MetricScore[] {
         { target: [0.82, 1], detail: `${ctx.blueprint.rhythm.name}, ${ctx.blueprint.rhythm.cycleSteps} pas` }));
       if (fid.accentLift !== null) {
         out.push(metric('accents', 'Accents du cycle plus forts que le reste (vélocité)', fid.accentLift,
-          bandScore(fid.accentLift, 0.02, 0.35, 0.18, 0.4), 0.9, 'blueprint monde (cycle)',
-          { target: [0.02, 0.35] }));
+          // v7 : bande élargie — palmas claras/sordas et bols tabla
+          // ont un lift d'accent idiomatique large (0,68 mesuré en
+          // bulerías, noté 39 avant : le scorer punissait la tradition).
+          bandScore(fid.accentLift, 0.02, 0.55, 0.18, 0.5), 0.9, 'blueprint monde (cycle)',
+          { target: [0.02, 0.55] }));
       } else {
         out.push(missingMetric('accents', 'Accents du cycle plus forts que le reste', 0.9,
           'blueprint monde (cycle)', 'pas de frappe sur et hors accent à comparer'));
