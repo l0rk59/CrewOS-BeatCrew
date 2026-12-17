@@ -645,7 +645,13 @@ function analog(p: DrumSound, c: Ctx): Float32Array | null {
       // fusionné avec la 808). Il claque dans 60-250 Hz, le sub
       // soutenu appartient à la basse.
       addSweep(out, c.sr, f0, f0 * (1.25 + p.punch * 0.7), 0.018 + (1 - p.punch) * 0.016, len * (long ? 0.38 : 0.28), 0.88);
-      if (!long) addSweep(out, c.sr, f0 * 2, f0 * 3.2, 0.006, 0.035, 0.45);
+      // knock à l'octave allongé (v4, corps 60-120 Hz trap à 9,8 %
+      // contre ~28 % en référence) : tau 0,035→0,06 et départ moins
+      // haut, l'énergie du knock reste dans le corps au lieu de
+      // filer en 120-500. Mesuré en boucle (4 coups/2 s, Welch) :
+      // corps du kick analog 14,3 % → 17,4 % de son énergie, sub
+      // 83,7 % → 80,6 %.
+      if (!long) addSweep(out, c.sr, f0 * 2, f0 * 2.6, 0.006, 0.06, 0.5);
       return finish(out, c.sr, c.level, 0.05 + p.drive * 0.6);
     }
     case 'snare': {
@@ -714,6 +720,9 @@ function digital(p: DrumSound, c: Ctx): Float32Array | null {
       const f0 = (p.type === 'kick808' ? 47 : 55) * c.tune * (0.9 + p.tone * 0.2);
       const out = buf(c, (p.type === 'kick808' ? 0.9 : 0.38) * c.decay + 0.12);
       addSweep(out, c.sr, f0, f0 * (3 + p.punch * 2), 0.006 + (1 - p.punch) * 0.006, (out.length / c.sr) * 0.35, 1, 0.4);
+      // knock d'octave (v4 corps 60-120) : le digital n'avait que le
+      // clic et le sub façonné, corps mesuré ~9 % en boucle
+      if (p.type === 'kick') addSweep(out, c.sr, f0 * 2, f0 * 2.8, 0.005, 0.055, 0.5);
       addNoise(out, c, { amp: 0.3 + p.punch * 0.5, tau: 0.0035, hp: 3000 + p.tone * 2000 });
       return finish(out, c.sr, c.level, 0.25 + p.drive * 0.7);
     }
@@ -957,8 +966,11 @@ function hard(p: DrumSound, c: Ctx): Float32Array | null {
       const out = buf(c, (p.type === 'kick808' ? 1.1 : 0.4) * c.decay + 0.1);
       // même dé-fusion que l'analog : sub plus court, le knock porte
       addSweep(out, c.sr, f0, f0 * 1.4, 0.02, (out.length / c.sr) * (p.type === 'kick808' ? 0.36 : 0.28), 0.88);
-      // the knock on top: a short high blip and a click
-      addSweep(out, c.sr, 140 * c.tune, 400, 0.005, 0.018, 0.6);
+      // knock recentré dans le corps (v4) : 140 Hz/tau 0,018 mettait
+      // l'énergie en 120-500 (corps mesuré 3,4 % en boucle, le plus
+      // faible des machines) ; ~100 Hz/tau 0,06 la met en 60-120
+      // (corps 10,6 %, sub 91,4 % → 84,2 %), sans regonfler le sub.
+      addSweep(out, c.sr, 100 * c.tune, 260, 0.005, 0.06, 0.7);
       addNoise(out, c, { amp: 0.5 + p.punch * 0.4, tau: 0.003, hp: 3500 });
       return finish(out, c.sr, c.level, 0.55 + p.drive * 0.45);
     }

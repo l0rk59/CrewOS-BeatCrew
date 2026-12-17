@@ -441,42 +441,102 @@ class BankLibrary {
     });
   }
 
+  /**
+   * Résumé calibration/mapping d'un pack SFZ installé, pour l'UI :
+   * combien d'instruments mesurés, confiance moyenne du mapping.
+   */
+  calibrationSummary(packId: string): {
+    calibrated: number; unmeasured: number; meanConfidence: number | null;
+    uncertain: number; locked: number;
+  } | null {
+    const manifest = this.manifests.get(sfzBankId(packId));
+    if (!manifest) return null;
+    const calibrated = manifest.presets.filter((x) => x.calibration).length;
+    return {
+      calibrated,
+      unmeasured: manifest.presets.length - calibrated,
+      meanConfidence: manifest.report.meanConfidence ?? null,
+      uncertain: manifest.presets.filter((x) => (x.confidence ?? 0.5) < 0.5).length,
+      locked: manifest.presets.filter((x) => x.manualGainDb !== undefined).length,
+    };
+  }
+
   /** The crew's view of what is installed. */
   finder(): BankFinder {
     const ref = (b: BankInfo, p: { name: string; bank: number; program: number; preset?: string }): BankRef => ({
       id: b.id, bank: p.bank, program: p.program, name: `${p.name} (${b.name})`,
       ...(p.preset ? { preset: p.preset } : {}),
     });
-    // priorité SFZ enregistré (bank=1 mélodique, kits bank=128) sur le
-    // SF3/SF2 à programme égal ; dans un pack, sustain d'abord (trié
-    // à l'installation)
+    // priorité à l'enregistré installé : SFZ (bank=1 mélodique, kits
+    // bank=128) avant SF3/SF2 à programme égal. Entre plusieurs
+    // candidats SFZ, le mieux reconnu gagne : articulation sustain
+    // d'abord, puis confiance du mapping automatique — un pizzicato
+    // ou un instrument deviné ne passe plus devant un sustain sûr
+    // d'un autre pack. Un preset SFZ à très faible confiance rangé
+    // en programme 0 (inconnu) ne vole pas le piano du SF3 : il reste
+    // trouvable par nom.
     const ordered = [...this.infos.filter((b) => b.kind === 'sfz'), ...this.infos.filter((b) => b.kind !== 'sfz')];
+    const manifests = this.manifests;
+    const metaOf = (b: BankInfo, presetPath?: string) => {
+      if (!presetPath) return null;
+      return manifests.get(b.id)?.presets.find((x) => x.path === presetPath) ?? null;
+    };
+    const scoreOf = (b: BankInfo, p: { preset?: string }): number => {
+      const meta = metaOf(b, p.preset);
+      if (!meta) return 50;
+      return meta.articulation + (1 - (meta.confidence ?? 0.5)) * 40;
+    };
+    const bestOf = (
+      candidates: Array<{ b: BankInfo; p: BankInfo['presets'][number] }>,
+    ): BankRef | null => {
+      if (!candidates.length) return null;
+      const sorted = [...candidates].sort((x, y) => scoreOf(x.b, x.p) - scoreOf(y.b, y.p));
+      return ref(sorted[0].b, sorted[0].p);
+    };
     return {
       program: (program) => {
         for (const bankWanted of [1, 0]) {
+          const candidates: Array<{ b: BankInfo; p: BankInfo['presets'][number] }> = [];
+          const uncertain: Array<{ b: BankInfo; p: BankInfo['presets'][number] }> = [];
           for (const b of ordered) {
-            const p = b.presets.find((x) => x.bank === bankWanted && x.program === program);
-            if (p) return ref(b, p);
+            for (const p of b.presets) {
+              if (p.bank !== bankWanted || p.program !== program) continue;
+              const meta = metaOf(b, p.preset);
+              if (bankWanted === 1 && meta && (meta.confidence ?? 0.5) < 0.4) uncertain.push({ b, p });
+              else candidates.push({ b, p });
+            }
+          }
+          const best = bestOf(candidates);
+          if (best) return best;
+          // aucun candidat sûr à cette banque : on essaie la suivante
+          // (SF3) avant de se rabattre sur l'incertain SFZ
+          if (bankWanted === 0) {
+            const fallback = bestOf(uncertain);
+            if (fallback) return fallback;
+          } else {
+            // mémorise l'incertain pour après le tour SF3
+            const sf3 = ordered.flatMap((b) =>
+              b.presets.filter((p) => p.bank === 0 && p.program === program).map((p) => ({ b, p })));
+            if (!sf3.length) {
+              const fallback = bestOf(uncertain);
+              if (fallback) return fallback;
+            }
           }
         }
-        for (const b of ordered) {
-          const p = b.presets.find((x) => x.program === program && x.bank < 120);
-          if (p) return ref(b, p);
-        }
-        return null;
+        const any = ordered.flatMap((b) =>
+          b.presets.filter((p) => p.program === program && p.bank < 120).map((p) => ({ b, p })));
+        return bestOf(any);
       },
       kit: (programs) => {
         for (const program of programs) {
-          for (const b of ordered) {
-            const p = b.presets.find((x) => x.bank === 128 && x.program === program);
-            if (p) return ref(b, p);
-          }
+          const candidates = ordered.flatMap((b) =>
+            b.presets.filter((p) => p.bank === 128 && p.program === program).map((p) => ({ b, p })));
+          const best = bestOf(candidates);
+          if (best) return best;
         }
-        for (const b of ordered) {
-          const p = b.presets.find((x) => x.bank === 128);
-          if (p) return ref(b, p);
-        }
-        return null;
+        const any = ordered.flatMap((b) =>
+          b.presets.filter((p) => p.bank === 128).map((p) => ({ b, p })));
+        return bestOf(any);
       },
       find: (query) => {
         const q = query.trim().toLowerCase();

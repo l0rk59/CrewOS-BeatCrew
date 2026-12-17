@@ -34,6 +34,27 @@ const INTERPRETED: ReadonlySet<TrackRole> = new Set([
 
 const clamp = (v: number, lo: number, hi: number) => Math.max(lo, Math.min(hi, v));
 
+/**
+ * Arc dynamique intra-phrase (v4) : une phrase jouée par un humain
+ * n'est pas plate — elle se pose, monte vers son milieu, puis se
+ * relâche avant la respiration. `t` = position 0..1 dans la phrase
+ * réelle (entre deux silences), pas dans la mesure. Borné ±3,5 %.
+ */
+export function phraseArcFactor(t: number): number {
+  return 0.965 + 0.07 * Math.sin(Math.PI * clamp(t, 0, 1));
+}
+
+/** Répétition de la même hauteur : léger relâchement, borné -5 %. */
+export function repetitionFactor(repeats: number): number {
+  return 1 - Math.min(0.05, Math.max(0, repeats) * 0.016);
+}
+
+/** Saut mélodique (>= quarte) : la note d'arrivée est portée, +4 % max. */
+export function leapFactor(semitones: number): number {
+  const a = Math.abs(semitones);
+  return a < 5 ? 1 : 1 + Math.min(0.04, (a - 4) * 0.008);
+}
+
 export interface PerformanceStats {
   notes: number;
   /** écart-type du micro-timing ajouté, en pas */
@@ -42,6 +63,14 @@ export interface PerformanceStats {
   velocitySd: number;
   bassLockedToKick: number;
   bassNotes: number;
+  /** respirations posées avant une reprise (silence >= 4 pas) */
+  breaths: number;
+  /**
+   * Corrélation placement/dynamique (-1..1) : négative attendue —
+   * une note portée arrive un cheveu plus tôt, une note relâchée
+   * traîne. C'est l'imperfection corrélée, pas du jitter indépendant.
+   */
+  timingVelocityCorrelation: number;
 }
 
 export function applyPerformance(
@@ -58,8 +87,10 @@ export function applyPerformance(
   let notes = 0;
   let bassLocked = 0;
   let bassNotes = 0;
+  let breaths = 0;
   const offsets: number[] = [];
   const vels: number[] = [];
+  const velFactors: number[] = [];
 
   const patterns = project.patterns.map((pattern) => {
     // Fraction de pas du kick par pas entier : la basse copie le
@@ -95,6 +126,34 @@ export function applyPerformance(
         groups.set(k, g);
       }
 
+      // Phrases réelles (v4) : segments séparés par un silence >= 4 pas,
+      // en suivant la fin la plus tardive (accords tenus compris). La
+      // position dans la phrase pilote l'arc dynamique, pas la mesure.
+      const phraseT = new Map<Note, number>();
+      {
+        let start = sorted[0].step;
+        let maxEnd = sorted[0].step + sorted[0].len;
+        let members: Note[] = [];
+        const flush = () => {
+          const span = Math.max(1, maxEnd - start);
+          for (const m of members) {
+            phraseT.set(m, members.length === 1 ? 0.35 : clamp((m.step - start) / span, 0, 1));
+          }
+          members = [];
+        };
+        for (const n of sorted) {
+          if (members.length && n.step - maxEnd >= 4) {
+            flush();
+            start = n.step;
+            maxEnd = n.step + n.len;
+          }
+          members.push(n);
+          maxEnd = Math.max(maxEnd, n.step + n.len);
+        }
+        flush();
+      }
+      const melodic = ['melody', 'counter', 'arp', 'sample', 'chops'].includes(track.role);
+
       const played = sorted.map((n, i) => {
         const prev = sorted[i - 1];
         const next = sorted[i + 1];
@@ -125,8 +184,12 @@ export function applyPerformance(
               offset += rank * (track.role === 'pad' ? 0.02 : 0.012);
             }
           }
-          // Entrée de phrase : on se pose, légèrement derrière.
-          if (phraseStart && (track.role === 'melody' || track.role === 'counter')) offset += 0.02;
+          // Entrée de phrase : on se pose, légèrement derrière. Après
+          // une vraie respiration (>= 8 pas), la reprise se pose encore
+          // un cheveu plus tard : on ne rentre pas en trombe.
+          if (phraseStart && (track.role === 'melody' || track.role === 'counter')) {
+            offset += restBefore >= 8 ? 0.032 : 0.02;
+          }
         }
         // Calée sur le kick, la basse ne dérive pas : le dialogue
         // kick/basse tient au placement commun.
@@ -138,12 +201,32 @@ export function applyPerformance(
         if (Math.round(n.step) % 16 === 0 && track.role === 'bass') offset = clamp(offset, -0.02, 0.03);
         offset = clamp(offset, -0.09, 0.12);
 
-        // Dynamique de phrase : arc de 2 mesures, accent d'entrée,
-        // relâchement de fin, temps forts portés, contretemps légers.
+        // Dynamique de phrase : arc de 2 mesures (poids réduit) × arc
+        // de la phrase réelle, accent d'entrée courte, reprise douce
+        // après respiration, relâchement de fin, temps forts portés,
+        // contretemps légers. La brillance suit ensuite cette vélocité
+        // en continu dans les voix (velocityBrightness, voices.ts) :
+        // timbre et dynamique bougent ensemble, jamais au hasard.
         const phrasePos = ((n.step % 32) + 32) % 32;
-        let vel = n.vel * (0.93 + 0.12 * Math.sin((phrasePos / 32) * Math.PI));
-        if (phraseStart && track.role !== 'pad') vel *= 1.07;
-        if (phraseEnd && track.role !== 'pad') vel *= 0.95;
+        const arcWeight = melodic ? 1 : 0.45;
+        const arc = 1 + (phraseArcFactor(phraseT.get(n) ?? 0.35) - 1) * arcWeight;
+        let vel = n.vel * (0.965 + 0.06 * Math.sin((phrasePos / 32) * Math.PI)) * arc;
+        if (phraseStart && track.role !== 'pad') vel *= restBefore >= 8 ? 0.97 : 1.05;
+        if (phraseEnd && track.role !== 'pad') vel *= restAfter >= 8 ? 0.93 : 0.95;
+        // Contour mélodique : saut porté, répétition relâchée.
+        if (melodic) {
+          let repeats = 0;
+          let prevOnset: Note | undefined;
+          for (let j = i - 1; j >= 0; j--) {
+            const p = sorted[j];
+            if (p.step >= n.step - 0.01) continue;
+            if (!prevOnset) prevOnset = p;
+            if (p.pitch === n.pitch && n.step - p.step <= 8) repeats++;
+            else break;
+          }
+          if (prevOnset) vel *= leapFactor(n.pitch - prevOnset.pitch);
+          vel *= repetitionFactor(repeats);
+        }
         const stepInt = Math.round(n.step);
         if (stepInt % 16 === 0) vel *= 1.03;
         else if (stepInt % 2 === 1) vel *= 0.97;
@@ -159,13 +242,28 @@ export function applyPerformance(
         }
         vel = clamp(vel * (1 + rng.gauss() * 0.02), 0.05, 1);
 
-        // Respiration : la dernière note d'une phrase se relâche un
-        // peu avant le silence, comme un souffle.
-        const len = phraseEnd && n.len > 1 && track.role !== 'pad' ? n.len * 0.92 : n.len;
+        // Imperfection corrélée : la dynamique et le placement bougent
+        // ensemble (note portée = un cheveu devant, note relâchée =
+        // un cheveu derrière), borné à ±0,008 pas. La basse calée sur
+        // le kick ne bouge pas : le dialogue tient au placement commun.
+        const velFactor = n.vel > 0.01 ? vel / n.vel : 1;
+        if (!locked) {
+          offset = clamp(offset - clamp(velFactor - 1, -0.12, 0.12) * 0.07, -0.09, 0.12);
+          if (Math.round(n.step) % 16 === 0 && track.role === 'bass') {
+            offset = clamp(offset, -0.02, 0.03);
+          }
+        }
+
+        // Respiration : la dernière note d'une phrase se relâche avant
+        // le silence, plus franchement avant une longue reprise.
+        const breath = phraseEnd && n.len > 1 && track.role !== 'pad';
+        if (breath) breaths++;
+        const len = breath ? n.len * (restAfter >= 8 ? 0.86 : 0.92) : n.len;
 
         notes++;
         offsets.push(offset);
         vels.push(vel);
+        velFactors.push(velFactor);
         return { ...n, step: clamp(n.step + offset, 0, Math.max(0, pattern.length - 0.01)), vel, len };
       });
       outNotes[track.id] = played.sort((a, b) => a.step - b.step);
@@ -178,15 +276,31 @@ export function applyPerformance(
     const mean = xs.reduce((a, b) => a + b, 0) / xs.length;
     return Math.sqrt(xs.reduce((a, b) => a + (b - mean) ** 2, 0) / xs.length);
   };
+  const correlation = (() => {
+    if (offsets.length < 3) return 0;
+    const mo = offsets.reduce((a, b) => a + b, 0) / offsets.length;
+    const mv = velFactors.reduce((a, b) => a + b, 0) / velFactors.length;
+    let xy = 0;
+    let xx = 0;
+    let yy = 0;
+    for (let i = 0; i < offsets.length; i++) {
+      xy += (offsets[i] - mo) * (velFactors[i] - mv);
+      xx += (offsets[i] - mo) ** 2;
+      yy += (velFactors[i] - mv) ** 2;
+    }
+    return xx > 0 && yy > 0 ? xy / Math.sqrt(xx * yy) : 0;
+  })();
   const stats: PerformanceStats = {
     notes,
     timingSd: sd(offsets),
     velocitySd: sd(vels),
     bassLockedToKick: bassLocked,
     bassNotes,
+    breaths,
+    timingVelocityCorrelation: correlation,
   };
   const lines = [
-    `Interprétation humaine : ${notes} notes mélodiques/basse replacées au pocket de chaque instrument (mélodie derrière le temps, arpège qui pousse, accords plaqués grave→aigu, phrases qui respirent), basse calée sur le placement réel du kick ${bassLocked}/${bassNotes} fois. Dispersion de placement ±${stats.timingSd.toFixed(3)} pas, dynamique de phrase ±${(stats.velocitySd * 100).toFixed(0)} %. Tout reste éditable note à note.`,
+    `Interprétation humaine : ${notes} notes mélodiques/basse replacées au pocket de chaque instrument (mélodie derrière le temps, arpège qui pousse, accords plaqués grave→aigu, arc dynamique dans chaque phrase, ${breaths} respirations avant reprise, placement et dynamique corrélés), basse calée sur le placement réel du kick ${bassLocked}/${bassNotes} fois. Dispersion de placement ±${stats.timingSd.toFixed(3)} pas, dynamique de phrase ±${(stats.velocitySd * 100).toFixed(0)} %. Tout reste éditable note à note.`,
   ];
   return { project: { ...project, patterns }, stats, lines };
 }
