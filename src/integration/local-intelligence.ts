@@ -575,7 +575,11 @@ export function tinyHashEmbedding(text: string, dimensions = 64): number[] {
 }
 
 export function cosineSimilarity(a: number[], b: number[]): number {
-  const length = Math.min(a.length, b.length);
+  // Dimensions différentes = modèles d'embeddings différents
+  // (e5-small 384 / base 768 / large 1024) : jamais de cosinus
+  // tronqué silencieusement faux, le lexical décide seul.
+  if (a.length !== b.length) return 0;
+  const length = a.length;
   let dot = 0;
   for (let i = 0; i < length; i++) dot += a[i] * b[i];
   return Math.round(dot * 10000) / 10000;
