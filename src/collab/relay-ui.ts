@@ -334,12 +334,16 @@ export function shouldAutoSync(input: AutoSyncInput): { run: boolean; reason: st
   if (!input.online) return { run: false, reason: 'hors ligne' };
   if (!input.visible) return { run: false, reason: 'app en arrière-plan' };
   if (input.syncing) return { run: false, reason: 'synchro déjà en cours' };
-  if (input.nextRetryAt && input.nextRetryAt > input.now
-    && input.lastAttemptAt && input.now - input.lastAttemptAt < AUTO_SYNC_INTERVAL_MS) {
-    return { run: false, reason: 'backoff de la file en cours' };
-  }
-  if (input.lastAttemptAt && input.now - input.lastAttemptAt < AUTO_SYNC_INTERVAL_MS) {
-    return { run: false, reason: 'tour récent' };
+  // Dernier essai daté du futur (horloge fausse) : écart négatif,
+  // la synchro auto ne repartait jamais. On le traite comme absent.
+  const lastAttempt = input.lastAttemptAt && input.lastAttemptAt <= input.now
+    ? input.lastAttemptAt : null;
+  if (lastAttempt && input.now - lastAttempt < AUTO_SYNC_INTERVAL_MS) {
+    return {
+      run: false,
+      reason: input.nextRetryAt && input.nextRetryAt > input.now
+        ? 'backoff de la file en cours' : 'tour récent',
+    };
   }
   return { run: true, reason: 'tour automatique dû' };
 }

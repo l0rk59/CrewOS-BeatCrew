@@ -49,6 +49,8 @@ export interface SfzZone extends SfZone {
   offBy: number;
   offMode: 'fast' | 'normal';
   keyswitch: number | null;
+  /** articulation par défaut déclarée (sw_default), prioritaire sur la 1re déclarée */
+  keyswitchDefault: number | null;
   keytrack: number;
 }
 
@@ -218,7 +220,12 @@ function zoneOf(ops: Opcodes, sfzPath: string, index: number, report: SfzReport)
   const offset = Math.max(0, Math.round(num(ops, 'offset', 0)));
   const endRaw = Math.round(num(ops, 'end', -1));
   const volume = clamp(num(ops, 'volume', 0), -60, 36);
-  const trigger = (ops.get('trigger') ?? 'attack').toLowerCase();
+  // Zones déclenchées par CC (on_locc64/on_hicc64 : bruit de pédale
+  // Salamander) : ce ne sont pas des notes, elles ne doivent pas sonner
+  // à chaque attaque. Marquées trigger='cc', exclues par zonesFor comme
+  // trigger=release. Sans ce garde, le piano jouerait sa pédale en note.
+  const ccTriggered = [...ops.keys()].some((k) => /^on_(lo|hi)cc/.test(k));
+  const trigger = ccTriggered ? 'cc' : (ops.get('trigger') ?? 'attack').toLowerCase();
   if (lo > hi) report.warnings.push(`région ${index} : lokey > hikey, jamais jouée`);
   return {
     lo, hi,
@@ -258,6 +265,7 @@ function zoneOf(ops: Opcodes, sfzPath: string, index: number, report: SfzReport)
     offBy: Math.round(num(ops, 'off_by', 0)),
     offMode: (ops.get('off_mode') ?? 'fast').toLowerCase() === 'normal' ? 'normal' : 'fast',
     keyswitch: ops.has('sw_last') ? parseSfzNote(ops.get('sw_last')!) : null,
+    keyswitchDefault: ops.has('sw_default') ? parseSfzNote(ops.get('sw_default')!) : null,
   };
 }
 
@@ -366,48 +374,62 @@ export async function parseSfz(text: string, opts: ParseSfzOptions = {}): Promis
 /* sur le SF3 bank=0 à programme égal), un kit en bank=128.           */
 /* ------------------------------------------------------------------ */
 
+// Ordre = priorité : les pièges d'abord (upright piano ≠ contrebasse,
+// harpsichord ≠ harp, electric piano ≠ piano, bass guitar ≠ guitare,
+// sections de cordes → programme « strings » que les agents demandent,
+// sax ténor/soprano → programme sax unique demandé, brass → 56 demandé).
+// Un programme GM exact mais jamais demandé par les agents (sax ténor 66,
+// brass section 61, jazz guitar 26) rendrait l'instrument enregistré
+// inatteignable : la synthèse gagnerait par défaut, c'est le « faux »
+// dénoncé. Le nom exact reste visible dans l'étiquette de la piste.
 const GM_KEYWORDS: Array<[RegExp, number]> = [
-  [/contrabass|double.?bass|upright/, 43],
+  // basses enregistrées des packs libres (noms sans frontière de mot :
+  // « meatbass »/« growlybass » ne matchaient pas /\bbass\b/ et finissaient
+  // en mélodie inconnue programme 0, jamais choisies comme basses)
+  [/meatbass|sneakybass|acoustic.?bass/, 32],
+  [/growlybass|fashionbass|swagbass|pastabass|black.?and.?blue/, 33],
+  [/contrabass|double.?bass|upright.?bass/, 43],
   [/electric.?bass|bass.?guitar|fingered.?bass/, 33],
   [/picked.?bass|pick.?bass/, 34],
   [/fretless/, 35],
   [/slap.?bass/, 36],
   [/synth.?bass|sub.?bass/, 38],
+  // sections de cordes avant les solistes : « Violin Section » sert le
+  // rôle strings (48), « Violin Sustain » reste le violon solo (40)
+  [/(violin|viola|cello|strings?).?section|section.?strings|string.?ensemble|orchestral.?strings/, 48],
+  [/pizzicato|pizz/, 45],
   [/violin|violins|fiddle/, 40],
   [/viola/, 41],
   [/cello|violoncell/, 42],
-  [/pizzicato|pizz/, 45],
+  [/harpsichord|cembalo/, 6],
   [/harp/, 46],
   [/timpani/, 47],
-  [/string.?ensemble|strings|orchestral.?strings/, 48],
+  [/strings/, 48],
   [/choir|chorus|voices|vocal/, 52],
   [/trumpet/, 56],
   [/trombone/, 57],
   [/tuba/, 58],
+  [/english.?horn|cor.?anglais|oboe/, 69],
   [/french.?horn|\bhorns?\b/, 60],
-  [/brass/, 61],
-  [/soprano.?sax/, 64],
-  [/alto.?sax/, 65],
-  [/tenor.?sax/, 66],
-  [/baritone.?sax/, 67],
-  [/oboe|cor.?anglais|english.?horn/, 69],
+  [/brass/, 56],
+  [/soprano.?sax|alto.?sax|tenor.?sax|baritone.?sax|weresax|bear.?sax|sax/, 65],
   [/bassoon/, 70],
   [/clarinet/, 71],
   [/piccolo/, 72],
+  [/pan.?flute|panpipes/, 75],
   [/flute/, 73],
   [/recorder/, 74],
-  [/pan.?flute|panpipes/, 75],
   [/ocarina/, 79],
-  [/sax/, 65],
-  [/grand.?piano|piano|steinway|yamaha.?c/, 0],
-  [/electric.?piano|rhodes|wurlitzer|wurli/, 4],
-  [/harpsichord|cembalo/, 6],
+  // claviers : électrique/FM avant piano acoustique
+  [/electric.?piano|fm.?piano|tx81z|rhodes/, 4],
+  [/wurlitzer|wurli/, 5],
+  [/grand.?piano|upright.?piano|piano|steinway|yamaha.?c/, 0],
   [/clavinet|clavi/, 7],
   [/celesta/, 8],
   [/glockenspiel/, 9],
   [/music.?box/, 10],
   [/vibraphone|vibes/, 11],
-  [/marimba/, 12],
+  [/marimba|balafon/, 12],
   [/xylophone/, 13],
   [/tubular|chimes/, 14],
   [/dulcimer|cimbalom/, 15],
@@ -415,22 +437,23 @@ const GM_KEYWORDS: Array<[RegExp, number]> = [
   [/accordion/, 21],
   [/harmonica/, 22],
   [/nylon|classical.?guitar|spanish.?guitar/, 24],
-  [/acoustic.?guitar|steel.?guitar|guitar/, 25],
-  [/electric.?guitar|jazz.?guitar/, 26],
-  [/distortion.?guitar|overdrive/, 29],
+  [/electric.?guitar|jazz.?guitar/, 27],
+  [/distortion.?guitar|overdrive.?guitar/, 29],
+  [/acoustic.?guitar|steel.?guitar|archtop|guitar/, 25],
   [/oud/, 105],
   [/sitar/, 104],
   [/banjo/, 105],
   [/koto/, 107],
   [/kalimba|mbira/, 108],
   [/bagpipe|uilleann/, 109],
-  [/fiddle/, 110],
   [/steel.?pan|steelpan|handpan/, 114],
   [/taiko/, 116],
   [/synth.?drum/, 118],
   [/pad|atmosphere/, 89],
   [/lead/, 81],
-  [/\bbass\b/, 33],
+  // « bass » générique en dernier, frontières explicites : ni bassoon,
+  // ni bass clarinet (déjà pris), ni bass drum (kit, voir plus bas)
+  [/(^| )bass(es)?( |$)/, 33],
 ];
 
 const KIT_RE = /drum|kit|percussion|snare|kick|hi.?hat|cymbal|tom|shaker|tambourine|conga|bongo|djembe|cajon|clap|rimshot|cowbell|woodblock|bata|surdo|pandeiro|frame.?drum|bodhran|tabla|mridangam|ghatam|kanjira/;
@@ -471,6 +494,14 @@ export function roleOfProgram(program: number, kit: boolean): SfzRole {
 export function guessGmProgramDetailed(pathOrName: string): GmGuess {
   const s = pathOrName.toLowerCase().replace(/[_-]+/g, ' ');
   const base = s.split('/').pop() ?? s;
+  // « Bass Drum »/« Kick Drum » sont des percussions, pas des basses
+  // mélodiques : le mot-clé bass les envoyait en programme 33.
+  if (/bass.?drum|kick.?drum|snare.?drum|drum.?kit/.test(base)) {
+    return {
+      bank: 128, program: 0, kit: true, role: 'batterie',
+      confidence: 0.9, reason: 'percussion reconnue dans le nom du fichier',
+    };
+  }
   for (const [re, program] of GM_KEYWORDS) {
     if (re.test(base)) {
       return {
@@ -539,7 +570,11 @@ export function articulationScore(pathOrName: string): number {
   if (/staccato|spiccato|marcato|short|detache/.test(s)) return 80;
   if (/tremolo|trill/.test(s)) return 70;
   if (/harmonics|sul.?pont|col.?legno|fx|effects/.test(s)) return 60;
-  if (/sustain|legato|normal|long|arco|vibrato|non.?vib|nv\b/.test(s)) return 0;
+  // variantes « tous les RR ensemble » (Growlybass Excessive : 9 voix
+  // chorus) et presets de bruits de release seuls : jamais le défaut
+  if (/excessive|all.?rr|release.?noise|noises?$/.test(s)) return 65;
+  if (/release/.test(s) && !/sustain|sus\b|normal|long/.test(s)) return 65;
+  if (/sustain|\bsus\b|legato|normal|long|arco|vibrato|non.?vib|nv\b/.test(s)) return 0;
   return 10;
 }
 

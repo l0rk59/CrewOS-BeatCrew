@@ -50,6 +50,8 @@ export interface SfZone {
   trigger?: string;
   /** touche de keyswitch (sw_last), articulation par défaut seule jouée */
   keyswitch?: number | null;
+  /** sw_default déclaré par le pack : gagne sur la première articulation */
+  keyswitchDefault?: number | null;
   seqLength?: number;
   seqPosition?: number;
   loRand?: number;
@@ -403,12 +405,14 @@ export function zonesFor(preset: SfPreset, pitch: number, vel127: number): SfZon
   // sinon toutes les articulations se superposeraient en chorus.
   let pool = preset.zones.filter((z) => !z.trigger || z.trigger === 'attack');
   const keyswitches = pool.filter((z) => z.keyswitch != null);
-  if (keyswitches.length && keyswitches.length < pool.length) {
-    const dflt = keyswitches[0].keyswitch;
+  if (keyswitches.length) {
+    // sw_default du pack d'abord (Salamander : accordage naturel), sinon
+    // première articulation déclarée — jamais toutes en chorus
+    const declared = pool.find((z) => z.keyswitchDefault != null)?.keyswitchDefault;
+    const dflt = declared != null && keyswitches.some((z) => z.keyswitch === declared)
+      ? declared
+      : keyswitches[0].keyswitch;
     pool = pool.filter((z) => z.keyswitch == null || z.keyswitch === dflt);
-  } else if (keyswitches.length) {
-    const dflt = keyswitches[0].keyswitch;
-    pool = pool.filter((z) => z.keyswitch === dflt);
   }
   const exact = pool.filter((z) => key >= z.lo && key <= z.hi && vel127 >= z.velLo && vel127 <= z.velHi);
   if (exact.length) return exact;
@@ -480,6 +484,8 @@ export const GM_PROGRAM: Record<string, number> = {
   nylon: 24,
   guitar: 25,
   eguitar: 27,
+  violin: 40,
+  viola: 41,
   cello: 42,
   pizzicato: 45,
   harp: 46,
@@ -487,8 +493,11 @@ export const GM_PROGRAM: Record<string, number> = {
   choir: 52,
   choiroo: 53,
   brass: 56,
+  trombone: 57,
+  tuba: 58,
   horns: 60,
   sax: 65,
+  oboe: 69,
   clarinet: 71,
   flute: 73,
   whistle: 78,

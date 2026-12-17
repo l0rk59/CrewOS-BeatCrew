@@ -242,6 +242,8 @@ export function outboxRetryDelayMs(attempts: number, versionId: string): number 
  * sont mémorisés pour ne jamais renvoyer ce qui est déjà là-haut.
  */
 export class RelayOutbox {
+  /** entrées illisibles écartées au restore (dites par l'appelant) */
+  droppedOnRestore = 0;
   private entries = new Map<string, OutboxEntry>();
   private acked = new Set<string>();
   cursor = 0;
@@ -336,19 +338,28 @@ export class RelayOutbox {
     }
     const box = new RelayOutbox();
     box.cursor = typeof doc.cursor === 'number' && Number.isInteger(doc.cursor) && doc.cursor >= 0 ? doc.cursor : 0;
+    const now = Date.now();
     for (const raw of doc.entries.slice(0, OUTBOX_MAX_ENTRIES)) {
       const e = raw as OutboxEntry;
       if (!e || typeof e.versionId !== 'string' || typeof e.projectId !== 'string'
         || e.envelope?.format !== 'crewos-relay-envelope'
-        || e.envelope.versionId !== e.versionId) continue;
+        || e.envelope.versionId !== e.versionId) { box.droppedOnRestore++; continue; }
       box.entries.set(e.versionId, {
         ...e,
         attempts: Math.max(0, Math.min(OUTBOX_MAX_ATTEMPTS, e.attempts | 0)),
         state: e.state === 'dead' ? 'dead' : 'pending',
+        // Dates hostiles : nextRetryAt NaN = enveloppe jamais due,
+        // jamais morte, famine silencieuse. On repart à échéance now.
+        enqueuedAt: Number.isFinite(e.enqueuedAt) ? e.enqueuedAt : now,
+        nextRetryAt: Number.isFinite(e.nextRetryAt) ? e.nextRetryAt : now,
       });
     }
+    box.droppedOnRestore += Math.max(0, doc.entries.length - OUTBOX_MAX_ENTRIES);
     if (Array.isArray(doc.acked)) {
-      for (const id of doc.acked) if (typeof id === 'string') box.acked.add(id);
+      // Borné : l'ensemble des acquittés grossissait sans fin dans
+      // localStorage jusqu'à le remplir. Les plus récents suffisent
+      // (les vieilles versions ne sont plus ré-enfilées).
+      doc.acked.slice(-2000).forEach((id) => { if (typeof id === 'string') box.acked.add(id); });
     }
     return box;
   }
