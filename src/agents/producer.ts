@@ -87,7 +87,7 @@ const GENRE_WORDS: Array<[RegExp, GenreId]> = [
   [/drill/, 'drill'],
   [/boom ?bap|old ?school|90'?s/, 'boombap'],
   [/lo.?fi|lofi/, 'lofi'],
-  [/r'?n'?b|rnb|trap ?soul/, 'rnb'],
+  [/r\s*&\s*b|r'?n'?b|rnb|trap ?soul/, 'rnb'],
   [/reggaeton|dembow|latino/, 'reggaeton'],
   [/house/, 'house'],
   [/garage|ukg|2.?step/, 'ukg'],
@@ -761,7 +761,11 @@ export async function produceBeat(rawBrief: Brief, ctx: AgentContext): Promise<P
       repair: (best, weakest, _round, seedKey) => worldBp
         ? worldVariant(seedKey)
         : repairGenre(best.value, weakest, seedKey),
-      score: (value) => scoreProject(value),
+      // Lot A : le tournoi note sur le profil EFFECTIF (grammaire du
+      // sous-genre et/ou fusion dosée), pas le genre pur A — avant, une
+      // fusion trap×afro à 75 % était jugée sur les cibles trap
+      // (écart moyen mesuré 1,75 pt, jusqu'à 5,2 par condition).
+      score: (value) => scoreProject(value, { genre }),
       // Bonus goût borné du modèle de récompense (verdicts réels ≥16,
       // deux classes) : ±0,8 pt au classement, jamais un veto de goût.
       tasteBonus: brief.taste?.reward
