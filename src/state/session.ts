@@ -2179,6 +2179,11 @@ export function setRadioMood(mood: string): void {
 export async function keepRadioTrack(): Promise<void> {
   const st = useStore.getState();
   if (st.radio.status !== 'playing') return;
+  // Garder deux fois le même morceau ne compte qu'une fois (compteur vrai).
+  if (loadRadioHistory().some((h) => h.projectId === st.project.id && h.kept)) {
+    setRadio({ message: `💾 « ${st.project.name} » est déjà gardé : compté une seule fois, la radio continue.` });
+    return;
+  }
   rateBeat(true);
   const history = loadRadioHistory().map((h) =>
     h.projectId === st.project.id ? { ...h, kept: true } : h);
