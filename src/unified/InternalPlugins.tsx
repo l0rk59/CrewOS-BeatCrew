@@ -158,7 +158,8 @@ export function InternalPlugins() {
         </div>
         <CrewMini />
       </div>
-      <div className="row wrap" role="list" aria-label="Plugins">
+      {/* group, pas list : les enfants sont des boutons de sélection, pas des listitem (axe aria-required-children, CI #16) */}
+      <div className="row wrap" role="group" aria-label="Plugins">
         {INTERNAL_PLUGINS.map((p) => (
           <button key={p.id} type="button" className={p.id === selectedId ? 'chip on' : 'chip'}
             aria-pressed={p.id === selectedId} onClick={() => setSelectedId(p.id)}>
@@ -266,13 +267,17 @@ export function InternalPlugins() {
             </button>
             <button type="button" className={learnArmed === spec.id ? 'chip on' : 'chip'}
               aria-pressed={learnArmed === spec.id}
-              aria-label={`MIDI Learn pour ${spec.label}`}
+              aria-label={learnArmed === spec.id
+                ? `MIDI Learn… bouge un CC — MIDI Learn pour ${spec.label}`
+                : inst.midiLearn[spec.id] !== undefined
+                  ? `MIDI CC ${inst.midiLearn[spec.id]} — MIDI Learn pour ${spec.label}`
+                  : `MIDI Learn pour ${spec.label}`}
               title="MIDI Learn : arme, puis bouge un contrôleur CC"
               onClick={() => void armLearn(spec.id)}>
               {learnArmed === spec.id ? 'MIDI Learn… bouge un CC' : inst.midiLearn[spec.id] !== undefined ? `MIDI CC ${inst.midiLearn[spec.id]}` : 'MIDI Learn'}
             </button>
             {inst.midiLearn[spec.id] !== undefined && (
-              <button type="button" className="chip" aria-label={`Effacer l’assignation MIDI de ${spec.label}`}
+              <button type="button" className="chip" aria-label={`✕ CC — Effacer l’assignation MIDI de ${spec.label}`}
                 onClick={() => {
                   const midiLearn = { ...inst.midiLearn };
                   delete midiLearn[spec.id];

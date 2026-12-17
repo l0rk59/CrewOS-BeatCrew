@@ -46,7 +46,7 @@ export function AutoDownloadBanner() {
         {state.phase === 'waiting-network'
           ? state.message
           : state.current
-            ? `${state.phase === 'paused' ? 'En pause' : 'Téléchargement automatique'} : ${state.current}${pct !== null ? ` · ${pct} % (${fmt(state.received)} / ${fmt(state.total!)})` : ''}${state.queue.length ? ` · ensuite ${state.queue.length} élément${state.queue.length > 1 ? 's' : ''}` : ''}`
+            ? `${state.phase === 'paused' ? 'En pause' : 'Téléchargement automatique'} : ${state.current}${pct !== null ? ` · ${pct} % (${fmt(state.received)} / ${state.totalApprox ? '≈ ' : ''}${fmt(state.total!)})` : ''}${state.queue.length ? ` · ensuite ${state.queue.length} élément${state.queue.length > 1 ? 's' : ''}` : ''}`
             : state.message ?? 'Téléchargement automatique…'}
       </span>
       {state.phase === 'waiting-network' && (

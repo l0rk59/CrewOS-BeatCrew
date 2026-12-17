@@ -126,10 +126,13 @@ export function MiniTransport({ onAgents }: { onAgents?: () => void }) {
           onClick={() => useBeatCrewStore.getState().setSettings({ metronome: !metronome })}>
           Métronome
         </button>
-        <button type="button" disabled={!canUndo} onClick={() => useBeatCrewStore.getState().undo()}>
+        {/* aria-label obligatoire : entre 821 et 1349 px le libellé visible
+            est masqué (CSS) et le glyphe est aria-hidden — sans lui le
+            bouton n'a aucun nom accessible (axe button-name, CI #16) */}
+        <button type="button" disabled={!canUndo} aria-label="Annuler" title="Annuler (Ctrl+Z)" onClick={() => useBeatCrewStore.getState().undo()}>
           <span aria-hidden="true">↩</span><span className="unified-transport-btn-label"> Annuler</span>
         </button>
-        <button type="button" disabled={!canRedo} onClick={() => useBeatCrewStore.getState().redo()}>
+        <button type="button" disabled={!canRedo} aria-label="Rétablir" title="Rétablir (Ctrl+Shift+Z)" onClick={() => useBeatCrewStore.getState().redo()}>
           <span aria-hidden="true">↪</span><span className="unified-transport-btn-label"> Rétablir</span>
         </button>
         <button type="button" className={`unified-transport-crew${busy ? ' working' : ''}`} onClick={onAgents}>
