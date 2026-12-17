@@ -12,8 +12,10 @@
 // et appliqué au chargement (loadSfzBank) : le rendu et l'export
 // jouent le niveau calibré, pas un niveau deviné.
 //
-// Ce qui n'est pas mesurable (FLAC/Ogg, sample absent ou illisible)
-// n'est pas prétendu calibré : calibration = null, l'offset générique
+// Les FLAC/Ogg sont mesurés après décodage plateforme quand il est
+// disponible (piano Salamander). Ce qui n'est pas mesurable (sample
+// absent, illisible, pas de décodeur) n'est pas prétendu calibré :
+// calibration = null, l'offset générique
 // -2 dB historique reste, et le rapport du pack compte les presets
 // non mesurés. Un verrou manuel (manualGainDb) prime toujours sur
 // l'automatique et survit aux réinstallations.
@@ -179,6 +181,53 @@ export function measureWavLevel(
     peakDb: Math.round(db(peak) * 10) / 10,
     frames,
     channels,
+    sampleRate,
+  };
+}
+
+/**
+ * Même mesure que measureWavLevel, sur des échantillons déjà décodés
+ * (FLAC/Ogg via decodeAudioData à l'installation : le piano Salamander
+ * est en FLAC, sans ça il resterait au niveau générique deviné).
+ * Pur et testé ; rend null si silencieux.
+ */
+export function measureSamplesLevel(
+  channels: Float32Array[],
+  sampleRate: number,
+): WavLevel | null {
+  const frames = channels[0]?.length ?? 0;
+  if (!channels.length || frames < 64 || sampleRate < 1000) return null;
+  const stride = Math.max(1, Math.floor(frames / MAX_SCAN_FRAMES));
+  const blockFrames = 2048;
+  const blockRms: number[] = [];
+  let peak = 0;
+  let blockSum = 0;
+  let blockCount = 0;
+  for (let f = 0; f < frames; f += stride) {
+    for (const ch of channels) {
+      const x = Number.isFinite(ch[f]) ? ch[f] : 0;
+      const ax = Math.abs(x);
+      if (ax > peak) peak = ax;
+      blockSum += x * x;
+      blockCount++;
+    }
+    if (blockCount >= blockFrames * channels.length) {
+      blockRms.push(Math.sqrt(blockSum / blockCount));
+      blockSum = 0;
+      blockCount = 0;
+    }
+  }
+  if (blockCount > 0) blockRms.push(Math.sqrt(blockSum / blockCount));
+  if (!blockRms.length || peak <= Math.pow(10, -70 / 20)) return null;
+  const sorted = [...blockRms].sort((a, b) => a - b);
+  const top = sorted.slice(Math.floor(sorted.length * 0.85));
+  const active = Math.sqrt(top.reduce((a, x) => a + x * x, 0) / top.length);
+  if (active <= 0) return null;
+  return {
+    levelDb: Math.round(db(active) * 10) / 10,
+    peakDb: Math.round(db(peak) * 10) / 10,
+    frames,
+    channels: channels.length,
     sampleRate,
   };
 }

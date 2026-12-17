@@ -3,10 +3,10 @@
 // bien que ce soit fait en automatique non ? »).
 //
 // À l'ouverture de l'app, en arrière-plan et sans bloquer quoi que
-// ce soit : Essentiel d'abord (MuseScore General SF3, modèle e5),
-// puis le palier Monde (VCSL CC0 fichier par fichier depuis le dépôt
-// officiel), puis Complet (kits/basses Karoryfer CC0, modèle Qwen si
-// l'appareil le peut). Les agents utilisent chaque contenu dès qu'il
+// ce soit, dans l'ordre qui corrige le plus le « faux instrument »
+// (voir planAutoDownloads) : SF3, piano Salamander, kit/basses/
+// guitare Karoryfer, modèle e5, kits supplémentaires, VCSL, Qwen si
+// l'appareil le peut. Les agents utilisent chaque contenu dès qu'il
 // est installé (banks.registerSfzPack / état modèle revérifié).
 //
 // Garde-fous honnêtes :
@@ -14,11 +14,13 @@
 //   réseau lent détecté, sans feu vert explicite (« Continuer quand
 //   même » dans la bannière) ; reprise automatique quand le Wi-Fi
 //   revient (événement change de Network Information, quand dispo) ;
-// - espace disque vérifié avant chaque gros élément ;
+// - quota accordé à l'app vérifié sans jamais bloquer (persist +
+//   ré-estimation + avertissement, voir store.ts (quota)) : le
+//   quota WebView n'est pas l'espace réel de l'appareil ;
 // - pause / reprise / annulation à tout moment, reprise par fichier
 //   après coupure ou fermeture (cache OPFS, voir github.ts) ;
 // - licences libres vérifiées uniquement (catalogue + manifest
-//   modèles) ; ce qui n'a pas de source CORS fiable (Salamander SF2)
+//   modèles, commits épinglés) ; ce qui n'a pas de source CORS fiable
 //   reste en import guidé, dit comme tel, jamais présenté comme auto ;
 // - aucun réglage ni verrou manuel écrasé (l'installeur préserve les
 //   verrous de niveau, le gestionnaire ne touche à aucun réglage) ;
@@ -27,7 +29,7 @@
 
 import { banks } from '../audio/banks';
 import { CONTENT_PACKS, type ContentPack, type PackTier } from './catalog';
-import { downloadAndInstallPack, storageEstimate } from './download';
+import { downloadAndInstallPack } from './download';
 import { downloadGithubPack } from './github';
 import { setAutoDownloadState } from './auto-state';
 
@@ -49,33 +51,45 @@ export type NetworkVerdict =
  * 2g-3g détectés = on attend, on le dit, on reprend sur Wi-Fi.
  */
 export function networkVerdict(conn: NetworkLike | null | undefined): NetworkVerdict {
-  if (!conn) return { ok: true, reason: 'réseau non détectable ici : téléchargement visible, pause à un tap' };
+  if (!conn) return { ok: true, reason: 'réseau non détectable : pause à un tap' };
   if (conn.saveData) return { ok: false, reason: 'économie de données activée sur l’appareil' };
-  if (conn.type === 'cellular') return { ok: false, reason: 'données mobiles détectées (pas de Wi-Fi)' };
+  if (conn.type === 'cellular') return { ok: false, reason: 'données mobiles détectées' };
   if (conn.effectiveType === 'slow-2g' || conn.effectiveType === '2g' || conn.effectiveType === '3g') {
     return { ok: false, reason: `réseau lent détecté (${conn.effectiveType})` };
   }
-  return { ok: true, reason: conn.type === 'wifi' ? 'Wi-Fi détecté' : 'réseau non mobile détecté' };
+  return { ok: true, reason: conn.type === 'wifi' ? 'Wi-Fi' : 'réseau non mobile' };
 }
 
-/** Kits/basses Karoryfer CC0 supplémentaires (dépôts sfzinstruments officiels). */
-export const KARORYFER_AUTO_KITS: ContentPack[] = [
-  ['karoryfer-swirly-drums', 'Karoryfer Swirly Drums (kit CC0)', 'sfzinstruments/karoryfer.swirly-drums'],
-  ['karoryfer-frankensnare', 'Karoryfer Frankensnare (caisses CC0)', 'sfzinstruments/karoryfer.frankensnare'],
-  ['karoryfer-meatbass', 'Karoryfer Meatbass (basse CC0)', 'sfzinstruments/karoryfer.meatbass'],
-  ['karoryfer-growlybass', 'Karoryfer Growlybass (basse CC0)', 'sfzinstruments/karoryfer.growlybass'],
-  ['karoryfer-black-and-blue-basses', 'Karoryfer Black and Blue Basses (basses CC0)', 'sfzinstruments/karoryfer.black-and-blue-basses'],
-].map(([id, name, repo]) => ({
-  id, name, tier: 'complet' as PackTier, url: null,
+/**
+ * Kits/basses/guitare Karoryfer CC0 (dépôts sfzinstruments officiels),
+ * commits ÉPINGLÉS vérifiés le 2026-12-17. Bug corrigé : les dépôts
+ * anciens (Meatbass, Growlybass, Shinyguitar) sont sur la branche
+ * `master`, pas `main` — l'ancien ref 'main' donnait un 404 éternel et
+ * les basses enregistrées n'arrivaient jamais. Épingler le commit
+ * verrouille aussi la licence CC0 (releases >= 2022-11-04) : une
+ * branche mobile pourrait changer de contenu sans qu'on le voie.
+ * Tailles = archives de release publiées (approchées, l'arbre GitHub
+ * donne la taille exacte avant téléchargement).
+ */
+export const KARORYFER_AUTO_KITS: ContentPack[] = ([
+  // cœur de beat (palier Monde) : basse acoustique, basse électrique, guitare
+  ['karoryfer-meatbass', 'Karoryfer Meatbass (contrebasse CC0)', 'sfzinstruments/karoryfer.meatbass', 'ac9e859564bda286ab5ec672d00ff1aa2fef2895', 'monde', 244_000_000],
+  ['karoryfer-growlybass', 'Karoryfer Growlybass (basse électrique CC0)', 'sfzinstruments/karoryfer.growlybass', '4f483268fc66b5a6d5781d421c0d11b8d08d3fc6', 'monde', 160_000_000],
+  ['karoryfer-shinyguitar', 'Karoryfer Shinyguitar (guitare archtop CC0)', 'sfzinstruments/karoryfer.shinyguitar', '57243cca85277dbcc120ce17c6178032f93c80f3', 'monde', 439_000_000],
+  // compléments (palier Complet)
+  ['karoryfer-swirly-drums', 'Karoryfer Swirly Drums (kit CC0)', 'sfzinstruments/karoryfer.swirly-drums', 'c40dafe0011cb2e54c0c220ff0fa308a11fc60f5', 'complet', 0],
+  ['karoryfer-frankensnare', 'Karoryfer Frankensnare (caisses CC0)', 'sfzinstruments/karoryfer.frankensnare', '9151c2d79fcbb73c65d63f78918d4ba7abc91a81', 'complet', 0],
+  ['karoryfer-black-and-blue-basses', 'Karoryfer Black and Blue Basses (basses CC0)', 'sfzinstruments/karoryfer.black-and-blue-basses', '6e7d674cdb41be7a54dbccb15472401ad01099b9', 'complet', 0],
+] as Array<[string, string, string, string, PackTier, number]>).map(([id, name, repo, ref, tier, sizeBytes]) => ({
+  id, name, tier, url: null,
   fileName: `${id}.zip`, format: 'sfz' as const,
-  // taille réelle lue dans l'arbre GitHub avant téléchargement
-  sizeBytes: 0, sizeApprox: true,
+  sizeBytes, sizeApprox: true,
   licence: 'CC0',
-  attribution: 'Karoryfer Samples — CC0 (releases à partir du 2022-11-04 uniquement)',
-  source: `github.com/${repo} (automatique fichier par fichier)`,
-  description: 'Kit enregistré CC0 téléchargé automatiquement depuis le dépôt officiel sfzinstruments.',
+  attribution: 'Karoryfer Samples — CC0 (releases >= 2022-11-04, commit épinglé)',
+  source: `github.com/${repo} (automatique fichier par fichier, commit épinglé)`,
+  description: 'Instrument CC0 téléchargé automatiquement (sfzinstruments).',
   playableNow: true,
-  autoGithub: { repo, ref: 'main' },
+  autoGithub: { repo, ref },
 }));
 
 export interface AutoPlanItem {
@@ -90,11 +104,25 @@ export interface AutoPlanItem {
 const TIER_ORDER: Record<PackTier, number> = { essentiel: 0, monde: 1, complet: 2 };
 
 /**
- * Plan pur et testé : ordre intelligent (Essentiel → Monde →
- * Complet), déjà installés retirés, VSCO2 seulement en secours si
- * VCSL n'est ni installé ni planifié (VCSL inclut l'essentiel de
- * VSCO2 : pas de double téléchargement de ~3 Go), Qwen seulement si
- * la sonde dit qu'il tournera.
+ * Plan pur et testé, ordre = ce qui corrige le plus le « faux
+ * instrument » perçu, par Mo téléchargé (verdict Lorenzo 2026-12-17) :
+ * 1. MuseScore General SF3 (~38 Mo) : toutes les familles GM en
+ *    enregistré d'un coup, la synthèse recule partout immédiatement ;
+ * 2. piano Salamander (~707 Mio) : famille la plus exposée, 16 couches
+ *    de vélocité — avant, il attendait un import guidé qui n'arrivait
+ *    jamais, ou les ~6 Go de VCSL ;
+ * 3. kit Big Rusty + basses Meatbass/Growlybass + guitare Shinyguitar :
+ *    le cœur rythmique/harmonique d'un beat, round-robin et couches
+ *    réels, ~1,5 Go au total ;
+ * 4. modèle e5 (135 Mo) : utile aux agents, mais il ne fait aucun son,
+ *    il ne retarde plus les instruments du cœur ;
+ * 5. kits supplémentaires, puis VCSL (~5 875 Mio : cordes, vents,
+ *    instruments du monde) — le plus gros, donc le dernier des packs ;
+ * 6. Qwen et paliers modèles supérieurs.
+ * VSCO2 n'est jamais planifié si VCSL l'est ou est installé (VCSL
+ * inclut l'essentiel de VSCO2 : pas de double téléchargement).
+ * Déjà installés/prêts retirés, Qwen seulement si la sonde dit qu'il
+ * tournera.
  */
 export function planAutoDownloads(input: {
   tier: PackTier;
@@ -102,40 +130,48 @@ export function planAutoDownloads(input: {
   readyModelIds: ReadonlySet<string>;
   qwenRunnable: boolean;
   e5Runnable: boolean;
+  /** Paliers supérieurs sélectionnés selon les capacités sondées
+   *  (e5-base/large, Qwen 1.5B/3.5-4B, GGUF natif si compilé),
+   *  dans l'ordre de téléchargement voulu. */
+  extraModels?: string[];
 }): AutoPlanItem[] {
   const max = TIER_ORDER[input.tier];
   const items: AutoPlanItem[] = [];
   const byId = (id: string) => CONTENT_PACKS.find((p) => p.id === id)!;
+  const pack = (p: ContentPack, kind: AutoPlanItem['kind']) => {
+    if (TIER_ORDER[p.tier] <= max && !input.installedPackIds.has(p.id)) {
+      items.push({ kind, id: p.id, label: p.name, tier: p.tier, pack: p });
+    }
+  };
+  const kit = (id: string) => {
+    const p = KARORYFER_AUTO_KITS.find((k) => k.id === id)!;
+    pack(p, 'pack-github');
+  };
 
-  const musescore = byId('musescore-general-sf3');
-  if (!input.installedPackIds.has(musescore.id)) {
-    items.push({ kind: 'pack-direct', id: musescore.id, label: musescore.name, tier: 'essentiel', pack: musescore });
-  }
+  pack(byId('musescore-general-sf3'), 'pack-direct');
+  pack(byId('salamander-grand-piano'), 'pack-github');
+  pack(byId('big-rusty-drums'), 'pack-github');
+  kit('karoryfer-meatbass');
+  kit('karoryfer-growlybass');
+  kit('karoryfer-shinyguitar');
   if (input.e5Runnable && !input.readyModelIds.has('e5-small')) {
-    items.push({ kind: 'model', id: 'e5-small', label: 'Modèle IA locale e5-small (135 Mo, MIT)', tier: 'essentiel', modelId: 'e5-small' });
+    items.push({ kind: 'model', id: 'e5-small', label: 'Modèle e5-small (135 Mo, MIT)', tier: 'essentiel', modelId: 'e5-small' });
   }
-  if (max >= 1) {
-    const vcsl = byId('vcsl');
-    const vsco = byId('vsco2-ce');
-    if (!input.installedPackIds.has(vcsl.id)) {
-      items.push({ kind: 'pack-github', id: vcsl.id, label: vcsl.name, tier: 'monde', pack: vcsl });
-    } else if (!input.installedPackIds.has(vsco.id)) {
-      // VCSL déjà là : VSCO2 n'apporterait que des doublons, on ne
-      // le télécharge pas tout seul (import guidé possible).
-    }
-  }
+  kit('karoryfer-swirly-drums');
+  kit('karoryfer-frankensnare');
+  kit('karoryfer-black-and-blue-basses');
+  // VCSL seul : VSCO2 en doublon n'est pas téléchargé tout seul
+  pack(byId('vcsl'), 'pack-github');
   if (max >= 2) {
-    const rusty = byId('big-rusty-drums');
-    if (!input.installedPackIds.has(rusty.id)) {
-      items.push({ kind: 'pack-github', id: rusty.id, label: rusty.name, tier: 'complet', pack: rusty });
-    }
-    for (const kit of KARORYFER_AUTO_KITS) {
-      if (!input.installedPackIds.has(kit.id)) {
-        items.push({ kind: 'pack-github', id: kit.id, label: kit.name, tier: 'complet', pack: kit });
-      }
-    }
     if (input.qwenRunnable && !input.readyModelIds.has('qwen25-05b')) {
-      items.push({ kind: 'model', id: 'qwen25-05b', label: 'Modèle IA locale Qwen2.5 0.5B (490 Mo, Apache-2.0)', tier: 'complet', modelId: 'qwen25-05b' });
+      items.push({ kind: 'model', id: 'qwen25-05b', label: 'Modèle Qwen2.5 0.5B (490 Mo, Apache-2.0)', tier: 'complet', modelId: 'qwen25-05b' });
+    }
+    // Paliers supérieurs après les bases : le repli est déjà sur
+    // l'appareil quand le gros modèle arrive.
+    for (const id of input.extraModels ?? []) {
+      if (!input.readyModelIds.has(id) && !items.some((i) => i.id === id)) {
+        items.push({ kind: 'model', id, label: id, tier: 'complet', modelId: id });
+      }
     }
   }
   return items;
@@ -150,14 +186,10 @@ let paused = false;
 let cancelled = false;
 let networkOverride = false;
 let abort: AbortController | null = null;
-let pauseWaiters: Array<() => void> = [];
+const pauseWaiters: Array<() => void> = [];
 let startedForTier: PackTier | null = null;
 
-function wakePauseWaiters(): void {
-  const waiters = pauseWaiters;
-  pauseWaiters = [];
-  for (const fn of waiters) fn();
-}
+const wakePauseWaiters = () => pauseWaiters.splice(0).forEach((fn) => fn());
 
 async function waitIfPaused(): Promise<void> {
   while (paused && !cancelled) {
@@ -168,7 +200,7 @@ async function waitIfPaused(): Promise<void> {
 export function pauseAutoDownloads(): void {
   if (!running) return;
   paused = true;
-  setAutoDownloadState({ phase: 'paused', message: 'Téléchargements en pause. La reprise repartira des fichiers déjà reçus.' });
+  setAutoDownloadState({ phase: 'paused', message: 'En pause.' });
 }
 
 export function resumeAutoDownloads(): void {
@@ -204,7 +236,7 @@ async function waitForNetwork(): Promise<boolean> {
     if (verdict.ok || networkOverride) return true;
     setAutoDownloadState({
       phase: 'waiting-network',
-      message: `Téléchargement automatique en attente : ${verdict.reason}. Il reprendra tout seul sur Wi-Fi, ou touche « Continuer quand même ».`,
+      message: `En attente : ${verdict.reason}. Reprise sur Wi-Fi ou « Continuer quand même ».`,
     });
     await new Promise<void>((resolve) => {
       const conn = connection();
@@ -235,7 +267,7 @@ export interface AutoDownloadDeps {
 export async function startAutoDownloads(deps: AutoDownloadDeps): Promise<void> {
   if (running || startedForTier === deps.tier) return;
   if (!deps.enabled) {
-    setAutoDownloadState({ phase: 'disabled', message: 'Téléchargement automatique désactivé dans Réglages → Packs de contenu.' });
+    setAutoDownloadState({ phase: 'disabled', message: 'Téléchargement auto désactivé (Réglages → Packs).' });
     return;
   }
   // Jamais en e2e/CI : la suite ne doit pas télécharger des Go.
@@ -252,32 +284,49 @@ export async function startAutoDownloads(deps: AutoDownloadDeps): Promise<void> 
     const installedPackIds = new Set(banks.list().map((b) => b.packId).filter((x): x is string => !!x));
 
     // Sonde modèles : ne télécharger que ce qui tournera ici.
-    const { LOCAL_MODELS, probeLocalAi, localModelBlockReason } = await import('../localai/manifest');
+    const { LOCAL_MODELS, NATIVE_LLM_MODEL, probeLocalAi, localModelTierBlockReason, orderedLocalCandidates } = await import('../localai/manifest');
     const { verifyModel } = await import('../localai/store');
+    const { localTierDemotions, nativeLlmState } = await import('../localai/runtime');
     const caps = await probeLocalAi().catch(() => null);
     const readyModelIds = new Set<string>();
     let e5Runnable = false;
     let qwenRunnable = false;
+    const extraModels: string[] = [];
     if (caps) {
       for (const model of LOCAL_MODELS) {
-        const runnable = localModelBlockReason(model, caps) === null;
+        const runnable = localModelTierBlockReason(model, caps) === null;
         if (model.id === 'e5-small') e5Runnable = runnable;
         if (model.id === 'qwen25-05b') qwenRunnable = runnable;
-        if (runnable && (await verifyModel(model).catch(() => ({ ok: false }))).ok) readyModelIds.add(model.id);
+        if ((await verifyModel(model).catch(() => ({ ok: false }))).ok) readyModelIds.add(model.id);
+      }
+      // Palier supérieur sélectionné par tâche (capacités sondées,
+      // pauses après échec respectées) : téléchargé après les bases.
+      const demoted = new Set(Object.keys(localTierDemotions()));
+      const allIds = new Set(LOCAL_MODELS.map((m) => m.id));
+      for (const model of [orderedLocalCandidates('feature-extraction', caps, allIds, demoted)[0],
+        orderedLocalCandidates('text-generation', caps, allIds, demoted)[0]]) {
+        if (model && model.tier > 0) extraModels.push(model.id);
+      }
+      // GGUF natif : seulement si llama.cpp est réellement compilé
+      // dans cet APK, sinon pas de 3 Go téléchargés pour rien.
+      const native = await nativeLlmState().catch(() => null);
+      if (native?.nativeCompiled) {
+        if (native.modelReady) readyModelIds.add(NATIVE_LLM_MODEL.id);
+        else extraModels.push(NATIVE_LLM_MODEL.id);
       }
     }
 
     const plan = planAutoDownloads({
-      tier: deps.tier, installedPackIds, readyModelIds, e5Runnable, qwenRunnable,
+      tier: deps.tier, installedPackIds, readyModelIds, e5Runnable, qwenRunnable, extraModels,
     });
     if (!plan.length) {
-      setAutoDownloadState({ phase: 'done', current: null, queue: [], message: 'Tout le contenu automatique est déjà sur l’appareil.' });
+      setAutoDownloadState({ phase: 'done', current: null, queue: [], message: 'Contenu déjà sur l’appareil.' });
       return;
     }
     setAutoDownloadState({
       phase: 'running',
       queue: plan.map((i) => i.label),
-      message: 'La crew télécharge le contenu en arrière-plan, sans rien te demander. Pause possible à tout moment.',
+      message: 'Téléchargement auto, pause possible.',
     });
 
     const installed: string[] = [];
@@ -295,43 +344,47 @@ export async function startAutoDownloads(deps: AutoDownloadDeps): Promise<void> 
         message: null,
       });
       abort = new AbortController();
+      // Avertissement quota bas : visible dans la bannière, jamais
+      // bloquant, aucun geste demandé (store.ts (quota)).
+      const warn = (message: string) => setAutoDownloadState({ message });
+      const progress = (p: { received: number; total: number | null }) =>
+        setAutoDownloadState({ received: p.received, total: p.total });
       try {
-        const est = await storageEstimate().catch(() => null);
-        const freeBytes = est ? Math.max(0, est.quota - est.usage) : null;
         if (item.kind === 'model' && item.modelId) {
-          const { localModelById } = await import('../localai/manifest');
-          const { downloadModel } = await import('../localai/store');
-          const model = localModelById(item.modelId)!;
-          if (freeBytes !== null && freeBytes < model.totalBytes * 1.1) {
-            throw new Error(`espace insuffisant pour ${model.name} (${(freeBytes / 1e9).toFixed(1)} Go libres annoncés)`);
+          // Jamais de blocage sur le quota estimé pour les modèles :
+          // l'estimation navigateur peut annoncer quelques centaines
+          // de Mo sur un téléphone de 1 To. On tente, reprise par
+          // fichier, avertissement non bloquant (warn), et un vrai
+          // refus OPFS/disque est dit tel quel.
+          const { localModelById, NATIVE_LLM_MODEL } = await import('../localai/manifest');
+          if (item.modelId === NATIVE_LLM_MODEL.id) {
+            const { downloadNativeLlm } = await import('../localai/runtime');
+            await downloadNativeLlm((received, total) => {
+              setAutoDownloadState({ received, total });
+            }, abort.signal);
+          } else {
+            const { downloadModel } = await import('../localai/store');
+            const model = localModelById(item.modelId)!;
+            await downloadModel(model, progress, abort.signal, warn);
           }
-          await downloadModel(model, (p) => {
-            setAutoDownloadState({ received: p.received, total: p.total });
-          }, abort.signal);
         } else if (item.kind === 'pack-direct' && item.pack) {
-          if (freeBytes !== null && freeBytes < item.pack.sizeBytes * 1.2) {
-            throw new Error(`espace insuffisant pour ${item.pack.name}`);
-          }
-          await downloadAndInstallPack(item.pack, (p) => {
-            setAutoDownloadState({ received: p.received, total: p.total });
-          }, abort.signal);
+          await downloadAndInstallPack(item.pack, progress, abort.signal, warn);
         } else if (item.kind === 'pack-github' && item.pack) {
           await downloadGithubPack(item.pack, {
             signal: abort.signal,
-            freeBytes,
+            onWarning: warn,
             waitIfPaused,
-            onProgress: (p) => setAutoDownloadState({ received: p.received, total: p.total }),
+            onProgress: progress,
           });
         }
         installed.push(item.label);
         setAutoDownloadState({ installed: [...installed] });
-        deps.toast(`${item.label} installé automatiquement. Les agents s’en servent dès le prochain morceau.`);
       } catch (e) {
         if (cancelled || (e instanceof DOMException && e.name === 'AbortError')) break;
         // Un élément qui échoue ne bloque pas la file ; il sera
         // retenté à la prochaine ouverture (reprise par fichier).
         setAutoDownloadState({
-          message: `${item.label} : ${e instanceof Error ? e.message : String(e)} La file continue ; reprise à la prochaine ouverture.`,
+          message: `${item.label} : ${e instanceof Error ? e.message : String(e)} Reprise à la prochaine ouverture.`,
         });
       }
     }
@@ -340,15 +393,15 @@ export async function startAutoDownloads(deps: AutoDownloadDeps): Promise<void> 
       current: null,
       queue: [],
       message: cancelled
-        ? 'Téléchargements annulés pour cette session. Les fichiers déjà reçus sont gardés pour la reprise.'
+        ? 'Annulés pour cette session, fichiers reçus gardés.'
         : installed.length
-          ? `Contenu automatique à jour (${installed.length} élément${installed.length > 1 ? 's' : ''} installé${installed.length > 1 ? 's' : ''} cette session).`
-          : 'Rien de nouveau à télécharger automatiquement.',
+          ? `Contenu à jour (${installed.length} installé(s) cette session).`
+          : 'Rien de nouveau à télécharger.',
     });
   } catch (e) {
     setAutoDownloadState({
       phase: 'error',
-      message: `Téléchargement automatique interrompu : ${e instanceof Error ? e.message : String(e)} Reprise à la prochaine ouverture.`,
+      message: `Téléchargement interrompu : ${e instanceof Error ? e.message : String(e)} Reprise à la prochaine ouverture.`,
     });
   } finally {
     running = false;

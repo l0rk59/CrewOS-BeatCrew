@@ -13,9 +13,10 @@ import { confirmAction, openExternal } from '../platform';
 import { CONTENT_PACKS, TIER_LABELS, tierBytes, type ContentPack } from './catalog';
 import {
   downloadAndInstallPack, importAnything, importPackFolder, importPackZip,
-  recalibrateInstalledPack, storageEstimate, summarizeImport,
+  recalibrateInstalledPack, summarizeImport,
   type PackInstallResult, type PackProgress,
 } from './download';
+import { quotaText, storageEstimate } from './store';
 import { downloadGithubPack } from './github';
 import { FREE_CORPUS_SOURCES } from '../integration/free-corpus';
 import {
@@ -71,7 +72,7 @@ export function PacksPanel() {
       toast(
         aborted
           ? `Installation de ${pack.name} annulée. Rien n’a été installé.`
-          : `Installation impossible : ${e instanceof Error ? e.message : String(e)}`,
+          : `Installation impossible : ${quotaText(e, pack.name)}`,
         'error',
       );
     } finally {
@@ -162,14 +163,15 @@ export function PacksPanel() {
       <h2 className="h3">Packs de contenu (ton stockage, tes sons)</h2>
       <p className="small muted">
         L’app reste légère ; le contenu vit sur ton appareil et se télécharge tout seul en
-        arrière-plan à l’ouverture (Essentiel d’abord, puis Monde, puis Complet), sans geste
-        de ta part. Le lecteur SFZ est réel : VCSL, VSCO2 et Karoryfer (instruments
-        enregistrés CC0) arrivent fichier par fichier depuis leurs dépôts GitHub officiels
-        et jouent dès l’installation. Jamais sur données mobiles détectées sans ton feu vert ;
-        pause et annulation dans la bannière. Paliers installés : Essentiel ≈ {fmt(tierBytes('essentiel'))},
-        Monde ≈ {fmt(tierBytes('monde'))} (VCSL inclut l’essentiel de VSCO2, pas de double
-        comptage), Complet ≈ {fmt(tierBytes('complet'))} et jusqu’à ~17 Go avec tous les kits Karoryfer.
-        {storage && ` Espace estimé par l’appareil : ${fmt(storage.usage)} utilisés sur ${fmt(storage.quota)} accordés à l’app.`}
+        arrière-plan à l’ouverture, sans geste de ta part, dans l’ordre qui corrige le plus
+        le « faux instrument » : d’abord le SF3 (toutes les familles enregistrées), puis le
+        piano Salamander, le kit, les basses et la guitare Karoryfer, et seulement ensuite
+        les ~6 Go de VCSL (cordes, vents, monde). Les agents préfèrent l’enregistré à la
+        synthèse dès qu’un pack est installé. Jamais sur données mobiles détectées sans ton
+        feu vert ; pause et annulation dans la bannière. Paliers installés : Essentiel ≈ {fmt(tierBytes('essentiel'))},
+        Monde ≈ {fmt(tierBytes('monde'))} (cœur de beat enregistré), Complet ≈ {fmt(tierBytes('complet'))}
+        (VCSL inclut l’essentiel de VSCO2, pas de double comptage).
+        {storage && ` Quota accordé à l’app : ${fmt(storage.usage)} / ${fmt(storage.quota)} — pas l’espace libre réel de ton appareil (non lisible ici) ; quota bas = avertissement, pas blocage.`}
       </p>
       <div className="col" style={{ gap: 6, border: '1px solid var(--border, #444)', borderRadius: 8, padding: 10 }}>
         <label className="row" style={{ gap: 8, alignItems: 'center' }}>
@@ -182,10 +184,10 @@ export function PacksPanel() {
         </label>
         <span className="small muted">
           Activé par défaut : à l’ouverture, la crew télécharge en arrière-plan le palier choisi
-          (modèle e5 compris, Qwen si l’appareil le peut), avec reprise après coupure et espace
-          vérifié avant. Sur données mobiles détectées ou économie de données, elle attend le
-          Wi-Fi et le dit dans la bannière. Seul le piano Salamander reste en import guidé :
-          pas de source téléchargeable automatiquement de façon fiable.
+          (modèle e5 compris, Qwen si l’appareil le peut), avec reprise après coupure ; quota
+          vérifié sans jamais bloquer (avertissement seulement). Sur données mobiles détectées ou économie de données, elle attend le
+          Wi-Fi et le dit dans la bannière. Piano Salamander compris : il arrive
+          automatiquement en SFZ+FLAC depuis son dépôt officiel épinglé (CC BY 3.0).
         </span>
         <label className="row" style={{ gap: 8, alignItems: 'center' }}>
           <span className="small">Palier automatique</span>
@@ -207,13 +209,13 @@ export function PacksPanel() {
         </span>
         <div className="row wrap" style={{ gap: 8 }}>
           {autoState.phase === 'running' && (
-            <button type="button" className="btn small ghost" onClick={() => void import('./auto').then((m) => m.pauseAutoDownloads())}>Pause</button>
+            <button className="btn small ghost" onClick={() => void import('./auto').then((m) => m.pauseAutoDownloads())}>Pause</button>
           )}
           {autoState.phase === 'paused' && (
-            <button type="button" className="btn small accent" onClick={() => void import('./auto').then((m) => m.resumeAutoDownloads())}>Reprendre</button>
+            <button className="btn small accent" onClick={() => void import('./auto').then((m) => m.resumeAutoDownloads())}>Reprendre</button>
           )}
           {autoState.phase === 'waiting-network' && (
-            <button type="button" className="btn small accent" onClick={() => void import('./auto').then((m) => m.continueOnMobileData())}>Continuer quand même (données mobiles)</button>
+            <button className="btn small accent" onClick={() => void import('./auto').then((m) => m.continueOnMobileData())}>Continuer quand même (données mobiles)</button>
           )}
         </div>
       </div>
@@ -270,19 +272,19 @@ export function PacksPanel() {
           }}
         />
         <div className="row wrap" style={{ gap: 8, alignItems: 'center' }}>
-          <button type="button" className="btn small accent" disabled={anyBusy || busyId !== null} onClick={() => anyInput.current?.click()}>
+          <button className="btn small accent" disabled={anyBusy || busyId !== null} onClick={() => anyInput.current?.click()}>
             {anyBusy ? `${PHASE_LABELS[anyProgress?.phase ?? 'indexation']}…` : 'Importer (détection automatique)'}
           </button>
-          <button type="button" className="btn small ghost" disabled={anyBusy || busyId !== null} onClick={() => anyFolderInput.current?.click()}>
+          <button className="btn small ghost" disabled={anyBusy || busyId !== null} onClick={() => anyFolderInput.current?.click()}>
             Importer un dossier
           </button>
           {anyBusy && (
-            <button type="button" className="btn small ghost" onClick={() => abortRef.current?.abort()}>
+            <button className="btn small ghost" onClick={() => abortRef.current?.abort()}>
               Annuler
             </button>
           )}
           {!anyBusy && retryFiles && (
-            <button type="button" className="btn small ghost" onClick={() => void runUniversal(retryFiles)}>
+            <button className="btn small ghost" onClick={() => void runUniversal(retryFiles)}>
               Réessayer la même sélection
             </button>
           )}
@@ -333,11 +335,11 @@ export function PacksPanel() {
                   {report?.calibrated !== undefined ? ` Niveaux calibrés par mesure : ${report.calibrated} instruments${report.unmeasured ? `, ${report.unmeasured} non mesurables en WAV` : ''}.` : ''}
                 </span>
                 {pack.format === 'sfz' && (
-                  <button type="button" className="btn small ghost" disabled={busyId !== null} onClick={() => void recalibrate(pack)}>
+                  <button className="btn small ghost" disabled={busyId !== null} onClick={() => void recalibrate(pack)}>
                     {busy ? `${PHASE_LABELS[p?.phase ?? 'calibration']}…` : 'Recalibrer les niveaux'}
                   </button>
                 )}
-                <button type="button" className="btn small ghost" disabled={busyId !== null} onClick={() => void remove(pack, installedBank.id)}>
+                <button className="btn small ghost" disabled={busyId !== null} onClick={() => void remove(pack, installedBank.id)}>
                   Retirer
                 </button>
               </div>
@@ -348,28 +350,25 @@ export function PacksPanel() {
                 <div className="row wrap" style={{ gap: 8, alignItems: 'center' }}>
                   {pack.url ? (
                     <button
-                      type="button" className="btn small accent" disabled={busyId !== null}
-                      onClick={() => void run(pack, (signal) => downloadAndInstallPack(pack, onProgress(pack), signal))}
+                      className="btn small accent" disabled={busyId !== null}
+                      onClick={() => void run(pack, (signal) => downloadAndInstallPack(pack, onProgress(pack), signal, toast))}
                     >
                       {busy ? `${PHASE_LABELS[p?.phase ?? 'telechargement']}… ${pct ?? 0} %` : `Installer (${fmt(pack.sizeBytes)})`}
                     </button>
                   ) : pack.autoGithub ? (
                     <>
                       <button
-                        type="button" className="btn small accent" disabled={busyId !== null}
-                        onClick={() => void run(pack, async (signal) => {
-                          const est = await storageEstimate().catch(() => null);
-                          return downloadGithubPack(pack, {
-                            signal,
-                            freeBytes: est ? Math.max(0, est.quota - est.usage) : null,
-                            onProgress: onProgress(pack),
-                          });
-                        })}
+                        className="btn small accent" disabled={busyId !== null}
+                        onClick={() => void run(pack, (signal) => downloadGithubPack(pack, {
+                          signal,
+                          onWarning: toast,
+                          onProgress: onProgress(pack),
+                        }))}
                       >
                         {busy ? `${PHASE_LABELS[p?.phase ?? 'telechargement']}… ${pct ?? 0} %` : 'Télécharger maintenant (auto à l’ouverture sinon)'}
                       </button>
                       <button
-                        type="button" className="btn small ghost" disabled={busyId !== null}
+                        className="btn small ghost" disabled={busyId !== null}
                         onClick={() => { pendingPack.current = pack; zipInput.current?.click(); }}
                       >
                         Importer le zip (secours)
@@ -378,19 +377,19 @@ export function PacksPanel() {
                   ) : (
                     <>
                       {pack.sourceUrl && (
-                        <button type="button" className="btn small ghost" disabled={busyId !== null} onClick={() => openExternal(pack.sourceUrl!)}>
+                        <button className="btn small ghost" disabled={busyId !== null} onClick={() => openExternal(pack.sourceUrl!)}>
                           Télécharger depuis la source
                         </button>
                       )}
                       <button
-                        type="button" className="btn small accent" disabled={busyId !== null}
+                        className="btn small accent" disabled={busyId !== null}
                         onClick={() => { pendingPack.current = pack; zipInput.current?.click(); }}
                       >
                         {busy ? `${PHASE_LABELS[p?.phase ?? 'extraction']}… ${pct ?? 0} %` : `Importer le ${pack.format === 'sfz' ? 'zip' : 'fichier'} téléchargé`}
                       </button>
                       {pack.format === 'sfz' && (
                         <button
-                          type="button" className="btn small ghost" disabled={busyId !== null}
+                          className="btn small ghost" disabled={busyId !== null}
                           onClick={() => { pendingPack.current = pack; folderInput.current?.click(); }}
                         >
                           Importer le dossier dézippé
@@ -399,7 +398,7 @@ export function PacksPanel() {
                     </>
                   )}
                   {busy && (
-                    <button type="button" className="btn small ghost" onClick={() => abortRef.current?.abort()}>
+                    <button className="btn small ghost" onClick={() => abortRef.current?.abort()}>
                       Annuler
                     </button>
                   )}

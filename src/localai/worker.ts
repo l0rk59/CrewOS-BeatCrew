@@ -27,7 +27,7 @@ import { env, pipeline } from '@huggingface/transformers';
 // épinglé transitivement par @huggingface/transformers 4.3.2.
 import ortWasmUrl from '../../node_modules/onnxruntime-web/dist/ort-wasm-simd-threaded.asyncify.wasm?url';
 import ortFactoryUrl from '../../node_modules/onnxruntime-web/dist/ort-wasm-simd-threaded.asyncify.mjs?url';
-import { localModelById, type LocalModel } from './manifest';
+import type { LocalModel } from './manifest';
 import { parseCacheKey, readModelFile } from './store';
 
 export interface LocalAiChatMessage {
@@ -36,8 +36,10 @@ export interface LocalAiChatMessage {
 }
 
 export type LocalAiWorkerRequest =
-  | { id: number; type: 'embed'; modelId: string; texts: string[] }
-  | { id: number; type: 'generate'; modelId: string; messages: LocalAiChatMessage[]; maxNewTokens: number; temperature: number }
+  // Le descripteur modèle voyage avec le job : le worker n'embarque
+  // pas le manifest (budget bundle), la façade fait foi.
+  | { id: number; type: 'embed'; model: LocalModel; texts: string[] }
+  | { id: number; type: 'generate'; model: LocalModel; messages: LocalAiChatMessage[]; maxNewTokens: number; temperature: number; topP: number; repetitionPenalty: number; noRepeatNgramSize: number }
   | { id: number; type: 'dispose'; modelId?: string }
   | { id: number; type: 'ping' };
 
@@ -51,14 +53,13 @@ let configured = false;
 function configureEnv(): void {
   if (configured) return;
   configured = true;
-  env.allowRemoteModels = false;
-  env.allowLocalModels = true;
-  env.useBrowserCache = false;
-  env.useWasmCache = false;
-  env.useCustomCache = true;
+  Object.assign(env, {
+    allowRemoteModels: false, allowLocalModels: true,
+    useBrowserCache: false, useWasmCache: false, useCustomCache: true,
+  });
   env.customCache = {
     match: async (request: string) => {
-      const hit = parseCacheKey(request);
+      const hit = currentModel ? parseCacheKey(request, [currentModel]) : undefined;
       if (!hit) return undefined;
       const file = await readModelFile(hit.model, hit.path);
       if (!file) return undefined;
@@ -73,18 +74,16 @@ function configureEnv(): void {
     delete: async () => false,
   };
   env.fetch = async (input: string | URL) => {
-    throw new Error(
-      `Réseau interdit dans le worker IA locale (tentative : ${String(input).slice(0, 160)}). ` +
-        'Les modèles viennent uniquement d’OPFS, après téléchargement explicite.',
-    );
+    throw new Error(`Réseau interdit (worker IA locale, ${String(input).slice(0, 160)}).`);
   };
   const onnx = env.backends.onnx as unknown as {
     wasm?: { wasmPaths?: unknown; numThreads?: number; proxy?: boolean };
   };
   if (onnx.wasm) {
-    onnx.wasm.wasmPaths = { wasm: ortWasmUrl as string, mjs: ortFactoryUrl as string };
-    onnx.wasm.numThreads = 1;
-    onnx.wasm.proxy = false;
+    Object.assign(onnx.wasm, {
+      wasmPaths: { wasm: ortWasmUrl as string, mjs: ortFactoryUrl as string },
+      numThreads: 1, proxy: false,
+    });
   }
 }
 
@@ -97,11 +96,12 @@ interface LoadedPipeline {
 }
 
 let loaded: LoadedPipeline | null = null;
+let currentModel: LocalModel | null = null;
 
 async function disposeLoaded(): Promise<void> {
   const current = loaded;
   loaded = null;
-  if (current) await current.dispose().catch(() => undefined);
+  await current?.dispose().catch(() => undefined);
 }
 
 async function ensurePipeline(model: LocalModel): Promise<{ pipe: LoadedPipeline; loadMs: number }> {
@@ -118,56 +118,71 @@ async function ensurePipeline(model: LocalModel): Promise<{ pipe: LoadedPipeline
     (input: unknown, options?: unknown): Promise<unknown>;
     dispose: () => Promise<void>;
   };
-  loaded = {
-    modelId: model.id,
-    run: (input, options) => created(input, options),
-    dispose: () => created.dispose(),
-  };
+  loaded = { modelId: model.id, run: created, dispose: () => created.dispose() };
   return { pipe: loaded, loadMs: Date.now() - started };
 }
 
+const stripThink = (t: string) => t.replace(/<think>[\s\S]*?<\/think>/g, '').trim();
 function extractGeneratedText(output: unknown): string {
   const first = Array.isArray(output) ? output[0] : output;
   const generated = (first as { generated_text?: unknown } | null)?.generated_text;
-  if (typeof generated === 'string') return generated.trim();
-  if (Array.isArray(generated)) {
-    for (let i = generated.length - 1; i >= 0; i--) {
-      const msg = generated[i] as { role?: string; content?: unknown };
-      if (msg?.role === 'assistant' && typeof msg.content === 'string') return msg.content.trim();
-    }
-  }
-  throw new Error('Le modèle local a répondu sans texte utilisable.');
+  const text = typeof generated === 'string' ? generated
+    : Array.isArray(generated)
+      ? [...generated].reverse()
+        .find((m) => m?.role === 'assistant' && typeof m.content === 'string')?.content
+      : undefined;
+  const clean = typeof text === 'string' ? stripThink(text) : '';
+  if (clean) return clean;
+  throw new Error('Qwen : aucun texte utilisable.');
 }
 
 async function handle(request: LocalAiWorkerRequest): Promise<LocalAiWorkerResponse> {
+  const fail = (message: string): never => { throw new Error(message); };
+  const ok = (kind: string, loadMs: number, extra: object = {}): LocalAiWorkerResponse =>
+    ({ id: request.id, ok: true, kind, loadMs, ...extra }) as LocalAiWorkerResponse;
   try {
-    if (request.type === 'ping') return { id: request.id, ok: true, kind: 'ping', loadMs: 0 };
+    if (request.type === 'ping') return ok('ping', 0);
     if (request.type === 'dispose') {
       if (!request.modelId || loaded?.modelId === request.modelId) await disposeLoaded();
-      return { id: request.id, ok: true, kind: 'dispose', loadMs: 0 };
+      return ok('dispose', 0);
     }
-    const model = localModelById(request.modelId);
-    if (!model) throw new Error(`Modèle local inconnu : ${request.modelId}`);
+    const model = request.model;
+    currentModel = model;
     const { pipe, loadMs } = await ensurePipeline(model);
     if (request.type === 'embed') {
-      if (model.task !== 'feature-extraction') throw new Error(`${model.name} ne fait pas d’embeddings.`);
+      if (model.task !== 'feature-extraction') fail(`${model.name} : sans embeddings.`);
       const tensor = (await pipe.run(request.texts, { pooling: 'mean', normalize: true })) as {
         tolist: () => number[][];
       };
       const vectors = tensor.tolist();
       if (!Array.isArray(vectors) || vectors.length !== request.texts.length) {
-        throw new Error('Embeddings locaux illisibles (forme inattendue).');
+        fail('Embeddings locaux illisibles.');
       }
-      return { id: request.id, ok: true, kind: 'embed', vectors, loadMs };
+      return ok('embed', loadMs, { vectors });
     }
-    if (model.task !== 'text-generation') throw new Error(`${model.name} ne génère pas de texte.`);
+    if (model.task !== 'text-generation') fail(`${model.name} : sans génération de texte.`);
+    // Paramètres anti-boucle vérifiés dans les types/source de
+    // @huggingface/transformers 4.3.2 installé : top_p,
+    // repetition_penalty et no_repeat_ngram_size sont des champs
+    // réels de GenerationConfig, et _get_logits_processor construit
+    // RepetitionPenalty/NoRepeatNGram même en greedy. Pas de
+    // stop_strings dans cette API (stopping_criteria objets
+    // seulement) : les marqueurs d'arrêt texte sont coupés côté
+    // tasks.ts, et la garde anti-dégénérescence tranche avant
+    // affichage. Bornes appliquées côté runtime.ts.
     const output = await pipe.run(request.messages, {
       max_new_tokens: request.maxNewTokens,
       temperature: request.temperature,
+      top_p: request.topP,
+      repetition_penalty: request.repetitionPenalty,
+      no_repeat_ngram_size: request.noRepeatNgramSize,
       do_sample: request.temperature > 0,
       return_full_text: false,
+      // Qwen3.5 : thinking actif par défaut dans son template
+      // (piste boucle) — désactivé pour nos tâches bornées.
+      tokenizer_encode_kwargs: { enable_thinking: false },
     });
-    return { id: request.id, ok: true, kind: 'generate', text: extractGeneratedText(output), loadMs };
+    return ok('generate', loadMs, { text: extractGeneratedText(output) });
   } catch (e) {
     return { id: request.id, ok: false, error: e instanceof Error ? e.message : String(e) };
   }
