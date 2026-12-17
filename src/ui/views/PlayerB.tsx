@@ -136,7 +136,7 @@ export function PlayerB({ compact = false }: { compact?: boolean }) {
         <div className="pb-controls">
           <button type="button" className="pb-skip" aria-label="Section précédente" onClick={() => jumpSection(-1)}><Icon name="prev" size={26} /></button>
           <button type="button" className={`pb-play ${playing && !paused ? 'on' : ''}`}
-            aria-label={starting && !playing ? 'Annuler le démarrage de la lecture' : paused ? 'Reprendre la lecture' : playing ? 'Mettre en pause' : cueStep > 0 && cueMode === 'song' ? `Écouter à partir de ${fmt(project, cueStep)}` : 'Écouter le morceau'}
+            aria-label={starting && !playing ? 'Préparation… Annuler le démarrage de la lecture' : paused ? 'Reprendre la lecture' : playing ? 'Mettre en pause' : cueStep > 0 && cueMode === 'song' ? `Écouter à partir de ${fmt(project, cueStep)}` : 'Écouter le morceau'}
             aria-pressed={playing && !paused} onClick={() => togglePlay()}>
             <Icon name={playing && !paused ? 'pause' : 'play'} size={34} />
             <span>{starting && !playing ? 'Préparation…' : paused ? 'Reprendre' : playing ? 'Pause' : 'Écouter'}</span>

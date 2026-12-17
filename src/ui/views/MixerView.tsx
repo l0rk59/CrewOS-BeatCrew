@@ -118,7 +118,10 @@ function MasterPanel() {
       const st = useStore.getState();
       const audio = await renderProject(st.project, { mode: st.playMode, patternId: st.patternId, loops: 2, tail: 0.5 });
       const l = measureLoudness(audio);
-      setLufs(`${l.lufs.toFixed(1)} LUFS intégrés · max court terme ${l.shortTermMax.toFixed(1)} · crête vraie ${l.truePeakDb.toFixed(1)} dBTP`);
+      const scope = st.playMode === 'song' ? 'morceau entier' : 'pattern courant ×2';
+      setLufs(`${l.lufs.toFixed(1)} LUFS intégrés (${scope}) · max court terme ${l.shortTermMax.toFixed(1)} · crête vraie ${l.truePeakDb.toFixed(1)} dBTP`);
+    } catch (e) {
+      setLufs(`Mesure impossible : ${e instanceof Error ? e.message : 'rendu refusé par le navigateur'}. Ton mix n’a pas été modifié.`);
     } finally {
       setMeasuring(false);
     }

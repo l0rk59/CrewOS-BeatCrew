@@ -273,6 +273,13 @@ export function PadsView() {
       {recording && (!playing || playMode !== 'pattern') && (
         <p className="small sb-pads-warn" style={{ color: 'var(--warn)' }}>Lance la lecture en mode Pattern pour enregistrer ce que tu joues (ou réarme : une mesure de décompte, puis l’enregistrement).</p>
       )}
+      {pads.every((p) => p === null) && (
+        <p className="small sb-pads-warn" role="status">
+          {source === 'kit'
+            ? 'Aucune piste de batterie dans ce projet : les pads sont vides. Lance les agents ou ajoute un kit dans le séquenceur, ils se rempliront tout seuls.'
+            : 'La piste source de ces pads n’existe plus dans le projet : choisis une autre source ci-dessus (kit, chops ou gamme).'}
+        </p>
+      )}
       <div className="sb-stage sb-pads-stage"><div className="pads">
         {pads.map((p, i) => (
           <button
