@@ -157,7 +157,15 @@ const INITIAL_MAX = 485_000, INITIAL_GZIP_MAX = 148_000;
 // factorisée, anciens panneaux figés supprimés (PhaseModules -2,4 Ko,
 // ExecutorPanels -1,8 Ko) ; graphe initial inchangé (466 Ko / gzip
 // 138 Ko), entrée inchangée. Aucune dépendance ajoutée. Ratchet ensuite.
-const TOTAL_MAX = 4_040_000, TOTAL_GZIP_MAX = 1_295_000;
+// Lot B relais UI + extensions (2026-12-17) : total 4 040 -> 4 120 Ko,
+// gzip 1 295 -> 1 325 Ko, mesurés 4 097 693 o / gzip 1 310 735 o.
+// Justifié par du code fonctionnel réel en chunks paresseux : panneaux
+// relais E2EE / sauvegarde scellée / sortie pro (lazy, ~63 Ko) qui
+// branchent les modules du lot C jusque-là sans écran, extensions
+// album/A-B/scellé/pro. Graphe initial inchangé (467 Ko / gzip 138 Ko),
+// entrée inchangée : le premier écran ne paie rien. Aucune dépendance
+// ajoutée, aucun serveur déployé. Ratchet ensuite.
+const TOTAL_MAX = 4_120_000, TOTAL_GZIP_MAX = 1_325_000;
 // WASM ONNX assumé et affiché : +~27 Mo dans l'APK/installateur
 // (ort-wasm-simd-threaded.asyncify.wasm 26,86 Mo + factory .mjs
 // 53 Ko), asyncify seul — le .jsep.wasm n'est pas requis en

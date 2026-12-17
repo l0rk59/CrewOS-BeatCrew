@@ -12,8 +12,9 @@
   (par utilisateur, dossier au choix, différentiel activé) dès que
   `WIN_CSC_LINK` (+ `WIN_CSC_KEY_PASSWORD`) pointe vers le certificat.
   Sans certificat : non signé dit franchement, SmartScreen avertit.
-- **Mises à jour automatiques dans l'app** : vérification quotidienne du
-  manifeste `latest.json` de la dernière release GitHub, proposition en un
+- **Mises à jour automatiques dans l'app** : vérification quotidienne de la dernière release GitHub via l'API GitHub
+  (CORS ; l'URL de téléchargement de `latest.json` n'en sert pas — CI #18),
+  manifeste reconstruit depuis les assets et leur digest SHA-256 officiel, proposition en un
   geste, téléchargement restreint aux hôtes de release GitHub, SHA-256 et
   taille vérifiés contre le manifeste avant tout lancement (Electron :
   processus principal ; Android : vérification puis ouverture de l'APK,

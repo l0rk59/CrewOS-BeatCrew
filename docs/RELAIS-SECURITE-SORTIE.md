@@ -119,3 +119,54 @@ tels quels par SyncBridge.
 - Branchement UI (SyncBridge) : URL du relais, empreinte de clé, état de
   la file, code de secours affiché une fois à l'export scellé.
 - Conditions réelles du distributeur choisi vs profils génériques.
+
+## Branchement UI + extensions (vague infinité, lot B relais)
+
+**Toujours aucun serveur déployé, aucun compte, rien ne part vers
+internet sans URL+jeton+clé collés par Lorenzo.** Ce lot branche les
+écrans sur les modules du lot C, préparés au maximum sans hébergement :
+
+- **Relais E2EE** (`src/crewos/apps/RelayPanel.tsx`, dans SyncBridge) :
+  état honnête en tête (« non configuré — aucun serveur déployé »,
+  « à tester », « en ligne » seulement après vraie réponse capacités,
+  injoignable, file en attente, lettres mortes), URL https + jeton,
+  clé de projet aléatoire ou dérivée de passphrase avec empreinte
+  vérifiable de vive voix, appairage/invitation par code
+  `crewos-relais-…` (rôle, expiration 14 jours, clé emballée sous le
+  jeton, empreinte contrôlée à l'acceptation — refus si discordance),
+  file d'attente visible (en attente, prochain réessai, lettres mortes
+  relançables), présence éphémère, erreurs traduites en français
+  actionnable. Logique pure testée : `src/collab/relay-ui.ts` ;
+  pont données : `src/state/relay-bridge.ts` (versions DAG IndexedDB,
+  application par le chemin d'import bundle éprouvé, synchro
+  automatique zéro geste toutes les 90 s quand configuré, aucun appel
+  réseau sinon). Secrets : coffre système si présent, sinon mémoire de
+  session dite à l'écran — jamais en clair dans localStorage ; la file
+  persistée ne contient que des enveloppes chiffrées.
+- **Sauvegarde scellée** (`SealedBackupPanel.tsx`) : export double
+  ouverture avec force de passphrase et code de secours affiché une
+  fois, inventaire d'enveloppe sans secret, restauration à blanc
+  (dry-run) avant écriture, copies 3-2-1, rotation conseillée
+  (`src/sync/sealed-extensions.ts`).
+- **Sortie pro** (`ProOutputPanel.tsx`, dans ReleaseDeck) : profils de
+  livraison, contrôle calculé, verdicts plateformes depuis la mesure,
+  rétroplanning + choix de date (vendredi tenable), fiche pitch sans
+  paroles, paquet métadonnées zxx. Extensions album entier :
+  préflight multi-titres, paquet album (`src/release/pro-extensions.ts`).
+- **Album** (`src/agents/album-extensions.ts`) : critique
+  d'enchaînement (tempo/tonique/énergie), échange conseillé hors
+  ouverture/clôture/interludes, plan de transitions crossfade/gapless
+  (dit dans le bilan d'export ZIP), reprise de clôture, édition
+  prolongée bonus — plans exécutables par les agents.
+- **A/B multi-rounds** (`src/agents/blind-ab-extensions.ts`) : série
+  serrée → prolongation +2 bornée à 9 proposée en fin de série,
+  apprentissage par axe de challenger, prochain axe jamais répété,
+  garde-fou fatigue 12 rounds/session.
+
+### Reste à valider en réel (avec Lorenzo)
+
+- Hébergement du relais puis appairage Xiaomi ↔ PC et synchro auto sur
+  le vrai réseau ; jetons créés côté hébergeur (l'app ne peut pas les
+  créer à la place du serveur, dit dans l'écran).
+- Rendu mobile/PC des trois panneaux sur ses appareils (captures).
+- Export scellé puis restauration à blanc sur un fichier réel.
