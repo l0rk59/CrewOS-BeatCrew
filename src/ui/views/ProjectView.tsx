@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react';
 import { GENRES } from '../../agents/genres';
 import { keyLabel } from '../../core/theory';
-import { songSteps } from '../../core/project';
+import { formatClock, songDurationSeconds } from '../../core/project';
 import { useStore } from '../../state/store';
 import { db, type ProjectInfo } from '../../state/db';
 import { assertImportSize, checkWatermark, exportLossless, exportMidi, exportMp3, exportProjectFile, exportStems, exportWav, importAudio, MAX_PROJECT_FILE_BYTES, STEMS_EXPORT_NOTE } from '../../state/files';
@@ -56,7 +56,7 @@ export function ProjectView() {
     }
   };
 
-  const seconds = Math.round((songSteps(project) / 4) * (60 / project.bpm));
+  const seconds = songDurationSeconds(project);
   const genre = GENRES.find((g) => g.id === project.genre);
 
   return (
@@ -69,7 +69,7 @@ export function ProjectView() {
           <CrewMini ids={['master', 'producer']} />
         </div>
         <div className="sb-hero-side">
-          <span className="sb-stats">{project.name} · {Math.floor(seconds / 60)}:{String(seconds % 60).padStart(2, '0')} · {project.bpm} BPM</span>
+          <span className="sb-stats">{project.name} · {formatClock(seconds)} · {project.bpm} BPM</span>
         </div>
       </header>
       <div className="grid2 sb-project-grid">
@@ -82,7 +82,7 @@ export function ProjectView() {
             <dt>Tempo</dt><dd>{project.bpm} BPM · swing {project.swing}{project.swingUnit === 2 ? ' (croches)' : ''}</dd>
             <dt>Tonalité</dt><dd>{keyLabel(project.key)}</dd>
             <dt>Pistes</dt><dd>{project.tracks.length} · {project.patterns.length} patterns · {project.sections.length} sections</dd>
-            <dt>Durée</dt><dd>{Math.floor(seconds / 60)}:{String(seconds % 60).padStart(2, '0')}</dd>
+            <dt>Durée</dt><dd>{formatClock(seconds)}</dd>
             {project.crew?.review && <><dt>Écoute</dt><dd>{Object.entries(project.crew.review).map(([k, v]) => `${k} ${v}`).join(' · ')}</dd></>}
           </dl>
           {project.crew?.vision && <p className="small muted">Signature : {project.crew.vision.signature}.</p>}

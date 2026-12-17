@@ -1,6 +1,7 @@
 import { useRef, useState } from 'react';
 import { GENRES } from '../../agents/genres';
-import { sectionSteps } from '../../core/project';
+import { formatClock, sectionSteps, stepPositionSeconds } from '../../core/project';
+import type { Project } from '../../core/types';
 import { keyLabel } from '../../core/theory';
 import { exportMp3, exportWav } from '../../state/files';
 import { useStore } from '../../state/store';
@@ -17,9 +18,8 @@ import './player-b.css';
  * projet, exports réels WAV/MP3. Aucun faux contrôle : pas de
  * précédent/suivant de titre (un seul morceau) — sections à la place.
  */
-function fmt(steps: number, bpm: number): string {
-  const s = Math.max(0, Math.round((steps / 4) * (60 / bpm)));
-  return `${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')}`;
+function fmt(project: Project, steps: number): string {
+  return formatClock(stepPositionSeconds(project, steps));
 }
 
 export function PlayerB({ compact = false }: { compact?: boolean }) {
@@ -103,7 +103,7 @@ export function PlayerB({ compact = false }: { compact?: boolean }) {
         <span className="pb-eyebrow">Lecteur · {paused ? 'En pause' : playMode === 'song' ? 'Morceau entier' : 'Pattern en boucle'}</span>
         <h2 className="pb-title">{project.name}</h2>
         <p className="pb-meta">
-          {[genre, project.mood, `${Math.round(project.bpm)} BPM`, keyLabel(project.key), fmt(total, project.bpm), `${project.sections.length} sections`].filter(Boolean).join(' · ')}
+          {[genre, project.mood, `${Math.round(project.bpm)} BPM`, keyLabel(project.key), fmt(project, total), `${project.sections.length} sections`].filter(Boolean).join(' · ')}
         </p>
 
         <div className="pb-progress" role="group" aria-label="Progression du morceau, touche une section pour y aller">
@@ -112,7 +112,7 @@ export function PlayerB({ compact = false }: { compact?: boolean }) {
             const fill = Math.max(0, Math.min(1, (shown - starts[i]) / len));
             return (
               <button key={s.id} type="button" className={`pb-seg ${i === curIdx ? 'on' : ''}`} style={{ flexGrow: len }}
-                aria-label={`Aller à la section ${s.name}, à ${fmt(starts[i], project.bpm)}`}
+                aria-label={`Aller à la section ${s.name}, à ${fmt(project, starts[i])}`}
                 onClick={() => seek(starts[i])}>
                 <i style={{ width: `${fill * 100}%` }} />
                 <span>{s.name}</span>
@@ -123,20 +123,20 @@ export function PlayerB({ compact = false }: { compact?: boolean }) {
         <input className="pb-scrub" type="range" min={0} max={Math.max(0, total - 1)} step={1}
           value={Math.round(shown)}
           aria-label="Position dans le morceau"
-          aria-valuetext={`${fmt(elapsed, project.bpm)} sur ${fmt(total, project.bpm)}${curIdx >= 0 ? `, section ${project.sections[curIdx].name}` : ''}`}
+          aria-valuetext={`${fmt(project, elapsed)} sur ${fmt(project, total)}${curIdx >= 0 ? `, section ${project.sections[curIdx].name}` : ''}`}
           style={{ background: `linear-gradient(to right, #2dd4bf ${total > 0 ? (shown / total) * 100 : 0}%, #0a0c11 ${total > 0 ? (shown / total) * 100 : 0}%)` }}
           onChange={(e) => scrubTo(+e.target.value)}
           onPointerUp={scrubCommit} onBlur={scrubCommit} />
         <div className="pb-times" aria-live="off">
-          <span>{fmt(elapsed, project.bpm)}</span>
+          <span>{fmt(project, elapsed)}</span>
           <span>{paused ? 'En pause' : curIdx >= 0 && (playing || scrub !== null || cueStep > 0) ? project.sections[curIdx].name : 'Prêt'}</span>
-          <span>-{fmt(total - elapsed, project.bpm)}</span>
+          <span>-{fmt(project, total - elapsed)}</span>
         </div>
 
         <div className="pb-controls">
           <button type="button" className="pb-skip" aria-label="Section précédente" onClick={() => jumpSection(-1)}><Icon name="prev" size={26} /></button>
           <button type="button" className={`pb-play ${playing && !paused ? 'on' : ''}`}
-            aria-label={starting && !playing ? 'Annuler le démarrage de la lecture' : paused ? 'Reprendre la lecture' : playing ? 'Mettre en pause' : cueStep > 0 && cueMode === 'song' ? `Écouter à partir de ${fmt(cueStep, project.bpm)}` : 'Écouter le morceau'}
+            aria-label={starting && !playing ? 'Annuler le démarrage de la lecture' : paused ? 'Reprendre la lecture' : playing ? 'Mettre en pause' : cueStep > 0 && cueMode === 'song' ? `Écouter à partir de ${fmt(project, cueStep)}` : 'Écouter le morceau'}
             aria-pressed={playing && !paused} onClick={() => togglePlay()}>
             <Icon name={playing && !paused ? 'pause' : 'play'} size={34} />
             <span>{starting && !playing ? 'Préparation…' : paused ? 'Reprendre' : playing ? 'Pause' : 'Écouter'}</span>
