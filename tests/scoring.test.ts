@@ -206,11 +206,16 @@ describe('musique du monde : jugée sur son blueprint, jamais en hip-hop', () =>
 });
 
 describe('suite d’évaluation versionnée', () => {
-  it('15 genres × graines, 16 blueprints × graines, cas limites, ids uniques', () => {
+  it('genres, blueprints, 33 sous-genres, fusions, goût simulé, cas limites, ids uniques', () => {
     const briefs = evalBriefs();
-    expect(EVAL_SUITE_VERSION).toBe('eval-notes-v1');
+    expect(EVAL_SUITE_VERSION).toBe('eval-notes-v2');
     expect(briefs.filter((b) => b.group === 'genre')).toHaveLength(60);
     expect(briefs.filter((b) => b.group === 'world')).toHaveLength(48);
+    expect(briefs.filter((b) => b.group === 'subgenre')).toHaveLength(66);
+    expect(new Set(briefs.filter((b) => b.group === 'subgenre').map((b) => b.brief.subgenre)).size).toBe(33);
+    expect(briefs.filter((b) => b.group === 'fusion')).toHaveLength(24);
+    expect(briefs.filter((b) => b.group === 'taste')).toHaveLength(6);
+    expect(briefs.filter((b) => b.group === 'taste').every((b) => b.brief.taste)).toBe(true);
     expect(briefs.filter((b) => b.group === 'edge').length).toBeGreaterThanOrEqual(10);
     expect(new Set(briefs.map((b) => b.id)).size).toBe(briefs.length);
     expect(new Set(briefs.filter((b) => b.group === 'genre').map((b) => b.brief.genre)).size).toBe(15);
@@ -218,6 +223,8 @@ describe('suite d’évaluation versionnée', () => {
     for (const b of briefs) expect(b.brief.seed).toBeDefined();
     expect(MUTANTS.map((m) => m.id)).toEqual([
       'melodie-melangee', 'basse-retiree', 'cycle-casse', 'densite-effondree',
+      'accords-retires', 'melodie-quantifiee', 'harmonie-transposee',
+      'velocites-aplaties', 'sections-aplaties', 'bpm-decoupe',
     ]);
   });
 
