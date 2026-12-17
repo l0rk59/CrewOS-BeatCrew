@@ -2,13 +2,17 @@
 // autosave, opening projects, running the crew (local or Claude).
 
 import type { Project } from '../core/types';
-import { newProject, normalizeProject } from '../core/project';
+import { newProject, normalizeProject, songDurationSeconds } from '../core/project';
 import type { PlayMode } from '../core/timeline';
 import { engine } from '../audio/engine/engine';
 import { renderProject } from '../audio/engine/render';
 import { samples, SampleStore } from '../audio/samples';
 import { banks } from '../audio/banks';
-import { interpretPrompt, mixMasterMeasured, produceBeat, reviseBeat } from '../agents/producer';
+import { interpretPrompt, mixMasterMeasured, produceBeat, redoBass, redoDrums, redoMelody, reviseBeat } from '../agents/producer';
+import { createBlindBattle, excerptPatternOf, learnBlindChoice, revealSide, type BlindBattle } from '../agents/blind-ab';
+import { Rng } from '../core/random';
+import { remixProject } from '../agents/remix';
+import { applySignature, deriveSignature, describeSignature, normalizeSignature, signatureFromBlindWin, type SignatureProfile } from '../agents/signature';
 import { biasFor, crewTastePrompt, emptyTaste, feedbackFor, mergeTaste, normalizeTaste, recordCorrection, recordFeedback, recordManualLocks, verdictFor, type Taste } from '../agents/taste';
 import { abortable, type AgentContext, type Brief } from '../agents/types';
 import type { ClaudeCrew } from '../agents/claude/crew';
@@ -25,6 +29,11 @@ import { initSecureStore, secretStoreKind } from '../platform';
 import { describeReference } from '../audio/reference';
 import { applyAutoEffectsRack, EFFECTS_RACK_KEY, normalizeEffectsRackState, restoreLockedEffects, type EffectsRackState } from '../integration/effects-rack';
 import { chooseAutoBrief, decideAutoCrew } from '../integration/auto-crew';
+import {
+  nextRadioBrief, normalizeRadioHistory, pushRadioHistory, radioMoodProfile,
+  type RadioHistoryEntry, type RadioState,
+} from '../integration/radio';
+import { subgenreById } from '../agents/subgenres';
 import { readAutonomyFlags, writeAutonomyFlags } from '../integration/autonomy-source';
 import { genreById } from '../agents/genres';
 import {
@@ -96,6 +105,194 @@ export async function swapParetoVariant(): Promise<boolean> {
   });
   return true;
 }
+
+// ---------------------------------------------------------- A/B aveugle (point 1)
+//
+// Duel intégré : version ouverte contre variante Pareto du tournoi si
+// elle existe, sinon variante fabriquée automatiquement (batterie,
+// mélodie et basse refaites, même identité, mix/master remesurés).
+// Écoute en extrait rendu (boucle principale x2), niveau RMS égalisé
+// entre les deux côtés, aucune métadonnée affichée avant le choix.
+// Le projet ouvert n'est jamais touché pendant l'écoute ; le gagnant
+// n'est installé qu'au choix, et le choix apprend au goût (blind-ab).
+
+let blindBattle: BlindBattle | null = null;
+let blindAudio: Array<import('../core/types').AudioData | null> = [null, null];
+let blindPlaying: 0 | 1 | null = null;
+
+export function blindBattleState(): { active: boolean; playing: 0 | 1 | null; battles: number } {
+  return { active: blindBattle !== null, playing: blindPlaying, battles: loadTaste().blind?.battles ?? 0 };
+}
+
+export async function startBlindBattle(): Promise<boolean> {
+  const st = useStore.getState();
+  const current = st.project;
+  if (!current.patterns.some((pt) => Object.values(pt.notes).some((ns) => ns.length))) {
+    st.toast('A/B aveugle : génère d’abord un morceau, les agents fabriqueront la seconde version tout seuls.', 'error');
+    return false;
+  }
+  st.setBusy(true, 'Les agents préparent la seconde version en secret…');
+  try {
+    const genre = genreById(current.genre);
+    let variant: Project;
+    if (paretoVariant && paretoVariant.project.id !== current.id) {
+      const finished = await mixMasterMeasured(paretoVariant.project, genre, agentContext(undefined), {
+        patternId: paretoVariant.project.patterns[0]?.id,
+      });
+      variant = finished.project;
+    } else {
+      const rng = new Rng((Date.now() % 1e9) >>> 0);
+      const redone = redoBass(redoMelody(redoDrums(current, genre, rng, {}), genre, rng, {}), genre, rng, {});
+      const finished = await mixMasterMeasured(
+        { ...redone, id: `${current.id}_blind`, updatedAt: Date.now() },
+        genre, agentContext(undefined), { patternId: redone.patterns[0]?.id },
+      );
+      variant = finished.project;
+    }
+    blindBattle = createBlindBattle(current, variant, (Date.now() % 1e9) >>> 0);
+    blindAudio = [null, null];
+    blindPlaying = null;
+    engine.stop();
+    st.pushLog({
+      agent: 'critic', kind: 'info',
+      text: 'A/B aveugle prêt : deux versions, même extrait, même niveau, aucune étiquette. Écoute Version 1 et Version 2, choisis à l’oreille — on te dira ensuite qui était qui, et les agents apprendront de ton choix.',
+    });
+    return true;
+  } catch (e) {
+    st.toast(`A/B aveugle impossible : ${e instanceof Error ? e.message : String(e)}`, 'error');
+    return false;
+  } finally {
+    st.setBusy(false);
+  }
+}
+
+/** RMS + crête d'un extrait, pour égaliser le niveau des deux côtés. */
+function levelOf(audio: import('../core/types').AudioData): { rms: number; peak: number } {
+  let sum = 0; let peak = 0; let n = 0;
+  for (const ch of audio.channels) {
+    for (let i = 0; i < ch.length; i += 4) {
+      const v = ch[i]; sum += v * v; n++;
+      if (Math.abs(v) > peak) peak = Math.abs(v);
+    }
+  }
+  return { rms: n ? Math.sqrt(sum / n) : 0, peak };
+}
+
+export async function playBlindSide(index: 0 | 1): Promise<void> {
+  const st = useStore.getState();
+  if (!blindBattle) { st.toast('Aucun duel A/B en cours : lance-le d’abord.', 'error'); return; }
+  if (blindPlaying === index) { engine.stopPreview(); blindPlaying = null; return; }
+  st.setBusy(true, `Rendu de la Version ${index + 1}…`);
+  try {
+    if (!blindAudio[index]) {
+      const side = blindBattle.sides[index].project;
+      const patternId = excerptPatternOf(side);
+      const audio = await renderProject(side, { mode: 'pattern', patternId, loops: 2, tail: 0.5, sampleRate: 44100 });
+      // Niveau égalisé : même RMS cible pour les deux côtés, crête bornée.
+      const { rms, peak } = levelOf(audio);
+      const target = Math.pow(10, -18 / 20);
+      let gain = rms > 0 ? Math.max(0.25, Math.min(4, target / rms)) : 1;
+      if (peak * gain > 0.89) gain = 0.89 / Math.max(peak, 1e-6);
+      blindAudio[index] = gain === 1 ? audio
+        : { sampleRate: audio.sampleRate, channels: audio.channels.map((ch) => Float32Array.from(ch, (x) => x * gain)) };
+    }
+    engine.stop();
+    await engine.previewAudio(blindAudio[index]!);
+    blindPlaying = index;
+  } catch (e) {
+    st.toast(`Écoute A/B impossible : ${e instanceof Error ? e.message : String(e)}`, 'error');
+  } finally {
+    st.setBusy(false);
+  }
+}
+
+export function stopBlindSide(): void {
+  engine.stopPreview();
+  blindPlaying = null;
+}
+
+/** Choix aveugle : apprend, révèle, installe le gagnant. */
+export function chooseBlindSide(index: 0 | 1): string[] {
+  const st = useStore.getState();
+  if (!blindBattle) return [];
+  const battle = blindBattle;
+  const { taste: learnedTaste, learned } = learnBlindChoice(loadTaste(), battle, index);
+  // Récursif 1 → 2 : le gagnant nourrit la signature (jamais si verrouillée).
+  const fedSignature = signatureFromBlindWin(learnedTaste.signature, battle.sides[index].project);
+  const taste = fedSignature ? { ...learnedTaste, signature: fedSignature } : learnedTaste;
+  if (!saveTaste(taste)) {
+    st.toast('⚠️ Stockage plein : ton choix A/B n’a pas pu être appris sur l’appareil.', 'error');
+  }
+  const winner = battle.sides[index].project;
+  const loser = battle.sides[1 - index].project;
+  // La perdante reste récupérable en variante Pareto (ré-échange possible).
+  paretoVariant = { project: loser, seed: 'blind-loser', global: null, strengths: [] };
+  blindBattle = null;
+  blindAudio = [null, null];
+  blindPlaying = null;
+  engine.stopPreview();
+  if (winner.id !== st.project.id || winner.updatedAt !== st.project.updatedAt) {
+    st.replaceProject(winner);
+  }
+  const lines = [
+    `C’était : Version ${index + 1} = ${revealSide(battle.sides[index])} · Version ${2 - index} = ${revealSide(battle.sides[1 - index])}.`,
+    ...learned.slice(1),
+    'La version écartée reste en réserve : tu peux la ré-échanger si tu changes d’avis.',
+    ...(fedSignature ? [`Ta signature a été nourrie par la gagnante : ${describeSignature(fedSignature)}`] : []),
+  ];
+  st.pushLog({ agent: 'critic', kind: 'done', text: lines[0], detail: lines.slice(1).join('\n') });
+  st.toast(`Choix aveugle appris : les agents pencheront comme ton oreille (${taste.blind?.battles ?? 1} duel(s)).`);
+  return lines;
+}
+
+export function cancelBlindBattle(): void {
+  blindBattle = null;
+  blindAudio = [null, null];
+  blindPlaying = null;
+  engine.stopPreview();
+}
+
+
+/**
+ * Remix vers un autre sous-genre (point 3) : identité mélodique
+ * gardée, batterie/basse/tempo/structure du genre cible, puis même
+ * pipeline mesuré que la génération (rack, signature, mix, master).
+ * L'original devient la variante en réserve : le prochain duel
+ * aveugle opposera remix et original à l'oreille (récursif 3 → 1).
+ */
+export async function remixCurrent(targetGenreId: string): Promise<boolean> {
+  const st = useStore.getState();
+  const current = st.project;
+  if (!current.patterns.some((pt) => Object.values(pt.notes).some((ns) => ns.length))) {
+    st.toast('Remix : génère d’abord un morceau, les agents le réarrangeront dans l’autre style.', 'error');
+    return false;
+  }
+  st.setBusy(true, 'Les agents remixent dans le nouveau style…');
+  try {
+    const genre = genreById(targetGenreId);
+    const { project: remixed, lines } = remixProject(current, targetGenreId, (Date.now() % 1e9) >>> 0);
+    const finished = await mixMasterMeasured(remixed, genre, agentContext(undefined), {
+      patternId: remixed.patterns[0]?.id,
+      tasteFx: biasFor(loadTaste(), genre.id)?.fx,
+    });
+    paretoVariant = { project: current, seed: 'pre-remix', global: null, strengths: [] };
+    st.replaceProject(finished.project);
+    useStore.setState({ playMode: 'song', patternId: finished.project.patterns[0].id });
+    st.pushLog({
+      agent: 'arranger', kind: 'done', text: lines[0],
+      detail: [...lines.slice(1), 'L’original est en réserve : lance un duel aveugle pour trancher remix contre original à l’oreille, ou ré-échange pour revenir.'].join('\n'),
+    });
+    st.toast(`Remix ${genre.name} prêt : écoute, garde, retouche ou jette (undo = original).`);
+    startPlayback('song', finished.project.patterns[0].id);
+    return true;
+  } catch (e) {
+    st.toast(`Remix impossible : ${e instanceof Error ? e.message : String(e)}`, 'error');
+    return false;
+  } finally {
+    st.setBusy(false);
+  }
+}
+
 /** saves run one at a time, in order: a slow save never lands after a newer one */
 const saveQueue = new SerialQueue();
 /** one visible warning per failure streak, not one per edit */
@@ -439,13 +636,24 @@ export async function boot(): Promise<void> {
   // Essentiel d'abord, jamais sur données mobiles détectées,
   // progression discrète dans la bannière, pause à un tap.
   const dl = useStore.getState().settings;
-  void import('../packs/auto')
-    .then(({ startAutoDownloads }) => startAutoDownloads({
+  // Non bloquant ET non concurrent : l'installation d'un pack
+  // (décompression, indexation) partage le thread principal avec la
+  // génération autonome d'ouverture et ses rendus mesurés. On attend
+  // la fin de la génération en cours (plafond 2 min : les
+  // téléchargements restent automatiques, juste pas pendant le
+  // premier morceau), puis on démarre en arrière-plan comme avant.
+  void (async () => {
+    const deadline = Date.now() + 120_000;
+    while (useStore.getState().busy && Date.now() < deadline) {
+      await new Promise((r) => setTimeout(r, 500));
+    }
+    const { startAutoDownloads } = await import('../packs/auto');
+    await startAutoDownloads({
       enabled: dl.autoDownloads,
       tier: dl.autoDownloadTier,
       toast: (text, kind) => useStore.getState().toast(text, kind),
-    }))
-    .catch((e: unknown) => console.warn('téléchargement automatique au démarrage impossible', e));
+    });
+  })().catch((e: unknown) => console.warn('téléchargement automatique au démarrage impossible', e));
 }
 
 /**
@@ -590,6 +798,8 @@ function agentContext(signal: AbortSignal | undefined, store: SampleStore = samp
     render: (p, o) => abortable(renderProject(p, { ...o, samples: store }), signal),
     // Rack de Lorenzo : le pipeline l'applique AVANT mix/master mesurés.
     effectsRack: loadEffectsRack(),
+    // Signature personnelle : appliquée par les agents avant le mix mesuré.
+    signature: loadTaste().signature,
     // Variante Pareto du tournoi borné : conservée pour l'A/B.
     onTournamentVariant: (variant, info) => {
       paretoVariant = { project: variant, ...info };
@@ -917,6 +1127,58 @@ export function learnManualLocks(): void {
   st.toast(`Verrou appris pour ce style : ${learned.join(', ')} — le mix auto des prochains beats tendra vers tes valeurs.`);
 }
 
+
+export function loadSignature(): SignatureProfile | undefined {
+  return loadTaste().signature;
+}
+
+/** Enregistre le profil (verrouillé = figé : refus si on tente de le bouger). */
+export function saveSignature(profile: SignatureProfile): boolean {
+  const st = useStore.getState();
+  const current = loadTaste();
+  if (current.signature?.locked && profile.locked
+    && JSON.stringify(normalizeSignature(profile)) !== JSON.stringify(current.signature)) {
+    st.toast('Signature verrouillée : déverrouille-la d’abord pour la modifier.', 'error');
+    return false;
+  }
+  const next = normalizeSignature(profile);
+  if (!saveTaste({ ...current, signature: next })) {
+    st.toast('⚠️ Stockage plein : ta signature n’a pas pu être sauvegardée.', 'error');
+    return false;
+  }
+  st.toast(describeSignature(next));
+  return true;
+}
+
+/** Dérive le profil depuis le morceau ouvert (mesures réelles, dosable ensuite). */
+export function deriveSignatureFromCurrent(): SignatureProfile | null {
+  const st = useStore.getState();
+  if (loadTaste().signature?.locked) {
+    st.toast('Signature verrouillée : déverrouille-la d’abord pour la redériver.', 'error');
+    return null;
+  }
+  const derived = deriveSignature(st.project);
+  if (!saveSignature(derived)) return null;
+  st.pushLog({
+    agent: 'mix', kind: 'info',
+    text: `Signature dérivée de « ${st.project.name} » : ${describeSignature(derived)} Dose-la, verrouille-la si elle te ressemble.`,
+  });
+  return derived;
+}
+
+/** Applique le profil au morceau ouvert tout de suite (undo possible). */
+export function applySignatureToCurrent(): void {
+  const st = useStore.getState();
+  const profile = loadSignature();
+  if (!profile?.enabled) {
+    st.toast('Signature inactive : active-la ou dérive-la depuis ce morceau d’abord.', 'error');
+    return;
+  }
+  const result = applySignature(st.project, profile);
+  if (result.project !== st.project) st.replaceProject(result.project);
+  st.toast(result.lines[0] ?? describeSignature(profile));
+}
+
 export function resetTaste(): void {
   saveTaste(emptyTaste());
   try {
@@ -1105,6 +1367,107 @@ async function reapplyAutoEffects(beforeEffects: Project, ctx: AgentContext): Pr
   if (next !== current) st.replaceProject(next, { history: false });
 }
 
+export interface AlbumResult {
+  title: string;
+  tracks: Array<{ id: string; name: string; role: string; interlude: boolean; saved: boolean }>;
+  /** titres non sauvegardés (base indisponible/pleine), dits franchement */
+  unsaved: number;
+}
+
+/**
+ * Album complet automatique : plan d'arc (agents/album.ts), puis chaque
+ * titre produit par le pipeline ordinaire et sauvegardé dès qu'il existe
+ * (un arrêt en cours garde les titres déjà faits dans Mes projets).
+ * À la fin, le premier titre s'ouvre et joue : ouvrir → écouter.
+ */
+export async function generateAlbum(
+  opts: import('../agents/album').AlbumOptions,
+  autoplay = true,
+  signal?: AbortSignal,
+): Promise<AlbumResult | null> {
+  const { planAlbum } = await import('../agents/album');
+  const plan = planAlbum(opts);
+  let result: AlbumResult | null = null;
+  await withRun(`L’équipe fabrique l’album « ${plan.title} »…`, async (ctx) => {
+    const st = useStore.getState();
+    engine.stop();
+    st.clearLog();
+    st.pushLog({
+      agent: 'producer', kind: 'start',
+      text: `Album « ${plan.title} » : ${plan.tracks.length} titres, arc ${plan.tracks.map((t) => t.role).join(' → ')}. Même univers (${plan.genre}, ${plan.mood}), tonique commune, tempo de base ${plan.baseBpm} BPM modulé par l’arc, interludes courts. Chaque titre est produit et sauvegardé un par un ; tu peux arrêter, les titres déjà faits resteront dans Mes projets.`,
+      detail: plan.arcSummary,
+    });
+    const done: AlbumResult['tracks'] = [];
+    const recent: string[] = [];
+    let firstStaged: SampleStore | null = null;
+    let firstProject: Project | null = null;
+    for (const track of plan.tracks) {
+      st.setBusy(true, `Album « ${plan.title} » — titre ${track.index}/${plan.tracks.length} : ${track.title} (${track.role})…`);
+      st.pushLog({
+        agent: 'producer', kind: 'info',
+        text: `Titre ${track.index}/${plan.tracks.length} — « ${track.title} » (${track.role}${track.interlude ? ', interlude court' : ''}, énergie d’arc ${Math.round(track.arcEnergy * 100)} %).`,
+      });
+      const brief: Brief = {
+        ...track.brief,
+        taste: biasFor(loadTaste(), plan.genre),
+        feedback: feedbackFor(loadTaste(), plan.genre),
+        recentProgressions: [...recent],
+      };
+      const { project, staged } = await produceProposal(brief, ctx);
+      const withAlbum: Project = {
+        ...project,
+        crew: project.crew ? {
+          ...project.crew,
+          album: {
+            title: plan.title, index: track.index, total: plan.tracks.length,
+            role: track.role, ...(track.interlude ? { interlude: true } : {}),
+          },
+        } : project.crew,
+      };
+      if (withAlbum.crew?.progression) recent.unshift(withAlbum.crew.progression);
+      let saved = false;
+      if (db.available()) {
+        try {
+          await db.saveProjectAndSamples(withAlbum, staged.entries().map((e) => ({ meta: e.meta, data: e.data })));
+          saved = true;
+        } catch (e) {
+          st.pushLog({
+            agent: 'producer', kind: 'warn',
+            text: `Titre ${track.index} produit mais non sauvegardé (${(e as Error).message}) : il ne survivra pas à la fermeture sauf si c’est celui qu’on ouvre.`,
+          });
+        }
+      }
+      if (!firstProject) {
+        firstProject = withAlbum;
+        firstStaged = staged;
+      } else {
+        activeStagedStores.delete(staged);
+      }
+      done.push({ id: withAlbum.id, name: withAlbum.name, role: track.role, interlude: track.interlude, saved });
+      rememberProgression(withAlbum);
+    }
+    const unsaved = done.filter((t) => !t.saved).length;
+    result = { title: plan.title, tracks: done, unsaved };
+    st.pushLog({
+      agent: 'producer', kind: 'done',
+      text: `Album « ${plan.title} » terminé : ${done.length} titres (${done.filter((t) => t.interlude).length} interlude(s)), ${done.length - unsaved} sauvegardé(s) dans Mes projets sous « ${plan.title} — … »${unsaved ? `, ${unsaved} non sauvegardé(s) (base indisponible ou pleine) — seul le titre ouvert ci-dessous est conservé en mémoire` : ''}. J’ouvre le premier titre.`,
+      detail: plan.arcSummary,
+    });
+    if (firstProject && firstStaged) {
+      commitSamples(firstStaged);
+      activeStagedStores.delete(firstStaged);
+      st.replaceProject(firstProject);
+      useStore.setState({
+        patternId: firstProject.patterns[0].id,
+        selectedTrackId: firstProject.tracks[0]?.id ?? null,
+        page: 0, playMode: 'song',
+      });
+      if (autoplay) startPlayback('song', firstProject.patterns[0].id);
+    }
+  }, signal);
+  return result;
+}
+
 /** Makes a new beat from a brief, then (Claude mode) lets Maestro refine it. */
 export async function generateBeat(brief: Brief, autoplay = true, signal?: AbortSignal): Promise<void> {
   await withRun('L’équipe fabrique ton beat…', async (ctx) => {
@@ -1115,7 +1478,7 @@ export async function generateBeat(brief: Brief, autoplay = true, signal?: Abort
     engine.stop();
     st.clearLog();
     // the style the brief really asks for (the prompt can name another one), and what the user liked in it
-    const genreId = interpretPrompt(brief.prompt ?? '').genre ?? brief.genre;
+    const genreId = subgenreById(brief.subgenre)?.genre ?? interpretPrompt(brief.prompt ?? '').genre ?? brief.genre;
     let project: Project;
     try {
       project = await produceStaged({ ...brief, taste: brief.taste ?? biasFor(loadTaste(), genreId), feedback: brief.feedback ?? feedbackFor(loadTaste(), genreId), recentProgressions: brief.recentProgressions ?? recentProgressions(genreId) }, ctx);
@@ -1378,7 +1741,7 @@ async function runAutoCreation(asCurrent: boolean): Promise<void> {
     });
     return;
   }
-  const { brief, label } = chooseAutoBrief(loadTaste(), Date.now());
+  const { brief, label } = chooseAutoBrief(loadTaste(), Date.now(), useStore.getState().settings.styleLock);
   st.setAutoCrew({
     status: 'working',
     message: `La crew crée un morceau toute seule (${label}) : composition, arrangement, effets, mix et mastering automatiques…`,
@@ -1625,4 +1988,237 @@ export async function resumeAutoCrew(): Promise<void> {
     status: st.autoCrew.status === 'off' ? 'idle' : st.autoCrew.status,
     message: 'Crew autonome réactivée : elle créera un morceau à la prochaine ouverture — ou tout de suite si tu lui demandes.',
   });
+}
+
+// ---------------------------------------------------------- radio personnelle
+//
+// Point 5 : flux continu selon l'humeur. La crew produit un morceau
+// complet (vrai pipeline, bibliothèque stagée), le joue, pré-génère le
+// suivant pendant l'écoute et enchaîne à la fin du morceau. Chaque
+// morceau joué est un vrai projet sauvegardé (Mes projets + historique
+// de versions) : « garder au passage » apprend le goût et marque
+// l'historique radio, sans interrompre le flux. Arrêter la radio
+// n'arrête pas le morceau en cours et ne supprime rien. La radio ne
+// redémarre pas toute seule au rechargement (politique audio du
+// navigateur + zéro surprise) : un tap la relance.
+
+const RADIO_HISTORY_KEY = 'beatcrew.radio-history.v1';
+let radioToken = 0;
+let radioIndex = 0;
+let radioRecentGenres: string[] = [];
+let radioAdvanceTimer: ReturnType<typeof setTimeout> | null = null;
+let radioPrefetchTimer: ReturnType<typeof setTimeout> | null = null;
+let radioPrefetch: { project: Project; staged: SampleStore } | null = null;
+let radioPrefetching = false;
+let radioSeedBase = 1;
+
+export function loadRadioHistory(): RadioHistoryEntry[] {
+  try {
+    const raw = localStorage.getItem(RADIO_HISTORY_KEY);
+    return raw ? normalizeRadioHistory(JSON.parse(raw) as unknown) : [];
+  } catch {
+    return [];
+  }
+}
+
+function saveRadioHistory(history: RadioHistoryEntry[]): void {
+  try { localStorage.setItem(RADIO_HISTORY_KEY, JSON.stringify(history)); } catch { /* confort */ }
+}
+
+function setRadio(patch: Partial<RadioState>): void {
+  const st = useStore.getState();
+  st.setRadio({ ...st.radio, ...patch });
+}
+
+function clearRadioTimers(): void {
+  if (radioAdvanceTimer) { clearTimeout(radioAdvanceTimer); radioAdvanceTimer = null; }
+  if (radioPrefetchTimer) { clearTimeout(radioPrefetchTimer); radioPrefetchTimer = null; }
+}
+
+/** Produit le prochain morceau radio (stagé, projet ouvert intact). */
+async function produceRadioTrack(
+  token: number,
+): Promise<{ project: Project; staged: SampleStore } | null> {
+  const mood = useStore.getState().radio.mood;
+  const choice = nextRadioBrief({
+    mood, taste: loadTaste(), recentGenres: radioRecentGenres,
+    index: radioIndex, seedBase: radioSeedBase,
+  });
+  radioIndex += 1;
+  let produced: { project: Project; staged: SampleStore } | null = null;
+  const signal = new AbortController();
+  try {
+    await withRun(`Radio ${radioMoodProfile(mood).label} : la crew prépare le prochain morceau…`, async (ctx) => {
+      useStore.getState().pushLog({
+        agent: 'producer', kind: 'info',
+        text: `📻 Radio ${radioMoodProfile(mood).label} : ${choice.reason}.`,
+      });
+      produced = await produceProposal(
+        { ...choice.brief, taste: biasFor(loadTaste(), choice.brief.genre),
+          feedback: feedbackFor(loadTaste(), choice.brief.genre),
+          recentProgressions: recentProgressions(choice.brief.genre) },
+        ctx,
+      );
+    }, signal.signal);
+  } catch {
+    // withRun a déjà journalisé/toasté l'échec ; la radio le dit aussi.
+    if (token === radioToken) {
+      setRadio({ status: 'error', message: 'La radio n’a pas pu produire le morceau suivant (détail dans le fil). Relance-la quand tu veux — rien n’est perdu.' });
+    }
+    return null;
+  }
+  if (token !== radioToken) {
+    // Radio arrêtée/relancée pendant la production : abandonner le stagé.
+    if (produced) activeStagedStores.delete((produced as { staged: SampleStore }).staged);
+    return null;
+  }
+  return produced;
+}
+
+async function playRadioTrack(
+  token: number, track: { project: Project; staged: SampleStore },
+): Promise<void> {
+  if (token !== radioToken) return;
+  await saveNow(); // le morceau précédent reste dans Mes projets
+  if (token !== radioToken) return;
+  const { project, staged } = track;
+  await openProject(project, { staged });
+  useStore.setState({ playMode: 'song' });
+  rememberProgression(project);
+  if (project.genre) radioRecentGenres = [project.genre, ...radioRecentGenres].slice(0, 6);
+  saveRadioHistory(pushRadioHistory(loadRadioHistory(), {
+    projectId: project.id, name: project.name, genre: project.genre,
+    mood: useStore.getState().radio.mood, at: Date.now(),
+  }));
+  const played = useStore.getState().radio.playedCount + 1;
+  setRadio({
+    status: 'playing', currentName: project.name, currentGenre: project.genre,
+    nextName: undefined, playedCount: played,
+    message: `📻 « ${project.name} » — le suivant se prépare pendant l’écoute. Garde-le au passage s’il te plaît.`,
+  });
+  startPlayback('song', project.patterns[0]?.id);
+  // Enchaînement à la fin réelle du morceau ; pré-génération 60 s avant
+  // (ou tout de suite si le morceau est court) pour éviter le silence.
+  const durationMs = Math.max(20, songDurationSeconds(project)) * 1000;
+  clearRadioTimers();
+  radioPrefetchTimer = setTimeout(() => { void prefetchRadioNext(token); },
+    Math.max(0, durationMs - 60_000));
+  radioAdvanceTimer = setTimeout(() => { void advanceRadio(token); }, durationMs);
+}
+
+async function prefetchRadioNext(token: number): Promise<void> {
+  if (token !== radioToken || radioPrefetch || radioPrefetching) return;
+  if (useStore.getState().busy) return; // réessayé à l'enchaînement
+  radioPrefetching = true;
+  try {
+    const next = await produceRadioTrack(token);
+    if (next && token === radioToken) {
+      radioPrefetch = next;
+      setRadio({ nextName: next.project.name,
+        message: `📻 En écoute — « ${next.project.name} » est prêt et enchaînera tout seul.` });
+    }
+  } finally {
+    radioPrefetching = false;
+  }
+}
+
+async function advanceRadio(token: number): Promise<void> {
+  if (token !== radioToken) return;
+  if (radioPrefetch) {
+    const next = radioPrefetch;
+    radioPrefetch = null;
+    await playRadioTrack(token, next);
+    return;
+  }
+  setRadio({ status: 'generating', nextName: undefined,
+    message: '📻 La crew prépare le morceau suivant…' });
+  const next = await produceRadioTrack(token);
+  if (next) await playRadioTrack(token, next);
+}
+
+/** Démarre (ou relance avec une autre humeur) la radio personnelle. */
+export async function startRadio(mood: string): Promise<void> {
+  const st = useStore.getState();
+  if (st.busy) {
+    st.toast('L’équipe travaille déjà : attends la fin, ou arrête-la avant de lancer la radio.');
+    return;
+  }
+  radioToken += 1;
+  const token = radioToken;
+  radioIndex = 0;
+  radioRecentGenres = [];
+  radioSeedBase = Math.floor(Date.now() / 1000) % 100000;
+  clearRadioTimers();
+  if (radioPrefetch) { activeStagedStores.delete(radioPrefetch.staged); radioPrefetch = null; }
+  setRadio({
+    status: 'generating', mood, currentName: undefined, nextName: undefined,
+    playedCount: 0, keptCount: 0,
+    message: `📻 Radio ${radioMoodProfile(mood).label} : la crew prépare le premier morceau…`,
+  });
+  await saveNow(); // ton projet en cours reste intact dans Mes projets
+  const first = await produceRadioTrack(token);
+  if (first) await playRadioTrack(token, first);
+}
+
+/** Change d'humeur sans couper le morceau en cours : le suivant suivra. */
+export function setRadioMood(mood: string): void {
+  const st = useStore.getState();
+  if (st.radio.status === 'off' || st.radio.status === 'error') {
+    setRadio({ mood });
+    return;
+  }
+  // Le pré-généré éventuel était de l'ancienne humeur : on l'écarte
+  // (stagé abandonné, jamais sauvegardé) et on reprépare.
+  if (radioPrefetch) { activeStagedStores.delete(radioPrefetch.staged); radioPrefetch = null; }
+  setRadio({ mood, nextName: undefined,
+    message: `📻 Humeur ${radioMoodProfile(mood).label} dès le prochain morceau.` });
+  if (st.radio.status === 'playing') void prefetchRadioNext(radioToken);
+}
+
+/** Garder au passage : goût appris + marque dans l'historique, flux intact. */
+export async function keepRadioTrack(): Promise<void> {
+  const st = useStore.getState();
+  if (st.radio.status !== 'playing') return;
+  rateBeat(true);
+  const history = loadRadioHistory().map((h) =>
+    h.projectId === st.project.id ? { ...h, kept: true } : h);
+  saveRadioHistory(history);
+  await saveNow();
+  setRadio({ keptCount: st.radio.keptCount + 1,
+    message: `💾 « ${st.project.name} » gardé (Mes projets + goût appris). La radio continue.` });
+}
+
+/** Passer au morceau suivant tout de suite (sans verdict négatif). */
+export async function skipRadioTrack(): Promise<void> {
+  const st = useStore.getState();
+  if (st.radio.status !== 'playing') return;
+  clearRadioTimers();
+  if (radioPrefetch) {
+    const next = radioPrefetch;
+    radioPrefetch = null;
+    await playRadioTrack(radioToken, next);
+    return;
+  }
+  if (st.busy) {
+    st.toast('Le morceau suivant est déjà en préparation : il enchaînera dès qu’il est prêt.');
+    // Enchaîner dès la fin de la pré-génération en cours.
+    const token = radioToken;
+    const wait = setInterval(() => {
+      if (token !== radioToken) { clearInterval(wait); return; }
+      if (radioPrefetch) { clearInterval(wait); void advanceRadio(token); }
+      else if (!radioPrefetching && !useStore.getState().busy) clearInterval(wait);
+    }, 1000);
+    return;
+  }
+  await advanceRadio(radioToken);
+}
+
+/** Arrête le flux (le morceau en cours reste, rien n'est supprimé). */
+export function stopRadio(): void {
+  radioToken += 1;
+  clearRadioTimers();
+  if (radioPrefetch) { activeStagedStores.delete(radioPrefetch.staged); radioPrefetch = null; }
+  if (useStore.getState().busy) stopCrew();
+  setRadio({ status: 'off', nextName: undefined,
+    message: 'Radio arrêtée. Le morceau en cours reste à toi ; relance la radio quand tu veux.' });
 }
