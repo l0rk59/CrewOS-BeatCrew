@@ -434,6 +434,18 @@ export async function boot(): Promise<void> {
   const current = useStore.getState().project;
   void maybeAutoCreateOnBoot(current.id === bootProject.id && current.updatedAt === bootProject.updatedAt)
     .catch((e: unknown) => console.warn('crew autonome au démarrage impossible', e));
+  // Contenu + modèles IA locale en automatique (demande de Lorenzo
+  // 2026-12-17) : arrière-plan non bloquant dès l'ouverture,
+  // Essentiel d'abord, jamais sur données mobiles détectées,
+  // progression discrète dans la bannière, pause à un tap.
+  const dl = useStore.getState().settings;
+  void import('../packs/auto')
+    .then(({ startAutoDownloads }) => startAutoDownloads({
+      enabled: dl.autoDownloads,
+      tier: dl.autoDownloadTier,
+      toast: (text, kind) => useStore.getState().toast(text, kind),
+    }))
+    .catch((e: unknown) => console.warn('téléchargement automatique au démarrage impossible', e));
 }
 
 /**
@@ -1503,11 +1515,25 @@ export async function returnFromAutoPreview(): Promise<void> {
 }
 
 /** Écouter + garder la proposition : elle devient le projet ouvert. */
+/**
+ * Garder/jeter une proposition autonome nourrit le goût comme
+ * J'aime / Pas pour moi (même recordFeedback, anti double comptage
+ * par version) : chaque verdict de Lorenzo apprend aux agents.
+ */
+function recordProposalVerdict(project: Project, liked: boolean): void {
+  const before = loadTaste();
+  if (verdictFor(before, project) === liked) return;
+  if (!saveTaste(recordFeedback(before, project, liked))) {
+    useStore.getState().toast('⚠️ Stockage plein : ton verdict n’a pas pu être appris pour les prochains beats.', 'error');
+  }
+}
+
 export async function keepAutoProposal(play = true): Promise<void> {
   const st = useStore.getState();
   if (st.autoCrew.status === 'preview' && autoProposal) {
     // Déjà ouverte en aperçu : garder = confirmer, sans réouvrir.
     const { project } = autoProposal;
+    recordProposalVerdict(project, true);
     const previousName = previewPrevious?.name ?? 'ton projet précédent';
     autoProposal = null;
     previewPrevious = null;
@@ -1525,13 +1551,17 @@ export async function keepAutoProposal(play = true): Promise<void> {
     return;
   }
   if (!autoProposal) {
-    // Morceau autonome déjà ouvert (premier lancement) : juste écouter.
+    // Morceau autonome déjà ouvert (premier lancement) : garder
+    // explicite depuis la bannière = verdict positif appris.
+    if (st.autoCrew.status === 'current') recordProposalVerdict(st.project, true);
+    // juste écouter.
     if (st.autoCrew.status === 'current' && play) {
       startPlayback('song', st.project.patterns[0]?.id);
     }
     return;
   }
   const { project, staged } = autoProposal;
+  recordProposalVerdict(project, true);
   autoProposal = null;
   await saveNow(); // le projet précédent reste intact dans Mes projets
   const previousName = st.project.name;
@@ -1555,6 +1585,9 @@ export async function keepAutoProposal(play = true): Promise<void> {
  * rythme quotidien ne punit pas un rejet) ou tout de suite sur demande. */
 export async function discardAutoProposal(): Promise<void> {
   const st = useStore.getState();
+  // Jeter = verdict négatif appris (avant de restaurer l'ancien projet).
+  const discarded = autoProposal?.project ?? (st.autoCrew.status === 'current' ? st.project : null);
+  if (discarded) recordProposalVerdict(discarded, false);
   if (st.autoCrew.status === 'preview') await returnFromAutoPreview();
   if (autoProposal) {
     activeStagedStores.delete(autoProposal.staged);
