@@ -35,12 +35,14 @@
 // sont abandonnés, et les clés de corrections au nom sensible sont
 // retirées. Un format inconnu est refusé proprement, jamais deviné.
 
+import { base64ToBytes as base64ToBytesShared } from '../core/base64';
 import { isGenreId } from '../agents/genres';
 import { normalizeTaste, type Taste } from '../agents/taste';
 import { decodeWav } from '../audio/dsp/wav';
 import { newPattern, newProject, newSection } from '../core/project';
 import { keyShort } from '../core/theory';
 import type { AudioData, KeySignature, Note, Project, SampleMeta, ScaleName, TrackRole, Wave } from '../core/types';
+import { isRecord } from '../core/util';
 
 export type CrewApp = 'CrewOS' | 'BeatCrew';
 
@@ -453,9 +455,6 @@ function fail(message: string): never {
   throw new Error(message);
 }
 
-function isRecord(v: unknown): v is Record<string, unknown> {
-  return typeof v === 'object' && v !== null && !Array.isArray(v);
-}
 
 function cleanText(v: unknown, max: number): string | undefined {
   if (typeof v !== 'string') return undefined;
@@ -2305,14 +2304,7 @@ export function missionToBriefText(entity: CrewModuleEntity): string {
   ].filter(Boolean).join('\n');
 }
 
-export function bytesToBase64(bytes: Uint8Array): string {
-  let binary = '';
-  const chunk = 0x8000;
-  for (let i = 0; i < bytes.length; i += chunk) {
-    binary += String.fromCharCode(...bytes.subarray(i, i + chunk));
-  }
-  return btoa(binary);
-}
+export { bytesToBase64 } from '../core/base64';
 
 export function base64ToBytes(base64: string): Uint8Array {
   const clean = base64.replace(/\s+/g, '');
@@ -2322,10 +2314,7 @@ export function base64ToBytes(base64: string): Uint8Array {
   if (base64DecodedBytes(clean) > CREWLINK_LIMITS.audioBytesPerSample) {
     fail('Sample CrewLink trop lourd : import refusé avant décodage.');
   }
-  const binary = atob(clean);
-  const bytes = new Uint8Array(binary.length);
-  for (let i = 0; i < binary.length; i++) bytes[i] = binary.charCodeAt(i);
-  return bytes;
+  return base64ToBytesShared(clean);
 }
 
 /**
