@@ -222,7 +222,7 @@ export default function RelayPanel({ projects, onSynced }: {
   };
 
   return (
-    <section className="panel" aria-label="Relais chiffré de bout en bout">
+    <section className="panel" id="panneau-relais" tabIndex={-1} aria-label="Relais chiffré de bout en bout">
       <h2>🔐 Relais E2EE — synchro automatique Xiaomi ↔ PC</h2>
       <div className="relay-status" data-tone={status.tone} role="status">
         <strong>{status.titre}</strong>

@@ -112,7 +112,7 @@ export default function SealedBackupPanel({ onRestored }: { onRestored: () => vo
   };
 
   return (
-    <section className="panel" aria-label="Sauvegarde scellée">
+    <section className="panel" id="panneau-scellee" tabIndex={-1} aria-label="Sauvegarde scellée">
       <h2>🛡️ Sauvegarde scellée — double ouverture</h2>
       <p>
         Historique complet scellé sous <strong>passphrase + code de secours</strong> : oublier l’un

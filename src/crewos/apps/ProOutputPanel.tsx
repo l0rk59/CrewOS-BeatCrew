@@ -57,7 +57,7 @@ export default function ProOutputPanel() {
   };
 
   return (
-    <section className="panel" aria-label="Sortie pro : livraison distributeur">
+    <section className="panel" id="panneau-sortie-pro" tabIndex={-1} aria-label="Sortie pro : livraison distributeur">
       <h2>🚀 Sortie pro — livraison, plateformes, rétroplanning</h2>
       <p className="muted">
         Profils génériques du marché, pas les conditions contractuelles d’un distributeur nommé :

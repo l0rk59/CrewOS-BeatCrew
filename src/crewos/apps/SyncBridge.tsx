@@ -1,6 +1,7 @@
 /** SyncBridge — fichiers partagés, bundle workspace, pont BeatCrew (CrewLink). */
 import { Suspense, lazy, useEffect, useRef, useState } from 'react';
 import { analyzeAudioFile } from '../core/audio';
+import { base64ToBytes } from '../../core/base64';
 import {
   BEATCREW_MAX_BYTES, CREWLINK_MAX_BYTES,
   exportCrewLink, mergeCrewLink, parseBeatcrewZip, validateCrewLink,
@@ -37,10 +38,7 @@ function importTooLarge(file: File, maxBytes: number, what: string): string | nu
 }
 
 function base64ToBlob(base64: string, mime: string): Blob {
-  const binary = atob(base64.replace(/\s/g, ''));
-  const bytes = new Uint8Array(binary.length);
-  for (let i = 0; i < binary.length; i++) bytes[i] = binary.charCodeAt(i);
-  return new Blob([bytes], { type: mime });
+  return new Blob([base64ToBytes(base64)], { type: mime });
 }
 
 export default function SyncBridge() {
@@ -598,7 +596,7 @@ export default function SyncBridge() {
       </section>
 
 
-      <section className="panel" aria-label="Sécurité totale : sauvegarde chiffrée complète">
+      <section className="panel" id="panneau-sauvegarde-totale" tabIndex={-1} aria-label="Sécurité totale : sauvegarde chiffrée complète">
         <h2>🛡️ Sécurité totale — sauvegarde chiffrée complète</h2>
         <p>
           Un seul fichier chiffré (AES-256-GCM, passphrase PBKDF2) pour tout :
