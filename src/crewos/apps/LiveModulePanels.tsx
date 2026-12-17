@@ -17,7 +17,7 @@ import {
 } from '../core/live-engines';
 import { encodeMidi, humanize } from '../core/phase';
 import type { DemoRecipe } from '../core/types';
-import { downloadFile } from './shared';
+import { SentNote, downloadFile } from './shared';
 
 type SaveData = (data: Record<string, unknown>, title: string, notes?: string) => void;
 
@@ -213,7 +213,7 @@ export function LivePadPanel({ saveData }: { saveData: SaveData }) {
       }}>Garder les scènes</button>
     </div>
     <p className="muted">Performance locale sur cet appareil ; contrôle distant du PC = transport LAN à valider sur Xiaomi, rien n’est simulé.</p>
-    {msg && <p role="status" className="sent-note">{msg}</p>}
+    <SentNote msg={msg} />
   </>;
 }
 
@@ -288,7 +288,7 @@ export function JamRoomPanel({ saveData }: { saveData: SaveData }) {
       </>}
     </div>
     <p className="muted">Improvisation locale générée en direct (pas un enregistrement) ; jam multi-appareils = transport LAN à valider, non simulée.</p>
-    {msg && <p role="status" className="sent-note">{msg}</p>}
+    <SentNote msg={msg} />
   </>;
 }
 
@@ -430,8 +430,8 @@ export function PromoClipPanel({ saveData }: { saveData: SaveData }) {
         setMsg('Plan de clip enregistré et interconnecté ✓');
       }}>Garder le plan</button>
     </div>
-    {busy && <p role="status" className="sent-note">{busy}</p>}
-    {msg && <p role="status" className="sent-note">{msg}</p>}
+    <SentNote msg={busy} />
+    <SentNote msg={msg} />
   </>;
 }
 
@@ -545,6 +545,6 @@ export function VisualLabPanel({ saveData }: { saveData: SaveData }) {
         setMsg('Partition visuelle enregistrée et interconnectée ✓');
       }}>Garder la partition</button>
     </div>
-    {msg && <p role="status" className="sent-note">{msg}</p>}
+    <SentNote msg={msg} />
   </>;
 }

@@ -14,6 +14,7 @@ import {
   openFormatsManifest, privacyInventory, rightsCsv,
 } from '../core/connectivity';
 import { DEFAULT_STORAGE_BUDGET, cleanupSuggestions, selectiveSyncPlan, storageDashboard } from '../core/storageIntel';
+import { foldText as fold } from '../../core/util';
 
 export const APP_REGISTRY: { id: AppId; emoji: string; tagline: string }[] = [
   { id: 'samplevault', emoji: '🎚️', tagline: 'Ta banque de sons intelligente' },
@@ -28,7 +29,6 @@ export const APP_REGISTRY: { id: AppId; emoji: string; tagline: string }[] = [
 ];
 
 const CORE_IDS = new Set(['samplevault', 'ideacatcher', 'mindcrew', 'agenthub', 'releasedeck', 'earlab', 'syncbridge', 'aigateway']);
-const fold = (t: string) => t.normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase();
 
 export default function Hub() {
   const { state, dispatch, navigate } = useStore();
