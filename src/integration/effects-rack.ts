@@ -6,7 +6,7 @@
 // paramètre, bypass, A/B, presets, automation, explications et
 // apprentissage depuis les corrections manuelles.
 
-import type { ChannelSettings, FxReturns, InternalPluginInstance, MasterSettings, Project, Track } from '../core/types';
+import type { ChannelSettings, FxReturns, InternalPluginInstance, MasterSettings, Project, Track, TrackRole } from '../core/types';
 import { genreById, isGenreId, type GenreProfile } from '../agents/genres';
 import { blueprintById, type WorldBlueprint } from '../crewos/core/worldMusic';
 
@@ -274,6 +274,62 @@ export function fxContextOf(project: Project): { genre?: GenreProfile; blueprint
 const clamp01 = (v: number) => Math.max(0, Math.min(1, v));
 
 /**
+ * Profondeur par rôle (v4, espace 3D) : 0 = premier plan, 1 = fond.
+ * La distance n'est pas un seul réglage : un rôle loin reçoit plus de
+ * reverb, moins de delay articulé, un passe-bas plus fermé (l'air
+ * absorbe les aigus), un eqHigh en retrait et plus de largeur ; un
+ * rôle devant reste sec, clair et centré. Avant, counter/chords/pad
+ * recevaient le même send (0,34) : tout au même plan, bouillie plate.
+ * Le pré-delay par rôle vit dans le graphe (depthPredelayMs, graph.ts)
+ * car le retour reverb est partagé : devant = pré-delay d'envoi plus
+ * long (attaque claire, pièce derrière), fond = fusionné.
+ */
+export const ROLE_DEPTH: Record<TrackRole, number> = {
+  kick: 0.05, bass: 0.08, voice: 0.16, snare: 0.2, melody: 0.24,
+  clap: 0.3, sample: 0.32, chops: 0.32, audio: 0.36, hat: 0.38,
+  perc: 0.42, openhat: 0.48, arp: 0.55, cymbal: 0.58, counter: 0.64,
+  chords: 0.74, fx: 0.82, pad: 0.9,
+};
+
+export interface DepthPlacement {
+  depth: number;
+  /** send reverb de base (avant échelle genre/blueprint/humeur) */
+  reverb: number;
+  /** send delay de base */
+  delay: number;
+  /** passe-bas de distance, Hz (jamais appliqué en éclaircissement) */
+  highCut: number;
+  /** retrait d'air, dB */
+  eqHigh: number;
+  width: number;
+}
+
+const DEPTH_TABLE: Record<TrackRole, Omit<DepthPlacement, 'depth'>> = {
+  kick: { reverb: 0.02, delay: 0, highCut: 20000, eqHigh: 0, width: 0 },
+  bass: { reverb: 0.03, delay: 0, highCut: 20000, eqHigh: 0, width: 0.02 },
+  voice: { reverb: 0.2, delay: 0.14, highCut: 18000, eqHigh: 0.5, width: 0.2 },
+  snare: { reverb: 0.2, delay: 0.04, highCut: 18000, eqHigh: 0.5, width: 0.1 },
+  melody: { reverb: 0.22, delay: 0.17, highCut: 16500, eqHigh: 0.7, width: 0.5 },
+  clap: { reverb: 0.24, delay: 0.06, highCut: 16000, eqHigh: 0, width: 0.35 },
+  sample: { reverb: 0.1, delay: 0.05, highCut: 15000, eqHigh: 0, width: 0.45 },
+  chops: { reverb: 0.1, delay: 0.05, highCut: 15000, eqHigh: 0, width: 0.4 },
+  audio: { reverb: 0.12, delay: 0.06, highCut: 15000, eqHigh: 0, width: 0.3 },
+  hat: { reverb: 0.06, delay: 0.08, highCut: 18000, eqHigh: -0.6, width: 0.4 },
+  perc: { reverb: 0.12, delay: 0.05, highCut: 14000, eqHigh: -0.2, width: 0.55 },
+  openhat: { reverb: 0.1, delay: 0.06, highCut: 16000, eqHigh: -0.4, width: 0.5 },
+  arp: { reverb: 0.28, delay: 0.16, highCut: 13000, eqHigh: -0.2, width: 0.75 },
+  cymbal: { reverb: 0.14, delay: 0.04, highCut: 15000, eqHigh: -0.8, width: 0.65 },
+  counter: { reverb: 0.31, delay: 0.12, highCut: 12000, eqHigh: -0.4, width: 0.8 },
+  chords: { reverb: 0.33, delay: 0.07, highCut: 10500, eqHigh: -0.8, width: 0.65 },
+  fx: { reverb: 0.38, delay: 0.18, highCut: 9000, eqHigh: -1.2, width: 0.7 },
+  pad: { reverb: 0.42, delay: 0.05, highCut: 8200, eqHigh: -1.6, width: 0.85 },
+};
+
+export function depthPlacement(role: TrackRole): DepthPlacement {
+  return { depth: ROLE_DEPTH[role], ...DEPTH_TABLE[role] };
+}
+
+/**
  * Suggestions par rôle, modulées par le contexte réel du projet :
  * blueprint monde profond d'abord (palette mix du blueprint), sinon
  * profil du genre (reverbSize/sidechain/drives de genres.ts), sinon
@@ -333,6 +389,11 @@ function roleSuggestion(track: Track, project: Project): Array<Omit<EffectSugges
     ...(['chords', 'pad', 'counter', 'arp'].includes(track.role)
       ? { sidechain: r3(Math.abs(blueprint.mix.sidechainDb) / 12) } : {}),
   } : {};
+  // Profondeur v4 : send/LP/largeur cohérents par rôle. Le passe-bas
+  // de distance ne fait qu'assombrir (min avec l'existant) : un genre
+  // déjà sombre (lofi 9 kHz, hats trap 12 kHz) n'est jamais ré-éclairci.
+  const place = depthPlacement(track.role);
+  const depthHighCut = Math.min(place.highCut, track.mixer.highCut || 20000);
   const withPalette = (suggestions: Array<Omit<EffectSuggestion, 'trackId' | 'trackName' | 'blockedByLock' | 'mode'>>) =>
     blueprint
       ? [...suggestions, {
@@ -346,31 +407,34 @@ function roleSuggestion(track: Track, project: Project): Array<Omit<EffectSugges
         { effect: 'transient', params: { transient: 0.55 }, reason: `Kick lisible sans écraser la basse (${source})` },
         { effect: 'saturation', params: { drive: r3(drumDrive) }, reason: `Drive batterie du ${source}` },
         { effect: 'eq', params: { lowCut: 28, eqLow: 1.2, eqMid: -1.5 }, reason: 'Centre grave propre, boue réduite' },
-        { effect: 'reverb', params: { reverb: send(0.02) }, reason: 'Kick presque sec pour garder le punch' },
+        { effect: 'reverb', params: { reverb: send(place.reverb) }, reason: 'Kick presque sec au premier plan pour garder le punch' },
       ]);
     case 'bass':
       return withPalette([
         { effect: 'saturation', params: { drive: r3(bassDrive) }, reason: `Drive basse du ${source} (audible sur petit haut-parleur)` },
         { effect: 'sidechain', params: { sidechain }, reason: `Ducking sous le kick du ${source}, centre solide` },
         { effect: 'width', params: { width: 0.02 }, reason: 'Basse centrée et mono compatible' },
-        { effect: 'reverb', params: { reverb: send(0.03) }, reason: 'Éviter la boue dans le bas' },
+        { effect: 'reverb', params: { reverb: send(place.reverb) }, reason: 'Basse devant et sèche : éviter la boue dans le bas' },
       ]);
     case 'melody':
       return withPalette([
-        { effect: 'reverb', params: { reverb: send(melancholic ? 0.32 : 0.26) }, reason: `Profondeur ${source}${melancholic ? ', ambiance mélancolique' : ''}, motif devant` },
-        { effect: 'delay', params: { delay: echo(0.24) }, reason: `Delay tempo-sync du ${source} pour répondre au motif` },
+        { effect: 'reverb', params: { reverb: send(melancholic ? 0.27 : place.reverb) }, reason: `Premier plan ${source}${melancholic ? ', ambiance mélancolique' : ''} : motif devant, pièce derrière (pré-delay d'envoi long)` },
+        { effect: 'delay', params: { delay: echo(place.delay) }, reason: `Delay tempo-sync du ${source} pour répondre au motif` },
         { effect: 'chorus', params: { chorus: r3(chorusMix) }, reason: `Chorus du ${source}, vie stéréo sans flou` },
-        { effect: 'width', params: { width: blueprint ? r3(widthMix) : 0.5 }, reason: `Largeur mélodie du ${source}, mono-safe` },
-        { effect: 'eq', params: { lowCut: 140, eqMid: -0.8, eqHigh: 0.7 }, reason: 'Place pour kick/basse et présence douce' },
+        { effect: 'width', params: { width: blueprint ? r3(widthMix) : place.width }, reason: `Largeur mélodie du ${source}, mono-safe` },
+        { effect: 'eq', params: { lowCut: 140, eqMid: -0.8, eqHigh: place.eqHigh, highCut: depthHighCut }, reason: 'Place pour kick/basse, présence douce, air du premier plan' },
       ]);
+    case 'arp':
     case 'counter':
     case 'chords':
     case 'pad':
       return withPalette([
-        { effect: 'reverb', params: { reverb: send(0.34) }, reason: `Nappe profonde du ${source}, derrière la mélodie` },
+        { effect: 'reverb', params: { reverb: send(place.reverb) }, reason: `Profondeur ${track.role} du ${source} : derrière la mélodie, plan ${Math.round(place.depth * 100)} %` },
+        { effect: 'delay', params: { delay: echo(place.delay) }, reason: `Delay de fond du ${source}, moins articulé qu'au premier plan` },
         { effect: 'width', params: { width: r3(widthMix) }, reason: `Largeur harmonique du ${source}, mono-safe` },
         { effect: 'chorus', params: { chorus: r3(Math.max(chorusMix, 0.12)) }, reason: `Mouvement lent du ${source}` },
         { effect: 'compression', params: { comp: r3(compMix) }, reason: `Glue des accords du ${source}` },
+        { effect: 'eq', params: { eqHigh: place.eqHigh, highCut: depthHighCut }, reason: `Distance : l'air absorbe les aigus (passe-bas ${Math.round(depthHighCut / 100) / 10} kHz, jamais un éclaircissement)` },
       ]);
     case 'hat':
     case 'cymbal':
@@ -380,21 +444,22 @@ function roleSuggestion(track: Track, project: Project): Array<Omit<EffectSugges
         // eqHigh par genre (audit v3) : trap-family adoucie (aigus >6 kHz
         // à 3,6 %), afro/amapiano éclaircies (air à préserver).
         { effect: 'eq', params: { lowCut: 1200, eqHigh: genre && ['trap', 'drill', 'afrotrap', 'phonk', 'rage', 'jerseyclub'].includes(genre.id) ? -2 : genre && ['afrobeats', 'amapiano'].includes(genre.id) ? 1.5 : -0.6 }, reason: 'Hats précis sans agressivité' },
-        { effect: 'delay', params: { delay: echo(0.08) }, reason: `Micro-écho rythmique du ${source}` },
+        { effect: 'reverb', params: { reverb: send(place.reverb) }, reason: `Hats presque secs du ${source} : le groove reste devant` },
+        { effect: 'delay', params: { delay: echo(place.delay) }, reason: `Micro-écho rythmique du ${source}` },
         { effect: 'transient', params: { transient: 0.35 }, reason: 'Attaque nette, groove lisible' },
       ]);
     case 'snare':
     case 'clap':
       return withPalette([
-        { effect: 'reverb', params: { reverb: send(0.22) }, reason: `Queue courte du ${source}, snare devant` },
+        { effect: 'reverb', params: { reverb: send(place.reverb) }, reason: `Queue courte du ${source}, ${track.role} devant la nappe` },
         { effect: 'compression', params: { comp: r3(Math.max(compMix, 0.3)) }, reason: `Impact contrôlé du ${source}` },
         { effect: 'transient', params: { transient: 0.5 }, reason: 'Claquement sans dureté' },
       ]);
     default:
       return withPalette([
-        { effect: 'reverb', params: { reverb: send(0.18) }, reason: `Profondeur par défaut du ${source}` },
-        { effect: 'delay', params: { delay: echo(0.12) }, reason: `Réponse rythmique discrète du ${source}` },
-        { effect: 'eq', params: { lowCut: 90 }, reason: 'Nettoyage bas du spectre' },
+        { effect: 'reverb', params: { reverb: send(place.reverb) }, reason: `Profondeur ${track.role} du ${source} (plan ${Math.round(place.depth * 100)} %)` },
+        { effect: 'delay', params: { delay: echo(place.delay) }, reason: `Réponse rythmique discrète du ${source}` },
+        { effect: 'eq', params: { lowCut: 90, highCut: depthHighCut }, reason: 'Nettoyage bas du spectre, passe-bas de distance' },
       ]);
   }
 }
@@ -530,13 +595,15 @@ export function suggestReturnsAndMaster(project: Project): {
   }
   const melancholic = /mélancolique|melancolique|sombre/.test(project.mood ?? '');
   return {
+    // Aligné anti-cartoon v3 (v4) : avant, le générique ré-éclaircissait
+    // ce que le mix avait assombri (pré-delay 38 ms, delay LP ~5,5 kHz).
     fx: {
       reverbSize: melancholic ? 2.8 : 2.1,
-      reverbTone: melancholic ? 0.52 : 0.62,
-      reverbPredelayMs: 38,
+      reverbTone: melancholic ? 0.42 : 0.5,
+      reverbPredelayMs: 54,
       delaySteps: 3,
-      delayFeedback: 0.34,
-      delayTone: 0.48,
+      delayFeedback: 0.3,
+      delayTone: 0.26,
       delayPingPong: true,
       delayDucking: 0.45,
     },
@@ -672,7 +739,7 @@ export const EFFECT_PRESETS: Record<string, { label: string; mixer: Partial<Chan
   'rap-fr-melancolique': {
     label: 'Rap FR mélancolique',
     mixer: { reverb: 0.34, delay: 0.22, chorus: 0.16, width: 0.32, drive: 0.14, comp: 0.3 },
-    fx: { reverbSize: 2.8, reverbTone: 0.52, reverbPredelayMs: 38, delaySteps: 3, delayFeedback: 0.34, delayPingPong: true, delayDucking: 0.45 },
+    fx: { reverbSize: 2.8, reverbTone: 0.42, reverbPredelayMs: 56, delaySteps: 3, delayFeedback: 0.3, delayTone: 0.24, delayPingPong: true, delayDucking: 0.45 },
   },
   'sec-devant': {
     label: 'Sec et devant',
