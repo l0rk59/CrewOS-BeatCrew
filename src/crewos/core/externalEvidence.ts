@@ -7,8 +7,8 @@
  * score. Chaque valeur porte sa source (`sources`) pour l'affichage.
  */
 import type { WorldExternalEvidence } from './worldMusic';
+import { clamp01 } from '../../core/util';
 
-const clamp01 = (v: number) => Math.min(1, Math.max(0, v));
 const finite = (v: unknown): v is number => typeof v === 'number' && Number.isFinite(v);
 
 /**

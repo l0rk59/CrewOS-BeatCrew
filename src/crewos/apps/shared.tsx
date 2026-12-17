@@ -129,6 +129,21 @@ export function CrossActions({ refObj, fromApp }: { refObj: EntityRef; fromApp: 
   );
 }
 
+/** Options du niveau d'autonomie (mêmes libellés partout). */
+export function AutonomyOptions() {
+  return (
+    <>
+      <option value="manuel">Manuel</option><option value="assisté">Assisté</option>
+      <option value="autonome créatif">Autonome créatif</option><option value="autonome studio">Autonome studio</option>
+    </>
+  );
+}
+
+/** Note de statut discrète des panneaux modules (rendue si msg non vide). */
+export function SentNote({ msg }: { msg: string }) {
+  return msg ? <p role="status" className="sent-note">{msg}</p> : null;
+}
+
 export function EmptyState({ children }: { children: React.ReactNode }) {
   return (
     <div className="empty">

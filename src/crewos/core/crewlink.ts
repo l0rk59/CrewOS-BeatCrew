@@ -19,6 +19,7 @@ import type {
   AgentTask, EntityRef, Idea, ModuleCollection, ModuleRecord, Note, Release, Sample, WorkspaceState,
 } from './types';
 import { MODULE_COLLECTIONS, moduleByCollection } from './modules';
+import { isRecord as isObj } from '../../core/util';
 
 export interface CrewLinkDoc {
   app: 'CrewOS' | 'BeatCrew';
@@ -246,8 +247,6 @@ export type CrewLinkResult =
   | { ok: true; doc: CrewLinkDoc }
   | { ok: false; error: string };
 
-const isObj = (v: unknown): v is Record<string, unknown> =>
-  typeof v === 'object' && v !== null && !Array.isArray(v);
 const isStr = (v: unknown): v is string => typeof v === 'string';
 const isNum = (v: unknown): v is number => typeof v === 'number' && Number.isFinite(v);
 
