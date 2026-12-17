@@ -6,24 +6,10 @@ import { quickAction } from '../../state/session';
 import { seekSong } from '../Transport';
 import { usePlayhead } from '../hooks';
 import { Icon } from '../Icon';
-import { CREW, type AgentId } from '../../agents/types';
+import { StudioHero } from '../StudioHero';
 import { PlayerB } from './PlayerB';
 import { AudioVoicePanel, SongMapsPanel } from '../Vague6Panel';
 
-
-/** Mini-présence agents (direction C discrète, locale à cette vue). */
-function CrewMini({ ids }: { ids: AgentId[] }) {
-  return (
-    <ul className="sb-crew" aria-label="Agents présents sur cet écran">
-      {ids.map((id) => (
-        <li key={id}>
-          <span className="sb-avatar" style={{ ['--agent' as string]: CREW[id].color }} aria-hidden="true">{CREW[id].name.charAt(0)}</span>
-          <span className="sb-crew-who"><b>{CREW[id].name}</b><span>{CREW[id].role}</span></span>
-        </li>
-      ))}
-    </ul>
-  );
-}
 
 const FX: Array<{ key: keyof SectionFx; label: string }> = [
   { key: 'filterSweep', label: 'Filtre qui s’ouvre' },
@@ -31,7 +17,6 @@ const FX: Array<{ key: keyof SectionFx; label: string }> = [
   { key: 'impact', label: 'Impact au début' },
   { key: 'dropLastBeat', label: 'Blanc sur le dernier temps' },
 ];
-
 
 
 export function SongView() {
@@ -103,22 +88,15 @@ export function SongView() {
   return (
     <div className="view sb-view sb-song">
       <PlayerB />
-      <header className="sb-hero">
-        <div className="sb-hero-main">
-          <span className="sb-eyebrow">Morceau · Structure du morceau</span>
-          <h2 className="sb-title">Morceau</h2>
-          <p className="sb-guide">La frise est proportionnelle à la durée réelle. Touche une section pour régler son pattern, ses pistes et ses transitions.</p>
-          <CrewMini ids={['arranger', 'director']} />
+      <StudioHero eyebrow="Morceau · Structure du morceau" title="Morceau"
+        guide="La frise est proportionnelle à la durée réelle. Touche une section pour régler son pattern, ses pistes et ses transitions." crew={['arranger', 'director']}>
+        <span className="sb-stats">{project.sections.length} sections · {hasCycles ? `${total} pas (cycles monde)` : `${total / 16} mesures`} · {formatClock(stepPositionSeconds(project, total))}</span>
+        <div className="sb-hero-actions">
+          <button className="btn accent sb-cta" onClick={() => void quickAction('song')}><Icon name="wand" /> Structure auto</button>
+          <button className="btn sb-cta" onClick={() => playFrom(0)}><Icon name="play" /> Jouer le morceau</button>
+          <button className="btn sb-cta" onClick={add}><Icon name="plus" /> Section</button>
         </div>
-        <div className="sb-hero-side">
-          <span className="sb-stats">{project.sections.length} sections · {hasCycles ? `${total} pas (cycles monde)` : `${total / 16} mesures`} · {formatClock(stepPositionSeconds(project, total))}</span>
-          <div className="sb-hero-actions">
-            <button className="btn accent sb-cta" onClick={() => void quickAction('song')}><Icon name="wand" /> Structure auto</button>
-            <button className="btn sb-cta" onClick={() => playFrom(0)}><Icon name="play" /> Jouer le morceau</button>
-            <button className="btn sb-cta" onClick={add}><Icon name="plus" /> Section</button>
-          </div>
-        </div>
-      </header>
+      </StudioHero>
       <div className="sb-stage">
       <div className="timeline" tabIndex={0} role="region" aria-label="Frise du morceau (défile avec les flèches)">
         {project.sections.map((s, i) => {

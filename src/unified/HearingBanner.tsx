@@ -1,6 +1,7 @@
 /** Alerte HearingGuard (point 7) : pause/dose, affichée sans geste, fermable. */
 import { useEffect, useState } from 'react';
 import { HEARING_EVENT } from '../audio/hearing-runtime';
+import { requestUnifiedNavigate } from './navigate-event';
 
 export function HearingBanner() {
   const [message, setMessage] = useState('');
@@ -20,7 +21,11 @@ export function HearingBanner() {
     }}>
       <span aria-hidden="true">🦻</span>
       <span style={{ flex: 1 }}>{message}</span>
-      <button type="button" className="btn small" onClick={() => setMessage('')}>OK, je fais une pause</button>
+      <button type="button" className="btn small" style={{ minHeight: 40 }} onClick={() => {
+        setMessage('');
+        requestUnifiedNavigate({ destId: 'mix', anchor: 'panneau-sante' });
+      }}>Voir ma dose</button>
+      <button type="button" className="btn small" style={{ minHeight: 40 }} onClick={() => setMessage('')}>OK, je fais une pause</button>
     </div>
   );
 }

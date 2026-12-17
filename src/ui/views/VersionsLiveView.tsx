@@ -12,7 +12,7 @@ import {
 } from '../../state/session';
 import { NEUTRAL_SIGNATURE, describeSignature, type SignatureProfile } from '../../agents/signature';
 import {
-  blindSeriesState, cancelBlindSeries, chooseSeriesSide, playSeriesSide,
+  blindSeriesState, cancelBlindSeries, chooseSeriesSide, extendBlindSeries, playSeriesSide,
   startBlindSeries, stopSeriesSide,
 } from '../../state/blind-series';
 import { GENRES } from '../../agents/genres';
@@ -34,7 +34,7 @@ function BlindSection() {
   const refresh = () => force((n) => n + 1);
 
   return (
-    <section className="sb-panel" aria-label="A/B aveugle">
+    <section className="sb-panel" id="ab-aveugle" tabIndex={-1} aria-label="A/B aveugle">
       <h3 style={{ margin: 0 }}>1 · A/B aveugle — ton oreille tranche</h3>
       <p className="sb-guide">
         Les agents préparent une seconde version en secret. Même extrait (boucle principale ×2),
@@ -109,7 +109,7 @@ function SeriesBlock({ busy }: { busy: boolean }) {
   const refresh = () => force((n) => n + 1);
 
   return (
-    <div className="vl-series">
+    <div className="vl-series" id="ab-serie" tabIndex={-1} aria-label="Série A/B multi-rounds">
       <h4 style={{ margin: '10px 0 0' }}>Série multi-rounds — champion contre challengers</h4>
       <p className="sb-guide">
         Plus profond qu’un duel : la gagnante reste championne, les agents fabriquent un
@@ -129,6 +129,13 @@ function SeriesBlock({ busy }: { busy: boolean }) {
             onClick={() => { setResult(null); void startBlindSeries(rounds).then(refresh); }}>
             <Icon name="dice" /> Lancer la série aveugle
           </button>
+          {series.canExtend && (
+            <button className="btn" disabled={busy}
+              aria-label="Prolonger la série serrée de deux rounds"
+              onClick={() => { void extendBlindSeries().then((lines) => { setResult(lines); refresh(); }); }}>
+              Prolonger la série serrée (+2 rounds)
+            </button>
+          )}
         </div>
       ) : (
         <>
