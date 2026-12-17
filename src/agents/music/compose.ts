@@ -20,6 +20,7 @@ import { chordPart, chordRhythmFor, padPart, tileProgression, withTurnaround } f
 import { generateDrums, type DrumTrackRef } from './drums';
 import { generateBass } from './bass';
 import { counterRange, fitMelody, generateCounter, generateMelody, thinMelody, type MelodyResult } from './melody';
+import { evolveRepeats } from './arrange';
 import { reviewNotes } from './critic';
 import { melodicCapFor } from './register';
 import type { InstrumentTrack } from './sounds';
@@ -330,7 +331,11 @@ export function composeSong(input: ComposeInput): ComposeResult {
       const cl = dark ? Math.max(cl0, 50) : cl0;
       const ch = dark ? Math.max(cl + 7, Math.min(ch0, 72)) : ch0;
       notes[c.track.id] = melodyNotes.length
-        ? generateCounter(key, chords, melodyNotes, { bars, low: cl, high: ch }, prng)
+        ? generateCounter(key, chords, melodyNotes, {
+            bars, low: cl, high: ch,
+            // dialogue : le contre-chant entre entre la basse et le kick, pas dessus
+            avoidOnsets: [...(tracks.bass ? notes[tracks.bass.id] ?? [] : []), ...kickNotes].map((n) => n.step),
+          }, prng)
         : padPart(chords, Math.max(57, c.range[0]), Math.min(81, c.range[1]));
     }
 
@@ -342,7 +347,7 @@ export function composeSong(input: ComposeInput): ComposeResult {
       const darkVoicing = ['sombre', 'mélancolique', 'agressif'].includes(mood);
       const low = Math.max(ch.range[0], genre.chords?.low ?? 52, darkVoicing ? 50 : 0);
       const high = Math.min(ch.range[1] + 4, genre.chords?.high ?? 76, darkVoicing ? 72 : 96);
-      notes[ch.track.id] = chordPart(chords, { rhythm: part.chords === 'sustain' ? 'sustain' : chordRhythmFor(ch.track.synth?.preset, dir.chordRhythm), low, high: Math.max(low + 9, high), bars, avoid: melodyNotes }, prng);
+      notes[ch.track.id] = chordPart(chords, { rhythm: part.chords === 'sustain' ? 'sustain' : chordRhythmFor(ch.track.synth?.preset, dir.chordRhythm), low, high: Math.max(low + 9, high), bars, avoid: melodyNotes, energy: part.energy }, prng);
     }
 
     // the atmosphere: a quiet pad holding the chords high, breathing with a slow filter,
@@ -383,6 +388,36 @@ export function composeSong(input: ComposeInput): ComposeResult {
       notes[tracks.chops.track.id] = tile(tracks.chops.notes, tracks.chops.bars, bars);
     }
 
+    // A' (refrain/drop varié) : le contre-chant n'entre qu'à mi-partie,
+    // la mélodie pousse légèrement en seconde moitié — montée narrative
+    if (part.id === 'hook2' || part.id === 'drop2') {
+      const half = bars * 8;
+      if (tracks.counter && notes[tracks.counter.track.id]) {
+        notes[tracks.counter.track.id] = notes[tracks.counter.track.id].filter((n) => n.step >= half);
+      }
+      if (mel && notes[mel.track.id]) {
+        notes[mel.track.id] = notes[mel.track.id].map((n) => (n.step >= half ? { ...n, vel: Math.round(Math.min(1, n.vel * 1.06) * 100) / 100 } : n));
+      }
+    }
+
+    // silence dramatique écrit (pas seulement l'effet de section) : la
+    // dernière mesure d'une partie qui mène au refrain/drop se coupe sur
+    // son dernier temps — couches mélodiques et accords se taisent, la
+    // batterie/le fill et la basse portent seuls l'attente
+    const cutLastBeat = () => {
+      if (!part.turnaround || bars < 4) return;
+      const cut = bars * 16 - 4;
+      const ids = [mel?.track.id, tracks.double?.track.id, tracks.counter?.track.id, tracks.chords?.track.id, tracks.ambience?.track.id, tracks.chops?.track.id]
+        .filter((id): id is string => !!id && !!notes[id]);
+      for (const id of ids) {
+        notes[id] = notes[id]
+          .filter((n) => n.step < cut)
+          .map((n) => (n.step + n.len > cut ? { ...n, len: Math.round((cut - n.step) * 100) / 100 } : n))
+          .filter((n) => n.len >= 0.25);
+      }
+    };
+    cutLastBeat();
+
     // quality gate: does this part hold together?
     const allTracks = [tracks.kick, tracks.bass, tracks.chords?.track, mel?.track, tracks.counter?.track].filter((t): t is Track => !!t);
     const review = reviewNotes(allTracks, chords, pattern, key);
@@ -394,6 +429,7 @@ export function composeSong(input: ComposeInput): ComposeResult {
         const ch = tracks.chords;
         notes[ch.track.id] = chordPart(chords, { rhythm: part.chords === 'sustain' ? 'sustain' : chordRhythmFor(ch.track.synth?.preset, dir.chordRhythm), low: Math.max(ch.range[0], genre.chords?.low ?? 52), high: Math.min(ch.range[1] + 4, genre.chords?.high ?? 76), bars, avoid: notes[mel.track.id] }, prng);
       }
+      cutLastBeat();
       const after = reviewNotes(allTracks, chords, pattern, key);
       gates.push(`${part.name} : ${review.clashes} frottements → mélodie réécrite, ${after.clashes} restant${after.clashes > 1 ? 's' : ''}`);
     } else {
@@ -425,12 +461,26 @@ export function composeSong(input: ComposeInput): ComposeResult {
   if (!mel) log('melody', 'info', 'Pas de piste mélodique dans la palette de ce brief : harmonie et rythme portent le morceau.');
 
   // ---------------------------------------------------------------- the song
-  const sections: Section[] = dir.form.sections
+  const rawSections: Section[] = dir.form.sections
     .filter((s) => patternOf.has(s.part))
     .map((s) => {
       const sec = newSection(s.name, patternOf.get(s.part)!, s.bars);
       sec.fx = { ...s.fx };
       return sec;
     });
-  return { patterns, sections, chords: chordsMap, key, ear: best.ear, numerals: best.harmony.numerals, hook, gates };
+  // répétitions qui évoluent : un pattern rejoué (refrain final, seconde
+  // moitié d'un drop de 16 mesures) ré-entre dépouillé puis se remplit —
+  // moins de boucle perceptible, identité du groove intacte
+  const evolved = evolveRepeats(patterns, rawSections, {
+    melody: mel?.track.id,
+    counter: tracks.counter?.track.id,
+    double: tracks.double?.track.id,
+    ambience: tracks.ambience?.track.id,
+    chords: tracks.chords?.track.id,
+  });
+  for (const [cloneId, srcId] of evolved.clones) chordsMap[cloneId] = chordsMap[srcId];
+  if (evolved.clones.size) {
+    log('arranger', 'info', `Répétitions variées : ${evolved.clones.size} reprise(s) ré-entrent dépouillées (accords/couches différés) au lieu de boucler à l’identique.`);
+  }
+  return { patterns: evolved.patterns, sections: evolved.sections, chords: chordsMap, key, ear: best.ear, numerals: best.harmony.numerals, hook, gates };
 }

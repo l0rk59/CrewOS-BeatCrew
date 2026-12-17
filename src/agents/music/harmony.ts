@@ -269,21 +269,46 @@ export function contrastProgression(genre: GenreProfile, key: KeySignature, main
   return out;
 }
 
-/** The last bar of a part becomes the chord that pulls back to the start of the loop. */
+/**
+ * The end of a part becomes a two-bar cadence that pulls back to the start
+ * of the loop: a pre-dominant bar (iiø7, a borrowed iv / ♭VI / ♭II, or the
+ * secondary dominant V/V where the style speaks that language) then the
+ * dominant bar. Modal styles (trap, drill…) keep their VII, approached by
+ * a borrowed colour instead of a classical dominant. The choice is a hash
+ * of key/genre/length: deterministic for a given brief, no rng consumed.
+ * Short parts (< 4 bars) keep the single dominant bar.
+ */
 export function withTurnaround(chords: ChordInfo[], key: KeySignature, genre: GenreProfile, bars: number): ChordInfo[] {
   if (chords.length === 0 || bars < 2) return chords;
   const minor = isMinorish(key.scale);
-  const spec: ChordSpec = MODAL.has(genre.id) && minor ? { degree: 6, size: 3 } : minor ? { degree: 4, scale: 'harmonicMinor', size: genre.chordSize[1] >= 4 ? 4 : 3 } : { degree: 4, size: genre.chordSize[1] >= 4 ? 4 : 3 };
+  const modal = MODAL.has(genre.id) && minor;
+  const spec: ChordSpec = modal ? { degree: 6, size: 3 } : minor ? { degree: 4, scale: 'harmonicMinor', size: genre.chordSize[1] >= 4 ? 4 : 3 } : { degree: 4, size: genre.chordSize[1] >= 4 ? 4 : 3 };
   const built = buildTemplateChord(key, spec, genre.id);
   const last = chords[chords.length - 1];
-  if (last.tones[0] === built.tones[0]) return chords;
-  const lastBar = bars - 1;
+  const cutAt = bars >= 4 ? bars - 2 : bars - 1;
+  // pre-dominant colours, intervals above the tonic
+  const jazzy = JAZZY.has(genre.id) || genre.id === 'house' || genre.id === 'afrobeats' || genre.id === 'reggaeton';
+  const preOptions: number[][] = modal
+    ? [[1, 5, 8], [8, 0, 3]] // borrowed ♭II (phrygian) or ♭VI into VII
+    : minor
+      ? jazzy ? [[2, 5, 8, 0], [2, 6, 9, 0], [8, 0, 3, 7]] : [[2, 5, 8, 0], [8, 0, 3]] // iiø7, V/V, ♭VImaj7
+      : jazzy ? [[2, 5, 9, 0], [2, 6, 9, 0], [5, 8, 0]] : [[2, 5, 9, 0], [5, 8, 0]]; // ii7, V/V, borrowed iv
+  const hash = Math.abs(key.root * 7 + bars * 3 + genre.id.length * 5 + chords.length);
+  const preIv = preOptions[hash % preOptions.length];
+  const flats = prefersFlats(key);
+  const preTones = preIv.map((iv) => mod(key.root + iv, 12));
+  const pre: ChordInfo = { tones: preTones, name: chordName(preTones, flats), bar: cutAt, bars: 1 };
+  if (bars >= 4) {
+    const penult = chords.find((c) => c.bar <= cutAt && c.bar + c.bars > cutAt);
+    if (last.tones[0] === built.tones[0] && penult && penult.tones[0] === preTones[0]) return chords;
+  } else if (last.tones[0] === built.tones[0]) return chords;
   const out: ChordInfo[] = [];
   for (const c of chords) {
-    if (c.bar + c.bars <= lastBar) out.push(c);
-    else if (c.bar < lastBar) out.push({ ...c, bars: lastBar - c.bar });
+    if (c.bar + c.bars <= cutAt) out.push(c);
+    else if (c.bar < cutAt) out.push({ ...c, bars: cutAt - c.bar });
   }
-  out.push({ tones: built.tones, name: built.name, bar: lastBar, bars: 1 });
+  if (bars >= 4) out.push(pre);
+  out.push({ tones: built.tones, name: built.name, bar: bars - 1, bars: 1 });
   return out;
 }
 
@@ -365,6 +390,8 @@ export interface ChordPartParams {
   bars: number;
   /** melody notes: the comping leaves them room and stays under them */
   avoid?: Note[];
+  /** part energy 0..1: at hook/drop level the comping moves, never holds */
+  energy?: number;
 }
 
 function overlap(pattern: string, avoid: Note[], bars: number): number {
@@ -406,7 +433,8 @@ export function chordPart(chords: ChordInfo[], p: ChordPartParams, rng: Rng): No
   const strum = leastInTheWay(STRUM_PATTERNS, p.avoid, p.bars, rng);
   const sync = leastInTheWay(SYNC_PATTERNS, p.avoid, p.bars, rng);
   const stab = leastInTheWay(STAB_PATTERNS, p.avoid, p.bars, rng);
-  const comp = rng.pick(COMP_PATTERNS);
+  const compPool = (p.energy ?? 0) >= 0.85 ? COMP_PATTERNS.filter((c) => c.length >= 2) : COMP_PATTERNS;
+  const comp = rng.pick(compPool);
   for (const ch of chords) {
     const voicing = voiceChord(ch.tones, prev, p.low, high);
     prev = voicing;

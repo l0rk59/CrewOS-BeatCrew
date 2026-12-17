@@ -507,13 +507,31 @@ function phrase(c: Ctx, motif: Motif, start: number, startPitch: number | null, 
   // bar 2: the motif moved with the chord (sequence), or the same rhythm with new pitches
   const bar2 = rng.chance(0.55)
     ? sequenceBar(c, bar1, b0, b0 + 1)
-    : pitchHits(c, shiftHits(rng.chance(0.6) ? motif.rhythm : varyCell(motif.rhythm, rng), start + 16), contour, start, 64, bar1[bar1.length - 1]?.pitch ?? startPitch, null);
+    : pitchHits(c, shiftHits(rng.chance(0.35) ? motif.rhythm : varyCell(motif.rhythm, rng), start + 16), contour, start, 64, bar1[bar1.length - 1]?.pitch ?? startPitch, null);
   out.push(...bar2);
-  // bar 3: the motif comes back (repeated when it fits, otherwise adapted)
-  out.push(...(rng.chance(0.65) ? repeatBar(c, bar1, b0, b0 + 2) : pitchHits(c, shiftHits(varyCell(motif.rhythm, rng), start + 32), contour, start, 64, bar2[bar2.length - 1]?.pitch ?? null, null)));
-  // bar 4: cadence
+  // bar 3: the motif comes back — repetition with one bounded surprise:
+  // half the time it returns as-is (identity), a quarter sequenced with
+  // the chord, a quarter with its rhythm varied by one note. A hook that
+  // repeats at 0.89 is a loop; around 0.7 it stays in the head.
+  const roll = rng.next();
+  const bar3 = roll < 0.35
+    ? repeatBar(c, bar1, b0, b0 + 2)
+    : roll < 0.6
+      ? sequenceBar(c, bar1, b0, b0 + 2)
+      : pitchHits(c, shiftHits(varyCell(motif.rhythm, rng), start + 32), contour, start, 64, bar2[bar2.length - 1]?.pitch ?? null, null);
+  out.push(...bar3);
+  // bar 4: cadence, often anticipated: the cadence note is heard a
+  // sixteenth early, softly, then lands on the downbeat (pickup).
   const last = out[out.length - 1]?.pitch ?? startPitch;
-  out.push(...pitchHits(c, shiftHits(cadenceCell(motif.rhythm, 1), start + 48), contour, start, 64, last, end));
+  const cadence = pitchHits(c, shiftHits(cadenceCell(motif.rhythm, 1), start + 48), contour, start, 64, last, end);
+  const pickupChord = chordAtStep(c.chords, start + 47);
+  const pickupFits = cadence.length
+    && chordScale(c.key, pickupChord).includes(mod(cadence[0].pitch, 12))
+    && !isAvoid(mod(cadence[0].pitch, 12), pickupChord);
+  if (pickupFits && rng.chance(0.5) && !bar3.some((n) => n.step >= start + 46)) {
+    out.push({ step: start + 47, len: 0.9, pitch: cadence[0].pitch, vel: Math.round(Math.max(0.35, cadence[0].vel * 0.68) * 100) / 100 });
+  }
+  out.push(...cadence);
   return out;
 }
 
@@ -584,6 +602,14 @@ function draft(key: KeySignature, chords: ChordInfo[], p: MelodyParams, rng: Rng
       const bar = src.filter((n) => Math.floor(n.step / 16) === k);
       out.push(...repeatBar(c, bar, k, b + k));
     }
+  }
+  // respiration adulte : dans la réponse (mesures 5-6), une note faible
+  // disparaît — le hook laisse un trou que l'oreille remplit, au lieu de
+  // boucler note pour note
+  if (p.bars >= 8 && p.style !== 'arp' && rng.chance(0.75)) {
+    const cand = out.filter((n) => n.step >= 80 && n.step < 96 && n.len < 2.5 && n.vel < 0.78)
+      .sort((a, b) => a.vel - b.vel)[0];
+    if (cand) out.splice(out.indexOf(cand), 1);
   }
   const total = p.bars * 16;
   const notes = out
@@ -716,18 +742,25 @@ export interface CounterParams {
   bars: number;
   low: number;
   high: number;
+  /** onsets of bass/kick/snare: the counter enters between them, not on them */
+  avoidOnsets?: number[];
 }
 
 /**
- * A counter-melody answers the main one: long notes on the guide tones
- * (thirds and sevenths) of each chord, entering where the melody rests, and
- * moving by step from chord to chord. It is consonant (thirds, sixths) with
- * whatever the melody holds at the same time.
+ * A counter-melody in dialogue with the main one (call and response):
+ * on even bars it holds a guide tone (third/seventh) entering where the
+ * melody rests; on odd bars it echoes the tail of the melody's previous
+ * bar — same contour, fitted to this chord's guide tones, softer, placed
+ * in the gaps. It never attacks on a melody onset, and avoids the
+ * bass/kick onsets it is told about: three voices taking turns, not
+ * three voices shouting together.
  */
 export function generateCounter(_key: KeySignature, chords: ChordInfo[], main: Note[], p: CounterParams, rng: Rng): Note[] {
   const total = p.bars * 16;
   const out: Note[] = [];
   let prev: number | null = null;
+  const mainOnsets = new Set(main.map((n) => Math.round(n.step)));
+  const avoid = new Set((p.avoidOnsets ?? []).map((s) => Math.round(s)));
   const sounding = (step: number) => main.filter((n) => n.step <= step + 0.01 && n.step + n.len > step + 0.01).map((n) => n.pitch);
   for (let b = 0; b < p.bars; b++) {
     const barStart = b * 16;
@@ -740,29 +773,58 @@ export function generateCounter(_key: KeySignature, chords: ChordInfo[], main: N
       const e = Math.min(16, Math.ceil(n.step + Math.min(n.len, 2) - barStart));
       for (let i = a; i < e; i++) busy[i] = true;
     }
-    let entry = busy.findIndex((x, i) => !x && i % 2 === 0 && i >= 2);
+    const free = (i: number) => !busy[i] && !mainOnsets.has(barStart + i) && !avoid.has(barStart + i);
+    let entry = busy.findIndex((_, i) => i % 2 === 0 && i >= 2 && free(i));
+    if (entry < 0) entry = busy.findIndex((_, i) => i >= 2 && !mainOnsets.has(barStart + i));
     if (entry < 0) entry = rng.pick([8, 10, 12]);
     const guide = [chord.tones[1], chord.tones[3] ?? chord.tones[2]].filter((x) => x !== undefined).map((x) => mod(x, 12));
     const cands = pitchesOf(guide.length ? guide : chord.tones, p.low, p.high);
     if (cands.length === 0) continue;
-    const step = barStart + entry;
-    const against = sounding(step);
-    let best = cands[0];
-    let bestCost = Infinity;
-    for (const c of cands) {
-      let cost = prev === null ? Math.abs(c - (p.low + p.high) / 2) * 0.3 : Math.abs(c - prev);
-      for (const m of against) {
-        const iv = mod(Math.abs(m - c), 12);
-        if (iv === 1 || iv === 2 || iv === 6 || iv === 10 || iv === 11) cost += 5;
-        if (iv === 0) cost += 1.5;
+    const pickGuide = (target: number, step: number, pool: number[] = cands): number => {
+      const against = sounding(step);
+      let best = pool[0];
+      let bestCost = Infinity;
+      for (const c of pool) {
+        let cost = Math.abs(c - target);
+        for (const m of against) {
+          const iv = mod(Math.abs(m - c), 12);
+          if (iv === 1 || iv === 2 || iv === 6 || iv === 10 || iv === 11) cost += 5;
+          if (iv === 0) cost += 1.5;
+        }
+        cost += rng.next() * 0.8;
+        if (cost < bestCost) {
+          bestCost = cost;
+          best = c;
+        }
       }
-      cost += rng.next() * 0.8;
-      if (cost < bestCost) {
-        bestCost = cost;
-        best = c;
+      return best;
+    };
+    // odd bar: echo the tail of the melody's previous bar (the response)
+    const tail = b % 2 === 1 ? main.filter((n) => n.step >= barStart - 16 && n.step < barStart).slice(-3) : [];
+    if (tail.length >= 2) {
+      let at = entry;
+      for (const src of tail) {
+        while (at < 14 && mainOnsets.has(barStart + at)) at++;
+        if (at >= 15) break;
+        // l'accord peut changer en cours de mesure : guide tones de
+        // l'accord qui sonne à cette attaque, pas celui du début
+        const atChord = chordAtStep(chords, barStart + at);
+        const atGuide = [atChord.tones[1], atChord.tones[3] ?? atChord.tones[2]].filter((x) => x !== undefined).map((x) => mod(x, 12));
+        const atCands = pitchesOf(atGuide.length ? atGuide : atChord.tones, p.low, p.high);
+        const pitch = pickGuide(Math.max(p.low, Math.min(p.high, src.pitch - 12)), barStart + at, atCands.length ? atCands : cands);
+        out.push({ step: barStart + at, len: 1.8, pitch, vel: Math.round((0.5 + rng.next() * 0.08) * 100) / 100 });
+        prev = pitch;
+        at += 3;
       }
+      continue;
     }
-    const len = Math.max(2, Math.min(16 - entry, 8 + rng.int(0, 4)) - 0.2);
+    const step = barStart + entry;
+    const target = prev === null ? (p.low + p.high) / 2 : prev;
+    const best = pickGuide(target, step);
+    // the held answer gives the floor back before the melody's next phrase
+    const nextMain = main.filter((n) => n.step > step + 2).sort((x, y) => x.step - y.step)[0];
+    let len = Math.max(2, Math.min(16 - entry, 8 + rng.int(0, 4)) - 0.2);
+    if (nextMain) len = Math.max(2, Math.min(len, nextMain.step - step + 1.8));
     out.push({ step, len: Math.round(len * 100) / 100, pitch: best, vel: Math.round((0.6 + rng.next() * 0.08) * 100) / 100 });
     prev = best;
   }
