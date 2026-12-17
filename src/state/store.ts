@@ -29,6 +29,8 @@ export interface PendingBrief {
   /** Sous-genre réglable (templates déclinés, héros rap…) + intensité. */
   subgenre?: string;
   subgenreIntensity?: number;
+  /** Libre par défaut : aucun genre imposé, mélange des agents. */
+  free?: boolean;
 }
 
 export interface Toast {

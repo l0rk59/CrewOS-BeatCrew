@@ -96,8 +96,9 @@ export function rotationPlan(input: {
   if (!input.inventory.hasRecoveryCode && input.inventory.ok) {
     reasons.push('pas de code de secours sur cette enveloppe');
   }
-  if (!input.lastVerifiedAt || now - input.lastVerifiedAt > 90 * 86_400_000) {
-    reasons.push('aucune ouverture de test depuis 90 jours');
+  if (!input.lastVerifiedAt || input.lastVerifiedAt > now + 86_400_000
+    || now - input.lastVerifiedAt > 90 * 86_400_000) {
+    reasons.push('aucune ouverture de test fiable depuis 90 jours');
   }
   return {
     due: reasons.length > 0,
@@ -149,7 +150,10 @@ export function restoreDrillDue(chain: SnapshotRecord[], now = Date.now()): {
   if (!verified) {
     return { due: true, message: 'Jamais d’ouverture de test : ouvre une copie avec ta passphrase (restauration à blanc, rien n’est écrasé) pour prouver qu’elle marche.' };
   }
-  const ageDays = Math.floor((now - verified.createdAt) / 86_400_000);
+  if (verified.createdAt > now + 86_400_000) {
+    return { due: true, message: 'Ouverture vérifiée datée du futur (horloge fausse ?) : refais un exercice à blanc.' };
+  }
+  const ageDays = Math.max(0, Math.floor((now - verified.createdAt) / 86_400_000));
   return ageDays > 90
     ? { due: true, message: `Dernière ouverture vérifiée il y a ${ageDays} jours : exercice de restauration dû (à blanc, sans risque).` }
     : { due: false, message: `Ouverture vérifiée il y a ${ageDays} jour(s) : prochain exercice dans ${90 - ageDays} jour(s).` };

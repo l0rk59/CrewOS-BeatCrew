@@ -7,6 +7,7 @@ import type { AutoParam, AutoPoint, Track } from '../core/types';
 import { AUTO_PARAMS, AUTO_PARAM_LIST, autoLabel, autoShape, laneOf, setLane, type AutoShape } from '../core/automation';
 import { currentPattern, useStore } from '../state/store';
 import { Icon } from './Icon';
+import { Tgl } from './Chip';
 
 const H = 96;
 const PAD = 5;
@@ -156,10 +157,10 @@ export function AutomationEditor({ track }: { track: Track }) {
       <div className="row wrap" style={{ gap: 6 }}>
         <div className="seg" role="group" aria-label="Paramètre automatisé">
           {AUTO_PARAM_LIST.map((p) => (
-            <button key={p} className={param === p ? 'on' : ''} aria-pressed={param === p} onClick={() => setParam(p)}>
+            <Tgl key={p} on={param === p} onClick={() => setParam(p)}>
               {AUTO_PARAMS[p].label}
               {laneOf(pattern, track.id, p)?.points.length ? ' •' : ''}
-            </button>
+            </Tgl>
           ))}
         </div>
         {SHAPES[param].map(([shape, label]) => (
