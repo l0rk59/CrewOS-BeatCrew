@@ -120,8 +120,8 @@ import {
   backupManifest, completenessSummary, diagnosticsReport as completenessDiagnostics, HELP_TOPICS_FR, nextOnboardingStep,
   normalizeOnboarding, offlineReadiness, ONBOARDING_STEPS,
 } from '../../integration/completeness';
-import { APP_VERSION, confirmAction, DEMO, openExternal, platform, saveFile } from '../../platform';
-import { pkcePair, spotifyAuthUrl, spotifyOAuthState } from '../../crewos/core/spotify';
+import { APP_VERSION, confirmAction, DEMO, platform, saveFile } from '../../platform';
+import { startSpotifyOAuth } from '../../crewos/core/spotify-session';
 import { exportStems, exportWav, safeName } from '../../state/files';
 import { askCrew, generateBeat, loadTaste, quickAction, rateBeat } from '../../state/session';
 import { useStore } from '../../state/store';
@@ -195,8 +195,24 @@ export function StudioOSView() {
   const transportPaired = transportSnapshot?.state === 'paired-online';
   useEffect(() => {
     let cancelled = false;
-    void probeCrewModelRuntime().then((probe) => { if (!cancelled) setRuntimeProbe(probe); });
-    void discoverCrewMeshPeers().then((result) => { if (!cancelled) setMdnsResult(result); });
+    // Échec de sonde dit comme tel : sans catch, l'écran affichait
+    // « sonde en cours… » pour toujours.
+    void probeCrewModelRuntime()
+      .then((probe) => { if (!cancelled) setRuntimeProbe(probe); })
+      .catch((e: unknown) => {
+        if (!cancelled) setRuntimeProbe({
+          status: 'error', simulated: false, adapters: [], loadedModels: [],
+          reason: `Sonde du pont natif en échec : ${e instanceof Error ? e.message : 'erreur inconnue'}. Aucun modèle natif chargé.`,
+        });
+      });
+    void discoverCrewMeshPeers()
+      .then((result) => { if (!cancelled) setMdnsResult(result); })
+      .catch((e: unknown) => {
+        if (!cancelled) setMdnsResult({
+          status: 'error', simulated: false, serviceType: '_crewmesh._tcp', peers: [],
+          reason: `Découverte mDNS en échec : ${e instanceof Error ? e.message : 'erreur inconnue'}.`,
+        });
+      });
     return () => { cancelled = true; meshClientRef.current?.disconnect(); meshClientRef.current = null; };
   }, []);
   const [meshLog, setMeshLog] = useState<string[]>([]);
@@ -463,27 +479,16 @@ export function StudioOSView() {
   };
 
   const spotifyAuth = async () => {
-    // Même flux durci que CrewOS TasteBridge : pkcePair/spotifyOAuthState/
-    // spotifyAuthUrl (scopes minimaux top/récents, redirect validé) et
-    // mêmes clés session, pour que « Finaliser retour OAuth » CrewOS
-    // puisse terminer un flux démarré ici.
+    // Même session partagée que CrewOS TasteBridge (pending persistant,
+    // redirect par défaut de la surface, finalisation automatique au retour).
     if (DEMO) { toast('Démo web : OAuth Spotify désactivé (aucun réseau).', 'error'); return; }
-    if (!settings.spotifyClientId || !settings.spotifyRedirectUri) {
-      toast('Renseigne Client ID et redirect URI Spotify dans les réglages ci-dessous.', 'error');
+    if (!settings.spotifyClientId) {
+      toast('Renseigne le Client ID de ton app Spotify ci-dessous.', 'error');
       return;
     }
     try {
-      const pair = await pkcePair();
-      const stateValue = spotifyOAuthState();
-      const url = spotifyAuthUrl(settings.spotifyClientId, settings.spotifyRedirectUri, pair.challenge, stateValue);
-      sessionStorage.setItem('spotify-verifier', pair.verifier);
-      sessionStorage.setItem('spotify-state', stateValue);
-      sessionStorage.setItem('spotify-client-id', settings.spotifyClientId.trim());
-      sessionStorage.setItem('spotify-redirect', settings.spotifyRedirectUri);
-      sessionStorage.removeItem('spotify-callback-url');
-      sessionStorage.removeItem('beatcrew.spotify.verifier');
-      openExternal(url);
-      toast('Spotify OAuth PKCE ouvert (scopes minimaux top/récents). Finalise le retour dans CrewOS → TasteBridge. Aucun token exporté dans CrewLink.');
+      const redirect = await startSpotifyOAuth(settings.spotifyClientId, settings.spotifyRedirectUri);
+      toast(`Spotify OAuth PKCE ouvert (scopes minimaux top/récents). Redirect à déclarer : ${redirect}. Au retour, import automatique dans CrewOS → TasteBridge.`);
     } catch (e) {
       toast(`Spotify non démarré : ${e instanceof Error ? e.message : String(e)}`, 'error');
     }
@@ -1286,7 +1291,7 @@ export function StudioOSView() {
           </div>
           <div className="field">
             <label htmlFor="spotify-redirect">Redirect URI Spotify</label>
-            <input id="spotify-redirect" value={settings.spotifyRedirectUri} onChange={(e) => useStore.getState().setSettings({ spotifyRedirectUri: e.target.value })} placeholder="beatcrew://spotify-callback ou https://…" />
+            <input id="spotify-redirect" value={settings.spotifyRedirectUri} onChange={(e) => useStore.getState().setSettings({ spotifyRedirectUri: e.target.value })} placeholder="Vide = automatique (beatcrew://spotify-callback en app, URL de la page en web)" />
           </div>
           <button className="btn small" disabled={DEMO} title={DEMO ? 'Démo web : OAuth Spotify désactivé (aucun réseau)' : undefined} onClick={() => void spotifyAuth()}>Connecter Spotify en PKCE</button>
           <p className="tiny muted">Scopes minimaux : top titres + écoutes récentes seulement. Même flux que CrewOS TasteBridge : finalise le retour OAuth là-bas.{DEMO ? ' Démo web : connexion Spotify désactivée (aucun réseau).' : ''}</p>
