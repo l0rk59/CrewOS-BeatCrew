@@ -59,6 +59,34 @@ export function Pts2Panel({ genre, mood, energy, complexity }: Props) {
   const [albumCount, setAlbumCount] = useState(0); // 0 = auto (agents)
   const [albumFusion, setAlbumFusion] = useState(false);
   const [albumTracks, setAlbumTracks] = useState<Array<{ id: string; name: string; role: string; saved: boolean }>>([]);
+  const [albumTitle, setAlbumTitle] = useState('');
+  const [exporting, setExporting] = useState('');
+  const [savedAlbums, setSavedAlbums] = useState<Array<{ title: string; trackIds: string[] }>>([]);
+  useEffect(() => {
+    let alive = true;
+    void import('../state/album-export')
+      .then((m) => m.discoverAlbums())
+      .then((albums) => { if (alive) setSavedAlbums(albums); })
+      .catch(() => { /* base indisponible : pas d'albums retrouvés, dit par l'absence */ });
+    return () => { alive = false; };
+  }, [albumTracks.length]);
+  const exportAlbum = async (trackIds: string[], title?: string) => {
+    setExporting('Préparation de l’export album…');
+    try {
+      const { exportAlbumZip } = await import('../state/album-export');
+      const result = await exportAlbumZip(trackIds, {
+        albumTitle: title,
+        onProgress: (_done, _total, label) => setExporting(label),
+      });
+      setMessage(result.where
+        ? `Album « ${result.albumTitle} » exporté en ZIP complet (${result.where}) : ${result.trackCount} titres WAV 24 bits, pochette, tracklist, playlist, crédits et manifeste. Durée totale ${Math.floor(result.totalDurationSec / 60)}:${String(Math.round(result.totalDurationSec % 60)).padStart(2, '0')}${result.albumGainDb ? `, gain d’album commun ${result.albumGainDb} dB` : ''}.${result.warnings.length ? ` Notes : ${result.warnings.join(' ')}` : ''}`
+        : 'Export album annulé.');
+    } catch (e) {
+      setMessage(`Export album impossible : ${e instanceof Error ? e.message : String(e)}`);
+    } finally {
+      setExporting('');
+    }
+  };
   const startAlbum = async () => {
     setAlbumTracks([]);
     const result = await generateAlbum({
@@ -72,6 +100,7 @@ export function Pts2Panel({ genre, mood, energy, complexity }: Props) {
       } : {}),
     });
     if (result) {
+      setAlbumTitle(result.title);
       setAlbumTracks(result.tracks);
       setMessage(`Album « ${result.title} » prêt : ${result.tracks.length} titres dans Mes projets, le premier joue. Garde, retouche ou jette titre par titre.`);
     }
@@ -272,6 +301,21 @@ export function Pts2Panel({ genre, mood, energy, complexity }: Props) {
           )}
           <p className="tiny muted">Durée : un vrai morceau complet par titre, selon l’appareil. Les titres déjà faits restent sauvegardés si tu arrêtes.</p>
           {albumTracks.length > 0 && (
+            <>
+            <div className="row wrap">
+              <button className="btn primary" disabled={!!exporting || albumTracks.some((t) => !t.saved)}
+                title={albumTracks.some((t) => !t.saved) ? 'Un titre non sauvegardé bloque l’export complet' : undefined}
+                onClick={() => void exportAlbum(albumTracks.map((t) => t.id), albumTitle || undefined)}>
+                💿 Exporter l’album complet (ZIP)
+              </button>
+              {exporting && <span className="tiny muted" role="status">{exporting}</span>}
+            </div>
+            <p className="tiny muted">
+              ZIP complet : chaque titre en WAV 24 bits filigrané, gain d’album commun
+              (l’arc et les interludes gardent leur dynamique), pochette, tracklist,
+              playlist M3U, crédits/licence et manifeste avec empreintes.
+              {albumTracks.some((t) => !t.saved) ? ' Un titre non sauvegardé bloque l’export : il serait absent du ZIP, on ne fait pas semblant.' : ''}
+            </p>
             <ol className="pts2-tracklist">
               {albumTracks.map((t) => (
                 <li key={t.id}>
@@ -281,6 +325,18 @@ export function Pts2Panel({ genre, mood, energy, complexity }: Props) {
                 </li>
               ))}
             </ol>
+            </>
+          )}
+          {savedAlbums.length > 0 && (
+            <div className="row wrap" role="group" aria-label="Albums dans Mes projets">
+              <span className="tiny muted">Albums déjà dans Mes projets :</span>
+              {savedAlbums.map((a) => (
+                <button key={a.title} className="chip" disabled={!!exporting}
+                  onClick={() => void exportAlbum(a.trackIds, a.title)}>
+                  💿 {a.title} ({a.trackIds.length} titres) — exporter
+                </button>
+              ))}
+            </div>
           )}
         </article>
 

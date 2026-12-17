@@ -256,7 +256,7 @@
   }
   /* sticky borné + scrollable : plus haut que le viewport, le bas des
      cartes était inatteignable et non mesurable par axe (CI #16) */
-  .cv-crew { position: sticky; top: 12px; min-width: 0;
+  .cv-crew { min-width: 0; /* CI #17 : pas de sticky, la crew recouvrait le lecteur */
     max-height: calc(100dvh - 170px); overflow-y: auto;
     overscroll-behavior: contain; scrollbar-width: thin; padding-right: 2px; }
 }

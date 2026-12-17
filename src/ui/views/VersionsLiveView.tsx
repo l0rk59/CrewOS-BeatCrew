@@ -11,6 +11,10 @@ import {
   startBlindBattle, stopBlindSide,
 } from '../../state/session';
 import { NEUTRAL_SIGNATURE, describeSignature, type SignatureProfile } from '../../agents/signature';
+import {
+  blindSeriesState, cancelBlindSeries, chooseSeriesSide, playSeriesSide,
+  startBlindSeries, stopSeriesSide,
+} from '../../state/blind-series';
 import { GENRES } from '../../agents/genres';
 import { stemGroupsOf } from '../../audio/stem-groups';
 import { exportStemGroups, exportStems } from '../../state/files';
@@ -86,7 +90,87 @@ function BlindSection() {
           {result.map((line, i) => <p key={i} className="small">{line}</p>)}
         </div>
       )}
+      <SeriesBlock busy={busy} />
     </section>
+  );
+}
+
+/**
+ * Série A/B multi-rounds : champion contre challengers secrets, un axe
+ * différent par round (batterie, mélodie, basse, harmonie, tout).
+ * Identités révélées seulement à la fin ; chaque choix apprend.
+ */
+function SeriesBlock({ busy }: { busy: boolean }) {
+  const [, force] = useState(0);
+  const [rounds, setRounds] = useState(5);
+  const [result, setResult] = useState<string[] | null>(null);
+  const series = blindSeriesState();
+  const refresh = () => force((n) => n + 1);
+
+  return (
+    <div className="vl-series">
+      <h4 style={{ margin: '10px 0 0' }}>Série multi-rounds — champion contre challengers</h4>
+      <p className="sb-guide">
+        Plus profond qu’un duel : la gagnante reste championne, les agents fabriquent un
+        nouveau challenger à chaque round en changeant d’axe. Côtés remélangés, identités
+        secrètes jusqu’à la fin, arrêt automatique si le score devient intouchable.
+        La championne finale devient ta version ouverte.
+      </p>
+      {!series.active ? (
+        <div className="row" style={{ flexWrap: 'wrap' }}>
+          <div className="row" role="group" aria-label="Nombre de rounds">
+            {[3, 5, 7].map((n) => (
+              <button key={n} className={`chip ${rounds === n ? 'on' : ''}`} aria-pressed={rounds === n}
+                onClick={() => setRounds(n)}>{n} rounds max</button>
+            ))}
+          </div>
+          <button className="btn accent sb-cta" disabled={busy}
+            onClick={() => { setResult(null); void startBlindSeries(rounds).then(refresh); }}>
+            <Icon name="dice" /> Lancer la série aveugle
+          </button>
+        </div>
+      ) : (
+        <>
+          <p className="small" role="status">
+            Round {series.round}/{series.totalRounds} · score de la lignée championne :
+            {' '}{series.championWins} — {series.challengerWins} challengers
+            {series.preparing ? ' · les agents préparent le challenger en secret…' : ''}
+          </p>
+          <div className="vl-duel">
+            {([0, 1] as const).map((i) => (
+              <div key={i} className={`vl-side ${series.playing === i ? 'playing' : ''}`}>
+                <b>Version {i + 1}</b>
+                <button className="btn" disabled={busy || series.preparing}
+                  aria-pressed={series.playing === i}
+                  aria-label={`${series.playing === i ? 'Arrêter' : 'Écouter'} la Version ${i + 1} du round`}
+                  onClick={() => void playSeriesSide(i).then(refresh)}>
+                  <Icon name={series.playing === i ? 'stop' : 'play'} />
+                  {series.playing === i ? 'Arrêter' : 'Écouter'}
+                </button>
+                <button className="btn accent" disabled={busy || series.preparing}
+                  aria-label={`Choisir la Version ${i + 1} pour ce round`}
+                  onClick={() => { void chooseSeriesSide(i).then((lines) => { setResult(lines); refresh(); }); }}>
+                  Je choisis celle-ci
+                </button>
+              </div>
+            ))}
+          </div>
+          <div className="row">
+            <button className="btn ghost" onClick={() => { stopSeriesSide(); refresh(); }}>
+              <Icon name="stop" /> Couper l’écoute
+            </button>
+            <button className="btn ghost" onClick={() => { setResult(cancelBlindSeries()); refresh(); }}>
+              Abandonner la série (choix déjà faits conservés)
+            </button>
+          </div>
+        </>
+      )}
+      {result && (
+        <div className="vl-result" role="status">
+          {result.map((line, i) => <p key={i} className="small">{line}</p>)}
+        </div>
+      )}
+    </div>
   );
 }
 
