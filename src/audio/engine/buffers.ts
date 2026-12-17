@@ -14,7 +14,7 @@ function modelKey(model: InstrumentModel, root: number, layer: number): string {
   return `${model}|${root}|${layer}`;
 }
 
-export function modelSamples(model: InstrumentModel, root: number, layer: 0 | 1): Float32Array {
+export function modelSamples(model: InstrumentModel, root: number, layer: number): Float32Array {
   const key = modelKey(model, root, layer);
   let d = modelData.get(key);
   if (!d) {
@@ -126,7 +126,7 @@ export class BufferCache {
   }
 
   /** One rendered note of a modelled instrument (at MODEL_SR: the context resamples it). */
-  model(model: InstrumentModel, root: number, layer: 0 | 1): AudioBuffer {
+  model(model: InstrumentModel, root: number, layer: number): AudioBuffer {
     const key = `model|${modelKey(model, root, layer)}`;
     let b = this.drums.get(key);
     if (!b) {
@@ -144,9 +144,11 @@ export class BufferCache {
     let b = this.drums.get(key);
     if (!b) {
       const audio = banks.sample(id, index);
-      if (!audio || audio.data.length < 2) return null;
-      b = this.ctx.createBuffer(1, audio.data.length, audio.sampleRate);
-      b.getChannelData(0).set(audio.data);
+      if (!audio || !audio.channels[0] || audio.channels[0].length < 2) return null;
+      // stéréo préservée : buffer au nombre de canaux du sample SFZ
+      const chans = Math.max(1, Math.min(2, audio.channels.length));
+      b = this.ctx.createBuffer(chans, audio.channels[0].length, audio.sampleRate);
+      for (let i = 0; i < chans; i++) b.getChannelData(i).set(audio.channels[i]);
       this.drums.set(key, b);
     }
     return b;

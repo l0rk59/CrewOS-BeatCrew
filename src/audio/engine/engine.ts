@@ -478,7 +478,7 @@ export class AudioEngine {
     const ctx = await this.ensure();
     const project = this.getProject();
     this.graph!.sync(project);
-    if ((track.kind === 'synth' && track.synth?.bank) || (track.kind === 'drum' && track.drum?.bank)) await banks.warm(project, { trackId: track.id, pitch, vel });
+    if ((track.kind === 'synth' && track.synth?.bank) || (track.kind === 'drum' && track.drum?.bank) || (track.kind === 'bass' && track.bass?.bank)) await banks.warm(project, { trackId: track.id, pitch, vel });
     const when = ctx.currentTime + 0.005;
     return this.scheduler!.playNote(project, track, pitch, vel, when, when + seconds);
   }
