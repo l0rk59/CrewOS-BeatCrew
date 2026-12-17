@@ -8,24 +8,15 @@
 // Aucune parole, aucun réseau, aucune mesure inventée.
 
 import { SCALES, isMinorScale, mod } from '../../core/theory';
+import { clamp01 } from '../../core/util';
+import { mulberry32 as seededRng } from '../../core/random';
 import type { KeySignature, Project } from '../../core/types';
 import type { MidiNote } from './phase';
 
 // ------------------------------------------------------------------ commun
 
 /** RNG déterministe (mulberry32) : même graine = même scène/réponse. */
-export function seededRng(seed: number): () => number {
-  let a = (seed >>> 0) || 1;
-  return () => {
-    a = (a + 0x6d2b79f5) >>> 0;
-    let t = a;
-    t = Math.imul(t ^ (t >>> 15), t | 1);
-    t ^= t + Math.imul(t ^ (t >>> 7), t | 61);
-    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
-  };
-}
-
-const clamp01 = (v: number) => Math.max(0, Math.min(1, v));
+export { seededRng };
 
 export interface GrooveAnalysis {
   activeSteps: number;
