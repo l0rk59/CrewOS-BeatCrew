@@ -232,7 +232,7 @@ export function VoiceSampleLab() {
             </select>
           </label>
           <p>{TTS_PROVIDERS.find((p) => p.id === providerId)?.freeNote} {TTS_PROVIDERS.find((p) => p.id === providerId)?.licenceNote}</p>
-          <button type="button" onClick={speak}>Écouter en TTS français</button>
+          <button onClick={speak}>Écouter en TTS français</button>
         </fieldset>
 
         <fieldset>
@@ -240,7 +240,7 @@ export function VoiceSampleLab() {
           <label>Importer un fichier voix (personnel, licencié ou domaine public)
             <input type="file" accept="audio/*" onChange={(e) => { const f = e.target.files?.[0]; if (f) void decode(f, f.name); }} />
           </label>
-          <button type="button" onClick={() => void record()}>{recording ? 'Arrêter l’enregistrement' : 'Enregistrer au micro'}</button>
+          <button onClick={() => void record()}>{recording ? 'Arrêter l’enregistrement' : 'Enregistrer au micro'}</button>
           {audio && <p>{audioName} · {(audio.length / sampleRate).toFixed(2)} s · silences détectés {silences} · chops {chops}</p>}
           <label>Pitch (demi-tons) <input type="range" min={-12} max={12} step={1} value={pitch} onChange={(e) => setPitch(Number(e.target.value))} /> {pitch}</label>
           <label>Formant <input type="range" min={-6} max={6} step={1} value={formant} onChange={(e) => setFormant(Number(e.target.value))} /> {formant}</label>
@@ -252,7 +252,7 @@ export function VoiceSampleLab() {
               <option value="telephone">Téléphone</option><option value="cinema">Cinéma</option><option value="anime">Anime</option>
             </select>
           </label>
-          <button type="button" onClick={process}>Trim silence + pitch/formant + stretch + effet + normaliser</button>
+          <button onClick={process}>Trim silence + pitch/formant + stretch + effet + normaliser</button>
         </fieldset>
 
         <fieldset>
@@ -273,7 +273,7 @@ export function VoiceSampleLab() {
           {decision.blockers.map((b) => <p key={b} role="alert" className="voice-error">{b}</p>)}
           {decision.warnings.map((w) => <p key={w} className="voice-warn">{w}</p>)}
           <p>{decision.commercialAllowed ? 'Release monétisée autorisée selon les droits déclarés.' : 'Release monétisée bloquée tant que les droits ne sont pas complets.'}</p>
-          <button type="button" className="voice-primary" onClick={() => void exportToVault()}>Exporter vers pads / séquenceur / Samples + droits</button>
+          <button className="voice-primary" onClick={() => void exportToVault()}>Exporter vers pads / séquenceur / Samples + droits</button>
         </fieldset>
       </div>
       {msg && <p role="status" className="voice-msg">{msg}</p>}

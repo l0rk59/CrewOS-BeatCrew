@@ -4,15 +4,13 @@ import { createInitialState } from '../crewos/core/workspace';
 import { newProject } from '../core/project';
 
 describe('application fusionnée CrewOS + BeatCrew', () => {
-  it('expose les 10 destinations unifiées avec des surfaces réelles des deux codebases', () => {
-    expect(DESTINATIONS.map((d) => d.id)).toEqual([
-      'accueil', 'studio', 'bibliotheque', 'idees', 'agents',
-      'mix', 'release', 'spotify', 'runtime', 'reglages',
-    ]);
+  it('expose les 5 onglets refonte A avec des surfaces réelles des deux codebases', () => {
+    expect(DESTINATIONS.map((d) => d.id)).toEqual(['ecouter', 'creer', 'studio', 'bibliotheque', 'plus']);
     const kinds = new Set(DESTINATIONS.flatMap((d) => d.surfaces.map((s) => s.surface.kind)));
     expect(kinds).toEqual(new Set(['beatcrew', 'crewos', 'unified']));
     const labels = DESTINATIONS.flatMap((d) => d.surfaces.map((s) => s.label)).join(' ');
-    expect(labels).not.toMatch(/LyricLab|AcousticRoom|ChallengeRoom|Marketplace/i);
+    expect(labels).toMatch(/Séquenceur/);
+    expect(labels).toMatch(/Discussion avec la crew/);
   });
 
   it('parcours sample → studio → THE Brain → effets verrouillés → goût → rendu', () => {

@@ -1,12 +1,13 @@
 import { describe, expect, it } from 'vitest';
-import { DESTINATIONS, unifiedSearch } from './navigation';
+import { ALL_SURFACES, DESTINATIONS, TABS, locateSurface, resolveTabId, unifiedSearch } from './navigation';
+import { APP_LABELS } from '../crewos/core/types';
 
 describe('navigation unifiée (régression qualité)', () => {
   it('expose les sections principales sans les exclusions de Lorenzo', () => {
     const labels = DESTINATIONS.map((d) => d.label).join(' ');
-    expect(labels).toMatch(/Studio/); expect(labels).toMatch(/Agents|Brain/);
+    expect(labels).toBe('Écouter Créer Studio Bibliothèque Plus');
     expect(labels).not.toMatch(/LyricLab|AcousticRoom|ChallengeRoom|Marketplace/i);
-    expect(DESTINATIONS.length).toBeGreaterThanOrEqual(8);
+    expect(DESTINATIONS.length).toBe(5);
     for (const d of DESTINATIONS) expect(d.surfaces.length).toBeGreaterThan(0);
   });
   it('recherche vide = aucun résultat, pas de crash', () => {
@@ -44,7 +45,7 @@ describe('recherche globale : accents, classement, focus', () => {
     const hits = unifiedSearch('basse', workspace, project);
     expect(hits.find((h) => h.trackId === 't1')).toBeTruthy();
     const vault = unifiedSearch('samplevault', workspace, project);
-    expect(vault.filter((h) => h.label === 'SampleVault')).toHaveLength(1);
+    expect(vault.filter((h) => h.label === 'Samples')).toHaveLength(1);
   });
 });
 
@@ -54,8 +55,8 @@ describe('nouveautés découvrables en 1 tap (lot UX)', () => {
   const cases: Array<[string, string, string]> = [
     // [requête tapée, libellé attendu, ancre du panneau]
     ['album', 'Album automatique', 'panneau-album'],
-    ['fusion', 'Fusion de genres', 'panneau-fusion'],
-    ['sous-genre', 'Sous-genres et humeur', 'panneau-sousgenres'],
+    ['fusion', 'Fusion de genres (avancé)', 'panneau-fusion'],
+    ['sous-genre', 'Genre et sous-genre (avancé)', 'panneau-sousgenres'],
     ['radio', 'Radio personnelle', 'panneau-radio'],
     ['discussion', 'Discussion avec la crew', 'panneau-discussion'],
     ['cours', 'Cours de la crew', 'panneau-cours'],
@@ -79,7 +80,7 @@ describe('nouveautés découvrables en 1 tap (lot UX)', () => {
   it('chaque nouveauté a une entrée de navigation directe (pas seulement la recherche)', () => {
     const labels = DESTINATIONS.flatMap((d) => d.surfaces.map((s) => s.label));
     for (const label of [
-      'Album automatique', 'Fusion de genres', 'Sous-genres et humeur', 'Radio personnelle',
+      'Album automatique', 'Fusion de genres (avancé)', 'Genre et sous-genre (avancé)', 'Radio personnelle',
       'Discussion avec la crew', 'Cours de la crew', 'Relais collab chiffré',
       'Sauvegarde scellée', 'Sortie pro', 'Santé auditive',
       'Téléchargements automatiques', 'A/B aveugle + série',
@@ -89,5 +90,41 @@ describe('nouveautés découvrables en 1 tap (lot UX)', () => {
     const anchors = DESTINATIONS.flatMap((d) => d.surfaces.map((s) =>
       s.surface.kind === 'unified' ? undefined : s.surface.anchor)).filter(Boolean);
     expect(new Set(anchors).size).toBe(anchors.length);
+  });
+});
+
+describe('refonte A : zéro fonction perdue, profondeur 2', () => {
+  it('95 surfaces, chacune dans un seul groupe d’un seul onglet, libellés uniques', () => {
+    expect(ALL_SURFACES).toHaveLength(95);
+    expect(new Set(ALL_SURFACES.map((e) => e.label)).size).toBe(95);
+    for (const t of TABS) {
+      expect(t.groups.length, t.id).toBeGreaterThan(0);
+      for (const g of t.groups) expect(g.surfaces.length, `${t.id}/${g.label}`).toBeGreaterThan(0);
+    }
+  });
+  it('couverture 68/68 AppId CrewOS + 12/12 vues BeatCrew', () => {
+    const apps = new Set(ALL_SURFACES.filter((e) => e.surface.kind === 'crewos')
+      .map((e) => (e.surface as { app: string }).app));
+    for (const id of Object.keys(APP_LABELS)) expect(apps.has(id), id).toBe(true);
+    expect(apps.size).toBe(68);
+    const views = new Set(ALL_SURFACES.filter((e) => e.surface.kind === 'beatcrew')
+      .map((e) => (e.surface as { view: string }).view));
+    expect(views).toEqual(new Set(['agents', 'sequencer', 'pianoroll', 'pads', 'sampler', 'song',
+      'versions', 'mixer', 'project', 'crewos', 'studio', 'settings']));
+  });
+  it('chaque surface se localise dans son onglet ; anciens ids remappés', () => {
+    for (const e of ALL_SURFACES) expect(locateSurface(e.surface).entry?.label).toBe(e.label);
+    expect(resolveTabId('accueil')).toBe('ecouter');
+    expect(resolveTabId('agents')).toBe('creer');
+    expect(resolveTabId('mix')).toBe('studio');
+    expect(resolveTabId('reglages')).toBe('plus');
+    expect(resolveTabId('inconnu')).toBe('ecouter');
+  });
+  it('recherche FR des modules autrefois cachés (34 surfaces inf4)', () => {
+    const ws = { samples: [], ideas: [], notes: [], releases: [] } as never;
+    const pr = { name: 'X', tracks: [] } as never;
+    for (const q of ['groove', 'jam', 'clip promo', 'pochette', 'synchro lan', 'controle xiaomi', 'archive']) {
+      expect(unifiedSearch(q, ws, pr).length, q).toBeGreaterThan(0);
+    }
   });
 });

@@ -7,7 +7,7 @@ export const UNIFIED_NAVIGATE_EVENT = 'crewos-beatcrew:navigate';
 export interface UnifiedNavigateDetail {
   /** vue BeatCrew demandée (sequencer, song, pads, agents, mixer…) */
   beatView?: string;
-  /** destination unifiée demandée (accueil, studio, mix, agents…) */
+  /** onglet demandé (ecouter, creer, studio, bibliotheque, plus ; anciens ids remappés) */
   destId?: string;
   /** ancre de panneau dans la destination (panneau-sante, panneau-album…) */
   anchor?: string;
@@ -20,8 +20,8 @@ export function requestUnifiedNavigate(detail: UnifiedNavigateDetail): void {
 
 /** Destination unifiée qui héberge une vue BeatCrew. */
 export function destForBeatView(view: string): string {
-  if (view === 'agents') return 'agents';
-  if (view === 'mixer' || view === 'song') return 'mix';
-  if (view === 'project') return 'accueil';
+  if (view === 'agents') return 'creer';
+  if (view === 'project' || view === 'crewos') return 'ecouter';
+  if (view === 'settings' || view === 'studio') return 'plus';
   return 'studio';
 }
