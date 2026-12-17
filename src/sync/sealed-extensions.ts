@@ -40,9 +40,16 @@ export function sealedInventory(sealed: string, now = Date.now()): SealedInvento
   const kinds = doc.wraps.map((w) => (w as { kind?: unknown }).kind);
   const hasPassphrase = kinds.includes('passphrase');
   const hasRecoveryCode = kinds.includes('recovery');
-  const createdAt = typeof doc.createdAt === 'number' ? doc.createdAt : undefined;
+  if (!hasPassphrase && !hasRecoveryCode) {
+    return {
+      ok: false, hasPassphrase, hasRecoveryCode, sizeBytes,
+      lines: [], error: 'Enveloppe sans moyen d’ouverture reconnu (ni passphrase ni code de secours) : restauration impossible, re-scelle depuis l’appareil d’origine.',
+    };
+  }
+  const createdAt = typeof doc.createdAt === 'number' && Number.isFinite(doc.createdAt) && doc.createdAt > 0
+    ? doc.createdAt : undefined;
   const ageDays = createdAt ? Math.max(0, Math.floor((now - createdAt) / 86_400_000)) : undefined;
-  const label = typeof doc.label === 'string' ? doc.label : 'sauvegarde';
+  const label = typeof doc.label === 'string' && doc.label.trim() ? doc.label.trim().slice(0, 120) : 'sauvegarde';
   const lines = [
     `« ${label} »${createdAt ? ` du ${new Date(createdAt).toLocaleDateString('fr-FR')}` : ''}${ageDays !== undefined ? ` (il y a ${ageDays} jour(s))` : ''}, ${(sizeBytes / 1024 / 1024).toFixed(1)} Mo.`,
     hasPassphrase && hasRecoveryCode
@@ -53,6 +60,9 @@ export function sealedInventory(sealed: string, now = Date.now()): SealedInvento
   ];
   if (ageDays !== undefined && ageDays > 30) {
     lines.push('Sauvegarde de plus de 30 jours : les morceaux récents n’y sont pas. Re-scelle une version fraîche.');
+  }
+  if (createdAt !== undefined && createdAt > now + 86_400_000) {
+    lines.push('Date de création dans le futur : horloge de l’appareil d’origine probablement fausse, âge non fiable.');
   }
   return { ok: true, label, createdAt, ageDays, hasPassphrase, hasRecoveryCode, sizeBytes, lines };
 }
@@ -107,8 +117,16 @@ export interface CopyVerdict {
  * Règle 3-2-1 adaptée à Lorenzo : 3 copies, 2 supports, 1 hors du
  * logement (ou cloud chiffré — l'enveloppe est déjà chiffrée).
  */
-export function copiesVerdict(copies: Array<{ where: string; medium: string; offsite: boolean }>): CopyVerdict {
-  const mediums = new Set(copies.map((c) => c.medium));
+export function copiesVerdict(rawCopies: Array<{ where: string; medium: string; offsite: boolean }>): CopyVerdict {
+  // La même copie déclarée trois fois ne fait pas une règle 3-2-1.
+  const seen = new Set<string>();
+  const copies = rawCopies.filter((c) => {
+    const key = `${c.where.trim().toLowerCase()}|${c.medium.trim().toLowerCase()}`;
+    if (seen.has(key)) return false;
+    seen.add(key);
+    return true;
+  });
+  const mediums = new Set(copies.map((c) => c.medium.trim().toLowerCase()));
   const offsite = copies.some((c) => c.offsite);
   const lines: string[] = [];
   if (copies.length >= 3 && mediums.size >= 2 && offsite) {

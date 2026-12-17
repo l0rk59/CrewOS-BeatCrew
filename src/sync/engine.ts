@@ -14,6 +14,8 @@
 // mêmes manifests/chunks sans changer le moteur — il n'existe pas encore
 // et rien ici ne prétend le contraire.
 
+import { base64ToBytes, bytesToBase64 } from '../core/base64';
+
 // ------------------------------------------------------------------ SHA-256
 // Implémentation synchrone (WebCrypto est asynchrone, le moteur doit
 // pouvoir vérifier une version dans une transaction IndexedDB).
@@ -387,21 +389,7 @@ export class ChunkReceiver {
   }
 }
 
-export function bytesToBase64(bytes: Uint8Array): string {
-  let bin = '';
-  const step = 0x8000;
-  for (let i = 0; i < bytes.length; i += step) {
-    bin += String.fromCharCode(...bytes.subarray(i, i + step));
-  }
-  return btoa(bin);
-}
-
-export function base64ToBytes(b64: string): Uint8Array {
-  const bin = atob(b64.replace(/\s/g, ''));
-  const out = new Uint8Array(bin.length);
-  for (let i = 0; i < bin.length; i++) out[i] = bin.charCodeAt(i);
-  return out;
-}
+export { base64ToBytes, bytesToBase64 } from '../core/base64';
 
 /**
  * Transfert de versions d'un store à l'autre par chunks, avec coupure

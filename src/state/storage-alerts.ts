@@ -7,6 +7,7 @@
 // console.warn — jamais nulle part.
 
 import { quarantineRaw, type QuarantineStorage } from './quarantine';
+import { defaultLocalStorage as defaultStorage } from '../core/util';
 
 export type StorageAlertHandler = (message: string) => void;
 
@@ -37,13 +38,6 @@ export function resetStorageAlertDedupe(): void {
   lastAlertAt.clear();
 }
 
-function defaultStorage(): QuarantineStorage | null {
-  try {
-    return typeof localStorage !== 'undefined' ? localStorage : null;
-  } catch {
-    return null;
-  }
-}
 
 /**
  * Écrit une valeur texte ; renvoie false + alerte si le quota refuse.

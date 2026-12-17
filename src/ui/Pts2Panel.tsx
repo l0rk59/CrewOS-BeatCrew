@@ -14,7 +14,7 @@ import {
   sensorAvailability, SensorInstrument, tiltPitch, type TiltParams,
 } from '../audio/sensors';
 import { pickFile } from '../platform';
-import { generateAlbum, generateBeat, openStoredProject, stopCrew } from '../state/session';
+import { generateAlbum, generateBeat, openStoredProject, rateStoredProject, stopCrew } from '../state/session';
 import { useStore } from '../state/store';
 import { ALL_MUSIC_BLUEPRINTS } from '../unified/musicBlueprints';
 import { formatClock } from './format';
@@ -63,6 +63,11 @@ export function Pts2Panel({ genre, mood, energy, complexity }: Props) {
   const [albumTitle, setAlbumTitle] = useState('');
   const [exporting, setExporting] = useState('');
   const [savedAlbums, setSavedAlbums] = useState<Array<{ title: string; trackIds: string[] }>>([]);
+  const [albumVerdicts, setAlbumVerdicts] = useState<Record<string, boolean>>({});
+  const verdictAlbumTrack = (id: string, liked: boolean) =>
+    void rateStoredProject(id, liked).then((effective) => {
+      if (effective !== undefined) setAlbumVerdicts((v) => ({ ...v, [id]: effective }));
+    });
   useEffect(() => {
     let alive = true;
     void import('../state/album-export')
@@ -290,7 +295,7 @@ export function Pts2Panel({ genre, mood, energy, complexity }: Props) {
   return (
     <section className="pts2" aria-label="Album, fusion, téléphone-instrument, fredonné et tapé">
       <div className="pts2-grid">
-        <article className="card pts2-card">
+        <article className="card pts2-card" id="panneau-album" tabIndex={-1} aria-label="Album automatique">
           <h3>Album complet automatique</h3>
           <p className="tiny muted">
             8 à 12 titres cohérents décidés seuls : arc ouverture → sommets → interludes →
@@ -332,14 +337,27 @@ export function Pts2Panel({ genre, mood, energy, complexity }: Props) {
             </p>
             <ol className="pts2-tracklist">
               {albumTracks.map((t) => (
-                <li key={t.id}>
-                  <button className="chip" disabled={!t.saved} onClick={() => void openStoredProject(t.id)} title={t.saved ? 'Ouvrir ce titre' : 'Non sauvegardé'}>
+                <li key={t.id} className="pts2-track-row">
+                  <button className="chip pts2-track-open" disabled={!t.saved} onClick={() => void openStoredProject(t.id)} title={t.saved ? 'Ouvrir ce titre' : 'Non sauvegardé'}>
                     {t.name.replace(/^.*— /, '')} · {t.role}{t.saved ? '' : ' (non sauvegardé)'}
                   </button>
+                  {t.saved && (
+                    <span className="pts2-verdicts">
+                      {([[true, 'Garder'], [false, 'Pas pour moi']] as const).map(([liked, label]) => (
+                        <button key={label} className={`chip ${albumVerdicts[t.id] === liked ? 'on' : ''}`}
+                          aria-pressed={albumVerdicts[t.id] === liked}
+                          onClick={() => verdictAlbumTrack(t.id, liked)}>{label}</button>
+                      ))}
+                    </span>
+                  )}
                 </li>
               ))}
             </ol>
+            <p className="tiny muted">Rien n’est supprimé.</p>
             </>
+          )}
+          {albumTracks.length === 0 && savedAlbums.length === 0 && (
+            <p className="tiny muted">Aucun album pour l’instant.</p>
           )}
           {savedAlbums.length > 0 && (
             <div className="row wrap" role="group" aria-label="Albums dans Mes projets">
@@ -354,7 +372,7 @@ export function Pts2Panel({ genre, mood, energy, complexity }: Props) {
           )}
         </article>
 
-        <article className="card pts2-card">
+        <article className="card pts2-card" id="panneau-fusion" tabIndex={-1} aria-label="Fusion de genres">
           <h3>Fusion de genres au curseur</h3>
           <p className="tiny muted">
             {genreLabel} × une autre source, dosée. Genre × genre : profils interpolés
@@ -397,8 +415,9 @@ export function Pts2Panel({ genre, mood, energy, complexity }: Props) {
             })}
           </div>
           <DosageSlider labelA={genreLabel} labelB={fusionLabelB} mix={fusionMix} onChange={setFusionMix} />
-          <button className="btn primary" disabled={busy} onClick={startFusion}>
-            Générer la fusion {genreLabel} × {fusionLabelB}
+          <button className="btn primary" disabled={busy} onClick={startFusion}
+            title={busy ? 'Équipe déjà au travail' : undefined}>
+            {busy ? 'Équipe au travail…' : `Générer la fusion ${genreLabel} × ${fusionLabelB}`}
           </button>
           <p className="tiny muted">Aussi au prompt : « flamenco × trap », « drill + raga 70 % ».</p>
         </article>
