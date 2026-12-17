@@ -3,11 +3,12 @@
 import { strFromU8, strToU8, unzipSync, zipSync } from 'fflate';
 import type { AudioData, Project, SampleMeta } from '../core/types';
 import { normalizeProject } from '../core/project';
-import { keyShort } from '../core/theory';
 import type { PlayMode } from '../core/timeline';
 import { decodeWav, encodeWav, type WavInfo } from '../audio/dsp/wav';
 import { projectToMidi } from '../audio/midi';
-import { renderProject, renderStems } from '../audio/engine/render';
+import { projectToMusicXml } from '../audio/musicxml';
+import { dawManifest, dawReadme } from '../audio/daw-bundle';
+import { renderProject, renderStemGroups, renderStems } from '../audio/engine/render';
 import { samples } from '../audio/samples';
 import { decodeAudioBytes, decodeAudioFile } from '../audio/io';
 import { saveFile } from '../platform';
@@ -15,7 +16,11 @@ import { detectWatermark, embedWatermark, type WatermarkResult } from '../audio/
 import { encodeMp3 } from '../audio/mp3';
 import { approximateTruePeakDb, gainStageToCeiling } from '../audio/dsp/excellence';
 import { encodeFlac, encodeOggFlac, type FlacBitDepth } from '../audio/flac';
-import { applyLoudnessPreset, type LoudnessPresetId } from '../audio/loudness-presets';
+import { applyLoudnessPreset, type AnyLoudnessPresetId, type LoudnessPresetId } from '../audio/loudness-presets';
+import { buildOneTapBundle, type OneTapReport } from '../audio/one-tap';
+import { keyLabel, keyShort } from '../core/theory';
+import { buildProBundle, type ProBundle } from '../release/pro';
+import { defaultContributors } from '../integration/module-executors';
 import { referencedSampleIds } from './sample-gc';
 
 /**
@@ -89,6 +94,7 @@ export function baseName(p: Project): string {
 export function wavInfo(p: Project, part?: string): WavInfo {
   return {
     title: part ? `${p.name} — ${part}` : p.name,
+    artist: 'Lorenzo',
     genre: p.genre,
     software: 'BeatCrew',
     comment: 'Créé avec BeatCrew : composition générée avec l’assistance d’agents d’IA (AI-generated content), puis éditable par l’utilisateur.',
@@ -147,7 +153,7 @@ export async function exportMp3(
   const ceiling = Math.min(-1, Math.max(-12, p.master.ceiling ?? -1));
   const audio = await renderMarked(p, mode, patternId, onWarning, ceiling, onInfo);
   const info = wavInfo(p);
-  const bytes = await encodeMp3(audio, 320, { title: info.title, genre: info.genre, software: info.software, comment: info.comment, date: info.date, aiGenerated: true });
+  const bytes = await encodeMp3(audio, 320, { title: info.title, artist: info.artist, genre: info.genre, software: info.software, comment: info.comment, date: info.date, aiGenerated: true, bpm: p.bpm, musicalKey: keyShort(p.key) });
   return saveFile(`${baseName(p)}${mode === 'pattern' ? ` (${PATTERN_EXPORT_LABEL})` : ''}.mp3`, bytes, 'audio/mpeg');
 }
 
@@ -180,11 +186,15 @@ async function toRate(audio: AudioData, rate: number): Promise<AudioData> {
   return { sampleRate: rate, channels: Array.from({ length: out.numberOfChannels }, (_, i) => out.getChannelData(i).slice()) };
 }
 
-export async function exportStems(
+/**
+ * Fichiers stems (WAV marqués, gain commun anti-clipping) : partagés par
+ * l'export stems seul et le bundle DAW pro, pour qu'ils disent la même chose.
+ */
+async function stemsFiles(
   p: Project, mode: PlayMode, patternId: string | undefined,
   onProgress?: (done: number, total: number) => void,
   onWarning?: (message: string) => void,
-): Promise<string | null> {
+): Promise<{ files: Record<string, Uint8Array>; trimDb: number; renderWarning: string | null; count: number }> {
   let renderWarning: string | null = null;
   const stems = await renderStems(p, {
     mode, patternId, loops: mode === 'pattern' ? 2 : 1, sampleRate: 44100, tail: 2,
@@ -196,20 +206,107 @@ export async function exportStems(
   const worstTp = Math.max(...marked.map((a) => approximateTruePeakDb(a)), -Infinity);
   const trimDb = Number.isFinite(worstTp) && worstTp > -1 ? -1 - worstTp : 0;
   const files: Record<string, Uint8Array> = {};
-  files['LISEZ-MOI stems.txt'] = strToU8(
-    `${p.name} — stems BeatCrew\nMode : ${mode === 'pattern' ? PATTERN_EXPORT_LABEL : 'morceau complet + queue 2 s'}\n`
-    + `${STEMS_EXPORT_NOTE}\nChaque fichier porte le filigrane IA BeatCrew.\n`
-    + (trimDb < 0 ? `Gain commun appliqué à tous les stems : ${trimDb.toFixed(1)} dB (plafond -1 dBTP approximatif, équilibre préservé).\n` : '')
-    + (renderWarning ? `${renderWarning}\n` : ''),
-  );
   stems.forEach((s, i) => {
     const audio = trimDb < 0
       ? { sampleRate: marked[i].sampleRate, channels: marked[i].channels.map((ch) => Float32Array.from(ch, (x) => x * Math.pow(10, trimDb / 20))) }
       : marked[i];
     files[`${String(i + 1).padStart(2, '0')} ${safeName(s.track.name)}.wav`] = encodeWav(audio, 24, wavInfo(p, s.track.name));
   });
+  return { files, trimDb, renderWarning, count: stems.length };
+}
+
+export async function exportStems(
+  p: Project, mode: PlayMode, patternId: string | undefined,
+  onProgress?: (done: number, total: number) => void,
+  onWarning?: (message: string) => void,
+): Promise<string | null> {
+  const { files: stemWavs, trimDb, renderWarning } = await stemsFiles(p, mode, patternId, onProgress, onWarning);
+  const files: Record<string, Uint8Array> = {};
+  files['LISEZ-MOI stems.txt'] = strToU8(
+    `${p.name} — stems BeatCrew\nMode : ${mode === 'pattern' ? PATTERN_EXPORT_LABEL : 'morceau complet + queue 2 s'}\n`
+    + `${STEMS_EXPORT_NOTE}\nChaque fichier porte le filigrane IA BeatCrew.\n`
+    + (trimDb < 0 ? `Gain commun appliqué à tous les stems : ${trimDb.toFixed(1)} dB (plafond -1 dBTP approximatif, équilibre préservé).\n` : '')
+    + (renderWarning ? `${renderWarning}\n` : ''),
+  );
+  Object.assign(files, stemWavs);
   const zip = zipSync(files, { level: 0 });
   return saveFile(`${baseName(p)} (stems).zip`, zip, 'application/zip');
+}
+
+/** Partition MusicXML (MuseScore/Finale/Sibelius/Dorico), quantifiée. */
+export async function exportMusicXml(p: Project, mode: PlayMode, patternId?: string): Promise<string | null> {
+  return saveFile(
+    `${baseName(p)} (partition).musicxml`,
+    strToU8(projectToMusicXml(p, mode, patternId)),
+    'application/vnd.recordare.musicxml+xml',
+  );
+}
+
+/**
+ * Bundle DAW pro : stems alignés + MIDI global et par piste +
+ * partition MusicXML + projet .beatcrew + mode d'emploi + manifeste
+ * SHA-256 vérifiable. Tout est rendu sur l'appareil, rien ne part.
+ */
+export async function exportDawBundle(
+  p: Project, mode: PlayMode, patternId: string | undefined,
+  onProgress?: (done: number, total: number) => void,
+  onWarning?: (message: string) => void,
+): Promise<string | null> {
+  const { files: stemWavs, trimDb, renderWarning } = await stemsFiles(p, mode, patternId, onProgress, onWarning);
+  const files: Record<string, Uint8Array> = {};
+  for (const [name, data] of Object.entries(stemWavs)) files[`stems/${name}`] = data;
+  files['midi/morceau.mid'] = projectToMidi(p, mode, patternId);
+  p.tracks.forEach((track, i) => {
+    const single: Project = { ...p, tracks: [track] };
+    try {
+      files[`midi/pistes/${String(i + 1).padStart(2, '0')} ${safeName(track.name)}.mid`] =
+        projectToMidi(single, mode, patternId);
+    } catch { /* piste sans notes exportables : le MIDI global reste la référence */ }
+  });
+  files['partition.musicxml'] = strToU8(projectToMusicXml(p, mode, patternId));
+  files['projet.beatcrew'] = packProject(p);
+  files['LISEZ-MOI DAW.txt'] = strToU8(
+    dawReadme(p, mode, STEMS_EXPORT_NOTE)
+    + (trimDb < 0 ? `Gain commun appliqué à tous les stems : ${trimDb.toFixed(1)} dB (plafond -1 dBTP approximatif, équilibre préservé).\n` : '')
+    + (renderWarning ? `${renderWarning}\n` : ''),
+  );
+  files['manifest.json'] = strToU8(dawManifest(p, files));
+  const zip = zipSync(files, { level: 0 });
+  return saveFile(`${baseName(p)} (bundle DAW).zip`, zip, 'application/zip');
+}
+
+/** Stems par famille musicale (batterie/basse/musique/voix-samples/FX), ZIP WAV 24 bits. */
+export async function exportStemGroups(
+  p: Project, mode: PlayMode, patternId: string | undefined,
+  onProgress?: (done: number, total: number) => void,
+  onWarning?: (message: string) => void,
+): Promise<string | null> {
+  let renderWarning: string | null = null;
+  const groups = await renderStemGroups(p, {
+    mode, patternId, loops: mode === 'pattern' ? 2 : 1, sampleRate: 44100, tail: 2,
+    onWarning: (message) => { renderWarning = message; onWarning?.(message); },
+  }, onProgress);
+  if (!groups.length) throw new Error('Aucune piste à séparer en stems dans ce projet.');
+  const marked = groups.map((g) => embedWatermark(g.audio));
+  const worstTp = Math.max(...marked.map((a) => approximateTruePeakDb(a)), -Infinity);
+  const trimDb = Number.isFinite(worstTp) && worstTp > -1 ? -1 - worstTp : 0;
+  const files: Record<string, Uint8Array> = {};
+  files['LISEZ-MOI stems groupes.txt'] = strToU8(
+    `${p.name} — stems par famille BeatCrew\nMode : ${mode === 'pattern' ? PATTERN_EXPORT_LABEL : 'morceau complet + queue 2 s'}\n`
+    + 'Un fichier par famille (batterie, basse, musique, voix/samples, FX), mix de pistes inclus, '
+    + 'SANS traitement master : leur somme ne reproduit donc pas exactement le WAV du morceau.\n'
+    + groups.map((g) => `${g.group.label} : ${g.group.trackNames.join(', ')}`).join('\n') + '\n'
+    + 'Chaque fichier porte le filigrane IA BeatCrew.\n'
+    + (trimDb < 0 ? `Gain commun appliqué à tous les groupes : ${trimDb.toFixed(1)} dB (plafond -1 dBTP approximatif, équilibre préservé).\n` : '')
+    + (renderWarning ? `${renderWarning}\n` : ''),
+  );
+  groups.forEach((g, i) => {
+    const audio = trimDb < 0
+      ? { sampleRate: marked[i].sampleRate, channels: marked[i].channels.map((ch) => Float32Array.from(ch, (x) => x * Math.pow(10, trimDb / 20))) }
+      : marked[i];
+    files[`${String(i + 1).padStart(2, '0')} ${safeName(g.group.label)}.wav`] = encodeWav(audio, 24, wavInfo(p, g.group.label));
+  });
+  return saveFile(`${baseName(p)} (stems groupes).zip`, zipSync(files, { level: 0 }), 'application/zip');
 }
 
 export type LosslessFormat = 'flac' | 'ogg';
@@ -232,7 +329,12 @@ export async function exportLossless(
     onInfo?.(applied.report.message);
   }
   const bits = opts.bits ?? 16;
-  const bytes = format === 'flac' ? encodeFlac(audio, bits) : encodeOggFlac(audio, bits);
+  const info = wavInfo(p);
+  const meta = {
+    title: info.title, artist: info.artist, genre: info.genre, date: info.date,
+    comment: info.comment, bpm: p.bpm, musicalKey: keyShort(p.key), aiGenerated: true,
+  };
+  const bytes = format === 'flac' ? encodeFlac(audio, bits, meta) : encodeOggFlac(audio, bits, 'BeatCrew', meta);
   const label = format === 'flac' ? 'flac' : 'ogg';
   return saveFile(
     `${baseName(p)}${mode === 'pattern' ? ` (${PATTERN_EXPORT_LABEL})` : ''}.${label}`,
@@ -411,4 +513,55 @@ export async function importAudio(files: File[]): Promise<SampleMeta[]> {
     out.push(samples.add(data, { name: f.name.replace(/\.[^.]+$/, '').slice(0, 200) || 'Sample', source: 'import' }));
   }
   return out;
+}
+
+/**
+ * Export un tap : un geste, le bundle complet vérifié (WAV 24 + MP3 320 +
+ * FLAC + pochette générée + manifeste) au niveau de la plateforme choisie.
+ * Rendu + filigrane IA comme les autres exports, puis buildOneTapBundle
+ * relit et mesure chaque fichier avant livraison.
+ */
+export async function exportOneTap(
+  p: Project,
+  platform: AnyLoudnessPresetId = 'spotify',
+  onWarning?: (message: string) => void,
+  onInfo?: (message: string) => void,
+): Promise<{ where: string | null; report: OneTapReport }> {
+  const audio = await renderMarked(p, 'song', undefined, onWarning, null, onInfo);
+  const info = wavInfo(p);
+  const bundle = await buildOneTapBundle(audio, {
+    title: p.name, artist: info.artist ?? 'Lorenzo', genre: p.genre,
+    bpm: p.bpm, musicalKey: keyShort(p.key), date: info.date,
+  }, platform, (label) => onInfo?.(label));
+  onInfo?.(bundle.report.message);
+  const where = await saveFile(
+    `${baseName(p)} (export un tap ${bundle.report.platform}).zip`,
+    bundle.zip, 'application/zip',
+  );
+  return { where, report: bundle.report };
+}
+
+/**
+ * Sortie pro (point 6) en un geste : bundle prêt à publier automatique
+ * (un tap vérifié + pochette 3000 + promo GIF + droits/splits + checklist).
+ * Métadonnées remplies depuis le projet ; ISRC absent dit honnêtement.
+ */
+export async function exportProRelease(
+  p: Project,
+  platform: AnyLoudnessPresetId = 'spotify',
+  onWarning?: (message: string) => void,
+  onInfo?: (message: string) => void,
+): Promise<{ where: string | null; bundle: ProBundle }> {
+  const audio = await renderMarked(p, 'song', undefined, onWarning, null, onInfo);
+  const bundle = await buildProBundle(audio, {
+    title: p.name, artist: 'Lorenzo', genre: p.genre, bpm: p.bpm,
+    musicalKey: keyShort(p.key), keyLabel: keyLabel(p.key),
+    composer: 'Lorenzo', producer: 'Lorenzo',
+    samplesToClear: (p.library ?? []).map((id) => `sample ${id}`),
+  }, defaultContributors(p), platform, (label) => onInfo?.(label));
+  onInfo?.(bundle.message);
+  const where = await saveFile(
+    `${baseName(p)} (sortie pro).zip`, bundle.zip, 'application/zip',
+  );
+  return { where, bundle };
 }
