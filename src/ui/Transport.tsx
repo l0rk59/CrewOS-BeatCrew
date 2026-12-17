@@ -5,6 +5,7 @@ import { useStore } from '../state/store';
 import { startPlayback } from '../state/session';
 import { fmtPos, usePlayhead } from './hooks';
 import { Icon } from './Icon';
+import { Tgl } from './Chip';
 
 /**
  * Lecture / pause / reprise, honnête sur l'état réel du moteur :
@@ -107,8 +108,8 @@ export function Transport() {
         <Icon name="stop" />
       </button>
       <div className="seg" role="group" aria-label="Mode de lecture">
-        <button className={playMode === 'pattern' ? 'on' : ''} aria-pressed={playMode === 'pattern'} onClick={() => switchMode('pattern')}>Pattern</button>
-        <button className={playMode === 'song' ? 'on' : ''} aria-pressed={playMode === 'song'} onClick={() => switchMode('song')}>Morceau</button>
+        <Tgl on={playMode === 'pattern'} onClick={() => switchMode('pattern')}>Pattern</Tgl>
+        <Tgl on={playMode === 'song'} onClick={() => switchMode('song')}>Morceau</Tgl>
       </div>
       {playMode === 'pattern' && (
         <select value={patternId} onChange={(e) => pickPattern(e.target.value)} aria-label="Pattern" style={{ maxWidth: 150 }}>

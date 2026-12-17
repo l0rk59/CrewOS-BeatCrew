@@ -19,6 +19,7 @@ import { useStore } from '../state/store';
 import { ALL_MUSIC_BLUEPRINTS } from '../unified/musicBlueprints';
 import { formatClock } from './format';
 import './pts2.css';
+import { Chip } from './Chip';
 
 interface Props {
   genre: string;
@@ -303,13 +304,13 @@ export function Pts2Panel({ genre, mood, energy, complexity }: Props) {
             produit puis sauvegardé dans Mes projets. Le premier s’ouvre et joue.
           </p>
           <div className="row wrap" role="group" aria-label="Nombre de titres">
-            <button className={`chip ${albumCount === 0 ? 'on' : ''}`} aria-pressed={albumCount === 0} onClick={() => setAlbumCount(0)}>Auto (agents)</button>
+            <Chip on={albumCount === 0} onClick={() => setAlbumCount(0)}>Auto (agents)</Chip>
             {[8, 10, 12].map((n) => (
-              <button key={n} className={`chip ${albumCount === n ? 'on' : ''}`} aria-pressed={albumCount === n} onClick={() => setAlbumCount(n)}>{n} titres</button>
+              <Chip key={n} on={albumCount === n} onClick={() => setAlbumCount(n)}>{n} titres</Chip>
             ))}
-            <button className={`chip ${albumFusion ? 'on' : ''}`} aria-pressed={albumFusion} onClick={() => setAlbumFusion(!albumFusion)}>
+            <Chip on={albumFusion} onClick={() => setAlbumFusion(!albumFusion)}>
               Album en fusion {genreLabel} × {fusionLabelB} ({Math.round(fusionMix * 100)} %)
-            </button>
+            </Chip>
           </div>
           {busy ? (
             <button className="btn danger" onClick={() => stopCrew()}>
@@ -344,9 +345,8 @@ export function Pts2Panel({ genre, mood, energy, complexity }: Props) {
                   {t.saved && (
                     <span className="pts2-verdicts">
                       {([[true, 'Garder'], [false, 'Pas pour moi']] as const).map(([liked, label]) => (
-                        <button key={label} className={`chip ${albumVerdicts[t.id] === liked ? 'on' : ''}`}
-                          aria-pressed={albumVerdicts[t.id] === liked}
-                          onClick={() => verdictAlbumTrack(t.id, liked)}>{label}</button>
+                        <Chip key={label} on={albumVerdicts[t.id] === liked}
+                          onClick={() => verdictAlbumTrack(t.id, liked)}>{label}</Chip>
                       ))}
                     </span>
                   )}
@@ -432,8 +432,8 @@ export function Pts2Panel({ genre, mood, energy, complexity }: Props) {
               : ' Capteurs exposés ici ; seuils et latence à valider sur ton Xiaomi dans l’app installée.'}
           </p>
           <div className="row wrap" role="group" aria-label="Mode de frappe">
-            <button className={`chip ${sensorMode === 'kit' ? 'on' : ''}`} aria-pressed={sensorMode === 'kit'} onClick={() => setSensorMode('kit')}>Secousse = kit</button>
-            <button className={`chip ${sensorMode === 'melodie' ? 'on' : ''}`} aria-pressed={sensorMode === 'melodie'} onClick={() => setSensorMode('melodie')}>Secousse = mélodie</button>
+            <Chip on={sensorMode === 'kit'} onClick={() => setSensorMode('kit')}>Secousse = kit</Chip>
+            <Chip on={sensorMode === 'melodie'} onClick={() => setSensorMode('melodie')}>Secousse = mélodie</Chip>
           </div>
           <div className="row wrap">
             <button className={`btn ${sensorOn ? 'danger' : 'primary'}`} onClick={() => void toggleSensors()}>
@@ -453,9 +453,8 @@ export function Pts2Panel({ genre, mood, energy, complexity }: Props) {
             <span className="val">{tilt ? `filtre ${Math.round(tilt.filter01 * 100)} % · pan ${tilt.pan.toFixed(2)}` : 'neutre'}</span>
           </div>
           <div className="row wrap">
-            <button
-              className={`chip ${gestureRec ? 'on' : ''}`}
-              aria-pressed={gestureRec}
+            <Chip
+              on={gestureRec}
               onClick={() => {
                 if (gestureRec) {
                   gestureRecRef.current = false;
@@ -479,7 +478,7 @@ export function Pts2Panel({ genre, mood, energy, complexity }: Props) {
               }}
             >
               {gestureRec ? 'Arrêter et orchestrer les secousses' : 'Enregistrer les secousses → pattern'}
-            </button>
+            </Chip>
           </div>
           <p className="tiny muted">
             {hits} frappe(s) jouée(s). Si une automation master dessinée joue, elle prime

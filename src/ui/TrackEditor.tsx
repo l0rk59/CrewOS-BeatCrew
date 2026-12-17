@@ -6,11 +6,12 @@ import { midiToName } from '../core/theory';
 import { engine } from '../audio/engine/engine';
 import { useStore } from '../state/store';
 import { useBanks, useSamples } from './hooks';
-import type { BankInfo } from '../audio/banks';
+import { banks, type BankInfo } from '../audio/banks';
 import { GM_DRUMS, GM_DRUM_NAMES } from '../audio/midi';
 import { confirmAction } from '../platform';
 import { Icon } from './Icon';
 import { AutomationEditor } from './AutomationEditor';
+import { Chip, Tgl } from './Chip';
 
 export function Slider(props: { label: string; value: number; min: number; max: number; step?: number; fmt?: (v: number) => string; onChange: (v: number) => void }) {
   const { label, value, min, max, step = 0.01, fmt, onChange } = props;
@@ -82,6 +83,11 @@ function Section({ title, children }: { title: string; children: ReactNode }) {
 export function TrackEditor({ track }: { track: Track }) {
   const list = useSamples();
   const bankList = useBanks();
+  const project = useStore((s) => s.project);
+  // étiquette honnête de la source sonore (enregistré / synthèse /
+  // repli si la banque est absente de cet appareil), discrète sous
+  // le nom de la piste — zéro nouvel onglet ni menu
+  const source = banks.soundSource(project, track.id);
   const id = track.id;
   const m = track.mixer;
   const pct = (v: number) => `${Math.round(v * 100)} %`;
@@ -122,6 +128,9 @@ export function TrackEditor({ track }: { track: Track }) {
         <button className="btn icon small" onClick={duplicate} title="Dupliquer" aria-label={`Dupliquer la piste ${track.name}`}><Icon name="copy" /></button>
         <button className="btn icon small danger" onClick={remove} title="Supprimer" aria-label={`Supprimer la piste ${track.name}`}><Icon name="trash" /></button>
       </div>
+      <p className="muted small" aria-label="Source du son de la piste">
+        Source du son : {source.label}
+      </p>
 
       <div className="grid2">
         {track.kind === 'drum' && track.drum && (
@@ -232,7 +241,7 @@ export function TrackEditor({ track }: { track: Track }) {
             <Slider label="Volume" value={track.synth.gain} min={-30} max={6} step={0.5} fmt={(v) => `${v} dB`} onChange={(v) => edit(id, 'sgain', (t) => { t.synth!.gain = v; })} />
             {!track.synth.model && !track.synth.bank && (
               <div className="row">
-                <button className={`chip ${track.synth.mono ? 'on' : ''}`} aria-pressed={track.synth.mono} onClick={() => edit(id, 'mono', (t) => { t.synth!.mono = !t.synth!.mono; })}>Mono</button>
+                <Chip on={track.synth.mono} onClick={() => edit(id, 'mono', (t) => { t.synth!.mono = !t.synth!.mono; })}>Mono</Chip>
                 {track.synth.mono && <Slider label="Glide" value={track.synth.glide} min={0} max={0.5} onChange={(v) => edit(id, 'glide', (t) => { t.synth!.glide = v; })} />}
               </div>
             )}
@@ -281,9 +290,9 @@ export function TrackEditor({ track }: { track: Track }) {
             </select>
             <div className="seg" role="group" aria-label="Mode du sampler">
               {(['oneshot', 'chromatic', 'slices'] as SamplerMode[]).map((mode) => (
-                <button key={mode} className={track.sampler!.mode === mode ? 'on' : ''} aria-pressed={track.sampler!.mode === mode} onClick={() => edit(id, 'mode', (t) => { t.sampler!.mode = mode; })}>
+                <Tgl key={mode} on={track.sampler!.mode === mode} onClick={() => edit(id, 'mode', (t) => { t.sampler!.mode = mode; })}>
                   {mode === 'oneshot' ? 'One-shot' : mode === 'chromatic' ? 'Chromatique' : `Chops (${track.sampler!.slices.length})`}
-                </button>
+                </Tgl>
               ))}
             </div>
             <Slider label="Transposer" value={track.sampler.pitch} min={-24} max={24} step={1} fmt={(v) => `${v > 0 ? '+' : ''}${v} dt`} onChange={(v) => edit(id, 'pitch', (t) => { t.sampler!.pitch = v; })} />
@@ -294,9 +303,9 @@ export function TrackEditor({ track }: { track: Track }) {
               <Slider label="Note racine" value={track.sampler.rootNote} min={24} max={96} step={1} fmt={(v) => midiToName(v)} onChange={(v) => edit(id, 'root', (t) => { t.sampler!.rootNote = v; })} />
             )}
             <div className="row wrap">
-              <button className={`chip ${track.sampler.reverse ? 'on' : ''}`} aria-pressed={track.sampler.reverse} onClick={() => edit(id, 'rev', (t) => { t.sampler!.reverse = !t.sampler!.reverse; })}>À l’envers</button>
-              <button className={`chip ${track.sampler.choke ? 'on' : ''}`} aria-pressed={track.sampler.choke} onClick={() => edit(id, 'choke', (t) => { t.sampler!.choke = !t.sampler!.choke; })}>Mono (choke)</button>
-              <button className={`chip ${track.sampler.loop ? 'on' : ''}`} aria-pressed={track.sampler.loop} onClick={() => edit(id, 'loop', (t) => { t.sampler!.loop = !t.sampler!.loop; })}>Boucle</button>
+              <Chip on={track.sampler.reverse} onClick={() => edit(id, 'rev', (t) => { t.sampler!.reverse = !t.sampler!.reverse; })}>À l’envers</Chip>
+              <Chip on={track.sampler.choke} onClick={() => edit(id, 'choke', (t) => { t.sampler!.choke = !t.sampler!.choke; })}>Mono (choke)</Chip>
+              <Chip on={track.sampler.loop} onClick={() => edit(id, 'loop', (t) => { t.sampler!.loop = !t.sampler!.loop; })}>Boucle</Chip>
             </div>
           </Section>
         )}
@@ -322,9 +331,8 @@ export function TrackEditor({ track }: { track: Track }) {
                     }}
                   />
                 </div>
-                <button
-                  className={`chip ${locked ? 'on' : ''}`}
-                  aria-pressed={locked}
+                <Chip
+                  on={locked}
                   aria-label={`${locked ? 'Déverrouiller' : 'Verrouiller'} la macro ${MACRO_LABELS[macroId]} de ${track.name}`}
                   title={locked ? 'Verrouillée : les agents ne la touchent plus' : 'Automatique : les agents peuvent la régler'}
                   onClick={() => edit(id, `macrolock-${macroId}`, (t) => {
@@ -335,7 +343,7 @@ export function TrackEditor({ track }: { track: Track }) {
                   })}
                 >
                   {locked ? 'Verrouillé' : 'Auto'}
-                </button>
+                </Chip>
               </div>
             );
           })}
