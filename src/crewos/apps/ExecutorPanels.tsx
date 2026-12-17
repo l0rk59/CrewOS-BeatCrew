@@ -438,7 +438,6 @@ export function Phase7Panel({ appId, records, saveData }: {
   const { state, navigate } = useStore();
   const [msg, setMsg] = useState('');
   const [world, setWorld] = useState<keyof typeof LISTENING_WORLDS>('telephone');
-  const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const tasteTags = Object.entries(state.learning?.taste ?? {})
     .filter(([, v]) => v > 0).sort((a, b) => b[1] - a[1]).slice(0, 5).map(([k]) => k);
 
@@ -560,47 +559,6 @@ export function Phase7Panel({ appId, records, saveData }: {
         {msg && <p role="status" className="sent-note">{msg}</p>}
       </>;
     }
-    case 'visuallab':
-      return <>
-        <p className="notice">Visuel généré depuis la structure réelle de « {project.name} »
-          ({project.sections.length} sections, {project.tracks.length} pistes).</p>
-        <canvas ref={canvasRef} width={540} height={540} className="promo-canvas" aria-label="Visuel du morceau" />
-        <div className="card-actions">
-          <button type="button" className="btn primary" onClick={() => {
-            const canvas = canvasRef.current; if (!canvas) return;
-            const x = canvas.getContext('2d'); if (!x) return;
-            const gradient = x.createLinearGradient(0, 0, 0, 540);
-            gradient.addColorStop(0, '#241a3d'); gradient.addColorStop(1, '#0c0a12');
-            x.fillStyle = gradient; x.fillRect(0, 0, 540, 540);
-            const sections = project.sections.length ? project.sections : [{ name: 'Boucle', bars: 4, patternId: project.patterns[0]!.id, muted: [] as string[] }];
-            const totalBars = sections.reduce((n, s) => n + s.bars, 0) || 1;
-            let cursor = 30;
-            sections.forEach((section, i) => {
-              const pattern = project.patterns.find((p) => p.id === section.patternId);
-              const notes = pattern ? Object.values(pattern.notes).reduce((n, list) => n + list.length, 0) : 0;
-              const width = Math.max(8, (section.bars / totalBars) * 480);
-              const height = 60 + Math.min(300, notes * 2);
-              x.fillStyle = `hsl(${(i * 47) % 360} 70% 60%)`;
-              x.fillRect(cursor, 400 - height, width - 4, height);
-              x.fillStyle = '#fff'; x.font = '16px sans-serif';
-              x.fillText(section.name.slice(0, 12), cursor, 430);
-              cursor += width;
-            });
-            x.fillStyle = '#fff'; x.font = 'bold 36px sans-serif';
-            x.fillText(project.name.slice(0, 24), 30, 70);
-            x.font = '20px sans-serif';
-            x.fillText(`${project.bpm} BPM · ${project.genre ?? 'studio'}`, 30, 105);
-            saveData({ kind: 'visual', project: project.name, sections: sections.map((s) => s.name) },
-              `Visuel — ${project.name}`, 'Hauteurs = densité de notes réelle par section.');
-            setMsg('Visuel généré depuis les sections et densités réelles.');
-          }}>🌈 Générer le visuel du morceau</button>
-          <button type="button" className="btn" onClick={() =>
-            canvasRef.current?.toBlob((b) => b && downloadFile('crewos-visuel.png', b, 'image/png'))}>
-            Exporter PNG
-          </button>
-        </div>
-        {msg && <p role="status" className="sent-note">{msg}</p>}
-      </>;
     case 'distributedrender': {
       const plan = distributedRenderPlan(project, 0);
       return <>
