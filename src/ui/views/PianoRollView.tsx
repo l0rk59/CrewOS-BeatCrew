@@ -5,40 +5,20 @@ import { engine } from '../../audio/engine/engine';
 import { useStore, currentPattern } from '../../state/store';
 import { useFrame } from '../hooks';
 import { Icon } from '../Icon';
-import { CREW, type AgentId } from '../../agents/types';
+import { StudioHero } from '../StudioHero';
 import { clampRollCursor, cycleNote, moveRollCursor, noteAtCursor, noteFromCursor, type RollBounds, type RollCursor } from '../a11y';
 import { ORNAMENT_CHOICES } from '../../audio/engine/ornaments';
 
 
-/** Mini-présence agents (direction C discrète, locale à cette vue). */
-function CrewMini({ ids }: { ids: AgentId[] }) {
-  return (
-    <ul className="sb-crew" aria-label="Agents présents sur cet écran">
-      {ids.map((id) => (
-        <li key={id}>
-          <span className="sb-avatar" style={{ ['--agent' as string]: CREW[id].color }} aria-hidden="true">{CREW[id].name.charAt(0)}</span>
-          <span className="sb-crew-who"><b>{CREW[id].name}</b><span>{CREW[id].role}</span></span>
-        </li>
-      ))}
-    </ul>
-  );
-}
-
 function PianoHero({ trackName, notesCount }: { trackName?: string; notesCount?: number }) {
   return (
-    <header className="sb-hero">
-      <div className="sb-hero-main">
-        <span className="sb-eyebrow">Studio · Étape 3 — la mélodie</span>
-        <h2 className="sb-title">Piano roll</h2>
-        <p className="sb-guide">Touche la grille pour poser une note, tire-la pour l’allonger, touche-la pour la régler sans la déplacer par accident.</p>
-        <CrewMini ids={['melody', 'harmony']} />
-      </div>
+    <StudioHero eyebrow="Studio · Étape 3 — la mélodie" title="Piano roll"
+      guide="Touche la grille pour poser une note, tire-la pour l’allonger, touche-la pour la régler sans la déplacer par accident."
+      crew={['melody', 'harmony']}>
       {trackName && (
-        <div className="sb-hero-side">
-          <span className="sb-stats">{trackName} · {notesCount ?? 0} note{(notesCount ?? 0) > 1 ? 's' : ''}</span>
-        </div>
+        <span className="sb-stats">{trackName} · {notesCount ?? 0} note{(notesCount ?? 0) > 1 ? 's' : ''}</span>
       )}
-    </header>
+    </StudioHero>
   );
 }
 

@@ -9,7 +9,7 @@ export function RadioPanel() {
   const busy = useStore((s) => s.busy);
   const active = radio.status === 'playing' || radio.status === 'generating';
   return (
-    <section className="card" aria-label="Radio personnelle" style={{ marginBottom: 12 }}>
+    <section className="card" id="panneau-radio" tabIndex={-1} aria-label="Radio personnelle" style={{ marginBottom: 12 }}>
       <div className="row wrap" style={{ alignItems: 'baseline', gap: 8 }}>
         <h2 className="h3" style={{ margin: 0 }}>📻 Radio personnelle</h2>
         <span className="small muted">

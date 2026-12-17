@@ -9,22 +9,8 @@ import { Icon } from '../Icon';
 import { togglePlay } from '../Transport';
 import { enableMidi, midiState, onMidiNote, onMidiState, padOfNote } from '../../audio/midi-input';
 import { HeldKeys } from '../held-keys';
-import { CREW, type AgentId } from '../../agents/types';
+import { StudioHero } from '../StudioHero';
 
-
-/** Mini-présence agents (direction C discrète, locale à cette vue). */
-function CrewMini({ ids }: { ids: AgentId[] }) {
-  return (
-    <ul className="sb-crew" aria-label="Agents présents sur cet écran">
-      {ids.map((id) => (
-        <li key={id}>
-          <span className="sb-avatar" style={{ ['--agent' as string]: CREW[id].color }} aria-hidden="true">{CREW[id].name.charAt(0)}</span>
-          <span className="sb-crew-who"><b>{CREW[id].name}</b><span>{CREW[id].role}</span></span>
-        </li>
-      ))}
-    </ul>
-  );
-}
 
 const KEYS = ['Digit1', 'Digit2', 'Digit3', 'Digit4', 'KeyQ', 'KeyW', 'KeyE', 'KeyR', 'KeyA', 'KeyS', 'KeyD', 'KeyF', 'KeyZ', 'KeyX', 'KeyC', 'KeyV'];
 const KEY_LABELS = ['1', '2', '3', '4', 'A', 'Z', 'E', 'R', 'Q', 'S', 'D', 'F', 'W', 'X', 'C', 'V'];
@@ -197,17 +183,10 @@ export function PadsView() {
 
   return (
     <div className="view sb-view sb-pads">
-      <header className="sb-hero">
-        <div className="sb-hero-main">
-          <span className="sb-eyebrow">Studio · Étape 2 — jouer</span>
-          <h2 className="sb-title">Pads</h2>
-          <p className="sb-guide">Frappe les pads pour entendre le kit, les chops ou la gamme. Arme l’enregistrement et ce que tu joues entre dans le pattern.</p>
-          <CrewMini ids={['drums', 'digger']} />
-        </div>
-        <div className="sb-hero-side">
-          <span className="sb-stats">{recording ? 'Enregistrement armé' : 'Écoute libre'} · {pattern.name}</span>
-        </div>
-      </header>
+      <StudioHero eyebrow="Studio · Étape 2 — jouer" title="Pads"
+        guide="Frappe les pads pour entendre le kit, les chops ou la gamme. Arme l’enregistrement et ce que tu joues entre dans le pattern." crew={['drums', 'digger']}>
+        <span className="sb-stats">{recording ? 'Enregistrement armé' : 'Écoute libre'} · {pattern.name}</span>
+      </StudioHero>
       <section className="sb-panel sb-pads-panel" aria-label="Contrôles des pads">
       <div className="row pads-controls sb-primary-row">
         <select className="grow" value={source} onChange={(e) => setSource(e.target.value)} aria-label="Source des pads">

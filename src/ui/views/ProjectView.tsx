@@ -10,22 +10,8 @@ import { importMidiToProject } from '../../audio/midi-import';
 import { deleteStoredProject, importProject, newEmptyProject, openStoredProject, recoverProjectConflict, saveNow } from '../../state/session';
 import { pickFile, platform, confirmAction } from '../../platform';
 import { Icon } from '../Icon';
-import { CREW, type AgentId } from '../../agents/types';
+import { StudioHero } from '../StudioHero';
 
-
-/** Mini-présence agents (direction C discrète, locale à cette vue). */
-function CrewMini({ ids }: { ids: AgentId[] }) {
-  return (
-    <ul className="sb-crew" aria-label="Agents présents sur cet écran">
-      {ids.map((id) => (
-        <li key={id}>
-          <span className="sb-avatar" style={{ ['--agent' as string]: CREW[id].color }} aria-hidden="true">{CREW[id].name.charAt(0)}</span>
-          <span className="sb-crew-who"><b>{CREW[id].name}</b><span>{CREW[id].role}</span></span>
-        </li>
-      ))}
-    </ul>
-  );
-}
 
 export function ProjectView() {
   const project = useStore((s) => s.project);
@@ -63,17 +49,10 @@ export function ProjectView() {
 
   return (
     <div className="view sb-view sb-project">
-      <header className="sb-hero">
-        <div className="sb-hero-main">
-          <span className="sb-eyebrow">Projet · Exporter et partager</span>
-          <h2 className="sb-title">Projet</h2>
-          <p className="sb-guide">Le WAV du morceau est l’action principale ; MP3, stems, MIDI et fichier projet sont juste en dessous, rendus sur l’appareil.</p>
-          <CrewMini ids={['master', 'producer']} />
-        </div>
-        <div className="sb-hero-side">
-          <span className="sb-stats">{project.name} · {formatClock(seconds)} · {project.bpm} BPM</span>
-        </div>
-      </header>
+      <StudioHero eyebrow="Projet · Exporter et partager" title="Projet"
+        guide="Le WAV du morceau est l’action principale ; MP3, stems, MIDI et fichier projet sont juste en dessous, rendus sur l’appareil." crew={['master', 'producer']}>
+        <span className="sb-stats">{project.name} · {formatClock(seconds)} · {project.bpm} BPM</span>
+      </StudioHero>
       <div className="grid2 sb-project-grid">
         <div className="card col sb-card sb-proj-info">
           <h2 className="h3">Ce projet</h2>
@@ -97,7 +76,7 @@ export function ProjectView() {
           <h2 className="h3">Exporter</h2>
           <p className="small muted">Le rendu se fait sur l’appareil{platform.isAndroid ? ', puis Android propose de l’enregistrer ou de l’envoyer' : ''}.</p>
           <div className="row wrap sb-export-grid" style={{ gap: 8 }}>
-            <button className="btn primary" style={{ flex: '1 1 100%', minHeight: 56 }} disabled={!!busy} onClick={() => void run('Export un tap vérifié…', async () => {
+            <button id="sortie-pro-projet" className="btn primary" style={{ flex: '1 1 100%', minHeight: 56 }} disabled={!!busy} onClick={() => void run('Export un tap vérifié…', async () => {
               const { where, report } = await exportOneTap(project, platformPreset, (m) => toast(m, 'error'), (m) => toast(m));
               setOneTapReport([
                 report.message,
