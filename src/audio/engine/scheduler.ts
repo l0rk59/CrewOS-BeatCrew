@@ -15,7 +15,8 @@ import type { BufferCache } from './buffers';
 import type { MixGraph } from './graph';
 import { playBass, playBuffer, playModel, playPluginInstrument, playSynth, playZone, type Voice, type ZoneTone } from './voices';
 import { banks } from '../banks';
-import { zonesFor } from '../soundfont';
+import { zonesFor, type SfPreset, type SfZone } from '../soundfont';
+import { SfzSelector } from '../sfz-select';
 import { modelLayer, modelRoot } from '../dsp/instruments';
 import { planOrnament } from './ornaments';
 
@@ -30,6 +31,10 @@ export class Scheduler {
   private active = new Set<Voice>();
   /** round robin for notes played by hand (pads, keyboard) */
   private live = 0;
+  /** sélection SFZ (RR séquentiel, lorand/hirand seedé par pas) */
+  private sfz = new SfzSelector();
+  /** voix SFZ en cours, pour le choke off_by */
+  private sfzVoices: Array<{ voice: Voice; offBy: number; offMode?: 'fast' | 'normal' }> = [];
 
   constructor(
     private ctx: BaseAudioContext,
@@ -285,13 +290,18 @@ export class Scheduler {
     if (track.kind === 'synth' && track.synth?.bank) {
       const preset = banks.preset(track.synth.bank);
       if (preset) {
-        const zones = zonesFor(preset, tunedPitch, Math.round(e.vel * 127));
+        const zones = this.bankZones(preset, tunedPitch, e.vel, `${track.id}|${e.step}|${variant ?? ''}`);
+        this.sfzChoke(zones, when);
         const voices: Voice[] = [];
+        const played: SfZone[] = [];
         for (const z of zones) {
           const buf = this.cache.bank(track.synth.bank.id, z.sample);
-          if (buf) voices.push(playZone(this.ctx, dest, track.synth, { when, end, pitch: tunedPitch, vel: e.vel, ...orn }, buf, z));
-          else banks.ensure(project);
+          if (buf) {
+            voices.push(playZone(this.ctx, dest, track.synth, { when, end, pitch: tunedPitch, vel: e.vel, ...orn }, buf, z));
+            played.push(z);
+          } else banks.ensure(project);
         }
+        this.sfzRegister(played, voices);
         if (voices.length) return combine(voices);
       } else banks.ensure(project);
     }
@@ -309,11 +319,75 @@ export class Scheduler {
 
     if (track.kind === 'bass' && track.bass) {
       this.mono.get(track.id)?.choke(when);
+      // basse enregistrée (banque SFZ/SF2) : monophonique comme la basse
+      // BeatCrew, repli synthé si la banque n'est pas sur cet appareil
+      if (track.bass.bank) {
+        const preset = banks.preset(track.bass.bank);
+        if (preset) {
+          const zones = this.bankZones(preset, tunedPitch, e.vel, `${track.id}|${e.step}|${variant ?? ''}`);
+          this.sfzChoke(zones, when);
+          const tone: ZoneTone = {
+            cutoff: Math.min(18000, 300 * Math.pow(2, track.bass.tone * 5)),
+            filterType: 'lowpass', reso: 0.7, gain: track.bass.gain,
+            attack: 0.002, release: 0.1,
+          };
+          const voices: Voice[] = [];
+          const played: SfZone[] = [];
+          for (const z of zones) {
+            const buf = this.cache.bank(track.bass.bank.id, z.sample);
+            if (buf) {
+              voices.push(playZone(this.ctx, dest, tone, { when, end, pitch: tunedPitch, vel: e.vel, ...orn }, buf, z));
+              played.push(z);
+            } else banks.ensure(project);
+          }
+          this.sfzRegister(played, voices);
+          if (voices.length) {
+            voice = combine(voices);
+            this.mono.set(track.id, voice);
+            return voice;
+          }
+        } else banks.ensure(project);
+      }
       voice = playBass(this.ctx, dest, track.bass, { when, end, pitch: tunedPitch, vel: e.vel, chain, ...orn }, this.cache.noise());
       this.mono.set(track.id, voice);
       return voice;
     }
     return null;
+  }
+
+  /** Zones d'une note : sélection SFZ déterministe, ou zones SF2. */
+  private bankZones(preset: SfPreset, pitch: number, vel: number, seedKey: string): SfZone[] {
+    return preset.kind === 'sfz'
+      ? this.sfz.select(preset, pitch, Math.round(vel * 127), seedKey)
+      : zonesFor(preset, pitch, Math.round(vel * 127));
+  }
+
+  /**
+   * Choke SFZ : une zone de groupe G qui sonne étouffe les voix dont
+   * off_by=G (hat fermé qui coupe le hat ouvert, etc.).
+   * off_mode=normal relâche en fondu, fast coupe net.
+   */
+  private sfzChoke(zones: SfZone[], when: number): void {
+    const groups = new Set(zones.map((z) => z.group ?? 0).filter((g) => g !== 0));
+    if (groups.size) {
+      for (const entry of this.sfzVoices) {
+        if (entry.offBy !== 0 && groups.has(entry.offBy) && entry.voice.end > when) {
+          if (entry.offMode === 'normal') entry.voice.release(when);
+          else entry.voice.choke(when);
+        }
+      }
+    }
+    if (this.sfzVoices.length > 128) {
+      this.sfzVoices = this.sfzVoices.filter((e) => e.voice.end > when);
+    }
+  }
+
+  private sfzRegister(zones: SfZone[], voices: Voice[]): void {
+    zones.forEach((z, i) => {
+      if ((z.offBy ?? 0) !== 0 && voices[i]) {
+        this.sfzVoices.push({ voice: voices[i], offBy: z.offBy!, offMode: z.offMode });
+      }
+    });
   }
 
   /**
@@ -328,7 +402,7 @@ export class Scheduler {
       banks.ensure(project);
       return null;
     }
-    const zones = zonesFor(preset, ref.note, Math.round(e.vel * 127));
+    const zones = this.bankZones(preset, ref.note, e.vel, `${track.id}|${e.step}|${rr}`);
     const tone: ZoneTone = {
       cutoff: d.tone >= 0.6 ? 20000 : 1200 * Math.pow(2, (d.tone / 0.6) * 4),
       filterType: 'lowpass',
@@ -339,12 +413,17 @@ export class Scheduler {
     };
     const pitch = ref.note + (e.pitch - 60) + d.tune + [0, 0.06, -0.06, 0.03][rr & 3];
     const end = when + 0.06 + 2.8 * Math.pow(Math.max(0.2, d.decay), 1.5);
+    this.sfzChoke(zones, when);
     const voices: Voice[] = [];
+    const played: SfZone[] = [];
     for (const z of zones) {
       const buf = this.cache.bank(ref.id, z.sample);
-      if (buf) voices.push(playZone(this.ctx, dest, tone, { when, end, pitch, vel: e.vel }, buf, z, false));
-      else banks.ensure(project);
+      if (buf) {
+        voices.push(playZone(this.ctx, dest, tone, { when, end, pitch, vel: e.vel }, buf, z, false));
+        played.push(z);
+      } else banks.ensure(project);
     }
+    this.sfzRegister(played, voices);
     return voices.length ? combine(voices) : null;
   }
 
