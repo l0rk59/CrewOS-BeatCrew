@@ -62,6 +62,10 @@ describe('corps 60-120 Hz trap (v4)', () => {
     expect(spectralTargetsFor('trap').body).toEqual([0.16, 0.32]);
     expect(spectralTargetsFor('afrobeats').body[0]).toBeLessThanOrEqual(0.14);
     expect(spectralTargetsFor('trap', true).body[0]).toBeLessThanOrEqual(0.03);
+    // Flamenco acoustique : aucun plancher de sub synthétique.
+    const flam = spectralTargetsFor('trap', 'flamenco-celtique-balkan');
+    expect(flam.sub[0]).toBe(0);
+    expect(flam.body[1]).toBeGreaterThanOrEqual(0.6);
   });
 
   it('knock kick recentré : corps mesuré en boucle, hard et analog', () => {

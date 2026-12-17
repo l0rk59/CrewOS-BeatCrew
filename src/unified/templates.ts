@@ -45,7 +45,7 @@ export const PROJECT_TEMPLATES: ProjectTemplate[] = [
     tracks:['Cordes ostinato','Cuivres graves','Piano','Impacts'], firstSteps:['Ostinato tension','Swells','Climax synchronisé image'] },
   { id:'asie-est-tpl', blueprintId:'asie-est', genre:'lofi', mood:'planant', energy:0.3, complexity:0.5, structure:'song', sampling:'off', name:'Asie de l’Est contemplatif', world:'Chine/Japon', bpm:72, keyHint:'Modes locaux',
     tracks:['Koto/guzheng','Shakuhachi/erhu','Percussions douces'], firstSteps:['Espace et silences','Motif hétérophonique','Dynamique préservée'] },
-  { id:'flamenco-tpl', blueprintId:'flamenco-celtique-balkan', genre:'reggaeton', mood:'énergique', energy:0.7, complexity:0.65, structure:'song', sampling:'off', name:'Flamenco compás', world:'Andalousie', bpm:120, keyHint:'Phrygien flamenco',
+  { id:'flamenco-tpl', blueprintId:'flamenco-celtique-balkan', genre:'trap', mood:'sombre', energy:0.55, complexity:0.6, structure:'song', sampling:'off', name:'Flamenco compás (soleá)', world:'Andalousie', bpm:52, keyHint:'Phrygien flamenco',
     tracks:['Guitare flamenca','Palmas','Cajón','Basse'], firstSteps:['Compás 12 temps','Cadence andalouse','Falseta'] },
   { id:'pop-electro', blueprintId:'electro-rock-pop', genre:'rnb', mood:'joyeux', energy:0.65, complexity:0.5, structure:'song', sampling:'auto', name:'Pop électro mondiale', world:'Pop mondiale', bpm:104, keyHint:'Do majeur',
     tracks:['Synthés','Guitare','Basse','Batterie','Hook mélodique'], firstSteps:['Hook d’abord','Couplet dépouillé','Refrain élargi'] },

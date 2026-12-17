@@ -525,3 +525,7 @@ button.crew-mini:hover{border-color:#5b4bdb}
 .auto-crew-text span{font-size:13px;color:#c6cbe0}
 .auto-crew-actions{display:flex;flex-wrap:wrap;gap:8px}
 .auto-crew-actions .btn{min-height:40px}
+.auto-crew-banner.compact{position:static;padding:8px 12px;box-shadow:none;font-size:13px}
+.auto-crew-compact-text{flex:1;min-width:min(260px,100%)}
+.auto-crew-compact-sub{color:#c6cbe0}
+.auto-crew-close{min-width:40px}
