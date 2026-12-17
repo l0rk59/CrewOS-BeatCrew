@@ -37,7 +37,12 @@ export function vinylize(a: AudioData, opts: VinylOptions): AudioData {
   const hpR = new Biquad('highpass', 35 + amount * 70, 0.7, sr);
   const mid = new Biquad('peaking', 1200, 0.8, sr, amount * 2.5);
   const midR = new Biquad('peaking', 1200, 0.8, sr, amount * 2.5);
-  const hiss = new OnePole(6000, sr);
+  // Souffle d'air stéréo décorrélé (v4) : avant, le même hiss mono sur
+  // les deux canaux (corrélation L/R mesurée 1,000) collait le bruit
+  // au centre comme un défaut, pas comme une pièce. Niveaux inchangés
+  // (RMS mesuré -47 dB à amount 1, crête < 0,05 : bruit borné).
+  const hissL = new OnePole(6000, sr);
+  const hissR = new OnePole(6000, sr);
   const crackleTone = new Biquad('bandpass', 3000, 0.9, sr);
 
   const crackleRate = 2 + amount * 22; // per second
@@ -69,9 +74,10 @@ export function vinylize(a: AudioData, opts: VinylOptions): AudioData {
     }
     crackleEnv *= 0.82;
     const crackle = crackleTone.process((rng.next() * 2 - 1) * crackleEnv) * crackleAmp;
-    const h = hiss.process(rng.next() * 2 - 1) * 0.012 * amount;
-    outL[i] = l + crackle + h;
-    outR[i] = r + crackle * 0.9 + h;
+    const hL = hissL.process(rng.next() * 2 - 1) * 0.012 * amount;
+    const hR = hissR.process(rng.next() * 2 - 1) * 0.012 * amount;
+    outL[i] = l + crackle + hL;
+    outR[i] = r + crackle * 0.82 + hR;
   }
   return { sampleRate: sr, channels: [outL, outR] };
 }

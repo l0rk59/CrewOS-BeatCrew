@@ -101,7 +101,9 @@ function finish(out: Float32Array, sr: number, midi = 60): Float32Array {
   const lp = new OnePole(6000, sr);
   for (let i = 0; i < out.length; i++) {
     const x = out[i];
-    out[i] = x + 0.16 * Math.tanh(1.8 * lp.process(x));
+    // légère asymétrie (v4) : harmoniques paires de corps, zéro exact
+    // à silence, crête renormalisée juste après donc bornée
+    out[i] = x + 0.16 * (Math.tanh(1.8 * lp.process(x) + 0.06) - Math.tanh(0.06));
   }
   // a 1.5 ms fade in (no click), 40 ms fade out at the end of the render
   const fin = Math.round(0.0015 * sr);

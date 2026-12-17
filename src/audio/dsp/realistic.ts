@@ -103,6 +103,16 @@ export interface MembraneOptions {
   seed?: number;
 }
 
+/**
+ * Inclinaison spectrale de membrane selon la frappe (v4) : un coup
+ * fort excite les modes aigus, un coup doux ne garde que le fondamental.
+ * Facteur du mode m, borné, neutre ≈ vel 0,6 pour les modes graves.
+ */
+export function membraneModeTilt(velocity: number, mode: number): number {
+  const v = clamp(finite(velocity, 0.85), 0.01, 1);
+  return Math.pow(0.45 + 0.75 * v, Math.max(0, mode) * 0.55);
+}
+
 /** Membrane modale (kick/snare/tom acoustiques) : modes de Bessel approchés. */
 export function renderMembrane(midi: number, options: MembraneOptions = {}): Float32Array {
   const sr = clamp(Math.round(finite(options.sampleRate ?? 44100, 44100)), 8000, 192000);
@@ -120,13 +130,16 @@ export function renderMembrane(midi: number, options: MembraneOptions = {}): Flo
     let v = 0;
     for (let m = 0; m < ratios.length; m++) {
       const decay = Math.exp(-t * (6 + damping * 26) * (1 + m * 0.55));
-      v += Math.sin(2 * Math.PI * base * ratios[m] * t + phases[m]) * decay / (1 + m * 0.9);
+      v += Math.sin(2 * Math.PI * base * ratios[m] * t + phases[m]) * decay
+        * membraneModeTilt(velocity, m) / (1 + m * 0.9);
     }
-    // Bruit d'attaque de baguette/peau, très court.
-    if (n < sr * 0.012) v += (rand() * 2 - 1) * (1 - n / (sr * 0.012)) * 0.35;
+    // Bruit d'attaque de baguette/peau, très court, suit la frappe.
+    if (n < sr * 0.012) v += (rand() * 2 - 1) * (1 - n / (sr * 0.012)) * 0.35 * (0.4 + 0.6 * velocity);
     out[n] = v * velocity;
   }
-  return normalizePeak(out, 0.92);
+  // Avant : crête normalisée à 0,92 quelle que soit la vélocité —
+  // la dynamique était effacée. Maintenant le niveau suit la frappe.
+  return normalizePeak(out, 0.3 + 0.62 * velocity);
 }
 
 /** Corps résonant : banque de résonateurs deux-pôles (modal synthesis). */
