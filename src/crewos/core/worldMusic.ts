@@ -212,7 +212,7 @@ export const WORLD_BLUEPRINTS_DEEP: WorldBlueprint[] = [
     bass: { patternSteps: [0], octave: 1, glideProbability: 0.05, fifthProbability: 0.5, articulation: 'tanpura Sa-Pa-Sa continu', monoBelowHz: 100 },
     instruments: [I('sitar/sarod', 'meend, chikari', [48, 84], -0.1), I('bansuri', 'souffle, gamaka', [62, 91], 0.12), I('tabla', 'theka, bols', [0, 0], 0.05), I('tanpura', 'bourdon cyclique', [40, 64], 0)],
     arrangement: [S('alap', 4, 0.25, 0.22, ['mélodie libre', 'tanpura'], 'sans pulse'), S('jor', 4, 0.45, 0.4, ['pulse régulier'], 'entrée pulse'), S('gat teental', 8, 0.7, 0.7, ['tabla', 'thème'], 'sam'), S('jhala', 8, 0.9, 0.92, ['rapide', 'chikari'], 'accélération')],
-    mix: { reverbMix: 0.24, reverbDecaySec: 2.8, preDelayMs: 40, delayDivision: 1, delayFeedback: 0.22, delayMix: 0.08, chorusMix: 0.03, saturationDrive: 0.08, compression: { thresholdDb: -18, ratio: 1.6, attackMs: 34, releaseBeats: 1 }, width: 0.76, monoBelowHz: 100, lowCutHz: 22, presenceDb: 0.4, airDb: 0.6, sidechainDb: -1.5, loudnessTargetLufsApprox: -16, ceilingDbtpApprox: -1 },
+    mix: { reverbMix: 0.24, reverbDecaySec: 2.8, preDelayMs: 40, delayDivision: 1, delayFeedback: 0.22, delayMix: 0.08, chorusMix: 0.03, saturationDrive: 0.08, compression: { thresholdDb: -18, ratio: 1.6, attackMs: 34, releaseBeats: 1 }, width: 0.76, monoBelowHz: 100, lowCutHz: 22, presenceDb: 0.4, airDb: 0.6, sidechainDb: -1.5, loudnessTargetLufsApprox: -14.5, ceilingDbtpApprox: -1 },
     qc: { maxPeakDbtpApprox: -1, minCrestDb: 11, maxDcOffset: 0.01, correlationMin: 0.4 },
     avoid: ['raga réduit à une gamme exotique', 'bourdon instable', 'ornements supprimés'],
     sources: ['théorie raga/tala, paramètres génériques'],
