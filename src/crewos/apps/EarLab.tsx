@@ -115,14 +115,14 @@ export default function EarLab() {
         {!question ? (
           <>
             <p>Deux notes vont être jouées. À toi d’identifier l’intervalle.</p>
-            <button type="button" className="btn primary big" onClick={next}>▶ Commencer</button>
+            <button className="btn primary big" onClick={next}>▶ Commencer</button>
           </>
         ) : (
           <>
             <div className="card-actions">
-              <button type="button" className="btn" onClick={() => play(question)}>🔁 Réécouter</button>
+              <button className="btn" onClick={() => play(question)}>🔁 Réécouter</button>
               {answered && (
-                <button type="button" className="btn primary" onClick={next}>Question suivante →</button>
+                <button className="btn primary" onClick={next}>Question suivante →</button>
               )}
             </div>
             <div className="choice-grid" role="group" aria-label="Choix d’intervalle">
@@ -134,7 +134,7 @@ export default function EarLab() {
                   : 'choice';
                 return (
                   <button
-                    key={choice.id} type="button" className={cls}
+                    key={choice.id} className={cls}
                     disabled={Boolean(answered)}
                     onClick={() => answer(choice)}
                   >
