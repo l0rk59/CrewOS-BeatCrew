@@ -6,7 +6,7 @@
    aria-label complet, hauteur 44), actions qui passent à la ligne,
    pochette proportionnelle. Fonds pleins mesurables, contrastes
    >= 4,5:1 (muted sur #171233 = 8,71:1, blanc sur #5b4bdb = 6,04:1). */
-.pb-player{display:flex;gap:18px;background:#171233;border:1px solid #3a3170;border-radius:20px;
+.pb-player{scroll-margin-top:16px;display:flex;gap:18px;background:#171233;border:1px solid #3a3170;border-radius:20px;
   padding:18px;margin:14px 16px 4px;min-width:0;max-width:100%;box-sizing:border-box}
 .pb-cover{flex:0 1 150px;width:150px;min-width:84px;min-height:150px;border-radius:14px;background:#0a0c11;
   display:flex;align-items:flex-end;gap:3px;padding:12px;overflow:hidden;box-sizing:border-box}

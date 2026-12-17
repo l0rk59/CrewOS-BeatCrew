@@ -519,7 +519,7 @@ button.crew-mini:hover{border-color:#5b4bdb}
 @media (min-width:821px) and (max-width:1399px){.unified-transport-crew{display:none}}
 
 /* Crew autonome : bannière visible dès l'ouverture (fonds pleins, a11y) */
-.auto-crew-banner{display:flex;flex-wrap:wrap;gap:10px;align-items:center;justify-content:space-between;background:#171b2e;color:#eef1f6;border:1px solid #39406b;border-radius:14px;padding:12px 14px;margin:10px 0;position:sticky;top:8px;z-index:6;box-shadow:0 8px 24px rgba(0,0,0,.45)}
+.auto-crew-banner{display:flex;flex-wrap:wrap;gap:10px;align-items:center;justify-content:space-between;background:#171b2e;color:#eef1f6;border:1px solid #39406b;border-radius:14px;padding:12px 14px;margin:10px 0;position:static;box-shadow:0 8px 24px rgba(0,0,0,.45)}
 .auto-crew-text{display:flex;flex-direction:column;gap:2px;min-width:min(320px,100%);flex:1}
 .auto-crew-text strong{font-size:15px}
 .auto-crew-text span{font-size:13px;color:#c6cbe0}
@@ -529,3 +529,6 @@ button.crew-mini:hover{border-color:#5b4bdb}
 .auto-crew-compact-text{flex:1;min-width:min(260px,100%)}
 .auto-crew-compact-sub{color:#c6cbe0}
 .auto-crew-close{min-width:40px}
+
+/* CI #17 : bannière sticky seulement mobile, jamais sur le lecteur desktop */
+@media (max-width:820px){.auto-crew-banner{position:sticky;top:8px;z-index:6}}
