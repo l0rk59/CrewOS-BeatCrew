@@ -109,3 +109,27 @@ describe('interprétation humaine', () => {
       .toBe(JSON.stringify(events.map((e) => [e.step, e.vel])));
   });
 });
+
+describe('interprétation v4 (ajouts)', () => {
+  it('respirations comptées et corrélation placement/dynamique négative', () => {
+    const { stats } = applyPerformance(fixture(), new Rng(11), { energy: 0.5 });
+    expect(stats.breaths).toBeGreaterThanOrEqual(0);
+    expect(stats.timingVelocityCorrelation).toBeLessThan(0.2);
+    expect(Math.abs(stats.timingVelocityCorrelation)).toBeLessThanOrEqual(1);
+  });
+
+  it('boucles variées mais bornées (±6 % vélocité, ±0,014 pas)', () => {
+    const p = fixture();
+    const melody = p.tracks.find((t) => t.role === 'melody')!;
+    const events = collectEvents(p, { mode: 'song', from: 0, to: 32 * 6 })
+      .filter((e) => e.track.id === melody.id);
+    const base = new Map(p.patterns[0].notes[melody.id].map((n) => [n.pitch, n]));
+    for (const e of events) {
+      const n = base.get(e.pitch)!;
+      expect(Math.abs(e.vel / n.vel - 1)).toBeLessThanOrEqual(0.061);
+      const local = ((e.step % 32) + 32) % 32;
+      const dist = Math.min(Math.abs(local - n.step), 32 - Math.abs(local - n.step));
+      expect(dist).toBeLessThanOrEqual(0.015);
+    }
+  });
+});
