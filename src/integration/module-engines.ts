@@ -21,16 +21,13 @@ import { makeBassTrack, makeDrumTrack, makeSynthTrack } from '../core/project';
 import { SYNTH_PRESETS, synthPreset } from '../core/presets';
 import { Rng } from '../core/random';
 import type {
-  AudioData, DrumType, Note, Pattern, Project, SynthPatch, Track, TrackRole,
+  AudioData, DrumType, Note, Pattern, Project, SynthPatch, TrackRole,
 } from '../core/types';
-import { LISTENING_WORLDS, type ExecutorResult } from './module-executors';
+import { LISTENING_WORLDS, barsOf, clone, ensureTrack, pickPattern, type ExecutorResult } from './module-executors';
+import { foldText as fold } from '../core/util';
 
 export { LISTENING_WORLDS };
 
-const clone = (p: Project): Project => JSON.parse(JSON.stringify(p)) as Project;
-const pickPattern = (project: Project, patternId?: string): Pattern =>
-  project.patterns.find((p) => p.id === patternId) ?? project.patterns[0]!;
-const barsOf = (pattern: Pattern) => Math.max(1, Math.round(pattern.length / 16));
 
 /* ---------------------------------------------------------- GrooveDNA */
 
@@ -148,15 +145,6 @@ for (const [type, gm] of Object.entries(GM_DRUMS)) {
 GM_TO_TYPE[36] = 'kick'; GM_TO_TYPE[38] = 'snare'; GM_TO_TYPE[39] = 'clap';
 GM_TO_TYPE[42] = 'hat'; GM_TO_TYPE[46] = 'openhat'; GM_TO_TYPE[49] = 'crash';
 GM_TO_TYPE[51] = 'ride'; GM_TO_TYPE[37] = 'rim';
-
-function ensureTrack(project: Project, role: TrackRole, make: () => Track): { track: Track; created: boolean } {
-  const existing = project.tracks.find((t) => t.role === role);
-  if (existing) return { track: existing, created: false };
-  const track = make();
-  project.tracks.push(track);
-  for (const pattern of project.patterns) pattern.notes[track.id] = pattern.notes[track.id] ?? [];
-  return { track, created: true };
-}
 
 /**
  * Import .mid réel dans le pattern ouvert : batterie éclatée par type
@@ -673,7 +661,6 @@ export interface RankedHit extends SearchEntry {
   snippet: string;
 }
 
-const fold = (s: string) => s.toLowerCase().normalize('NFD').replace(/[̀-ͯ]/g, '');
 
 /**
  * Recherche locale classée : insensible aux accents, tous les mots

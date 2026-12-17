@@ -10,11 +10,10 @@
 
 import type { Note, Project, Track } from '../core/types';
 import { spotifyAuthUrl, validateSpotifyRedirectUri } from '../crewos/core/spotify';
+import { bytesToBase64Url } from '../core/base64';
 import { SIGNATURE_MASTER_PRESETS, type SignaturePresetId } from '../audio/dsp/excellence';
+import { clamp, cleanControlText as clean, sanitizePayload } from '../core/util';
 
-const clamp = (v: number, lo: number, hi: number) => Math.max(lo, Math.min(hi, v));
-const clean = (v: unknown, max: number) =>
-  typeof v === 'string' ? [...v].map((ch) => (ch.charCodeAt(0) < 32 || ch.charCodeAt(0) === 127 ? ' ' : ch)).join('').trim().slice(0, max) : '';
 
 /* ---------------------------------------------------------- deep links */
 
@@ -77,23 +76,8 @@ export function pairingCodeFromSeed(seed: string): string {
   return String(Math.abs(h) % 1000000).padStart(6, '0');
 }
 
-const SECRET_KEY = /(api[-_]?key|secret|token(?!s)|password|credential|authorization|private[-_]?key)/i;
-
 export function sanitizeLanPayload(value: unknown, depth = 0): unknown {
-  if (depth > 6) return undefined;
-  if (value === null || typeof value === 'boolean' || typeof value === 'number') return Number.isFinite(value as number) ? value : undefined;
-  if (typeof value === 'string') return value.slice(0, 4000);
-  if (Array.isArray(value)) return value.slice(0, 256).map((v) => sanitizeLanPayload(v, depth + 1)).filter((v) => v !== undefined);
-  if (typeof value === 'object') {
-    const out: Record<string, unknown> = {};
-    for (const [key, v] of Object.entries(value as Record<string, unknown>).slice(0, 96)) {
-      if (SECRET_KEY.test(key) || ['__proto__', 'constructor', 'prototype', 'lyrics', 'paroles'].includes(key.toLowerCase())) continue;
-      const cleaned = sanitizeLanPayload(v, depth + 1);
-      if (cleaned !== undefined) out[key.slice(0, 64)] = cleaned;
-    }
-    return out;
-  }
-  return undefined;
+  return sanitizePayload(value, { array: 256, entries: 96 }, depth);
 }
 
 export function makeLanEnvelope(input: Omit<LanEnvelope, 'kind' | 'version' | 'payload'> & { payload: Record<string, unknown> }): LanEnvelope {
@@ -636,9 +620,7 @@ export function spotifyTasteProfile(tracks: SpotifyTrackMeta[]): { artists: Arra
 export async function spotifyPkceChallenge(verifier: string): Promise<string> {
   const data = new TextEncoder().encode(verifier);
   const digest = await crypto.subtle.digest('SHA-256', data);
-  let binary = '';
-  new Uint8Array(digest).forEach((b) => { binary += String.fromCharCode(b); });
-  return btoa(binary).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/g, '');
+  return bytesToBase64Url(new Uint8Array(digest));
 }
 
 export function spotifyAuthorizeUrl(input: { clientId: string; redirectUri: string; codeChallenge: string; state: string }): string {

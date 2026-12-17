@@ -38,13 +38,14 @@ export interface ExecutorResult {
   data: Record<string, unknown>;
 }
 
-const clone = (p: Project): Project => JSON.parse(JSON.stringify(p)) as Project;
+/** Helpers projet partagés avec module-engines (même sémantique). */
+export const clone = (p: Project): Project => JSON.parse(JSON.stringify(p)) as Project;
 
-function pickPattern(project: Project, patternId?: string): Pattern {
+export function pickPattern(project: Project, patternId?: string): Pattern {
   return project.patterns.find((p) => p.id === patternId) ?? project.patterns[0]!;
 }
 
-const barsOf = (pattern: Pattern) => Math.max(1, Math.round(pattern.length / 16));
+export const barsOf = (pattern: Pattern) => Math.max(1, Math.round(pattern.length / 16));
 
 /** Accords du pattern, ou progression du genre écrite par Harmo si absente. */
 function ensureChords(project: Project, pattern: Pattern, rng: Rng): { chords: ChordInfo[]; written: boolean } {
@@ -58,7 +59,7 @@ function ensureChords(project: Project, pattern: Pattern, rng: Rng): { chords: C
   return { chords: harmony.chords, written: true };
 }
 
-function ensureTrack(project: Project, role: TrackRole, make: () => Track): { track: Track; created: boolean } {
+export function ensureTrack(project: Project, role: TrackRole, make: () => Track): { track: Track; created: boolean } {
   const existing = project.tracks.find((t) => t.role === role);
   if (existing) return { track: existing, created: false };
   const track = make();

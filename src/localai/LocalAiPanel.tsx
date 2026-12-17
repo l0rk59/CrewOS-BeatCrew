@@ -12,6 +12,7 @@
 // reste actif dans tous les cas.
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { LOCAL_MODELS, probeLocalAi, type LocalAiCaps, type LocalModel } from './manifest';
+import { formatBytesFr } from '../ui/format';
 import type { DownloadProgress } from './store';
 import {
   deleteLocalModel,
@@ -132,10 +133,7 @@ function BigModelsSection({ caps }: { caps: LocalAiCaps | null }) {
 
 export { ONNX_RUNTIME_EMBEDDED };
 
-function fmt(bytes: number): string {
-  if (bytes >= 1e9) return `${(bytes / 1e9).toFixed(2).replace('.', ',')} Go`;
-  return `${(bytes / 1e6).toFixed(0)} Mo`;
-}
+const fmt = formatBytesFr;
 
 function fmtMs(ms: number): string {
   return ms >= 1000 ? `${(ms / 1000).toFixed(1).replace('.', ',')} s` : `${ms} ms`;
