@@ -12,9 +12,6 @@
 // être testée en Node avec de faux projets — dont le cas critique du sample
 // partagé entre deux projets.
 
-function isRecord(x: unknown): x is Record<string, unknown> {
-  return typeof x === 'object' && x !== null && !Array.isArray(x);
-}
 
 /**
  * Les ids de samples qu'un projet référence : sa bibliothèque, les pistes
@@ -23,6 +20,7 @@ function isRecord(x: unknown): x is Record<string, unknown> {
  * permet pas d'énumérer ses références de façon sûre (projet corrompu ou
  * d'une version inconnue) : l'appelant doit alors renoncer à purger.
  */
+import { isRecord } from '../core/util';
 export function referencedSampleIds(project: unknown): Set<string> | null {
   if (!isRecord(project)) return null;
   const ids = new Set<string>();

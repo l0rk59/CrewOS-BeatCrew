@@ -62,7 +62,12 @@ export function saveRelayConfig(config: RelayConfig): boolean {
 export function loadRelayMeta(): RelayMeta {
   try {
     const raw = JSON.parse(localStorage.getItem(META_KEY) ?? 'null') as Partial<RelayMeta> | null;
-    return { ...EMPTY_META, ...(raw ?? {}) };
+    const num = (v: unknown) => (typeof v === 'number' && Number.isFinite(v) ? v : null);
+    const str = (v: unknown) => (typeof v === 'string' ? v : null);
+    return {
+      lastSyncAt: num(raw?.lastSyncAt), lastAttemptAt: num(raw?.lastAttemptAt),
+      lastError: str(raw?.lastError), lastReport: str(raw?.lastReport),
+    };
   } catch { return { ...EMPTY_META }; }
 }
 
@@ -71,10 +76,20 @@ function saveRelayMeta(meta: RelayMeta): void {
 }
 
 export function loadOutbox(): RelayOutbox {
+  const raw = (() => { try { return localStorage.getItem(OUTBOX_KEY); } catch { return null; } })();
+  if (!raw) return new RelayOutbox();
   try {
-    const raw = localStorage.getItem(OUTBOX_KEY);
-    return raw ? RelayOutbox.restore(raw) : new RelayOutbox();
-  } catch { return new RelayOutbox(); }
+    return RelayOutbox.restore(raw);
+  } catch {
+    // File illisible : ne pas la jeter en silence (enveloppes chiffrées
+    // peut-être récupérables à la main) — copie de côté + erreur dite.
+    try { localStorage.setItem(`${OUTBOX_KEY}-corrompue`, raw); } catch { /* stockage plein : dit ci-dessous */ }
+    saveRelayMeta({
+      ...loadRelayMeta(),
+      lastError: 'File d’envoi illisible : copie conservée sous « crewos-relay-outbox-corrompue », file repartie à vide. Les enveloppes non parties devront être régénérées par une synchro.',
+    });
+    return new RelayOutbox();
+  }
 }
 
 export function saveOutbox(box: RelayOutbox): boolean {
@@ -145,15 +160,19 @@ export async function runRelaySync(projectId: string, displayName: string): Prom
     const presence = await client.heartbeat(projectId, {
       deviceId: deviceId(), name: displayName || 'Lorenzo', role: 'owner', state: 'synchro',
     }).catch(() => [] as PresenceEntry[]);
-    saveOutbox(outbox);
+    const queuePersisted = saveOutbox(outbox);
+    if (!queuePersisted) {
+      report.message += ' ⚠️ File d’envoi non persistée (stockage plein ?) : les enveloppes restantes repartiront seulement si l’app reste ouverte.';
+    }
     saveRelayMeta({
       lastAttemptAt: meta.lastAttemptAt, lastSyncAt: Date.now(),
-      lastError: null, lastReport: report.message,
+      lastError: queuePersisted ? null : 'File d’envoi non persistée (stockage plein ?) après synchro réussie.',
+      lastReport: report.message,
     });
     return { report, capabilities, presence, appliedProjects: applied.appliedProjects };
   } catch (e) {
-    saveOutbox(outbox); // la file (backoff/lettres mortes) survit à l'échec
-    const fr = relayErrorFr(e);
+    const queuePersisted = saveOutbox(outbox); // la file (backoff/lettres mortes) survit à l'échec
+    const fr = relayErrorFr(e) + (queuePersisted ? '' : ' ⚠️ En plus, la file n’a pas pu être persistée (stockage plein ?) : garde l’app ouverte.');
     saveRelayMeta({ ...loadRelayMeta(), lastError: fr });
     throw new Error(fr, { cause: e });
   }
@@ -191,10 +210,13 @@ export function startRelayAutoSync(opts: {
     const config = loadRelayConfig();
     if (!config.url.trim() || !config.autoSync) return;
     const token = await getRelayToken();
+    // Dernier essai capturé UNE fois par tour : sinon le premier projet
+    // synchronisé mettait à jour lastAttemptAt et bloquait tous les
+    // autres (« tour récent ») à chaque tour — famine multi-projets.
+    const tickLastAttemptAt = loadRelayMeta().lastAttemptAt;
     for (const projectId of opts.projectIds()) {
       if (stopped) return;
       const key = await getProjectKey(projectId);
-      const meta = loadRelayMeta();
       const box = loadOutbox();
       const futureRetries = box.list()
         .filter((e) => e.state === 'pending' && e.nextRetryAt > Date.now())
@@ -204,7 +226,7 @@ export function startRelayAutoSync(opts: {
         config, hasTokenAndKey: Boolean(token && key),
         online: typeof navigator === 'undefined' ? true : navigator.onLine,
         visible: typeof document === 'undefined' ? true : document.visibilityState === 'visible',
-        syncing, lastAttemptAt: meta.lastAttemptAt, nextRetryAt, now: Date.now(),
+        syncing, lastAttemptAt: tickLastAttemptAt, nextRetryAt, now: Date.now(),
       });
       if (!decision.run) continue;
       syncing = true;
