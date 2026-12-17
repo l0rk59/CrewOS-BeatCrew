@@ -96,3 +96,39 @@ export async function localShortCritique(
   );
   return { text: result.text.slice(0, 1_200), model: result.model, provenance: 'local' };
 }
+
+/**
+ * Discussion avec la crew via le petit modèle local : contexte =
+ * résumé réel du projet + derniers échanges. Réponse texte bornée,
+ * provenance 'local' ; l'appelant affiche l'étiquette Qwen et
+ * retombe honnêtement sur les règles locales si le modèle est
+ * absent ou en erreur. Aucune action projet depuis le modèle :
+ * créer/changer passe par les agents déterministes (askCrew).
+ */
+export async function localCrewChat(
+  history: Array<{ role: 'user' | 'crew'; text: string }>,
+  projectSummary: string,
+  opts: { signal?: AbortSignal; timeoutMs?: number } = {},
+): Promise<{ text: string; model: string; provenance: 'local' }> {
+  const messages = [
+    {
+      role: 'system' as const,
+      content:
+        'Tu es Maestro, le chef de la crew BeatCrew (12 agents musicaux). Tu discutes en français, ' +
+        'concret et court (4 phrases maximum), à partir du projet réel décrit ci-dessous. ' +
+        'Tu ne prétends jamais avoir modifié le morceau : pour créer ou changer, dis à Lorenzo ' +
+        'de le demander et les agents l’appliqueront. Pas de paroles de chanson.\n' +
+        `Projet en cours : ${projectSummary.slice(0, 1_200)}`,
+    },
+    ...history.slice(-6).map((m) => ({
+      role: m.role === 'user' ? ('user' as const) : ('assistant' as const),
+      content: m.text.slice(0, 800),
+    })),
+  ];
+  const result = await generateLocal(messages, {
+    maxNewTokens: 220, temperature: 0.5, signal: opts.signal, timeoutMs: opts.timeoutMs,
+  });
+  const text = result.text.trim().slice(0, 1_600);
+  if (!text) throw new LocalAiError('runtime', 'Le modèle local a répondu vide : repli sur les règles locales.');
+  return { text, model: result.model, provenance: 'local' };
+}

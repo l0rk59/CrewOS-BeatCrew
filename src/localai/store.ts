@@ -77,6 +77,14 @@ export async function downloadModel(
   }
   let totalReceived = 0;
   for (const file of model.files) {
+    // Reprise après coupure/fermeture : un fichier déjà présent à la
+    // taille exacte du manifest épinglé n'est pas retéléchargé.
+    const already = await readModelFile(model, file.path).catch(() => null);
+    if (already) {
+      totalReceived += file.sizeBytes;
+      onProgress({ file: file.path, received: totalReceived, total: model.totalBytes });
+      continue;
+    }
     const name = safeName(file.path);
     const res = await fetch(file.url, { signal });
     if (!res.ok || !res.body) {

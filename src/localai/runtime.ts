@@ -105,8 +105,8 @@ export async function probeModelState(modelId: string): Promise<LocalAiModelStat
       modelId,
       status: 'unavailable',
       reason: verification.bytes > 0
-        ? `Modèle incomplet sur l’appareil (${verification.missing.length} fichier(s) absent(s) ou de mauvaise taille) : réactive-le pour le compléter.`
-        : 'Modèle non téléchargé : activation explicite requise (taille et licence affichées).',
+        ? `Modèle incomplet sur l’appareil (${verification.missing.length} fichier(s) absent(s) ou de mauvaise taille) : le téléchargement automatique le complétera (reprise par fichier).`
+        : 'Modèle pas encore téléchargé : il arrive automatiquement en arrière-plan à l’ouverture (Wi-Fi, pause possible dans Réglages → Packs de contenu).',
       bytesOnDevice: verification.bytes,
     };
   }

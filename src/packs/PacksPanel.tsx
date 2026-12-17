@@ -1,8 +1,9 @@
-// Panneau packs de contenu : la crew propose, Lorenzo valide en
-// 1 tap. Taille, licence et provenance affichées avant tout
-// téléchargement ; progression par phase ; état installé dérivé des
-// banques réelles (banks.list()), retrait réel. Les gros packs SFZ
-// passent en import guidé (mur CORS GitHub, dit honnêtement).
+// Panneau packs de contenu : téléchargement automatique à
+// l'ouverture (réglage ci-dessous, activé par défaut), progression
+// par phase, état installé dérivé des banques réelles
+// (banks.list()), retrait réel. Les banques SFZ arrivent fichier par
+// fichier depuis leurs dépôts GitHub officiels (CORS-ok) ; l'import
+// guidé reste en secours pour ce qui n'a pas de source automatique.
 import { useEffect, useRef, useState } from 'react';
 import { useStore } from '../state/store';
 import { banks } from '../audio/banks';
@@ -14,6 +15,11 @@ import {
   recalibrateInstalledPack, storageEstimate, summarizeImport,
   type PackInstallResult, type PackProgress,
 } from './download';
+import { downloadGithubPack } from './github';
+import { FREE_CORPUS_SOURCES } from '../integration/free-corpus';
+import {
+  autoDownloadState, subscribeAutoDownloads, type AutoDownloadState,
+} from './auto-state';
 
 function fmt(bytes: number): string {
   if (bytes >= 1e9) return `${(bytes / 1e9).toFixed(2).replace('.', ',')} Go`;
@@ -33,6 +39,10 @@ const PHASE_LABELS: Record<PackProgress['phase'], string> = {
 
 export function PacksPanel() {
   const bankList = useBanks();
+  const settings = useStore((s) => s.settings);
+  const setSettings = useStore((s) => s.setSettings);
+  const [autoState, setAutoState] = useState<AutoDownloadState>(autoDownloadState);
+  useEffect(() => subscribeAutoDownloads(() => setAutoState(autoDownloadState())), []);
   const [progress, setProgress] = useState<Record<string, PackProgress>>({});
   const [reports, setReports] = useState<Record<string, PackInstallResult>>({});
   const [busyId, setBusyId] = useState<string | null>(null);
@@ -154,16 +164,62 @@ export function PacksPanel() {
     <div className="card col" style={{ gap: 12 }} id="set-packs">
       <h2 className="h3">Packs de contenu (ton stockage, tes sons)</h2>
       <p className="small muted">
-        L’app reste légère ; le contenu vit sur ton appareil. La crew propose les packs libres
-        vérifiés, tu valides en 1 tap. Le lecteur SFZ est réel : VSCO2, VCSL et Karoryfer
-        (instruments enregistrés CC0) jouent dès l’installation, articulations sustain par
-        défaut. Seul mur : leurs zips GitHub ne sont pas téléchargeables depuis l’app
-        (CORS, pas de proxy tiers) — tu les télécharges depuis la source officielle dans
-        ton navigateur, puis tu importes le zip ici. Paliers installés : Essentiel ≈ {fmt(tierBytes('essentiel'))},
+        L’app reste légère ; le contenu vit sur ton appareil et se télécharge tout seul en
+        arrière-plan à l’ouverture (Essentiel d’abord, puis Monde, puis Complet), sans geste
+        de ta part. Le lecteur SFZ est réel : VCSL, VSCO2 et Karoryfer (instruments
+        enregistrés CC0) arrivent fichier par fichier depuis leurs dépôts GitHub officiels
+        et jouent dès l’installation. Jamais sur données mobiles détectées sans ton feu vert ;
+        pause et annulation dans la bannière. Paliers installés : Essentiel ≈ {fmt(tierBytes('essentiel'))},
         Monde ≈ {fmt(tierBytes('monde'))} (VCSL inclut l’essentiel de VSCO2, pas de double
         comptage), Complet ≈ {fmt(tierBytes('complet'))} et jusqu’à ~17 Go avec tous les kits Karoryfer.
         {storage && ` Espace estimé par l’appareil : ${fmt(storage.usage)} utilisés sur ${fmt(storage.quota)} accordés à l’app.`}
       </p>
+      <div className="col" style={{ gap: 6, border: '1px solid var(--border, #444)', borderRadius: 8, padding: 10 }}>
+        <label className="row" style={{ gap: 8, alignItems: 'center' }}>
+          <input
+            type="checkbox"
+            checked={settings.autoDownloads}
+            onChange={(e) => setSettings({ autoDownloads: e.target.checked })}
+          />
+          <strong>Téléchargement automatique (packs + modèles IA locale)</strong>
+        </label>
+        <span className="small muted">
+          Activé par défaut : à l’ouverture, la crew télécharge en arrière-plan le palier choisi
+          (modèle e5 compris, Qwen si l’appareil le peut), avec reprise après coupure et espace
+          vérifié avant. Sur données mobiles détectées ou économie de données, elle attend le
+          Wi-Fi et le dit dans la bannière. Seul le piano Salamander reste en import guidé :
+          pas de source téléchargeable automatiquement de façon fiable.
+        </span>
+        <label className="row" style={{ gap: 8, alignItems: 'center' }}>
+          <span className="small">Palier automatique</span>
+          <select
+            value={settings.autoDownloadTier}
+            disabled={!settings.autoDownloads}
+            onChange={(e) => setSettings({ autoDownloadTier: e.target.value as typeof settings.autoDownloadTier })}
+            aria-label="Palier de contenu téléchargé automatiquement"
+          >
+            <option value="essentiel">Essentiel (≈ {fmt(tierBytes('essentiel'))} + modèle e5)</option>
+            <option value="monde">Monde (≈ {fmt(tierBytes('monde'))})</option>
+            <option value="complet">Complet (≈ {fmt(tierBytes('complet'))} et plus, kits Karoryfer)</option>
+          </select>
+        </label>
+        <span className="small muted" role="status">
+          État : {autoState.phase === 'running' && autoState.current
+            ? `téléchargement de ${autoState.current}${autoState.total ? ` (${fmt(autoState.received)} / ${fmt(autoState.total)})` : ''}`
+            : autoState.message ?? 'en attente de la prochaine ouverture.'}
+        </span>
+        <div className="row wrap" style={{ gap: 8 }}>
+          {autoState.phase === 'running' && (
+            <button type="button" className="btn small ghost" onClick={() => void import('./auto').then((m) => m.pauseAutoDownloads())}>Pause</button>
+          )}
+          {autoState.phase === 'paused' && (
+            <button type="button" className="btn small accent" onClick={() => void import('./auto').then((m) => m.resumeAutoDownloads())}>Reprendre</button>
+          )}
+          {autoState.phase === 'waiting-network' && (
+            <button type="button" className="btn small accent" onClick={() => void import('./auto').then((m) => m.continueOnMobileData())}>Continuer quand même (données mobiles)</button>
+          )}
+        </div>
+      </div>
       <input
         ref={zipInput} type="file" accept=".zip,.sf2,.sf3" hidden aria-label="Fichier du pack"
         onChange={(e) => {
@@ -238,6 +294,22 @@ export function PacksPanel() {
           )}
         </div>
       </div>
+      <div className="col" style={{ gap: 6, borderTop: '1px solid var(--border, #333)', paddingTop: 10 }}>
+        <strong>Corpus libre pour entraîner les agents</strong>
+        <span className="small muted">
+          Uniquement des sources dont la licence autorise réellement l’usage, vérifiée par
+          ressource, quarantaine avant usage, caractéristiques générales (grooves,
+          progressions, timbres) sans copier d’œuvre. YouTube : la plupart des beats sont
+          protégés — aucun téléchargement ni entraînement dessus ; seule une vidéo
+          explicitement Creative Commons, vérifiée au cas par cas par une voie officielle,
+          peut passer en quarantaine.
+        </span>
+        {FREE_CORPUS_SOURCES.map((source) => (
+          <span key={source.id} className="small muted">
+            {source.usable ? '✅' : '⛔'} <strong>{source.name}</strong> · {source.licence} · {source.note}
+          </span>
+        ))}
+      </div>
       {CONTENT_PACKS.map((pack) => {
         const installedBank = bankList.find((b) => b.packId === pack.id);
         const p = progress[pack.id];
@@ -284,6 +356,28 @@ export function PacksPanel() {
                     >
                       {busy ? `${PHASE_LABELS[p?.phase ?? 'telechargement']}… ${pct ?? 0} %` : `Installer (${fmt(pack.sizeBytes)})`}
                     </button>
+                  ) : pack.autoGithub ? (
+                    <>
+                      <button
+                        type="button" className="btn small accent" disabled={busyId !== null}
+                        onClick={() => void run(pack, async (signal) => {
+                          const est = await storageEstimate().catch(() => null);
+                          return downloadGithubPack(pack, {
+                            signal,
+                            freeBytes: est ? Math.max(0, est.quota - est.usage) : null,
+                            onProgress: onProgress(pack),
+                          });
+                        })}
+                      >
+                        {busy ? `${PHASE_LABELS[p?.phase ?? 'telechargement']}… ${pct ?? 0} %` : 'Télécharger maintenant (auto à l’ouverture sinon)'}
+                      </button>
+                      <button
+                        type="button" className="btn small ghost" disabled={busyId !== null}
+                        onClick={() => { pendingPack.current = pack; zipInput.current?.click(); }}
+                      >
+                        Importer le zip (secours)
+                      </button>
+                    </>
                   ) : (
                     <>
                       {pack.sourceUrl && (
