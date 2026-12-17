@@ -3,7 +3,7 @@
 // Costly stages (saturation, compression, chorus, reverb) are only wired in
 // when they are used, which keeps phones and offline renders light.
 
-import type { AudioData, ChannelSettings, FxReturns, InternalPluginInstance, MasterSettings, MixBus, Project, Track, TrackRouting } from '../../core/types';
+import type { AudioData, ChannelSettings, FxReturns, InternalPluginInstance, MasterSettings, MixBus, Project, Track, TrackRole, TrackRouting } from '../../core/types';
 import { wouldCycle } from '../../core/routing';
 import { dbToGain } from '../../core/theory';
 import { audibleTracks, stepSeconds } from '../../core/project';
@@ -58,10 +58,42 @@ function setSmooth(p: AudioParam, v: number, ctx: BaseAudioContext, immediate: b
 const curves = new LruCache<string, Float32Array<ArrayBuffer>>({ maxEntries: 96 });
 
 /**
- * Tape-like saturation for the master: unity gain on quiet signals, the peaks
- * rounded off (about 1 dB at -6 dBFS for 15 %). Unlike driveCurve, it does not
- * lift the quiet parts, so it colours without squashing the transients.
- * The curve covers ±2 (fed at half level): a hot bus bends instead of clipping.
+ * Saturation tape mesurée (v4). Avant : tanh impair pur en parallèle
+ * sans compensation — mesuré +19 % de gain à sat 0,15 et +27 % à 0,3
+ * sur les signaux faibles, crête 0,9 → 1,02-1,05 avant limiteur :
+ * surtout du niveau, écrasé ensuite par le limiteur. Maintenant :
+ * - légère asymétrie (eps = 5 % de la quantité) : harmoniques paires
+ *   de corps, zéro à silence exact, pente quasi unité à l'origine ;
+ * - compensation du sec (tapeDryGain) : le corps monte, les crêtes
+ *   restent ~unité, la glue dépend du niveau au lieu de pousser tout.
+ * Fonctions pures exportées : la mesure avant/après est testable.
+ */
+export function tapeSample(x: number, amount: number): number {
+  const a = Math.max(0, Math.min(1, amount));
+  const k = 1 + a * 2;
+  const eps = 0.05 * a;
+  return (Math.tanh(k * (x + eps)) - Math.tanh(k * eps)) / k;
+}
+
+/** Part de la copie saturée parallèle selon la saturation demandée. */
+export function tapeBlend(amount: number): number {
+  const a = Math.max(0, Math.min(1, amount));
+  return a > 0.001 ? 0.12 + a * 0.5 : 0;
+}
+
+/** Compensation du chemin sec : 1 - 0,72 × blend (crêtes <= unité). */
+export function tapeDryGain(amount: number): number {
+  return 1 - 0.72 * tapeBlend(amount);
+}
+
+/** Échantillon master complet (sec compensé + copie saturée), hors LP 6,5 kHz. */
+export function parallelTapeSample(x: number, amount: number): number {
+  return tapeDryGain(amount) * x + tapeBlend(amount) * tapeSample(x, amount);
+}
+
+/**
+ * Tape-like saturation for the master. The curve covers ±2 (fed at
+ * half level): a hot bus bends instead of clipping.
  */
 export function tapeCurve(amount: number): Float32Array<ArrayBuffer> {
   const key = `tape|${amount.toFixed(3)}`;
@@ -69,14 +101,53 @@ export function tapeCurve(amount: number): Float32Array<ArrayBuffer> {
   if (!c) {
     const n = 4096;
     c = new Float32Array(new ArrayBuffer(n * 4));
-    const k = 1 + amount * 2;
     for (let i = 0; i < n; i++) {
       const x = ((i / (n - 1)) * 2 - 1) * 2;
-      c[i] = Math.tanh(x * k) / k;
+      c[i] = tapeSample(x, amount);
     }
     curves.set(key, c);
   }
   return c;
+}
+
+/**
+ * Pré-delay d'envoi reverb par rôle (v4, ms ajoutés au pré-delay du
+ * retour partagé 52-64 ms) : le premier plan garde son attaque claire
+ * devant la pièce, le fond fusionne avec elle. Cohérent avec
+ * ROLE_DEPTH (effects-rack.ts) : send, passe-bas et pré-delay disent
+ * la même distance. Un DelayNode par strip, coût négligeable Xiaomi.
+ */
+const DEPTH_PREDELAY_MS: Record<TrackRole, number> = {
+  kick: 12, bass: 12, voice: 14, snare: 10, melody: 16, clap: 8,
+  sample: 8, chops: 8, audio: 8, hat: 6, perc: 6, openhat: 4,
+  arp: 7, cymbal: 4, counter: 6, chords: 4, fx: 2, pad: 0,
+};
+
+export function depthPredelayMs(role: TrackRole | undefined): number {
+  return role ? DEPTH_PREDELAY_MS[role] : 0;
+}
+
+/**
+ * Wow/flutter master très subtil (v4), seulement quand le projet
+ * demande du lofi (lofi/boombap/phonk…) : profondeur bornée à
+ * ~±3 cents de hauteur, jamais un effet gratuit sur les autres
+ * genres. LFO master uniques, créés seulement si lofi > 0.
+ */
+export function wowFlutterDepth(lofi: number): {
+  enabled: boolean; wowMs: number; flutterMs: number; wowHz: number; flutterHz: number; maxCents: number;
+} {
+  const amount = Math.max(0, Math.min(0.6, Number.isFinite(lofi) ? lofi : 0)) / 0.6;
+  const wowMs = 0.22 * amount;
+  const flutterMs = 0.025 * amount;
+  const wowHz = 0.55;
+  const flutterHz = 6.1;
+  // déviation de hauteur max ≈ d(retard)/dt, en cents
+  const dev = 2 * Math.PI * (wowHz * wowMs + flutterHz * flutterMs) / 1000;
+  return {
+    enabled: lofi > 0.02,
+    wowMs, flutterMs, wowHz, flutterHz,
+    maxCents: 1200 * Math.log2(1 + dev),
+  };
 }
 
 /** tanh saturation curve, cached per amount (channel drive: it lifts the body and clips the peaks). */
@@ -319,6 +390,9 @@ export class ChannelStrip {
   private muteGain: GainNode;
   private sendRev: GainNode;
   private sendDel: GainNode;
+  /** pré-delay d'envoi reverb par rôle (profondeur v4) */
+  private revPredelay: DelayNode;
+  private depthPredelaySec = 0;
   /** gains de sortie DÉDIÉS par plugin (output) : plus de conflit partagé */
   private satGain: GainNode;
   private excGain: GainNode;
@@ -389,6 +463,8 @@ export class ChannelStrip {
     this.analyser.fftSize = 512;
     this.sendRev = c.createGain();
     this.sendDel = c.createGain();
+    this.revPredelay = c.createDelay(0.05);
+    this.revPredelay.delayTime.value = 0;
     this.satGain = c.createGain();
     this.excGain = c.createGain();
     this.modGain = c.createGain();
@@ -409,7 +485,7 @@ export class ChannelStrip {
     this.outputDest = master;
     if (!(ctx instanceof OfflineAudioContext)) this.compDelay.connect(this.analyser);
     // drawn send curves (delay throws, reverb swells) multiply the mixed sends
-    this.compDelay.connect(this.autoRev).connect(this.sendRev).connect(reverb);
+    this.compDelay.connect(this.autoRev).connect(this.sendRev).connect(this.revPredelay).connect(reverb);
     this.compDelay.connect(this.autoDel).connect(this.sendDel).connect(delay);
   }
 
@@ -886,6 +962,14 @@ export class ChannelStrip {
     g.setTargetAtTime(1, t + 0.03, (this.sidechainReleaseSec ?? releaseSec) / 3);
   }
 
+  /** Pré-delay d'envoi reverb selon le rôle (profondeur v4, live = export). */
+  setDepthPredelay(role: TrackRole | undefined): void {
+    const seconds = depthPredelayMs(role) / 1000;
+    if (Math.abs(seconds - this.depthPredelaySec) < 1e-6) return;
+    this.depthPredelaySec = seconds;
+    setSmooth(this.revPredelay.delayTime, seconds, this.ctx, false);
+  }
+
   /** Compensation de latence (PDC) en échantillons, bornée à 0,25 s. */
   setLatencyCompensation(samples: number): void {
     const seconds = Math.max(0, Math.min(0.25, samples / this.ctx.sampleRate));
@@ -965,7 +1049,14 @@ export class MasterBus {
   private lastMaster: MasterSettings | null = null;
   private satTone: BiquadFilterNode;
   private satBlend: GainNode;
+  /** compensation du sec de la saturation parallèle (glue mesurée v4) */
+  private satDry: GainNode;
   private satOut: GainNode;
+  /** wow/flutter master (lofi seulement, créé paresseusement) */
+  private wowDelay: DelayNode | null = null;
+  private wowDepthGain: GainNode | null = null;
+  private flutterDepthGain: GainNode | null = null;
+  private wowWired = false;
   private excOut: GainNode;
   private dynEq: { bp: BiquadFilterNode; comp: DynamicsCompressorNode; inv: GainNode } | null = null;
   lastPluginConflicts: string[] = [];
@@ -1004,6 +1095,8 @@ export class MasterBus {
     this.satOut = c.createGain();
     this.satBlend = c.createGain();
     this.satBlend.gain.value = 0;
+    this.satDry = c.createGain();
+    this.satDry.gain.value = 1;
     this.excOut = c.createGain();
     this.sweep = c.createBiquadFilter();
     this.sweep.type = 'lowpass';
@@ -1044,8 +1137,8 @@ export class MasterBus {
     this.vinylGain.gain.value = 0;
 
     this.input.connect(this.glue).connect(this.glueMakeup).connect(this.low).connect(this.lowMid).connect(this.presence).connect(this.high);
-    // sec + saturation parallèle (satBlend piloté par apply/applyPlugins)
-    this.high.connect(this.sweep);
+    // sec compensé + saturation parallèle (pilotés par apply/applyPlugins)
+    this.high.connect(this.satDry).connect(this.sweep);
     this.high.connect(this.satIn).connect(this.sat).connect(this.satTone).connect(this.satBlend).connect(this.sweep);
     this.sweep.connect(this.lofiLp);
     // mono sous 120 Hz (crossover Linkwitz-Riley 2×12 dB/oct) : la largeur
@@ -1096,11 +1189,13 @@ export class MasterBus {
       this.sat.curve = m.saturation > 0.001 ? tapeCurve(m.saturation) : null;
       this.sat.oversample = m.saturation > 0.001 ? '2x' : 'none';
       this.satIn.gain.value = m.saturation > 0.001 ? 0.5 : 1;
-      // copie parallèle douce : ~0,35× la saturation demandée
-      this.satBlend.gain.value = m.saturation > 0.001 ? 0.12 + m.saturation * 0.5 : 0;
+      // copie parallèle douce + sec compensé (glue mesurée v4)
+      this.satBlend.gain.value = tapeBlend(m.saturation);
+      setSmooth(this.satDry.gain, tapeDryGain(m.saturation), c, immediate);
       this.lastSat = m.saturation;
     }
     setSmooth(this.lofiLp.frequency, m.lofi > 0.001 ? 16000 - m.lofi * 11500 : 20000, c, immediate);
+    this.applyWow(m.lofi, immediate);
     const w = Math.max(0, Math.min(2, m.width));
     setSmooth(this.widthLL.gain, (1 + w) / 2, c, immediate);
     setSmooth(this.widthRR.gain, (1 + w) / 2, c, immediate);
@@ -1115,6 +1210,50 @@ export class MasterBus {
     }
     setSmooth(this.output.gain, dbToGain(m.volume), c, immediate);
     this.lofi = m.lofi;
+  }
+
+  /**
+   * Wow/flutter master (v4) : retard modulé inséré entre sweep et
+   * lofiLp seulement quand le projet demande du lofi ; sinon le chemin
+   * est exactement celui d'avant (aucune latence ajoutée aux autres
+   * genres). Profondeur bornée ~±3 cents (wowFlutterDepth).
+   */
+  private applyWow(lofi: number, immediate: boolean): void {
+    const depth = wowFlutterDepth(lofi);
+    if (!depth.enabled) {
+      if (this.wowWired && this.wowDelay) {
+        this.sweep.disconnect();
+        this.wowDelay.disconnect();
+        this.sweep.connect(this.lofiLp);
+        this.wowWired = false;
+      }
+      return;
+    }
+    const c = this.ctx;
+    // contexte partiel (tests/mocks sans createDelay) : pas de wow,
+    // jamais un crash du master pour un caractère analogique
+    if (typeof c.createDelay !== 'function' || typeof c.createOscillator !== 'function') return;
+    if (!this.wowDelay) {
+      this.wowDelay = c.createDelay(0.01);
+      this.wowDelay.delayTime.value = 0.0012;
+      const wowLfo = c.createOscillator();
+      wowLfo.frequency.value = depth.wowHz;
+      this.wowDepthGain = c.createGain();
+      wowLfo.connect(this.wowDepthGain).connect(this.wowDelay.delayTime);
+      const flutterLfo = c.createOscillator();
+      flutterLfo.frequency.value = depth.flutterHz;
+      this.flutterDepthGain = c.createGain();
+      flutterLfo.connect(this.flutterDepthGain).connect(this.wowDelay.delayTime);
+      wowLfo.start();
+      flutterLfo.start();
+    }
+    if (!this.wowWired) {
+      this.sweep.disconnect();
+      this.sweep.connect(this.wowDelay).connect(this.lofiLp);
+      this.wowWired = true;
+    }
+    if (this.wowDepthGain) setSmooth(this.wowDepthGain.gain, depth.wowMs / 1000, c, immediate);
+    if (this.flutterDepthGain) setSmooth(this.flutterDepthGain.gain, depth.flutterMs / 1000, c, immediate);
   }
 
   /** Paramètre d'automation master dessinée (volume/pan/filtre). */
@@ -1236,6 +1375,8 @@ export class MasterBus {
           this.sat.oversample = '4x';
           this.lastSat = -1;
           this.satBlend.gain.value = 0.45;
+          // plugin : drive/mix pilotent déjà le niveau, sec non compensé
+          setSmooth(this.satDry.gain, 1, c, false);
           const satMix = clamp(v('mix', 0.3), 0, 1);
           const satDrive = clamp(v('drive', 0.3), 0, 1);
           bind(inst, 'drive', this.satIn.gain, (x) => 0.15 + clamp(x, 0, 1) * satMix * 1.6, 0.3);
@@ -1317,7 +1458,8 @@ export class MasterBus {
         this.sat.curve = m.saturation > 0.001 ? tapeCurve(m.saturation) : null;
         this.sat.oversample = m.saturation > 0.001 ? '2x' : 'none';
         this.satIn.gain.value = m.saturation > 0.001 ? 0.5 : 1;
-        this.satBlend.gain.value = m.saturation > 0.001 ? 0.12 + m.saturation * 0.5 : 0;
+        this.satBlend.gain.value = tapeBlend(m.saturation);
+        setSmooth(this.satDry.gain, tapeDryGain(m.saturation), c, false);
         this.lastSat = m.saturation;
       }
       if (!has('mastering')) setSmooth(this.pre.gain, dbToGain(m.drive), c, false);
@@ -1714,6 +1856,7 @@ export class MixGraph {
     for (const t of project.tracks) {
       if (opts.onlyAudible && !heard.has(t.id)) continue;
       const strip = this.strip(t);
+      strip.setDepthPredelay(t.role);
       strip.setLatencyCompensation(maxLatency - (trackLatency.get(t.id) ?? 0));
       if (plan.applyTracks.has(t.id)) { strip.apply(t.mixer, heard.has(t.id), opts.immediate); strip.applyPlugins(t.plugins); }
     }
