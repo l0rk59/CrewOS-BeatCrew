@@ -236,6 +236,25 @@ export async function mixMasterMeasured(
   };
 }
 
+/**
+ * Palo flamenco automatique : le compás est le même, le palo change
+ * tempo et position de guitare. Un pas moteur = double-croche, un
+ * temps du compás = 2 pas : bpm moteur 52 ≈ 104 temps/min (soleá
+ * lente et grave, por arriba en mi), 105 ≈ 210 (bulerías de fiesta,
+ * por medio en la). Sans indice, soleá por bulerías intermédiaire.
+ * Retourne null hors flamenco (tempo monde = milieu du blueprint).
+ */
+export function flamencoPalo(prompt: string, mood: string): { palo: string; bpm: number; root: number } {
+  const t = `${prompt} ${mood}`.toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '');
+  if (/buleria|alegria|fiesta|rapide|energique|joyeux|fete/.test(t)) {
+    return { palo: 'bulerías', bpm: 105, root: 9 };
+  }
+  if (/solea|sombre|lent|grave|jondo|nuit|melancolique|triste/.test(t)) {
+    return { palo: 'soleá', bpm: 52, root: 4 };
+  }
+  return { palo: 'soleá por bulerías', bpm: 75, root: 4 };
+}
+
 export async function produceBeat(rawBrief: Brief, ctx: AgentContext): Promise<Project> {
   // Brief incomplet (appelant interne, import, ancienne sauvegarde) :
   // défauts explicites plutôt qu'un crash opaque dans un tirage pondéré.
@@ -256,6 +275,15 @@ export async function produceBeat(rawBrief: Brief, ctx: AgentContext): Promise<P
   const rng = new Rng(seed);
   const hints = interpretPrompt(brief.prompt ?? '');
   const worldBp = explicitWorldBlueprint(brief.prompt, brief);
+  const palo = worldBp?.id === 'flamenco-celtique-balkan'
+    ? flamencoPalo(brief.prompt ?? '', brief.mood) : null;
+  const withWorldTempo = (p: Project): Project => ({
+    ...p,
+    ...(!brief.bpm && !hints.bpm && worldBp
+      ? { bpm: palo?.bpm ?? Math.round((worldBp.bpm[0] + worldBp.bpm[1]) / 2) }
+      : {}),
+    ...(palo ? { key: { ...p.key, root: palo.root } } : {}),
+  });
   const genre = genreById(hints.genre ?? brief.genre);
   const mood = hints.mood ?? (brief.mood || defaultMood(genre, rng));
   // Penchants appris des retouches de Lorenzo sur ce style (« plus
@@ -489,9 +517,7 @@ export async function produceBeat(rawBrief: Brief, ctx: AgentContext): Promise<P
   );
   let worldSeed = `produceBeat|${seed}`;
   if (worldBp) {
-    if (!brief.bpm && !hints.bpm) {
-      project = { ...project, bpm: Math.round((worldBp.bpm[0] + worldBp.bpm[1]) / 2) };
-    }
+    project = withWorldTempo(project);
     const deep = applyWorldDeep(project, worldBp, {
       seed: worldSeed, energy, externalEvidence: generationEvidence,
     });
@@ -518,9 +544,7 @@ export async function produceBeat(rawBrief: Brief, ctx: AgentContext): Promise<P
       for (let i = 0; i < seedKey.length; i++) { h ^= seedKey.charCodeAt(i); h = Math.imul(h, 16777619); }
       return new Rng((h >>> 0) || 1);
     };
-    const worldBase = worldBp && !brief.bpm && !hints.bpm
-      ? { ...preWorldProject, bpm: Math.round((worldBp.bpm[0] + worldBp.bpm[1]) / 2) }
-      : preWorldProject;
+    const worldBase = worldBp ? withWorldTempo(preWorldProject) : preWorldProject;
     const worldVariant = (seedKey: string): Project => applyWorldDeep(worldBase, worldBp!, {
       seed: seedKey, energy, externalEvidence: generationEvidence,
     }).project;
@@ -713,9 +737,7 @@ export async function produceBeat(rawBrief: Brief, ctx: AgentContext): Promise<P
     try {
       let retry: Project;
       if (worldBp) {
-        const base = !brief.bpm && !hints.bpm
-          ? { ...preWorldProject, bpm: Math.round((worldBp.bpm[0] + worldBp.bpm[1]) / 2) }
-          : preWorldProject;
+        const base = withWorldTempo(preWorldProject);
         retry = applyWorldDeep(base, worldBp, { seed: `produceBeat|${seed}|veto1`, energy, externalEvidence: generationEvidence }).project;
       } else {
         const retryRng = new Rng((seed ^ 0x51ab3) >>> 0);
