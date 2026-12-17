@@ -1,6 +1,6 @@
 // Harnais E2E partagé de l'application FUSIONNÉE (shell unifié).
 // L'ancien shell BeatCrew (.app/.nav) n'existe plus en mode embarqué :
-// toute navigation passe par le rail .unified-nav (PC) / bottom nav + .unified-subnav (mobile).
+// Refonte A : 5 onglets, rail PC / bottom nav mobile + listes groupées (.tab-list).
 import { createServer } from 'node:http';
 import { readFile, mkdir } from 'node:fs/promises';
 import { createRequire } from 'node:module';
@@ -75,34 +75,20 @@ export async function openUnified(browser, url, ctxOpts = {}, { onboarded = true
   return { context, page, errors };
 }
 
-/** Libellés longs des destinations -> entrée primaire de la bottom nav mobile. */
-const MOBILE_PRIMARY = {
-  Accueil: 'Accueil',
-  Agents: 'Agents',
-  Studio: 'Studio',
-  'Mix et effets': 'Mix',
+/** Anciennes destinations -> onglets refonte A. */
+const TAB_OF = {
+  Accueil: 'Écouter', Agents: 'Créer', Idées: 'Créer', Studio: 'Studio',
+  'Mix et effets': 'Studio', Bibliothèque: 'Bibliothèque',
+  'Spotify et ressources': 'Bibliothèque', 'Sorties et droits': 'Plus',
+  'Modèles et appareils': 'Plus', Réglages: 'Plus',
+  Écouter: 'Écouter', Créer: 'Créer', Plus: 'Plus',
 };
-
-/**
- * Sous-écrans demandés par leur nom technique (rail PC : libellé +
- * sous-titre, ex. « Créer avec la crew / Agents BeatCrew · les 12
- * agents ») -> libellé visible des chips mobile, qui n'affichent que
- * le libellé d'usage. Run #11 : le clic mobile « Agents BeatCrew »
- * cherchait un texte absent des chips et expirait à 30 s — harnais,
- * pas produit. L'alias vise le même écran, et l'arrivée est vérifiée
- * (aria-current) : aucun affaiblissement.
- */
 const SUB_ALIASES = {
   'Agents BeatCrew': 'Créer avec la crew',
   'Mixeur BeatCrew': 'Mixeur',
   'Projet BeatCrew': 'Projet et exports',
   'Réglages BeatCrew': "Réglages de l’app",
   RightsLedger: 'Droits et licences',
-  // Run #15 : « Hub » n'existe que dans le sous-titre du rail PC
-  // (« Vue d'ensemble / Hub CrewOS · … ») ; la chip mobile n'affiche
-  // que « Vue d'ensemble » -> timeout 30 s dès le premier écran phone.
-  // Même classe pour les noms techniques ci-dessous (sous-titre PC
-  // seulement) : tous aliasés vers le libellé visible des chips.
   Hub: 'Vue d’ensemble',
   SampleVault: 'Samples',
   'Voice Sample Lab': 'Voix et tags',
@@ -112,33 +98,30 @@ const SUB_ALIASES = {
 };
 
 /**
- * Navigation unifiée par libellés visibles (destination puis sous-écran),
- * desktop ET mobile : nav desktop si visible, sinon bottom nav pour les
- * destinations primaires, sinon « Plus » puis le panneau des secondaires.
+ * Navigation refonte A par libellés visibles : onglet (rail PC ou
+ * bottom nav mobile), puis ligne de la liste groupée / du rail déplié.
+ * Arrivée vérifiée par le titre d'en-tête.
  */
 export async function goUnified(page, destination, sub) {
-  const desktopNav = page.locator('.unified-nav button:visible', { hasText: destination }).first();
-  if (await desktopNav.isVisible().catch(() => false)) {
-    await desktopNav.click();
-  } else if (MOBILE_PRIMARY[destination]) {
-    await page.locator('.unified-bottom-nav button', { hasText: MOBILE_PRIMARY[destination] }).first().click();
-  } else {
-    const panelBtn = page.locator('.unified-plus-panel button', { hasText: destination }).first();
-    if (!(await panelBtn.isVisible().catch(() => false))) {
-      await page.locator('#unified-plus-btn').click();
-    }
-    await panelBtn.click();
-  }
+  const tab = TAB_OF[destination] ?? destination;
+  const railBtn = page.locator('.unified-nav > .unified-rail-group > button:visible', { hasText: tab }).first();
+  const bottomBtn = page.locator('.unified-bottom-nav button:visible', { hasText: tab }).first();
+  const tabBtn = (await railBtn.isVisible().catch(() => false)) ? railBtn : bottomBtn;
+  await tabBtn.click();
+  await page.waitForTimeout(250);
   if (sub) {
     const label = SUB_ALIASES[sub] ?? sub;
-    const btn = page.locator('.unified-subnav button:visible', { hasText: label }).first();
-    await btn.click();
-    // Arrivée réelle sur le sous-écran demandé (pas un clic dans le vide) :
-    // le bouton visible portant ce libellé devient la page courante.
+    const row = page.locator('.tab-list button:visible, .unified-subnav-rail button:visible', { hasText: label }).first();
+    if (!(await row.isVisible().catch(() => false))) {
+      // Onglet à écran d'accueil (Écouter/Créer) : re-tap = liste groupée.
+      await tabBtn.click();
+      await page.waitForTimeout(250);
+    }
+    await row.click();
     await page.waitForFunction(
-      (text) => [...document.querySelectorAll('.unified-subnav button')]
-        .some((b) => b.offsetParent !== null && b.textContent.includes(text)
-          && (b.getAttribute('aria-current') === 'page' || b.classList.contains('on'))),
+      (text) => document.querySelector('.unified-brand-text strong')?.textContent?.includes(text)
+        || [...document.querySelectorAll('.tab-list button, .unified-subnav-rail button')]
+          .some((b) => b.textContent.includes(text) && b.getAttribute('aria-current') === 'page'),
       label,
       { timeout: 10000 },
     );

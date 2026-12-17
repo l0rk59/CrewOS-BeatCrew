@@ -18,18 +18,18 @@ for (const [label, opts] of [['desktop', { viewport: { width: 1440, height: 900 
     await waitSessionReady(page).catch(() => {});
     await page.screenshot({ path: join(shots, `core-${label}-accueil.png`) });
 
-    // Accueil Studio natif (mobile + PC) : projet réel, crew 12, outils 1 tap, transport omniprésent
+    // Écouter (refonte A) : lecteur premier, crew 12, 5 onglets, zéro chip
     await page.waitForSelector('.daw-agent', { timeout: 30000 });
     const home = await page.evaluate(() => ({
       daw: Boolean(document.querySelector('.daw-home')),
       agents: document.querySelectorAll('.daw-agent').length,
-      tools: [...document.querySelectorAll('.daw-tools button')].map((b) => b.textContent),
-      transport: Boolean(document.querySelector('.unified-transport-mini')?.offsetParent),
+      player: Boolean(document.querySelector('.daw-listen .pb-player')),
+      chips: document.querySelectorAll('.unified-subnav-chips').length,
+      tabs: document.querySelectorAll('.unified-bottom-nav button, .unified-nav > .unified-rail-group > button').length,
     }));
-    check(home.daw && home.agents === 12, `${label}: accueil DAW + crew complète (${home.agents} agents)`);
-    check(['Séquenceur', 'Pads', 'Piano roll', 'Sampler', 'Mixeur', 'Morceau'].every((t) => home.tools.some((x) => x.includes(t))),
-      `${label}: outils studio en 1 tap depuis l’accueil`);
-    check(home.transport, `${label}: transport omniprésent visible`);
+    check(home.daw && home.agents === 12, `${label}: Écouter + crew complète (${home.agents} agents)`);
+    check(home.chips === 0, `${label}: zéro chip de navigation`);
+    check(home.tabs >= 5, `${label}: 5 onglets présents (${home.tabs})`);
 
     // Crew autonome par défaut : sans aucun geste, les agents créent un
     // morceau complet à l'ouverture (bannière visible, effets auto journalisés)
@@ -47,6 +47,7 @@ for (const [label, opts] of [['desktop', { viewport: { width: 1440, height: 900 
     // Vue d'ensemble → module : taper une carte Modules ouvre le module
     // (verdict terrain Lorenzo 2026-12-16 : aucune carte ne s'ouvrait,
     // la coquille ramenait de force au Hub). Retour par la sous-nav.
+    await goUnified(page, 'Accueil', 'Vue d’ensemble');
     await page.waitForSelector('.app-card', { timeout: 30000 });
     await page.locator('.app-card', { hasText: 'SampleVault' }).first().click();
     await page.waitForFunction(
@@ -55,29 +56,25 @@ for (const [label, opts] of [['desktop', { viewport: { width: 1440, height: 900 
       null, { timeout: 15000 },
     );
     check(true, `${label}: carte Modules SampleVault ouvre le module depuis la vue d'ensemble`);
-    await page.locator('.unified-subnav button:visible', { hasText: 'Vue d’ensemble' }).first().click();
+    await goUnified(page, 'Accueil', 'Vue d’ensemble');
     await page.waitForSelector('.app-card', { timeout: 15000 });
-    check(true, `${label}: retour vue d'ensemble par la sous-nav`);
+    check(true, `${label}: retour vue d'ensemble par la liste Écouter`);
 
-    // Panneau Plus (mobile) : écran plein propre, pas de superposition
-    // sur l'écran ouvert (capture Lorenzo 2026-12-16, Mix visible dessous).
-    const plusBtn = page.locator('#unified-plus-btn');
+    // Liste Plus (mobile) : groupes Sortir / Appareils / Réglages, lignes pleines
+    const plusBtn = page.locator('.unified-bottom-nav button', { hasText: 'Plus' }).first();
     if (await plusBtn.isVisible().catch(() => false)) {
       await plusBtn.click();
-      await page.waitForSelector('.unified-plus-panel', { timeout: 15000 });
+      await page.waitForSelector('.tab-list', { timeout: 15000 });
       const plus = await page.evaluate(() => ({
-        mainHidden: getComputedStyle(document.querySelector('.unified-main')).display === 'none',
-        title: document.querySelector('.unified-mobile-brand strong')?.textContent ?? '',
+        title: document.querySelector('.unified-brand-text strong')?.textContent ?? '',
+        rows: document.querySelectorAll('.tab-list .tab-group button').length,
+        overflow: document.documentElement.scrollWidth > window.innerWidth + 1,
       }));
-      check(plus.mainHidden && plus.title === 'Plus',
-        `${label}: panneau Plus plein écran sans superposition (titre ${plus.title})`);
-      await page.locator('.unified-plus-panel button', { hasText: 'Bibliothèque' }).first().click();
-      await page.waitForFunction(
-        () => !document.querySelector('.unified-plus-panel')
-          && getComputedStyle(document.querySelector('.unified-main')).display !== 'none',
-        null, { timeout: 15000 },
-      );
-      check(true, `${label}: carte Plus Bibliothèque ouvre son écran`);
+      check(plus.title === 'Plus' && plus.rows >= 25 && !plus.overflow,
+        `${label}: liste Plus groupée sans débordement (${plus.rows} lignes, titre ${plus.title})`);
+      await page.locator('.unified-bottom-nav button', { hasText: 'Bibliothèque' }).first().click();
+      await page.waitForSelector('.tab-list', { timeout: 15000 });
+      check(true, `${label}: onglet Bibliothèque ouvre sa liste groupée`);
       await goUnified(page, 'Accueil', 'Vue d’ensemble');
     }
 
