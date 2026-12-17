@@ -38,14 +38,24 @@ describe('plan automatique : Essentiel d’abord, pas de doublon VSCO2/VCSL', ()
     const plan = planAutoDownloads({ ...base, tier: 'essentiel' });
     expect(plan.map((i) => i.id)).toEqual(['musescore-general-sf3', 'e5-small']);
   });
-  it('palier complet : ordre intelligent, kits Karoryfer, Qwen si runnable', () => {
+  it('palier complet : ordre anti-faux (SF3, piano, kit, basses, guitare, e5, VCSL, Qwen)', () => {
     const plan = planAutoDownloads({ ...base, tier: 'complet' });
     expect(plan.map((i) => i.id)).toEqual([
-      'musescore-general-sf3', 'e5-small', 'vcsl', 'big-rusty-drums',
-      'karoryfer-swirly-drums', 'karoryfer-frankensnare', 'karoryfer-meatbass',
-      'karoryfer-growlybass', 'karoryfer-black-and-blue-basses', 'qwen25-05b',
+      'musescore-general-sf3', 'salamander-grand-piano', 'big-rusty-drums',
+      'karoryfer-meatbass', 'karoryfer-growlybass', 'karoryfer-shinyguitar',
+      'e5-small',
+      'karoryfer-swirly-drums', 'karoryfer-frankensnare',
+      'karoryfer-black-and-blue-basses', 'vcsl', 'qwen25-05b',
     ]);
     expect(plan.some((i) => i.id === 'vsco2-ce')).toBe(false);
+  });
+  it('palier monde : cœur de beat enregistré, pas les ~6 Go de VCSL', () => {
+    const plan = planAutoDownloads({ ...base, tier: 'monde' });
+    expect(plan.map((i) => i.id)).toEqual([
+      'musescore-general-sf3', 'salamander-grand-piano', 'big-rusty-drums',
+      'karoryfer-meatbass', 'karoryfer-growlybass', 'karoryfer-shinyguitar',
+      'e5-small',
+    ]);
   });
   it('déjà installé / modèle prêt / Qwen non runnable = retirés', () => {
     const plan = planAutoDownloads({
@@ -93,9 +103,13 @@ describe('arbre GitHub : instruments et samples seulement, chemins sûrs', () =>
     expect(byId('vcsl').autoGithub).toEqual({ repo: 'sgossner/VCSL', ref: 'sfz' });
     expect(byId('vsco2-ce').autoGithub?.repo).toBe('sgossner/VSCO-2-CE');
     expect(byId('big-rusty-drums').autoGithub?.ref).toMatch(/^[0-9a-f]{40}$/);
-    // Salamander : pas de source auto fiable, dit honnêtement
-    expect(byId('salamander-sf2').autoGithub).toBeUndefined();
-    expect(byId('salamander-sf2').blockedReason).toContain('import guidé');
+    // Salamander : SFZ+FLAC auto depuis le dépôt officiel épinglé, CC BY 3.0
+    expect(byId('salamander-grand-piano').autoGithub).toEqual({
+      repo: 'sfzinstruments/SalamanderGrandPiano',
+      ref: '3382bf9496bba2486f5ab0de55a264d1dfc38404',
+    });
+    expect(byId('salamander-grand-piano').licence).toBe('CC BY 3.0');
+    expect(byId('salamander-grand-piano').attribution).toContain('Alexander Holm');
   });
 });
 
@@ -175,13 +189,26 @@ describe('téléchargement GitHub fichier par fichier, reprise, intégrité', ()
     expect(result.playable).toBeGreaterThanOrEqual(1);
   });
 
-  it('espace insuffisant : refus avant tout téléchargement de samples', async () => {
+  it('quota accordé à l’app bas : avertissement, jamais de refus (bug 10 Go/1 To)', async () => {
+    // Bug terrain Lorenzo 2026-12-17 : le quota WebView (~10 Go)
+    // était confondu avec l'espace réel (1 To) et bloquait tout.
     const store = new MemoryPackStore();
     const calls: string[] = [];
-    await expect(downloadGithubPack(pack, {
-      store, fetchFn: fakeFetch(calls), freeBytes: 1000, onProgress: () => undefined,
-    })).rejects.toThrow(/Espace insuffisant/);
-    expect(calls.some((u) => u.endsWith('.wav'))).toBe(false);
+    const warnings: string[] = [];
+    const order: string[] = [];
+    const result = await downloadGithubPack(pack, {
+      store, fetchFn: fakeFetch(calls), onProgress: () => undefined,
+      onWarning: (m) => warnings.push(m),
+      storage: {
+        persist: async () => { order.push('persist'); return true; },
+        estimate: async () => { order.push('estimate'); return { usage: 0, quota: 1000 }; },
+      },
+    });
+    expect(order).toEqual(['persist', 'estimate']);
+    expect(warnings).toHaveLength(1);
+    expect(warnings[0]).toContain('pas l’espace libre réel');
+    expect(result.playable).toBeGreaterThanOrEqual(1);
+    expect(calls.some((u) => u.endsWith('.wav'))).toBe(true);
   });
 });
 

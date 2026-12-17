@@ -8,6 +8,7 @@ import { SampleStore } from '../src/audio/samples';
 import { scoreProject } from '../src/agents/music/scoring';
 import { emptyTaste, type Taste } from '../src/agents/taste';
 import { chooseAutoBrief } from '../src/integration/auto-crew';
+import { planFree } from '../src/agents/music/free';
 import type { Project } from '../src/core/types';
 import { applyMutant } from '../scripts/eval/briefs';
 
@@ -71,61 +72,56 @@ describe('scorer : angles morts fermés (mesurés avant/après)', () => {
   });
 });
 
-describe('auto-crew : goût exploité dans les deux sens', () => {
+describe('auto-crew libre : goût exploité dans les deux sens', () => {
   const tasteWith = (patch: Partial<Taste['genres'][string]>, genre = 'trap'): Taste => ({
     version: 1,
     genres: {
       [genre]: { likes: 0, dislikes: 0, lanes: {}, presets: {}, bpm: null, ...patch },
     },
   });
-
-  it('sous-genre favori du genre du jour : il joue sans attendre le slot goût', () => {
-    // rap-cloud : genre trap. Chercher un jour de rotation trap.
-    const taste = tasteWith({ likes: 3, subgenres: { 'rap-cloud': 3 } });
-    let seen = 0;
-    for (let day = 0; day < 64; day++) {
-      const { brief, label } = chooseAutoBrief(taste, day * 86_400_000);
-      if (brief.genre === 'trap' && brief.subgenre === 'rap-cloud') {
-        seen++;
-        expect(label).toContain('sous-genre préféré');
-      }
-    }
-    expect(seen).toBeGreaterThan(1); // plus d'une fois par période de 32 jours
+  const plansOf = (taste: Taste, days = 160) => Array.from({ length: days }, (_, day) => {
+    const { brief, label } = chooseAutoBrief(taste, day * 86_400_000);
+    expect(brief.free).toBe(true);
+    expect(brief.genre).toBe('');
+    return { brief, label, plan: planFree(brief.seed!, {
+      energy: brief.energy, complexity: brief.complexity, taste: brief.taste?.free,
+    }) };
   });
 
-  it('sous-genre rejeté : jamais reproposé, remplacement dit dans le label', () => {
-    // Rejeter tous les sous-genres trap sauf le neutre.
+  it('sous-genre favori : il revient plus souvent dans les mélanges libres', () => {
+    const loved = plansOf(tasteWith({ likes: 3, subgenres: { 'rap-cloud': 3 } }));
+    const neutral = plansOf(emptyTaste());
+    const count = (xs: typeof loved) =>
+      xs.filter((x) => x.plan.sources.some((y) => y.id === 'rap-cloud')).length;
+    expect(count(loved)).toBeGreaterThan(count(neutral));
+    expect(count(loved)).toBeGreaterThan(2);
+  });
+
+  it('sous-genres rejetés : beaucoup moins proposés (exploration bornée, pas interdite)', () => {
+    const rejected = ['rap-melancolique', 'rap-sombre', 'rap-drill',
+      'rap-cloud', 'rap-boombap', 'rap-festif', 'rap-epique'];
     const taste = tasteWith({
       dislikes: 6,
-      subgenres: {
-        'rap-melancolique': -3, 'rap-sombre': -3, 'rap-drill': -3,
-        'rap-cloud': -3, 'rap-boombap': -3, 'rap-festif': -3, 'rap-epique': -3,
-      },
+      subgenres: Object.fromEntries(rejected.map((id) => [id, -3])),
     });
-    for (let day = 0; day < 64; day++) {
-      const { brief, label } = chooseAutoBrief(taste, day * 86_400_000);
-      if (brief.genre === 'trap') {
-        expect(['rap-neutre', undefined]).toContain(brief.subgenre);
-        if (label.includes('évité')) expect(brief.subgenre).toBe('rap-neutre');
-      }
-    }
+    const count = (xs: ReturnType<typeof plansOf>) => xs
+      .filter((x) => x.plan.sources.some((y) => rejected.includes(y.id))).length;
+    expect(count(plansOf(taste))).toBeLessThan(count(plansOf(emptyTaste())) / 2);
   });
 
-  it('ambiance rejetée : la rotation avance au lieu de la reproposer', () => {
+  it('ambiance rejetée : le mélange libre l’évite largement', () => {
     const taste = tasteWith({ dislikes: 4, moods: { sombre: -3, mélancolique: -3 } });
-    for (let day = 0; day < 64; day++) {
-      const { brief } = chooseAutoBrief(taste, day * 86_400_000);
-      if (brief.genre === 'trap' && !brief.worldBlueprintId) {
-        expect(['sombre', 'mélancolique']).not.toContain(brief.mood);
-      }
-    }
+    const bad = (xs: ReturnType<typeof plansOf>) =>
+      xs.filter((x) => ['sombre', 'mélancolique'].includes(x.plan.mood)).length;
+    expect(bad(plansOf(taste))).toBeLessThan(bad(plansOf(emptyTaste())));
   });
 
-  it('verrou de Lorenzo : le goût ne passe jamais devant', () => {
+  it('verrou de Lorenzo : le goût et le libre ne passent jamais devant', () => {
     const taste = tasteWith({ likes: 5, subgenres: { 'rap-cloud': 5 } });
     const { brief } = chooseAutoBrief(taste, 0, { subgenre: 'rap-sombre', intensity: 0.8 });
     expect(brief.subgenre).toBe('rap-sombre');
     expect(brief.styleLocked).toBe(true);
-    expect(chooseAutoBrief(emptyTaste(), 0).brief.genre).toBeTruthy();
+    expect(brief.free).toBeUndefined();
+    expect(chooseAutoBrief(emptyTaste(), 0).brief.free).toBe(true);
   });
 });

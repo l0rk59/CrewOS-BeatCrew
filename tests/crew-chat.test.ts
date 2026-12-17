@@ -3,7 +3,7 @@
 import { describe, expect, it } from 'vitest';
 import { newProject, newSection } from '../src/core/project';
 import {
-  crewChatIntent, fallbackCrewReply, projectSummary,
+  crewChatIntent, fallbackCrewReply, isDegenerateText, projectSummary,
 } from '../src/integration/crew-chat';
 
 describe('intention discussion crew', () => {
@@ -42,5 +42,56 @@ describe('résumé et repli honnête', () => {
     expect(reply).toContain('pas de faux avis simulé');
     expect(reply).toContain('durée 3:21');
     expect(reply).toContain('Qwen');
+  });
+});
+
+describe('garde anti-boucle (bug terrain 2026-12-17)', () => {
+  it('sortie bouclée type capture = dégénérée', () => {
+    const loop = 'Le morceau est sombre et la batterie est lourde. '.repeat(8);
+    expect(isDegenerateText(loop)).toBe(true);
+    const tail = 'Ton beat a une vraie identité, le piano porte tout. '
+      + 'la batterie tape fort sur le temps. '.repeat(5);
+    expect(isDegenerateText(tail)).toBe(true);
+    const collapsed = Array.from({ length: 60 }, (_, i) => ['sombre', 'lourd', 'beat', 'crew'][i % 4]).join(' ');
+    expect(isDegenerateText(collapsed)).toBe(true);
+  });
+
+  it('sortie saine et réponse courte = conservées', () => {
+    const healthy = 'Ton morceau tient bien : le piano sombre colle au BPM et les sections '
+      + 'respirent avant le refrain. Le point faible, c’est la basse qui écrase un peu les hats '
+      + 'sur les couplets. Je baisserais légèrement la 808 et je laisserais le swing faire le reste.';
+    expect(isDegenerateText(healthy)).toBe(false);
+    expect(isDegenerateText('Prêt, on y va.')).toBe(false);
+    expect(isDegenerateText('')).toBe(false);
+  });
+
+  it('résumé enrichi : sous-genre, scores agents, verdict critique', () => {
+    const project = newProject('Orage des bas-fonds');
+    project.genre = 'rap';
+    project.crew = {
+      energy: 0.7, complexity: 0.5, seed: 1, structure: 'song',
+      subgenre: {
+        id: 'rap-drill', family: 'rap', label: 'Drill sombre',
+        intensity: 0.8, locked: false, source: 'automatique', grammar: [],
+      },
+      review: { groove: 82, harmonie: 74 },
+      veto: {
+        active: true, reasons: ['basse trop présente'], maxIterations: 1,
+        overridableBy: 'user', outcome: 'residual', scores: {}, at: 0,
+      },
+    };
+    const summary = projectSummary(project);
+    expect(summary).toContain('sous-genre Drill sombre (rap, intensité 80 %)');
+    expect(summary).toContain('scores agents sur 100 : groove 82, harmonie 74');
+    expect(summary).toContain('veto critique actif : basse trop présente');
+  });
+
+  it('repli après boucle : dit comme tel, faits seulement', () => {
+    const project = newProject('Orage des bas-fonds');
+    const reply = fallbackCrewReply('opinion', project, 'Qwen ✅', true);
+    expect(reply).toContain('Qwen a bouclé');
+    expect(reply).toContain('écartée plutôt qu’affichée');
+    expect(reply).toContain('Orage des bas-fonds');
+    expect(isDegenerateText(reply)).toBe(false);
   });
 });
