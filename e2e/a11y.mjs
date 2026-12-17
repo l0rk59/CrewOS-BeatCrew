@@ -35,7 +35,12 @@
 // usage: VITE_BEATCREW_E2E=1 npm run build && node e2e/a11y.mjs [dist dir]
 import { readFile } from 'node:fs/promises';
 import { createRequire } from 'node:module';
-import { chromium, devices, launchOpts, serve, openUnified, goUnified, waitAutoCrew } from './lib.mjs';
+import { chromium, devices, launchOpts, serve, openUnified, goUnified, waitAutoCrew, annotate } from './lib.mjs';
+// Run #14 : e2e:a11y rouge sans aucune annotation (crash avant le
+// résumé final) — illisible de l'extérieur. Tout crash devient une
+// annotation publique avec le message, jamais un simple exit code 1.
+process.on('unhandledRejection', (err) => { annotate('e2e:a11y', `Crash avant résumé : ${err?.stack ?? err}`); process.exit(1); });
+process.on('uncaughtException', (err) => { annotate('e2e:a11y', `Crash avant résumé : ${err?.stack ?? err}`); process.exit(1); });
 const require = createRequire(import.meta.url);
 const axeSource = await readFile(require.resolve('axe-core/axe.min.js'), 'utf8');
 const { server, url } = await serve({ '/__axe.js': axeSource });
