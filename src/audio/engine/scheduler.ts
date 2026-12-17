@@ -11,9 +11,13 @@ import { AUTO_PARAM_LIST, AUTO_PARAMS, autoToAudio, autoValueAt, automatedTracks
 import { sliceEnd } from '../dsp/edit';
 import { drumVariant, hitVariant } from '../dsp/drums';
 import { dbToGain } from '../../core/theory';
-import type { BufferCache } from './buffers';
+import {
+  MODEL_VARIANTS, RoundRobin, SUSTAINED_VARIANTS, hashKey, modelSeed, sustainedKind, sustainedLayer,
+  type BufferCache,
+} from './buffers';
+import { modelVariantSeed } from '../dsp/instruments';
 import type { MixGraph } from './graph';
-import { noteVariant, playBass, playBuffer, playModel, playPluginInstrument, playSynth, playZone, type Voice, type ZoneTone } from './voices';
+import { noteVariant, playBass, playBuffer, playModel, playPluginInstrument, playSustained, playSynth, playZone, type Voice, type ZoneTone } from './voices';
 import { banks } from '../banks';
 import { zonesFor, type SfPreset, type SfZone } from '../soundfont';
 import { SfzSelector } from '../sfz-select';
@@ -33,6 +37,8 @@ export class Scheduler {
   private live = 0;
   /** sélection SFZ (RR séquentiel, lorand/hirand seedé par pas) */
   private sfz = new SfzSelector();
+  /** round-robin prises modélisées/soutenues, par piste+note */
+  private rr = new RoundRobin();
   /** voix SFZ en cours, pour le choke off_by */
   private sfzVoices: Array<{ voice: Voice; offBy: number; offMode?: 'fast' | 'normal' }> = [];
 
@@ -178,7 +184,10 @@ export class Scheduler {
       const detune = buffer ? [0, 6, -6, 3][rr] : 0;
       const rate = Math.pow(2, (e.pitch - 60) / 12 + (detune + (e.cents ?? 0)) / 1200);
       if (track.chokeGroup) this.choke.get(track.chokeGroup)?.choke(when);
-      voice = playBuffer(this.ctx, dest, buf, { when, rate, gain: velGain * (buffer ? [1, 0.97, 0.985, 0.96][rr] : 1) });
+      voice = playBuffer(this.ctx, dest, buf, {
+        when, rate, gain: velGain * (buffer ? [1, 0.97, 0.985, 0.96][rr] : 1),
+        chokeFadeSec: chokeFadeFor(track.drum?.type),
+      });
       if (track.chokeGroup) this.choke.set(track.chokeGroup, voice);
       return voice;
     }
@@ -307,8 +316,38 @@ export class Scheduler {
     }
     if (track.kind === 'synth' && track.synth?.model) {
       const root = modelRoot(tunedPitch);
-      const buf = this.cache.model(track.synth.model, root, modelLayer(e.vel));
+      const layer = modelLayer(e.vel);
+      // round-robin audible : prise suivante à chaque répétition de
+      // la même note sur la piste, graine dans la clé de cache
+      const take = this.rr.next(`${track.id}|${track.synth.model}|${root}|${layer}|${Math.round(e.pitch)}`, MODEL_VARIANTS);
+      const seed = modelSeed(track.synth.model, root, layer, take);
+      const buf = this.cache.model(track.synth.model, root, layer, seed);
       return playModel(this.ctx, dest, track.synth, { when, end, pitch: tunedPitch, vel: e.vel, variant: noteVariant(track.id, e.step, e.pitch), ...orn }, buf, root);
+    }
+    // cordes/vents soutenus : modèle physique pré-rendu bouclé
+    // (archet stick-slip, vent waveguide) plutôt que wavetable ;
+    // repli wavetable si le patch demande FM/morph/sub (synthé assumé)
+    if (track.kind === 'synth' && track.synth?.timbre && sustainedKind(track.synth.timbre)
+      && track.synth.fm <= 0.001 && track.synth.sub <= 0.001 && track.synth.mix2 <= 0.001
+      && !(track.synth.morph && track.synth.morph > 0.01)) {
+      const timbre = track.synth.timbre;
+      const root = modelRoot(tunedPitch);
+      const layer = sustainedLayer(e.vel);
+      const take = this.rr.next(`${track.id}|${timbre}|${root}|${layer}|${Math.round(e.pitch)}`, SUSTAINED_VARIANTS);
+      const count = Math.max(1, Math.min(3, Math.round(track.synth.unison)));
+      const spread = Math.max(track.synth.spread, 6);
+      const detunes = count === 1 ? [0] : count === 2 ? [-spread / 2, spread / 2] : [-spread, 0, spread];
+      const base = hashKey(`${timbre}|${root}|${layer}`);
+      const parts = detunes.map((detuneCents, i) => ({
+        ...this.cache.sustained(timbre, root, layer, modelVariantSeed(base, (take + i) % SUSTAINED_VARIANTS)),
+        detuneCents,
+      }));
+      if (track.synth.mono) this.mono.get(track.id)?.choke(when);
+      voice = playSustained(this.ctx, dest, track.synth,
+        { when, end, pitch: tunedPitch, vel: e.vel, chain, variant: noteVariant(track.id, e.step, e.pitch), ...orn },
+        parts, root);
+      if (track.synth.mono) this.mono.set(track.id, voice);
+      return voice;
     }
     if (track.kind === 'synth' && track.synth) {
       if (track.synth.mono) this.mono.get(track.id)?.choke(when);
@@ -419,7 +458,7 @@ export class Scheduler {
     for (const z of zones) {
       const buf = this.cache.bank(ref.id, z.sample);
       if (buf) {
-        voices.push(playZone(this.ctx, dest, tone, { when, end, pitch, vel: e.vel }, buf, z, false));
+        voices.push(playZone(this.ctx, dest, tone, { when, end, pitch, vel: e.vel }, buf, z, false, chokeFadeFor(d.type)));
         played.push(z);
       } else banks.ensure(project);
     }
@@ -580,12 +619,20 @@ export class Scheduler {
     this.active.clear();
     this.mono.clear();
     this.choke.clear();
+    this.rr.reset();
     for (const s of this.graph.strips.values()) s.resetDuck();
     this.graph.fx.resetDelayDuck(t);
     const sweep = this.graph.master.sweep.frequency;
     sweep.cancelScheduledValues(0);
     sweep.setValueAtTime(20000, t);
   }
+}
+
+/** Fondu de choke par type : hat ouvert/cymbale étouffés en 40 ms, hat fermé 25 ms. */
+function chokeFadeFor(type: string | undefined): number {
+  if (type === 'openhat' || type === 'cymbal' || type === 'crash' || type === 'ride') return 0.04;
+  if (type === 'hat') return 0.025;
+  return 0;
 }
 
 /** Several voices sounding as one (the layers of a SoundFont note). */

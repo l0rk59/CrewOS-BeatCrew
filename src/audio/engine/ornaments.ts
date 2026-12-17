@@ -47,6 +47,19 @@ export function planOrnament(ornament: string | undefined, durSec: number): Orna
       ]),
     };
   }
+  // legato (lot D) : liaison de phrase posée par l'interprétation par
+  // famille — micro-approche de hauteur (archet/langue qui se pose sur
+  // la note liée), bien plus discrète qu'un slide d'effet.
+  if (/\blegato\b/.test(o)) {
+    const glide = Math.min(0.09, d * 0.3);
+    return { ...EMPTY, pitchCurve: curve([[0, -55], [glide * 0.7, -12], [glide, 0]]) };
+  }
+  // portamento : glissé chantant entre notes liées (cordes/vents),
+  // plus lent et plus ample que le legato, sans aller au slide d'effet.
+  if (/portamento/.test(o)) {
+    const glide = Math.min(0.18, d * 0.45);
+    return { ...EMPTY, pitchCurve: curve([[0, -170], [glide * 0.75, -30], [glide, 0]]) };
+  }
   // slide / glissando : approche par en dessous, rapide
   if (/slide|glissando|glissandi/.test(o)) {
     const glide = Math.min(0.22, d * 0.4);
@@ -157,6 +170,8 @@ export const ORNAMENT_CHOICES: Array<{ id: string; label: string }> = [
   { id: 'meend', label: 'Meend (glissé indien)' },
   { id: 'gamaka', label: 'Gamaka (oscillation)' },
   { id: 'slide', label: 'Slide / glissando' },
+  { id: 'legato', label: 'Legato (liaison douce)' },
+  { id: 'portamento', label: 'Portamento (glissé chantant)' },
   { id: 'kan', label: 'Kan (note touchée avant)' },
   { id: 'mordent', label: 'Mordent' },
   { id: 'rolls', label: 'Rolls (ornement irlandais)' },
