@@ -9,7 +9,10 @@ import { pickLearned } from './learned';
 import type { ChordRhythm, GenreId, GenreProfile } from '../genres';
 import { moodScales } from '../genres';
 
-export function chooseKey(genre: GenreProfile, mood: string, rng: Rng, override?: Partial<KeySignature>): KeySignature {
+export function chooseKey(
+  genre: GenreProfile, mood: string, rng: Rng, override?: Partial<KeySignature>,
+  scaleFamily?: 'minor' | 'major' | 'balanced',
+): KeySignature {
   const weights = new Map<ScaleName, number>();
   for (const [s, w] of genre.scales) weights.set(s, (weights.get(s) ?? 0) + w * 2);
   for (const [s, w] of moodScales(mood)) {
@@ -22,6 +25,18 @@ export function chooseKey(genre: GenreProfile, mood: string, rng: Rng, override?
   // a dark, melancholic or epic beat is in a minor key (almost always)
   if (['sombre', 'agressif', 'mélancolique', 'épique'].includes(mood)) {
     for (const [s, w] of weights) if (!isMinorish(s)) weights.set(s, w * 0.08);
+  }
+  // sous-genre réglé : la famille de gamme demandée pèse vraiment
+  // (festif = majeur réel, sombre/drill = mineur ; neutre = équilibré,
+  // on ré-ouvre les gammes majeures que le profil trap écrase).
+  if (scaleFamily === 'major') {
+    for (const [s, w] of weights) weights.set(s, isMinorish(s) ? w * 0.12 : w * 3 + 2);
+    if (![...weights.keys()].some((s) => !isMinorish(s))) weights.set('major', 6);
+  } else if (scaleFamily === 'minor') {
+    for (const [s, w] of weights) if (!isMinorish(s)) weights.set(s, w * 0.08);
+  } else if (scaleFamily === 'balanced') {
+    if (![...weights.keys()].some((s) => !isMinorish(s))) weights.set('major', 3);
+    for (const [s, w] of weights) if (!isMinorish(s)) weights.set(s, Math.max(w, 2.5));
   }
   const scale = override?.scale ?? rng.weighted([...weights.entries()]);
   const root = override?.root ?? rng.int(0, 11);
@@ -323,7 +338,12 @@ export function chordAtStep(chords: ChordInfo[], step: number): ChordInfo {
  * tone foreign to the key (the raised seventh of a dominant, a borrowed
  * chord) replaces the scale note a semitone away.
  */
+const chordScaleCache = new Map<string, number[]>();
+/** Tableau en cache partagé (clé + tons) : lecture seule pour les appelants. */
 export function chordScale(key: KeySignature, chord: ChordInfo): number[] {
+  const id = `${key.root}|${key.scale}|${chord.tones.join(',')}`;
+  let cached = chordScaleCache.get(id);
+  if (cached) return cached;
   const scale = scalePitchClasses(key);
   const tones = chord.tones.map((t) => mod(t, 12));
   const out = new Set<number>(tones);
@@ -331,7 +351,10 @@ export function chordScale(key: KeySignature, chord: ChordInfo): number[] {
     const clash = tones.some((t) => !scale.includes(t) && (mod(t - pc, 12) === 1 || mod(pc - t, 12) === 1));
     if (!clash) out.add(pc);
   }
-  return [...out].sort((a, b) => a - b);
+  cached = [...out].sort((a, b) => a - b);
+  if (chordScaleCache.size > 256) chordScaleCache.clear();
+  chordScaleCache.set(id, cached);
+  return cached;
 }
 
 /** A semitone above a chord tone (and not one itself): rubs when held on a strong beat. */

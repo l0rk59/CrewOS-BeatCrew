@@ -188,7 +188,9 @@ function makeCell(style: MelodyStyle, density: number, triplets: number, rng: Rn
       for (let s = 0; s < 16 - 0.01; s += 4 / 3) out.push({ step: Math.round(s * 1000) / 1000, len: 1.2 });
       return { rhythm: out, cellBars: 1 };
     }
-    const grid = density > 0.55 ? 1 : 2;
+    // arpège dosé par la densité : cloud planant = 4 notes/mesure
+    // (noires), trap/rage gardent leurs grilles historiques
+    const grid = density > 0.55 ? 1 : density < 0.3 ? 4 : 2;
     const out: Hit[] = [];
     for (let s = 0; s < 16; s += grid) out.push({ step: s, len: grid * 0.9 });
     return { rhythm: out, cellBars: 1 };
@@ -654,7 +656,7 @@ function dedupe(notes: Note[]): Note[] {
 }
 
 function targetPerBar(style: MelodyStyle, density: number): number {
-  if (style === 'arp') return 8;
+  if (style === 'arp') return density < 0.3 ? 4 : 8;
   if (style === 'sparse') return 1.5 + density * 2;
   if (style === 'riff') return 3.5 + density * 2.5;
   return 2.5 + density * 3;
