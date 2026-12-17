@@ -240,7 +240,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
               ` (${status.quarantineCount} entrée(s) en quarantaine, exportables depuis SyncBridge.)`}
           </span>
           {status.phase !== 'quota' && status.phase !== 'readonly-future' && status.phase !== 'conflict' && (
-            <button type="button" onClick={() => setDismissed(status.message)} aria-label="Masquer l’alerte de stockage">
+            <button onClick={() => setDismissed(status.message)} aria-label="Masquer l’alerte de stockage">
               ✕
             </button>
           )}
