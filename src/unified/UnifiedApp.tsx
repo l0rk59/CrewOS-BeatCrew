@@ -11,11 +11,12 @@ import { altDestinationIndex, isTypingTarget, parseQuickIdea } from './shortcuts
 import type { A11yPrefs } from './MobileChrome';
 const MiniTransport = lazy(() => import('./MobileChrome').then((m) => ({ default: m.MiniTransport })));
 const AutoDownloadBanner = lazy(() => import('./AutoDownloadBanner').then((m) => ({ default: m.AutoDownloadBanner })));
+const HearingBanner = lazy(() => import('./HearingBanner').then((m) => ({ default: m.HearingBanner })));
+const UpdateBanner = lazy(() => import('./UpdateBanner').then((m) => ({ default: m.UpdateBanner })));
 const AutoCrewBanner = lazy(() => import('../ui/views/AutoCrewBanner').then((m) => ({ default: m.AutoCrewBanner })));
 const MenuPanel = lazy(() => import('./MobileChrome').then((m) => ({ default: m.MenuPanel })));
 const PlusPanel = lazy(() => import('./MobileChrome').then((m) => ({ default: m.PlusPanel })));
 const DawHome = lazy(() => import('./MobileChrome').then((m) => ({ default: m.DawHome })));
-import { templatePendingBrief } from './templates';
 import { setSettingsSaveErrorHandler } from '../state/settings';
 import {
   loadLocalJson, loadLocalText, persistLocal, persistLocalJson, setStorageAlertHandler,
@@ -108,7 +109,7 @@ function Shell() {
   const [a11y, setA11y] = useState<A11yPrefs>(loadA11y);
   const searchRef = useRef<HTMLInputElement>(null);
   const captureRef = useRef<HTMLInputElement>(null);
-  const mainRef = useRef<HTMLDivElement>(null);
+  const mainRef = useRef<HTMLElement>(null);
   const subnavRef = useRef<HTMLElement>(null);
   const goRef = useRef<(s: Surface, d?: string, hit?: SearchHit) => boolean>(() => false);
   const openCaptureRef = useRef<() => void>(() => {});
@@ -465,7 +466,10 @@ function Shell() {
         })}
       </nav>
 
-      <div id="unified-main" className="unified-main" tabIndex={-1} ref={mainRef}>
+      {/* Unique landmark main de la page (axe landmark-one-main, CI #16) :
+          les surfaces embarquées (BeatCrew/CrewOS/Voice Lab) rendent un
+          div/section, jamais un second main imbriqué. */}
+      <main id="unified-main" className="unified-main" tabIndex={-1} ref={mainRef}>
       {captureOpen && (
         <form className="unified-capture" aria-label="Capture express d’idée"
           onSubmit={(e) => { e.preventDefault(); saveCapture(); }}>
@@ -538,7 +542,13 @@ function Shell() {
           onCreate={() => go({ kind: 'beatcrew', view: 'agents' }, 'agents')}
           onCapture={openCapture}
           onPickBlueprint={(name, bpm, worldBlueprintId) => { setPendingBrief({ prompt: name, bpm, worldBlueprintId }); go({ kind: 'beatcrew', view: 'agents' }, 'agents'); }}
-          onTemplate={(t) => { setPendingBrief(templatePendingBrief(t)); go({ kind: 'beatcrew', view: 'agents' }, 'agents'); }}
+          onTemplate={(t) => {
+            // templates + blueprints hors chunk d'entrée : chargés au
+            // clic (déjà en cache via DawHome), pas au premier écran.
+            void import('./templates')
+              .then(({ templatePendingBrief }) => { setPendingBrief(templatePendingBrief(t)); go({ kind: 'beatcrew', view: 'agents' }, 'agents'); })
+              .catch(() => setNotice('Modèle non chargé : réessaie, ton projet actuel est intact.'));
+          }}
           onOpenRecent={(id) => {
             void import('../state/session')
               .then((m) => m.openStoredProject(id))
@@ -561,7 +571,7 @@ function Shell() {
               )}
           </Suspense>
         </SurfaceBoundary>
-      </div>
+      </main>
 
       {plusOpen && (
         <Suspense fallback={null}>
@@ -582,6 +592,8 @@ function Shell() {
       </div>
 
       <Suspense fallback={null}><AutoDownloadBanner /></Suspense>
+      <Suspense fallback={null}><HearingBanner /></Suspense>
+      <Suspense fallback={null}><UpdateBanner /></Suspense>
 
       <Suspense fallback={null}><MiniTransport onAgents={() => go({ kind: 'beatcrew', view: 'agents' }, 'agents')} /></Suspense>
 

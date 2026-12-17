@@ -35,6 +35,7 @@ export const DESTINATIONS: Destination[] = [
   { id: 'accueil', label: 'Accueil', sub: 'Projet et vue d’ensemble', icon: '⌂', surfaces: [
     { label: 'Vue d’ensemble', sub: 'Hub CrewOS · modules et activité', surface: { kind: 'crewos', app: 'hub' } },
     { label: 'Projet et exports', sub: 'Projet BeatCrew · WAV, MIDI, sauvegarde', surface: { kind: 'beatcrew', view: 'project' } },
+    { label: 'Mode studio pro', sub: 'Bundle DAW · stems, MIDI, partition MusicXML', surface: { kind: 'beatcrew', view: 'project' } },
     { label: 'Pont CrewOS', sub: 'Échanges BeatCrew ↔ CrewOS', surface: { kind: 'beatcrew', view: 'crewos' } },
   ] },
   { id: 'studio', label: 'Studio', sub: 'Composer et arranger', icon: '▦', surfaces: [
@@ -43,6 +44,7 @@ export const DESTINATIONS: Destination[] = [
     { label: 'Pads', sub: 'Jouer au doigt', surface: { kind: 'beatcrew', view: 'pads' } },
     { label: 'Sampler', sub: 'Découper et rejouer un son', surface: { kind: 'beatcrew', view: 'sampler' } },
     { label: 'Morceau', sub: 'Sections et arrangement', surface: { kind: 'beatcrew', view: 'song' } },
+    { label: 'Versions et Live', sub: 'A/B aveugle, signature, stems, remix, performance', surface: { kind: 'beatcrew', view: 'versions' } },
     { label: 'Batterie', sub: 'DrumLab · Kicko programme le projet', surface: { kind: 'crewos', app: 'drumlab' } },
     { label: 'Basse', sub: 'BassLab · Subby écrit la basse du projet', surface: { kind: 'crewos', app: 'basslab' } },
     { label: 'Mélodie', sub: 'MelodyLab · Mélo compose sur tes accords', surface: { kind: 'crewos', app: 'melodylab' } },
@@ -65,6 +67,8 @@ export const DESTINATIONS: Destination[] = [
   ] },
   { id: 'agents', label: 'Agents', sub: 'La crew et son cerveau', icon: '◎', surfaces: [
     { label: 'Créer avec la crew', sub: 'Agents BeatCrew · les 12 agents', surface: { kind: 'beatcrew', view: 'agents' } },
+    { label: 'Radio personnelle', sub: 'Flux continu selon ton humeur · garder au passage', surface: { kind: 'beatcrew', view: 'agents' } },
+    { label: 'Cours de la crew', sub: 'Les agents expliquent ce qu’ils ont fait, journal réel à l’appui', surface: { kind: 'beatcrew', view: 'agents' } },
     { label: 'Consulter un agent', sub: 'AgentHub · questions ciblées', surface: { kind: 'crewos', app: 'agenthub' } },
     { label: 'Missions autonomes', sub: 'AgentOS · débat et mémoire', surface: { kind: 'crewos', app: 'agentos' } },
     { label: 'Cerveau et modèles', sub: 'ModelLab / THE Brain · routage local', surface: { kind: 'crewos', app: 'modellab' } },
@@ -97,6 +101,7 @@ export const DESTINATIONS: Destination[] = [
   { id: 'reglages', label: 'Réglages', sub: 'Audio, clés et sauvegarde', icon: '⚙', surfaces: [
     { label: 'Réglages de l’app', sub: 'Réglages BeatCrew · audio et clés', surface: { kind: 'beatcrew', view: 'settings' } },
     { label: 'Sauvegardes', sub: 'BackupMesh · copies chiffrées', surface: { kind: 'crewos', app: 'backupmesh' } },
+    { label: 'Sauvegarde totale chiffrée', sub: 'Historique + samples + workspace, un fichier AES-GCM', surface: { kind: 'crewos', app: 'syncbridge' } },
     { label: 'Appareil et diagnostics', sub: 'Natif / diagnostics · Android et Windows', surface: { kind: 'crewos', app: 'nativehub' } },
   ] },
 ];

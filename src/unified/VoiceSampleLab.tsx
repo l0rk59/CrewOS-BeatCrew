@@ -194,8 +194,9 @@ export function VoiceSampleLab() {
       ? `« ${payload.name} » exportée avec son audio (${(audio.length / sampleRate).toFixed(2)} s) : Samples, pads et séquenceur la jouent, droits au registre.`
       : `« ${payload.name} » exportée en local avec son audio, monétisation bloquée : ${payload.rights.blockers.join(' ')}`);
   };
+  // section, pas main : le landmark main est celui de la coquille unifiée
   return (
-    <main className="voice-lab" aria-label="Voice Sample Lab">
+    <section className="voice-lab" aria-label="Voice Sample Lab">
       <header className="voice-head">
         <div>
           <p className="ux-eyebrow">Bibliothèque · Voice Sample Lab</p>
@@ -276,6 +277,6 @@ export function VoiceSampleLab() {
         </fieldset>
       </div>
       {msg && <p role="status" className="voice-msg">{msg}</p>}
-    </main>
+    </section>
   );
 }
