@@ -13,15 +13,15 @@ import { blueprintById } from '../../crewos/core/worldMusic';
 // width: mono-safe spread above 250 Hz. Kick, bass and snare stay in the centre;
 // what surrounds them opens up, as in the productions the crew listened to
 const ROLE_RULES: Record<TrackRole, Partial<ChannelSettings>> = {
-  kick: { lowCut: 25, eqLow: 1, comp: 0.25 },
-  snare: { lowCut: 90, reverb: 0.18, comp: 0.2, eqHigh: 1 },
-  clap: { lowCut: 160, reverb: 0.24, width: 0.35 },
-  hat: { lowCut: 380, reverb: 0.05, eqHigh: 0.5, width: 0.4 },
-  openhat: { lowCut: 320, reverb: 0.08, width: 0.5 },
-  perc: { lowCut: 200, reverb: 0.1, width: 0.55 },
+  kick: { lowCut: 25, eqLow: 1, comp: 0.35 },
+  snare: { lowCut: 90, reverb: 0.18, comp: 0.35, eqHigh: 1 },
+  clap: { lowCut: 160, reverb: 0.24, width: 0.35, comp: 0.3 },
+  hat: { lowCut: 380, reverb: 0.05, eqHigh: 0.5, width: 0.4, comp: 0.12 },
+  openhat: { lowCut: 320, reverb: 0.08, width: 0.5, comp: 0.12 },
+  perc: { lowCut: 200, reverb: 0.1, width: 0.55, comp: 0.2 },
   cymbal: { lowCut: 400, reverb: 0.12, width: 0.65 },
   fx: { reverb: 0.35, width: 0.7 },
-  bass: { lowCut: 22, comp: 0.2 },
+  bass: { lowCut: 22, comp: 0.3 },
   // sends différenciés (anti-cartoon : tout dans la même reverb = bouillie
   // brillante) : mélodie proche 0,18, accords 0,22, nappe loin 0,30.
   // Largeurs relevées (audit v3 : side/mid énergie 0,015-0,026 hors
@@ -273,7 +273,8 @@ export async function measuredMix(
   const tracks = p.tracks.map((t) => {
     const l = loud.get(t.id);
     if (l === undefined || lockedOf?.(t).has('volume')) return t;
-    const target = targetFor(t.role, genre);
+    const target = targetFor(t.role, genre)
+      - (/^Doublure/.test(t.name) ? 5 : /^Ambiance/.test(t.name) ? 4 : 0);
     // Fader borné à +2, et jamais positif pour une piste éparse dans
     // le hook (<4 notes) : mesurée quasi silencieuse là, elle recevait
     // +6 dB puis écrasait les sections où elle joue vraiment
@@ -387,15 +388,15 @@ export function matchTone(ours: number[], bands: number[], ref: StyleReference, 
       - (bandPowerDb(ours, bands, lo, hi) - bandPowerDb(ours, bands, 125, 1600));
     return Math.round(Math.max(-limit, Math.min(limit, 0.5 * gap)) * 10) / 10;
   };
-  const eqHigh = move(6300, 10000, 5);
+  const eqHigh = move(6300, 10000, 3.5);
   // garde-fous spectraux asymétriques : on peut couper le sub jusqu'à
   // -6 dB (audit : 70 % d'énergie 20-60 Hz) mais jamais le regonfler
   // au-delà de +2 ; l'air peut monter à +5 (afro sans aigus), couper -3
   return {
-    eqLow: Math.max(-6, Math.min(2, move(40, 100, 6))),
-    eqLowMid: Math.max(-4, Math.min(2, move(200, 500, 4))),
-    eqPresence: move(2000, 5000, 3.5),
-    eqHigh: lofi ? Math.min(0, eqHigh) : Math.max(-3, eqHigh),
+    eqLow: Math.max(-4, Math.min(2, move(40, 100, 4))),
+    eqLowMid: Math.max(-3, Math.min(1.2, move(200, 500, 3))),
+    eqPresence: Math.max(-1.5, Math.min(2.5, move(2000, 5000, 2.5))),
+    eqHigh: lofi ? Math.min(0, eqHigh) : Math.max(-1.5, eqHigh),
   };
 }
 
@@ -555,7 +556,7 @@ export function spectralGuardrail(
       if (['hat', 'openhat', 'cymbal'].includes(t.role)) {
         if (!locked?.has('eqHigh')) m.eqHigh = r1(clamp(m.eqHigh - Math.min(8, 1.2 * airCut), -8, 6));
         if (airCut > 1.5 && !locked?.has('highCut')) {
-          m.highCut = Math.min(m.highCut, TRAP_FAMILY.includes(genre.id) ? 8000 : airCut > 2 ? 9000 : 11000);
+          m.highCut = Math.min(m.highCut, TRAP_FAMILY.includes(genre.id) ? 10000 : airCut > 2 ? 10000 : 12000);
         }
         if (!locked?.has('volume')) {
           m.volume = r1(clamp(m.volume - Math.min(5, 0.5 * airCut), -40, 6));
@@ -566,7 +567,7 @@ export function spectralGuardrail(
         if (airCut > 1.5 && !locked?.has('highCut')) m.highCut = Math.min(m.highCut, 9000);
       }
       if (['melody', 'counter', 'arp'].includes(t.role) && !locked?.has('eqHigh')) {
-        m.eqHigh = r1(clamp(m.eqHigh - Math.min(5, 0.6 * airCut), -6, 6));
+        m.eqHigh = r1(clamp(m.eqHigh - Math.min(2, 0.3 * airCut), -6, 6));
       }
       if (t.role === 'perc') {
         if (!locked?.has('eqHigh')) m.eqHigh = r1(clamp(m.eqHigh - Math.min(6, 0.8 * airCut), -8, 6));
@@ -614,7 +615,7 @@ export function spectralGuardrail(
     // 26,3 %, corps 60-120 resté à 9,8 %). Il ne remonte plus que
     // si le bas-médium est réellement creux.
     const lowMidMove = shares.lowMid < 0.16 ? Math.min(1.5, 0.35 * subCut) : 0;
-    if (lowMidMove) master.eqLowMid = r1(clamp((master.eqLowMid ?? 0) + lowMidMove, -4, 2.5));
+    if (lowMidMove) master.eqLowMid = r1(clamp((master.eqLowMid ?? 0) + lowMidMove, -4, 1.2));
     if (master.eqLow !== before) moved = true;
     lines.push(`sub 20-60 Hz à ${(shares.sub * 100).toFixed(1)} % de l’énergie (cible ${Math.round(targets.sub[0] * 100)}-${Math.round(targets.sub[1] * 100)} %) → basse/kick reculés, eqLow master ${master.eqLow >= 0 ? '+' : ''}${master.eqLow.toFixed(1)} dB${lowMidMove ? `, bas-médium +${lowMidMove.toFixed(1)} dB (creux mesuré)` : ''}.`);
   }
@@ -632,7 +633,7 @@ export function spectralGuardrail(
     let mudCut = 0;
     if (shares.lowMid > 0.24) {
       mudCut = Math.min(2, -shareDb(shares.lowMid, 0.2) * 0.7 * strength);
-      master.eqLowMid = r1(clamp((master.eqLowMid ?? 0) - mudCut, -4, 2.5));
+      master.eqLowMid = r1(clamp((master.eqLowMid ?? 0) - mudCut, -4, 1.2));
     }
     moved = true;
     lines.push(`corps 60-120 Hz à ${(shares.low * 100).toFixed(1)} % (cible ${Math.round(targets.body[0] * 100)}-${Math.round(targets.body[1] * 100)} %) → eqLow basse/kick levés (harmonique 2/knock)${tilt ? `, tilt eqLow master -${tilt.toFixed(1)} dB pour tenir le sub` : ''}${mudCut ? `, boue 120-500 (${(shares.lowMid * 100).toFixed(1)} %) eqLowMid master -${mudCut.toFixed(1)} dB` : ''}.`);
@@ -647,7 +648,7 @@ export function spectralGuardrail(
     lines.push(`sub 20-60 Hz à ${(shares.sub * 100).toFixed(1)} % (cible ${Math.round(targets.sub[0] * 100)}-${Math.round(targets.sub[1] * 100)} %) → basse et eqLow master remontés doucement.`);
   }
   if (airCut > 0.15) {
-    master.eqHigh = r1(clamp(master.eqHigh - Math.min(6, 0.7 * airCut), -6, 5));
+    master.eqHigh = r1(clamp(master.eqHigh - Math.min(1.5, 0.25 * airCut), -4, 5));
     moved = true;
     lines.push(`aigus >6 kHz à ${(shares.air * 100).toFixed(2)} % (cible ≤${(targets.air[1] * 100).toFixed(1)} %) → hats adoucis (eqHigh/highCut${TRAP_FAMILY.includes(genre.id) ? '/niveau' : ''}), mélodie/contre/arpège et eqHigh master ${master.eqHigh >= 0 ? '+' : ''}${master.eqHigh.toFixed(1)} dB.`);
   }
@@ -659,14 +660,14 @@ export function spectralGuardrail(
   if (widthLow || widthHigh) {
     const before = master.width;
     if (widthLow) {
-      const aim = 0.055;
-      master.width = Math.round(clamp(master.width * Math.sqrt(aim / Math.max(shares.sideMid, 0.004)), 0.85, 1.75) * 100) / 100;
+      const aim = 0.065;
+      master.width = Math.round(clamp(master.width * Math.sqrt(aim / Math.max(shares.sideMid, 0.004)), 0.85, 1.3) * 100) / 100;
     } else {
       // visée 0,06 (milieu haut de la cible, pas le mono) et
       // plancher ×0,70 : l'ancien plancher ×0,85 rendait la
       // correction impossible dès la 2e passe (rap/afro restés
       // à 0,084/0,082 malgré deux passes).
-      master.width = Math.round(clamp(master.width * Math.sqrt(0.06 / Math.max(shares.sideMid, 0.004)), 0.7, 1.75) * 100) / 100;
+      master.width = Math.round(clamp(master.width * Math.sqrt(0.06 / Math.max(shares.sideMid, 0.004)), 0.7, 1.3) * 100) / 100;
     }
     if (master.width !== before) moved = true;
     if (widthLow) {
@@ -749,24 +750,29 @@ export async function autoMaster(project: Project, genre: GenreProfile, ctx: Age
     ? blueprintById(project.crew.worldDeep.blueprintId) : undefined;
   const palette = blueprint?.mix;
   const ref = reference ? referenceFromTrack(reference) : palette ? undefined : referenceFor(genre.id);
+  // Signature personnelle (point 2) : ses deltas master survivent au
+  // reset du mastering et sont INCLUS dans la mesure qui suit, au lieu
+  // d'être écrasés par les valeurs du genre.
+  const sig = project.crew?.signatureApplied?.master ?? {};
+  const sigClamp = (v: number, lo: number, hi: number) => Math.max(lo, Math.min(hi, v));
   const master: MasterSettings = {
     ...project.master,
-    glue: palette
+    glue: sigClamp((palette
       ? Math.max(0.05, Math.min(0.85, (palette.compression.ratio - 1) / 3.2 + (palette.compression.thresholdDb + 18) / 60))
-      : genre.mix.glue,
-    saturation: palette ? palette.saturationDrive
-      : genre.id === 'phonk' || genre.id === 'rage' ? 0.3 : 0.18,
+      : genre.mix.glue) + (sig.glue ?? 0), 0, 1),
+    saturation: sigClamp((palette ? palette.saturationDrive
+      : genre.id === 'phonk' || genre.id === 'rage' ? 0.3 : 0.18) + (sig.saturation ?? 0), 0, 1),
     lofi: palette ? 0 : genre.mix.lofi,
     // the limiter works on samples: 0.4 dB of margin keeps inter-sample peaks under -1 dBTP
     ceiling: palette ? Math.min(-1.2, palette.ceilingDbtpApprox - 0.4) : -1.4,
-    width: palette
+    width: sigClamp((palette
       ? Math.max(0.85, Math.min(1.3, palette.width + 0.15))
-      : genre.id === 'lofi' || genre.id === 'boombap' ? 0.95 : ['house', 'dnb', 'ukg', 'amapiano'].includes(genre.id) ? 1.15 : 1.05,
+      : genre.id === 'lofi' || genre.id === 'boombap' ? 0.95 : ['house', 'dnb', 'ukg', 'amapiano'].includes(genre.id) ? 1.15 : 1.05) + (sig.width ?? 0), 0.2, 2),
     drive: 0,
-    eqLow: 0,
-    eqLowMid: 0,
-    eqPresence: palette ? palette.presenceDb : 0,
-    eqHigh: palette ? palette.airDb : 0,
+    eqLow: sigClamp(sig.eqLow ?? 0, -6, 6),
+    eqLowMid: sigClamp(sig.eqLowMid ?? 0, -6, 6),
+    eqPresence: sigClamp((palette ? palette.presenceDb : 0) + (sig.eqPresence ?? 0), -6, 6),
+    eqHigh: sigClamp((palette ? palette.airDb : 0) + (sig.eqHigh ?? 0), -6, 6),
     volume: 0,
   };
   let p: Project = { ...project, master };
@@ -897,7 +903,7 @@ export async function autoMaster(project: Project, genre: GenreProfile, ctx: Age
 }
 
 /** dB the limiter may take off the peaks, per loudness goal. */
-const LIMITER_BUDGET: Record<LoudnessGoal, number> = { streaming: 1.5, balanced: 3, loud: 6 };
+const LIMITER_BUDGET: Record<LoudnessGoal, number> = { streaming: 2, balanced: 4.5, loud: 7 };
 const GOAL_FR: Record<LoudnessGoal, string> = { streaming: 'streaming', balanced: 'équilibré', loud: 'fort' };
 
 function fmtDb(x: number): string {
