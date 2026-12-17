@@ -56,6 +56,7 @@ import type { InternalPluginInstance,
   VoicePresetId,
   Wave,
 } from './types';
+import { isRecord } from './util';
 
 export function channel(over: Partial<ChannelSettings> = {}): ChannelSettings {
   return { ...DEFAULT_CHANNEL, ...over };
@@ -251,9 +252,6 @@ const MAX_SLICES = 128;
 
 type Raw = Record<string, unknown>;
 
-function isRecord(x: unknown): x is Raw {
-  return typeof x === 'object' && x !== null && !Array.isArray(x);
-}
 
 function rec(x: unknown): Raw {
   return isRecord(x) ? x : {};
