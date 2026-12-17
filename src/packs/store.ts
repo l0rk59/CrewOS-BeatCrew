@@ -5,6 +5,11 @@
 // commit atomique (un pack sans manifeste complet n'existe pas pour
 // les agents, même si des fichiers traînent après un crash).
 
+import type { PresetCalibration } from './calibrate';
+import type { SfzRole } from '../audio/sfz';
+
+export type { PresetCalibration };
+
 export interface ManifestPreset {
   name: string;
   /** bank GM approchée : 1 = mélodique SFZ, 128 = kit */
@@ -17,6 +22,24 @@ export interface ManifestPreset {
   missing: number;
   /** score d'articulation : sustain d'abord (voir sfz.ts) */
   articulation: number;
+  /** confiance du mapping automatique 0..1 (absent = pack d'avant v4) */
+  confidence?: number;
+  /** rôle musical déduit (batterie/basse/mélodie…) */
+  role?: SfzRole;
+  /** raison lisible du mapping, affichée dans le rapport d'import */
+  mappingReason?: string;
+  /**
+   * Calibration mesurée à l'installation (voir calibrate.ts).
+   * null/absent = non mesurable (FLAC/Ogg, samples absents) :
+   * l'offset générique -2 dB s'applique, dit dans le rapport.
+   */
+  calibration?: PresetCalibration | null;
+  /**
+   * Verrou manuel : delta en dB choisi par l'utilisateur. Quand il
+   * existe, il prime sur la calibration automatique, y compris
+   * après réinstallation ou recalibration du pack.
+   */
+  manualGainDb?: number;
 }
 
 export interface PackManifest {
@@ -40,6 +63,14 @@ export interface PackManifest {
     playable: number;
     missingSamples: number;
     ignoredOpcodes: Record<string, number>;
+    /** presets dont le niveau a été mesuré et calibré (v4) */
+    calibrated?: number;
+    /** presets jouables mais non mesurables (FLAC/Ogg…) : offset générique */
+    unmeasured?: number;
+    /** confiance moyenne du mapping automatique 0..1 (v4) */
+    meanConfidence?: number;
+    /** presets reconnus à faible confiance (< 0,5), jouables par nom */
+    uncertain?: number;
   };
 }
 
@@ -47,6 +78,12 @@ export interface PackStore {
   /** Écrit un fichier en flux (.part puis bascule), rend les octets écrits. */
   write(path: string, chunks: AsyncIterable<Uint8Array>): Promise<number>;
   read(path: string): Promise<Uint8Array | null>;
+  /**
+   * Lit au plus maxBytes du début d'un fichier (mesure de niveau
+   * sans charger un sample entier en RAM). Optionnel : sans lui,
+   * l'appelant lit le fichier entier.
+   */
+  readHead?(path: string, maxBytes: number): Promise<Uint8Array | null>;
   /** Chemins de fichiers sous un préfixe (récursif), relatifs à la racine packs/. */
   list(prefix: string): Promise<string[]>;
   /** Supprime un fichier ou un dossier entier (récursif). */
@@ -76,6 +113,11 @@ export class MemoryPackStore implements PackStore {
 
   async read(path: string): Promise<Uint8Array | null> {
     return this.files.get(path) ?? null;
+  }
+
+  async readHead(path: string, maxBytes: number): Promise<Uint8Array | null> {
+    const all = this.files.get(path);
+    return all ? all.subarray(0, Math.max(0, maxBytes)) : null;
   }
 
   async list(prefix: string): Promise<string[]> {
@@ -196,6 +238,20 @@ export async function opfsPackStore(): Promise<PackStore | null> {
         const handle = await dir.getFileHandle(name, { create: false });
         const file = await handle.getFile();
         return new Uint8Array(await file.arrayBuffer());
+      } catch {
+        return null;
+      }
+    },
+    async readHead(path, maxBytes) {
+      const segments = path.split('/').filter(Boolean);
+      const name = segments.pop()!;
+      const dir = await dirAt(root, segments, false);
+      if (!dir) return null;
+      try {
+        const handle = await dir.getFileHandle(name, { create: false });
+        const file = await handle.getFile();
+        // slice : seuls les premiers octets sont lus depuis OPFS
+        return new Uint8Array(await file.slice(0, Math.max(0, maxBytes)).arrayBuffer());
       } catch {
         return null;
       }

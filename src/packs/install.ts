@@ -13,16 +13,31 @@
 import { Unzip, UnzipInflate, UnzipPassThrough } from 'fflate';
 import type { SfPreset } from '../audio/soundfont';
 import {
-  articulationScore, guessGmProgram, joinPackPath, normalizePackPath,
-  parseSfz, sfzPresetName, type SfzZone,
+  articulationScore, guessGmProgramDetailed, joinPackPath, kitContentConfidence,
+  normalizePackPath, parseSfz, SFZ_CALIBRATION_DB, sfzPresetName,
+  type SfzRole, type SfzZone,
 } from '../audio/sfz';
-import type { PackManifest, PackStore } from './store';
+import {
+  CALIBRATION_TARGETS_DB, calibrateFromMeasurements, measureWavLevel,
+  type ZoneMeasurement,
+} from './calibrate';
+import type { ManifestPreset, PackManifest, PackStore } from './store';
 
 export interface InstallProgress {
-  phase: 'extraction' | 'indexation' | 'verification' | 'termine';
+  phase: 'extraction' | 'indexation' | 'verification' | 'calibration' | 'termine';
   files: number;
   bytes: number;
   current?: string;
+}
+
+/** Mapping imposé par l'appelant (instrument généré depuis des samples libres). */
+export interface PresetOverride {
+  name?: string;
+  bank?: number;
+  program?: number;
+  confidence?: number;
+  role?: SfzRole;
+  reason?: string;
 }
 
 export interface InstallOptions {
@@ -35,6 +50,10 @@ export interface InstallOptions {
   onProgress?: (p: InstallProgress) => void;
   signal?: AbortSignal;
   quotas?: Partial<InstallQuotas>;
+  /** mapping par chemin .sfz, prioritaire sur la déduction automatique */
+  presetOverrides?: Record<string, PresetOverride>;
+  /** mesure + calibration des niveaux à l'installation (défaut : oui) */
+  calibrate?: boolean;
 }
 
 export interface InstallQuotas {
@@ -161,7 +180,21 @@ function checkSignal(opts: InstallOptions): void {
 async function finishInstall(opts: InstallOptions, session: WriteSession): Promise<PackManifest> {
   const files = [...session.files].sort();
   opts.onProgress?.({ phase: 'indexation', files: files.length, bytes: session.totalBytes });
-  const { presets, report } = await indexPack(opts.store, session.dataDir, files, opts.onProgress, session.totalBytes);
+  const { presets, report } = await indexPack(opts.store, session.dataDir, files, opts, session.totalBytes);
+  // verrous manuels de l'installation précédente : une réinstallation
+  // (reprise, mise à jour du pack) ne doit jamais écraser un niveau
+  // réglé à la main par Lorenzo
+  const previous = (await listPackManifests(opts.store).catch(() => []))
+    .find((m) => m.packId === opts.packId);
+  if (previous) {
+    const locks = new Map(
+      previous.presets.filter((p) => p.manualGainDb !== undefined).map((p) => [p.path, p.manualGainDb!]),
+    );
+    for (const preset of presets) {
+      const locked = locks.get(preset.path);
+      if (locked !== undefined) preset.manualGainDb = locked;
+    }
+  }
   if (!report.sfzFiles) {
     throw new Error('Aucun fichier .sfz dans ce pack : ce n’est pas une banque SFZ. Rien n’a été installé.');
   }
@@ -332,23 +365,48 @@ function decodeText(bytes: Uint8Array): string {
   return utf8;
 }
 
-function fileIndex(files: string[]): Map<string, string> {
-  const map = new Map<string, string>();
-  for (const f of files) map.set(normalizePackPath(f).toLowerCase(), f);
-  return map;
+/**
+ * Index des fichiers du pack avec résolution tolérante : chemin exact
+ * d'abord, puis nom de fichier unique. Un import en vrac depuis le
+ * sélecteur Android (fichiers à plat, sans dossiers) retrouve ainsi
+ * les samples référencés « samples/x.wav » par leur seul nom, tant
+ * qu'il est unique dans le pack. Ambigu = non résolu, jamais deviné.
+ */
+interface FileIndex {
+  resolve(relPath: string): string | null;
+}
+
+function fileIndex(files: string[]): FileIndex {
+  const exact = new Map<string, string>();
+  const byBasename = new Map<string, string | null>();
+  for (const f of files) {
+    const norm = normalizePackPath(f);
+    exact.set(norm.toLowerCase(), f);
+    const base = (norm.split('/').pop() ?? norm).toLowerCase();
+    byBasename.set(base, byBasename.has(base) ? null : f);
+  }
+  return {
+    resolve(relPath: string): string | null {
+      const norm = normalizePackPath(relPath).toLowerCase();
+      const hit = exact.get(norm);
+      if (hit) return hit;
+      const base = norm.split('/').pop() ?? norm;
+      return byBasename.get(base) ?? null;
+    },
+  };
 }
 
 async function readPackText(
-  store: PackStore, dataDir: string, index: Map<string, string>, relPath: string,
+  store: PackStore, dataDir: string, index: FileIndex, relPath: string,
 ): Promise<string | null> {
-  const actual = index.get(normalizePackPath(relPath).toLowerCase());
+  const actual = index.resolve(relPath);
   if (!actual) return null;
   const bytes = await store.read(`${dataDir}/${actual}`);
   return bytes ? decodeText(bytes) : null;
 }
 
 async function parsePackSfz(
-  store: PackStore, dataDir: string, index: Map<string, string>, sfzPath: string,
+  store: PackStore, dataDir: string, index: FileIndex, sfzPath: string,
 ) {
   const text = await readPackText(store, dataDir, index, sfzPath);
   if (text === null) return null;
@@ -361,9 +419,80 @@ async function parsePackSfz(
   });
 }
 
+/* ------------------------------------------------------------------ */
+/* Calibration mesurée à l'installation                               */
+/* ------------------------------------------------------------------ */
+
+/** Tête de sample lue pour mesurer : ~60 s stéréo 24 bits, borné RAM. */
+const MEASURE_HEAD_BYTES = 16 * 1024 * 1024;
+/** Zones mesurées par preset au maximum (réparties sur la tessiture). */
+const MEASURE_ZONES_PER_PRESET = 8;
+/** Fichiers mesurés par pack au maximum (packs de plusieurs Go). */
+const MEASURE_FILES_PER_PACK = 6000;
+
+function targetDbFor(preset: Pick<ManifestPreset, 'bank' | 'role'>): number {
+  if (preset.bank === 128 || preset.role === 'batterie' || preset.role === 'percussions') {
+    return CALIBRATION_TARGETS_DB.kit;
+  }
+  if (preset.role === 'basse') return CALIBRATION_TARGETS_DB.bass;
+  return CALIBRATION_TARGETS_DB.melodic;
+}
+
+/**
+ * Mesure un preset : zones forte (velHi >= 100, sinon la couche la
+ * plus forte), réparties sur la tessiture, samples uniques. Rend la
+ * calibration ou null si rien n'est mesurable en WAV (FLAC/Ogg,
+ * samples absents) — jamais un niveau inventé.
+ */
+async function measurePreset(
+  store: PackStore, dataDir: string, index: FileIndex,
+  zones: SfzZone[], targetDb: number, budget: { files: number },
+): Promise<ManifestPreset['calibration']> {
+  const playable = zones.filter((z) => z.trigger === 'attack' && index.resolve(z.samplePath));
+  if (!playable.length) return null;
+  const maxVelHi = Math.max(...playable.map((z) => z.velHi));
+  const forte = playable.filter((z) => z.velHi >= Math.min(100, maxVelHi));
+  const bySample = new Map<string, SfzZone>();
+  for (const z of [...forte].sort((a, b) => a.root - b.root)) {
+    if (!bySample.has(z.samplePath)) bySample.set(z.samplePath, z);
+  }
+  const unique = [...bySample.values()];
+  const picked: SfzZone[] = [];
+  if (unique.length <= MEASURE_ZONES_PER_PRESET) {
+    picked.push(...unique);
+  } else {
+    for (let i = 0; i < MEASURE_ZONES_PER_PRESET; i++) {
+      picked.push(unique[Math.floor((i * unique.length) / MEASURE_ZONES_PER_PRESET)]);
+    }
+  }
+  const measurements: ZoneMeasurement[] = [];
+  for (const zone of picked) {
+    if (budget.files >= MEASURE_FILES_PER_PACK) break;
+    const actual = index.resolve(zone.samplePath);
+    if (!actual || !/\.wav$/i.test(actual)) continue;
+    budget.files++;
+    const bytes = store.readHead
+      ? await store.readHead(`${dataDir}/${actual}`, MEASURE_HEAD_BYTES).catch(() => null)
+      : await store.read(`${dataDir}/${actual}`).catch(() => null);
+    if (!bytes) continue;
+    const level = measureWavLevel(bytes, {
+      startFrame: zone.start,
+      endFrame: zone.end > 0 ? zone.end : undefined,
+    });
+    if (!level) continue;
+    measurements.push({
+      level,
+      volumeDb: zone.gainDb - SFZ_CALIBRATION_DB,
+      velTrack: zone.velTrack,
+    });
+  }
+  return calibrateFromMeasurements(measurements, targetDb, playable.length, SFZ_CALIBRATION_DB);
+}
+
 async function indexPack(
   store: PackStore, dataDir: string, files: string[],
-  onProgress?: InstallOptions['onProgress'], totalBytes = 0,
+  opts: Pick<InstallOptions, 'onProgress' | 'signal' | 'presetOverrides' | 'calibrate'>,
+  totalBytes = 0,
 ): Promise<{ presets: PackManifest['presets']; report: PackManifest['report'] }> {
   const index = fileIndex(files);
   const sfzFiles = files.filter((f) => /\.sfz$/i.test(f));
@@ -371,10 +500,12 @@ async function indexPack(
   const ignoredOpcodes: Record<string, number> = {};
   let missingSamples = 0;
   let done = 0;
+  const budget = { files: 0 };
   for (const sfzPath of sfzFiles) {
+    if (opts.signal?.aborted) throw new DOMException('Installation annulée', 'AbortError');
     const instrument = await parsePackSfz(store, dataDir, index, sfzPath).catch(() => null);
     done++;
-    onProgress?.({ phase: 'verification', files: done, bytes: totalBytes, current: sfzPath });
+    opts.onProgress?.({ phase: 'verification', files: done, bytes: totalBytes, current: sfzPath });
     if (!instrument || !instrument.zones.length) continue;
     for (const [op, n] of Object.entries(instrument.report.ignored)) {
       ignoredOpcodes[op] = (ignoredOpcodes[op] ?? 0) + n;
@@ -383,7 +514,7 @@ async function indexPack(
     let missing = 0;
     const seenMissing = new Set<string>();
     for (const zone of instrument.zones) {
-      if (index.has(normalizePackPath(zone.samplePath).toLowerCase())) playableZones++;
+      if (index.resolve(zone.samplePath)) playableZones++;
       else if (!seenMissing.has(zone.samplePath)) {
         seenMissing.add(zone.samplePath);
         missing++;
@@ -391,22 +522,55 @@ async function indexPack(
     }
     missingSamples += missing;
     if (!playableZones) continue;
-    const gm = guessGmProgram(sfzPath);
-    presets.push({
-      name: sfzPresetName(sfzPath),
-      bank: gm.bank,
-      program: gm.program,
+    const override = opts.presetOverrides?.[sfzPath];
+    const guess = guessGmProgramDetailed(sfzPath);
+    // contenu kit au nom obscur : les zones parlent quand le nom se tait
+    const kitConf = guess.kit ? 0 : kitContentConfidence(instrument.zones);
+    const fromContent = kitConf > 0 && guess.confidence < 0.8;
+    const preset: ManifestPreset = {
+      name: override?.name ?? sfzPresetName(sfzPath),
+      bank: override?.bank ?? (fromContent ? 128 : guess.bank),
+      program: override?.program ?? (fromContent ? 0 : guess.program),
       path: sfzPath,
       zones: playableZones,
       missing,
       articulation: articulationScore(sfzPath),
-    });
+      confidence: override?.confidence ?? (fromContent ? kitConf : guess.confidence),
+      role: override?.role ?? (fromContent ? 'batterie' : guess.role),
+      mappingReason: override?.reason ?? (fromContent
+        ? 'kit reconnu au contenu (une touche par zone, tessiture batterie)'
+        : guess.reason),
+      calibration: null,
+    };
+    if (opts.calibrate !== false) {
+      opts.onProgress?.({ phase: 'calibration', files: done, bytes: totalBytes, current: sfzPath });
+      preset.calibration = await measurePreset(
+        store, dataDir, index, instrument.zones, targetDbFor(preset), budget,
+      ).catch(() => null);
+    }
+    presets.push(preset);
   }
-  // sustain d'abord : le finder des agents prend le premier programme égal
-  presets.sort((a, b) => a.articulation - b.articulation || a.name.localeCompare(b.name));
+  // sustain d'abord, puis confiance : le finder des agents choisit
+  // le meilleur candidat, pas le premier venu
+  presets.sort((a, b) =>
+    a.articulation - b.articulation
+    || (b.confidence ?? 0.5) - (a.confidence ?? 0.5)
+    || a.name.localeCompare(b.name));
+  const calibrated = presets.filter((p) => p.calibration).length;
   return {
     presets,
-    report: { sfzFiles: sfzFiles.length, playable: presets.length, missingSamples, ignoredOpcodes },
+    report: {
+      sfzFiles: sfzFiles.length,
+      playable: presets.length,
+      missingSamples,
+      ignoredOpcodes,
+      calibrated,
+      unmeasured: presets.length - calibrated,
+      meanConfidence: presets.length
+        ? Math.round((presets.reduce((a, p) => a + (p.confidence ?? 0.5), 0) / presets.length) * 100) / 100
+        : 0,
+      uncertain: presets.filter((p) => (p.confidence ?? 0.5) < 0.5).length,
+    },
   };
 }
 
@@ -463,9 +627,12 @@ export async function loadSfzBank(store: PackStore, manifest: PackManifest): Pro
   for (const entry of manifest.presets) {
     const instrument = await parsePackSfz(store, manifest.dataDir, index, entry.path).catch(() => null);
     if (!instrument) continue;
+    // niveau calibré appliqué au rendu : verrou manuel d'abord,
+    // sinon delta mesuré à l'installation, sinon offset générique
+    const deltaDb = entry.manualGainDb ?? entry.calibration?.deltaDb ?? 0;
     const zones: SfzZone[] = [];
     for (const zone of instrument.zones) {
-      const actual = index.get(normalizePackPath(zone.samplePath).toLowerCase());
+      const actual = index.resolve(zone.samplePath);
       if (!actual) continue;
       const storePath = `${manifest.dataDir}/${actual}`;
       let idx = sampleIndex.get(storePath);
@@ -474,11 +641,75 @@ export async function loadSfzBank(store: PackStore, manifest: PackManifest): Pro
         sampleIndex.set(storePath, idx);
         samplePaths.push(storePath);
       }
-      zones.push({ ...zone, sample: idx });
+      zones.push({ ...zone, sample: idx, gainDb: zone.gainDb + deltaDb });
     }
     if (zones.length) {
       presets.push({ name: entry.name, bank: entry.bank, program: entry.program, zones, path: entry.path, kind: 'sfz' });
     }
   }
   return { presets, samplePaths };
+}
+
+async function writeManifest(store: PackStore, manifest: PackManifest): Promise<void> {
+  const bytes = new TextEncoder().encode(JSON.stringify(manifest));
+  await store.write(`${manifest.packId}/manifest.json`, (async function* () { yield bytes; })());
+}
+
+/**
+ * Verrou manuel de niveau pour un preset : delta en dB par-dessus
+ * l'offset générique, ou null pour revenir à la calibration
+ * automatique. Le verrou prime sur l'automatique et survit aux
+ * réinstallations/recalibrations. Rend le manifeste à jour.
+ */
+export async function setPresetManualGain(
+  store: PackStore, packId: string, presetPath: string, deltaDb: number | null,
+): Promise<PackManifest> {
+  const manifest = (await listPackManifests(store)).find((m) => m.packId === packId);
+  if (!manifest) throw new Error('Pack introuvable sur cet appareil : rien à verrouiller.');
+  const preset = manifest.presets.find((p) => p.path === presetPath);
+  if (!preset) throw new Error(`Instrument « ${presetPath} » introuvable dans ce pack.`);
+  if (deltaDb === null) {
+    delete preset.manualGainDb;
+  } else {
+    if (!Number.isFinite(deltaDb)) throw new Error('Niveau manuel illisible : donne un nombre de dB.');
+    preset.manualGainDb = Math.round(Math.max(-24, Math.min(24, deltaDb)) * 10) / 10;
+  }
+  await writeManifest(store, manifest);
+  return manifest;
+}
+
+/**
+ * Recalibre un pack déjà installé (installé avant la calibration
+ * mesurée, ou après un changement de cible) sans réextraire des Go :
+ * re-mesure les samples en place, réécrit le manifeste. Les verrous
+ * manuels sont respectés. Rend le manifeste à jour.
+ */
+export async function recalibratePack(
+  store: PackStore, packId: string,
+  onProgress?: InstallOptions['onProgress'], signal?: AbortSignal,
+): Promise<PackManifest> {
+  const manifest = (await listPackManifests(store)).find((m) => m.packId === packId);
+  if (!manifest) throw new Error('Pack introuvable sur cet appareil : rien à recalibrer.');
+  const index = fileIndex(manifest.files);
+  const budget = { files: 0 };
+  let done = 0;
+  for (const preset of manifest.presets) {
+    if (signal?.aborted) throw new DOMException('Recalibration annulée', 'AbortError');
+    done++;
+    onProgress?.({ phase: 'calibration', files: done, bytes: manifest.totalBytes, current: preset.path });
+    const instrument = await parsePackSfz(store, manifest.dataDir, index, preset.path).catch(() => null);
+    if (!instrument) continue;
+    preset.calibration = await measurePreset(
+      store, manifest.dataDir, index, instrument.zones, targetDbFor(preset), budget,
+    ).catch(() => preset.calibration ?? null);
+  }
+  const calibrated = manifest.presets.filter((p) => p.calibration).length;
+  manifest.report = {
+    ...manifest.report,
+    calibrated,
+    unmeasured: manifest.presets.length - calibrated,
+  };
+  await writeManifest(store, manifest);
+  onProgress?.({ phase: 'termine', files: done, bytes: manifest.totalBytes });
+  return manifest;
 }
