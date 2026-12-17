@@ -4,13 +4,15 @@
 //
 // Le lecteur SFZ est réel (src/audio/sfz.ts + src/packs/install.ts) :
 // VSCO2 CE, VCSL et Karoryfer sont jouables par les agents dès
-// l'installation. Reste le mur CORS : leurs zips hébergés sur GitHub
-// ne sont pas fetchables depuis l'app (aucun en-tête CORS, et pas de
-// proxy tiers). Chemin honnête : téléchargement depuis la source
-// officielle dans le navigateur, puis import du zip/dossier en 1 tap
-// ici. Un téléchargement par instrument via raw.githubusercontent.com
-// (CORS OK) exigerait de cataloguer des milliers de fichiers par pack
-// sans manifeste officiel épinglé : non fait, dit plutôt que bricolé.
+// l'installation. Le mur CORS des zips GitHub (aucun en-tête CORS,
+// pas de proxy tiers) est contourné proprement depuis la v5 : les
+// mêmes banques vivent fichier par fichier dans leurs dépôts GitHub
+// officiels (branches SFZ), et raw.githubusercontent.com +
+// api.github.com envoient Access-Control-Allow-Origin: *. L'app
+// télécharge donc automatiquement, fichier par fichier, depuis le
+// dépôt officiel épinglé (arbre GitHub = manifeste : chemins et
+// tailles exactes vérifiés à l'octet près, reprise par fichier).
+// L'import guidé du zip reste possible en secours.
 
 export type PackTier = 'essentiel' | 'monde' | 'complet';
 
@@ -36,10 +38,16 @@ export interface ContentPack {
   /** jouable par les agents dès l'installation */
   playableNow: boolean;
   blockedReason?: string;
+  /**
+   * Source de téléchargement automatique fichier par fichier depuis
+   * le dépôt GitHub officiel (CORS-ok via raw.githubusercontent.com).
+   * ref = branche SFZ officielle ou commit épinglé.
+   */
+  autoGithub?: { repo: string; ref: string };
 }
 
-const CORS_GUIDED =
-  'Téléchargement direct impossible depuis l’app : la source (GitHub) n’envoie pas les en-têtes CORS et on ne passe pas par un proxy tiers. Télécharge le zip depuis la source officielle dans ton navigateur, puis importe-le ici en 1 tap — installation et lecture SFZ sont réelles.';
+const AUTO_GITHUB =
+  'Téléchargement automatique fichier par fichier depuis le dépôt GitHub officiel (raw.githubusercontent.com, CORS-ok) : le zip de release n’est pas fetchable, mais chaque .sfz/.wav l’est, avec reprise par fichier. Import guidé du zip toujours possible en secours.';
 
 export const CONTENT_PACKS: ContentPack[] = [
   {
@@ -86,10 +94,11 @@ export const CONTENT_PACKS: ContentPack[] = [
     installedBytes: 3_000_000_000,
     licence: 'CC0',
     attribution: 'Versilian Studios — VSCO 2 CE, CC0',
-    source: 'versilian-studios.com (zip GitHub non fetchable en CORS)',
+    source: 'github.com/sgossner/VSCO-2-CE branche SFZ (automatique) / versilian-studios.com',
+    autoGithub: { repo: 'sgossner/VSCO-2-CE', ref: 'SFZ' },
     description: 'Orchestre complet CC0 (~2,5 Go de zip, ~3 Go installé, SFZ+WAV). Lecteur SFZ réel : cordes, cuivres, bois enregistrés, articulations sustain par défaut pour les agents.',
     playableNow: true,
-    blockedReason: CORS_GUIDED,
+    blockedReason: AUTO_GITHUB,
   },
   {
     id: 'vcsl',
@@ -105,10 +114,11 @@ export const CONTENT_PACKS: ContentPack[] = [
     installedBytes: 5_875 * 1024 * 1024,
     licence: 'CC0',
     attribution: 'Versilian Studios — VCSL, CC0 (inclut l’essentiel de VSCO2 : ne pas additionner les deux)',
-    source: 'github.com/sgossner/VCSL (zip non fetchable en CORS)',
+    source: 'github.com/sgossner/VCSL branche sfz (automatique fichier par fichier)',
+    autoGithub: { repo: 'sgossner/VCSL', ref: 'sfz' },
     description: 'Instruments du monde et percussions CC0 (~5 875 Mio, SFZ+WAV). Inclut l’essentiel de VSCO2 : installer VCSL seul suffit pour le palier Monde.',
     playableNow: true,
-    blockedReason: CORS_GUIDED,
+    blockedReason: AUTO_GITHUB,
   },
   {
     id: 'big-rusty-drums',
@@ -122,10 +132,11 @@ export const CONTENT_PACKS: ContentPack[] = [
     sizeApprox: false,
     licence: 'CC0',
     attribution: 'Karoryfer Samples — Big Rusty Drums v1.100, CC0 (release ≥ 2022-11-04)',
-    source: 'karoryfer.com (release v1.100 épinglée, zip 619 600 370 octets, non fetchable en CORS)',
+    source: 'github.com/sfzinstruments/karoryfer.big-rusty-drums (commit épinglé, automatique) / karoryfer.com',
+    autoGithub: { repo: 'sfzinstruments/karoryfer.big-rusty-drums', ref: 'f07ce00df34a46b6b08375be56fe116cf15782bc' },
     description: 'Kit de batterie enregistré CC0, round-robin et couches de vélocité réels. Version épinglée : seules les releases Karoryfer à partir du 2022-11-04 sont CC0.',
     playableNow: true,
-    blockedReason: CORS_GUIDED,
+    blockedReason: AUTO_GITHUB,
   },
   {
     id: 'karoryfer-kits',
@@ -140,10 +151,10 @@ export const CONTENT_PACKS: ContentPack[] = [
     installedBytes: 4_000_000_000,
     licence: 'CC0',
     attribution: 'Karoryfer Samples — CC0 (releases à partir du 2022-11-04 uniquement)',
-    source: 'karoryfer.com (zips non fetchables en CORS)',
-    description: 'Kits et basses enregistrés CC0, à choisir kit par kit (plusieurs Go selon sélection, SFZ). Importe chaque zip ici : ils s’additionnent dans la banque des agents.',
+    source: 'github.com/sfzinstruments (kits Karoryfer CC0, automatique kit par kit) / karoryfer.com',
+    description: 'Kits et basses enregistrés CC0 (Swirly Drums, Frankensnare, Meatbass, Growlybass, Black and Blue Basses…), téléchargés automatiquement kit par kit depuis leurs dépôts sfzinstruments officiels. Ils s’additionnent dans la banque des agents.',
     playableNow: true,
-    blockedReason: CORS_GUIDED,
+    blockedReason: AUTO_GITHUB,
   },
   {
     id: 'groove-midi',
@@ -157,16 +168,16 @@ export const CONTENT_PACKS: ContentPack[] = [
     licence: 'CC BY 4.0',
     attribution: 'Google Magenta — Groove MIDI Dataset, CC BY 4.0',
     source: 'magenta.tensorflow.org/datasets/groove',
-    description: 'Patterns de batterie humains en MIDI (3,1 Mo). Import MIDI projet déjà réel ; indexation par style à brancher.',
+    description: 'Patterns de batterie humains en MIDI (CC BY 4.0) : corpus libre des agents — caractéristiques générales de groove (densité, micro-timing, vélocités) extraites sans copier les patterns, attribution conservée.',
     playableNow: false,
-    blockedReason: 'Indexation des patterns par style non branchée aux agents.',
+    blockedReason: 'Archive officielle à importer (pas de source CORS vérifiée pour le zip) ; extraction de caractéristiques branchée, quarantaine licence avant usage.',
   },
 ];
 
 export const TIER_LABELS: Record<PackTier, { label: string; note: string }> = {
-  essentiel: { label: 'Essentiel', note: 'Jouable tout de suite par les agents (SF3 en 1 tap, piano en import guidé).' },
-  monde: { label: 'Monde', note: 'VCSL seul (~6,2 Go installé, il inclut l’essentiel de VSCO2 — pas de double comptage) ou VSCO2 CE (~3 Go). Import guidé du zip, lecture SFZ réelle.' },
-  complet: { label: 'Complet', note: 'Monde + kits/basses Karoryfer CC0 : ~11 Go avec une sélection Karoryfer de ~4 Go, jusqu’à ~17 Go si tu importes tous les kits. Ton 1 To a la place.' },
+  essentiel: { label: 'Essentiel', note: 'Téléchargé automatiquement à l’ouverture (SF3 + modèle e5) ; piano Salamander en import guidé (pas de source CORS fiable).' },
+  monde: { label: 'Monde', note: 'VCSL seul (~6,2 Go installé, il inclut l’essentiel de VSCO2 — pas de double comptage), téléchargé automatiquement fichier par fichier depuis le dépôt officiel CC0, reprise incluse.' },
+  complet: { label: 'Complet', note: 'Monde + kits/basses Karoryfer CC0 téléchargés automatiquement kit par kit depuis sfzinstruments : ~11 Go et plus selon les kits. Ton 1 To a la place.' },
 };
 
 function installedOf(pack: ContentPack): number {
