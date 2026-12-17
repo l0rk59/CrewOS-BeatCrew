@@ -20,7 +20,7 @@ import { putBlob } from '../core/idb';
 import { useStore } from '../core/store';
 import type { ModuleRecord } from '../core/types';
 import { newId } from '../core/workspace';
-import { downloadFile } from './shared';
+import { SentNote, downloadFile } from './shared';
 import { hearingStatus, updateHearingSettings } from '../../audio/hearing-runtime';
 import { hearingToday } from '../../audio/hearing';
 import {
@@ -65,7 +65,7 @@ export function GenerationPanel({ kind, saveData }: { kind: keyof typeof GENERAT
           Écouter dans le Studio
         </button>
       </div>
-      {msg && <p role="status" className="sent-note">{msg}</p>}
+      <SentNote msg={msg} />
     </>
   );
 }
@@ -103,7 +103,7 @@ export function ArrangementPanel({ saveData }: { saveData: SaveData }) {
             {s.mutedRoles.length ? `, coupés : ${s.mutedRoles.join(', ')}` : ''}</li>
         ))}</ul>
       )}
-      {msg && <p role="status" className="sent-note">{msg}</p>}
+      <SentNote msg={msg} />
     </>
   );
 }
@@ -179,7 +179,7 @@ export function MixCheckPanel({ saveData }: { saveData: SaveData }) {
           ))}</ul>
         </>
       )}
-      {msg && <p role="status" className="sent-note">{msg}</p>}
+      <SentNote msg={msg} />
     </>
   );
 }
@@ -245,7 +245,7 @@ export function RightsPanel({ records, saveData }: { records: ModuleRecord[]; sa
           Exporter le rapport
         </button>
       </div>
-      {msg && <p role="status" className="sent-note">{msg}</p>}
+      <SentNote msg={msg} />
     </>
   );
 }
@@ -261,7 +261,7 @@ function MeasuredHearing() {
   const { state, settings, levelDbA, summary } = hearingStatus();
   const today = hearingToday(state);
   return (
-    <div className="notice" aria-label="Dose d’écoute mesurée">
+    <div className="notice" id="panneau-sante" tabIndex={-1} aria-label="Santé auditive : dose d’écoute mesurée">
       <p><strong>🦻 Dose mesurée (automatique)</strong> — {summary}</p>
       <p className="muted">
         Dose du jour : {Math.round(today.dosePercent)} % · écoute continue : {Math.round(state.continuousSeconds / 60)} min
@@ -338,7 +338,7 @@ export function HearingPanel({ records, saveData }: { records: ModuleRecord[]; s
             }}>Arrêter et journaliser ({elapsedMin.toFixed(1)} min)</button>}
       </div>
       <p className="muted">{dose.warning}</p>
-      {msg && <p role="status" className="sent-note">{msg}</p>}
+      <SentNote msg={msg} />
     </>
   );
 }
@@ -426,7 +426,7 @@ export function ChopPanel({ saveData }: { saveData: SaveData }) {
           setMsg(`${sent} slice(s) envoyée(s) dans SampleVault, prêtes à rejouer.`);
         }}>Envoyer les slices vers SampleVault</button>
       </div>
-      {msg && <p role="status" className="sent-note">{msg}</p>}
+      <SentNote msg={msg} />
     </>
   );
 }
@@ -466,7 +466,7 @@ export function Phase7Panel({ appId, records, saveData }: {
           saveData(sig, `Signature — ${project.name}`, 'Signature dérivée du projet ouvert, évolue avec lui.');
           setMsg('Signature enregistrée depuis le projet réel.');
         }}>✒️ Enregistrer la signature du projet</button>
-        {msg && <p role="status" className="sent-note">{msg}</p>}
+        <SentNote msg={msg} />
       </>;
     }
     case 'originalityguard': {
@@ -488,7 +488,7 @@ export function Phase7Panel({ appId, records, saveData }: {
           );
           setMsg('Empreinte enregistrée : les prochaines vérifications la compareront localement.');
         }}>🛡️ Enregistrer l’empreinte locale</button>
-        {msg && <p role="status" className="sent-note">{msg}</p>}
+        <SentNote msg={msg} />
       </>;
     }
     case 'aibandmates':
@@ -502,7 +502,7 @@ export function Phase7Panel({ appId, records, saveData }: {
           if ((result.data.notes as number) > 0) applyExecutor(result, 'Contre-chant bandmates', saveData, setMsg);
           else setMsg(result.summary);
         }}>🎸 Bandmates : répondre à la mélodie</button>
-        {msg && <p role="status" className="sent-note">{msg}</p>}
+        <SentNote msg={msg} />
       </>;
     case 'listeningworlds':
       return <>
@@ -528,7 +528,7 @@ export function Phase7Panel({ appId, records, saveData }: {
             setMsg('Aperçu consigné avec ses paramètres de filtre exacts.');
           }}>Consigner l’aperçu</button>
         </div>
-        {msg && <p role="status" className="sent-note">{msg}</p>}
+        <SentNote msg={msg} />
       </>;
     case 'audiencelab':
       return <>
@@ -544,7 +544,7 @@ export function Phase7Panel({ appId, records, saveData }: {
             `${parsed.rows} lignes, totaux : ${Object.entries(parsed.totals).map(([k, v]) => `${k}=${v}`).join(', ') || 'aucune colonne numérique'}.`);
           setMsg(`CSV lu : ${parsed.rows} lignes, colonnes ${parsed.columns.join(', ')}.`);
         }} /></label>
-        {msg && <p role="status" className="sent-note">{msg}</p>}
+        <SentNote msg={msg} />
       </>;
     case 'careeros': {
       const summary = careerSummary({
@@ -557,7 +557,7 @@ export function Phase7Panel({ appId, records, saveData }: {
           saveData(summary, 'Point carrière (workspace)', String(summary.note));
           setMsg('Point carrière enregistré depuis les compteurs réels.');
         }}>💼 Enregistrer le point carrière</button>
-        {msg && <p role="status" className="sent-note">{msg}</p>}
+        <SentNote msg={msg} />
       </>;
     }
     case 'distributedrender': {
@@ -574,7 +574,7 @@ export function Phase7Panel({ appId, records, saveData }: {
             Ouvrir Studio OS (appairage cluster)
           </button>
         </div>
-        {msg && <p role="status" className="sent-note">{msg}</p>}
+        <SentNote msg={msg} />
       </>;
     }
     case 'legacyvault':
@@ -600,7 +600,7 @@ export function Phase7Panel({ appId, records, saveData }: {
           }}>🏛️ Exporter l’archive ouverte</button>
           <button type="button" className="btn" onClick={() => navigate('backupmesh')}>Backup chiffré (BackupMesh)</button>
         </div>
-        {msg && <p role="status" className="sent-note">{msg}</p>}
+        <SentNote msg={msg} />
       </>;
     case 'xiaomicontrol':
       return <>
@@ -613,7 +613,7 @@ export function Phase7Panel({ appId, records, saveData }: {
           <button type="button" className="btn" onClick={() => { playDemo('snare'); setMsg('Pad snare joué sur cet appareil.'); }}>Pad snare</button>
           <button type="button" className="btn" onClick={() => requestUnifiedNavigate({ beatView: 'pads' })}>Ouvrir les Pads du Studio</button>
         </div>
-        {msg && <p role="status" className="sent-note">{msg}</p>}
+        <SentNote msg={msg} />
       </>;
     case 'controllerlab':
       return <>
@@ -628,7 +628,7 @@ export function Phase7Panel({ appId, records, saveData }: {
             setMsg('Profil de cet appareil enregistré.');
           }}>Enregistrer le profil appareil</button>
         </div>
-        {msg && <p role="status" className="sent-note">{msg}</p>}
+        <SentNote msg={msg} />
       </>;
     case 'opencrew':
       return <>
@@ -646,7 +646,7 @@ export function Phase7Panel({ appId, records, saveData }: {
             setMsg('Manifeste exporté avec l’étiquette d’honnêteté de chaque module.');
           }}>🌍 Exporter le manifeste des modules</button>
         </div>
-        {msg && <p role="status" className="sent-note">{msg}</p>}
+        <SentNote msg={msg} />
       </>;
     default:
       return <p className="muted">Outil interconnecté prêt.</p>;
@@ -744,7 +744,7 @@ export function EnginePanel({ appId, records, saveData }: {
               'Quantification (GrooveDNA)', saveData, setMsg);
           })}>Quantifier droit</button>
         </div>
-        {msg && <p role="status" className="sent-note">{msg}</p>}
+        <SentNote msg={msg} />
       </>;
     case 'midiforge':
       return <>
@@ -779,7 +779,7 @@ export function EnginePanel({ appId, records, saveData }: {
             setMsg(`Pattern « ${pattern.name} » exporté en MIDI (pistes du projet, ${project.bpm} BPM).`);
           })()}>Exporter le pattern en MIDI</button>
         </div>
-        {msg && <p role="status" className="sent-note">{msg}</p>}
+        <SentNote msg={msg} />
       </>;
     case 'transitionlab':
       return <>
@@ -794,7 +794,7 @@ export function EnginePanel({ appId, records, saveData }: {
             })}>{label}</button>
           ))}
         </div>
-        {msg && <p role="status" className="sent-note">{msg}</p>}
+        <SentNote msg={msg} />
       </>;
     case 'patchvault': {
       const synthTracks = project.tracks.filter((t) => t.synth);
@@ -826,7 +826,7 @@ export function EnginePanel({ appId, records, saveData }: {
               'Patch capturé réappliqué', saveData, setMsg);
           })}>Réappliquer le patch capturé</button>}
         </div>
-        {msg && <p role="status" className="sent-note">{msg}</p>}
+        <SentNote msg={msg} />
       </>;
     }
     case 'texturelab':
@@ -841,7 +841,7 @@ export function EnginePanel({ appId, records, saveData }: {
             })}>{label}</button>
           ))}
         </div>
-        {msg && <p role="status" className="sent-note">{msg}</p>}
+        <SentNote msg={msg} />
       </>;
     case 'genreatlas':
       return <>
@@ -865,7 +865,7 @@ export function EnginePanel({ appId, records, saveData }: {
             setMsg(`${entry.name} : ${entry.description}`);
           })}>Consigner la fiche du genre</button>
         </div>
-        {msg && <p role="status" className="sent-note">{msg}</p>}
+        <SentNote msg={msg} />
       </>;
     case 'coverforge':
       return <>
@@ -900,7 +900,7 @@ export function EnginePanel({ appId, records, saveData }: {
             Exporter PNG
           </button>
         </div>
-        {msg && <p role="status" className="sent-note">{msg}</p>}
+        <SentNote msg={msg} />
       </>;
     case 'vinyllab':
       return <>
@@ -912,7 +912,7 @@ export function EnginePanel({ appId, records, saveData }: {
             💿 Rendre + appliquer le vinyle (WAV)
           </button>
         </div>
-        {msg && <p role="status" className="sent-note">{msg}</p>}
+        <SentNote msg={msg} />
       </>;
     case 'smartsearch':
       return <>
@@ -938,7 +938,7 @@ export function EnginePanel({ appId, records, saveData }: {
             `Recherche projet « ${searchQuery} »`, `${searchHits.length} résultat(s) classé(s) dans le projet.`);
           setMsg('Recherche projet consignée.');
         }}>Sauvegarder la recherche projet</button>}
-        {msg && <p role="status" className="sent-note">{msg}</p>}
+        <SentNote msg={msg} />
       </>;
     default:
       return <p className="muted">Outil interconnecté prêt.</p>;
@@ -1091,7 +1091,7 @@ export function ResourceHunterPanel({ saveData }: { saveData: SaveData }) {
           ))}
         </ul>
       )}
-      {msg && <p role="status" className="sent-note">{msg}</p>}
+      <SentNote msg={msg} />
     </>
   );
 }
