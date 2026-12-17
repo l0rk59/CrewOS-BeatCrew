@@ -103,7 +103,9 @@ export function critiqueAlbum(tracks: AlbumTrackFacts[]): AlbumCritique {
   const fluidity = Math.max(0, Math.round(100 - (transitions.length ? (cost / transitions.length) * 100 : 0)));
   const rough = transitions.filter((t) => t.cost >= 0.4);
   const lines = [
-    `Fluidité d’enchaînement : ${fluidity}/100 sur ${transitions.length} transition(s).`,
+    transitions.length
+      ? `Fluidité d’enchaînement : ${fluidity}/100 sur ${transitions.length} transition(s).`
+      : 'Un seul titre : aucun enchaînement à critiquer (fluidité non mesurable).',
     ...(rough.length
       ? rough.map((t) => `Rupture ${t.fromIndex} → ${t.toIndex} : ${t.notes.join(', ') || 'coût élevé'} (crossfade ${t.crossfadeSec} s conseillé).`)
       : ['Aucune rupture franche : l’arc respire.']),
@@ -147,7 +149,8 @@ export function transitionPlan(tracks: AlbumTrackFacts[]): Array<{
  * classique des albums, exécutable par produceBeat tel quel.
  */
 export function repriseBrief(plan: AlbumPlan): AlbumTrackPlan {
-  const opening = plan.tracks[0]!;
+  const opening = plan.tracks[0];
+  if (!opening) throw new Error('Reprise impossible : plan d’album vide, fabrique d’abord l’album.');
   return {
     index: plan.tracks.length + 1,
     title: `${opening.title} (reprise)`,
@@ -171,6 +174,7 @@ export function repriseBrief(plan: AlbumPlan): AlbumTrackPlan {
  * prolongé après la clôture : relance puis vraie fin), seeds dérivées.
  */
 export function deluxeExtension(plan: AlbumPlan): AlbumTrackPlan[] {
+  if (!plan.tracks.length) throw new Error('Édition prolongée impossible : plan d’album vide, fabrique d’abord l’album.');
   const base = plan.tracks.length;
   const peak = plan.tracks.reduce((m, t) => (t.arcEnergy > m.arcEnergy ? t : m), plan.tracks[0]!);
   const mk = (offset: number, role: AlbumTrackPlan['role'], energy: number, from: AlbumTrackPlan): AlbumTrackPlan => ({

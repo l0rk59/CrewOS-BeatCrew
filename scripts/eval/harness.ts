@@ -38,6 +38,8 @@ export interface EvalRow {
   group: EvalGroup;
   label: string;
   genre: string;
+  subgenre: string | null;
+  fusion: string | null;
   worldBlueprintId: string | null;
   seed: number | null;
   global: number | null;
@@ -86,6 +88,8 @@ export interface EvalReport {
     byGroup: Record<string, Stats>;
     byGenre: Record<string, Stats>;
     byBlueprint: Record<string, Stats>;
+    bySubgenre: Record<string, Stats>;
+    byFusion: Record<string, Stats>;
     byRole: Record<AgentId, Stats>;
     coverage: Stats;
     confidence: Stats;
@@ -144,6 +148,10 @@ function rowOf(brief: EvalBrief, card: ScoreCard): EvalRow {
     group: brief.group,
     label: brief.label,
     genre: brief.brief.genre,
+    subgenre: brief.brief.subgenre ?? null,
+    fusion: brief.brief.fusion
+      ? `${brief.brief.genre}x${brief.brief.fusion.genreB ?? brief.brief.fusion.worldBlueprintId ?? '?'}@${brief.brief.fusion.mix}`
+      : null,
     worldBlueprintId: brief.brief.worldBlueprintId ?? card.provenance.worldBlueprintId,
     seed: brief.brief.seed ?? null,
     global: card.global,
@@ -175,13 +183,15 @@ export async function runEval(opts: RunOptions = {}): Promise<EvalReport> {
 
   const rows: EvalRow[] = [];
   const mutantDeltas = new Map<string, { target: number[]; global: number[] }>();
-  const mutantSample = opts.mutantSample ?? 24;
-  // Sous-ensemble mutants : premiers briefs de chaque groupe, ordre stable.
+  const mutantSample = opts.mutantSample ?? 36;
+  // Sous-ensemble mutants : premiers briefs de chaque groupe concerné,
+  // ordre stable, réparti à parts égales (v2 : genre/monde/sous-genre).
   const mutantBriefIds = new Set<string>();
   if (opts.mutants) {
-    for (const group of ['genre', 'world'] as EvalGroup[]) {
+    const groups = [...new Set(MUTANTS.flatMap((m) => m.groups))];
+    for (const group of groups) {
       briefs.filter((b) => b.group === group)
-        .slice(0, Math.ceil(mutantSample / 2))
+        .slice(0, Math.ceil(mutantSample / groups.length))
         .forEach((b) => mutantBriefIds.add(b.id));
     }
   }
@@ -279,6 +289,8 @@ export async function runEval(opts: RunOptions = {}): Promise<EvalReport> {
       byGroup: byKey((r) => r.group),
       byGenre: byKey((r) => (r.group === 'genre' ? r.genre : null)),
       byBlueprint: byKey((r) => (r.group === 'world' ? r.worldBlueprintId : null)),
+      bySubgenre: byKey((r) => (r.group === 'subgenre' ? r.subgenre : null)),
+      byFusion: byKey((r) => (r.group === 'fusion' ? r.fusion : null)),
       byRole,
       coverage: stats(rows.map((r) => r.coverage)),
       confidence: stats(rows.map((r) => r.confidence)),
@@ -341,6 +353,8 @@ export function reportMarkdown(report: EvalReport): string {
     ...statsTable('Par rôle (12 agents)', s.byRole),
     ...statsTable('Par genre (15 × graines)', s.byGenre),
     ...statsTable('Par blueprint monde (16 × graines)', s.byBlueprint),
+    ...statsTable('Par sous-genre réglable (33 × graines)', s.bySubgenre),
+    ...statsTable('Par fusion dosée', s.byFusion),
     '### Hard gates en échec',
     '',
   ];
