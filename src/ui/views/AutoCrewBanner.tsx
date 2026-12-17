@@ -11,6 +11,7 @@ import { useStore } from '../../state/store';
 import {
   autoCrewBannerMode, autoCrewDismissKey, localDayKey,
 } from '../../integration/auto-crew-state';
+import { requestUnifiedNavigate } from '../../unified/navigate-event';
 
 const session = () => import('../../state/session');
 const DISMISS_KEY = 'crewos-beatcrew:auto-crew-banner-dismissed';
@@ -63,7 +64,6 @@ export function AutoCrewBanner() {
 
   const closeButton = (
     <button
-      type="button"
       className="btn small ghost auto-crew-close"
       aria-label="Fermer cet encadré (il reviendra pour une nouvelle proposition)"
       title="Fermer"
@@ -87,24 +87,23 @@ export function AutoCrewBanner() {
         </span>
         <div className="auto-crew-actions">
           {status === 'working' ? (
-            <button type="button" className="btn small ghost" onClick={() => run((m) => m.stopCrew())}>
+            <button className="btn small ghost" onClick={() => run((m) => m.stopCrew())}>
               Arrêter
             </button>
           ) : status === 'off' ? (
-            <button type="button" className="btn small accent" onClick={() => run((m) => m.resumeAutoCrew())}>
+            <button className="btn small accent" onClick={() => run((m) => m.resumeAutoCrew())}>
               Réactiver
             </button>
           ) : (
             <>
               <button
-                type="button"
                 className="btn small"
                 disabled={busy}
                 onClick={() => run((m) => m.requestAutoProposal())}
               >
                 Demander un morceau
               </button>
-              <button type="button" className="btn small ghost" onClick={() => run((m) => m.pauseAutoCrew())}>
+              <button className="btn small ghost" onClick={() => run((m) => m.pauseAutoCrew())}>
                 Pause auto
               </button>
             </>
@@ -128,7 +127,6 @@ export function AutoCrewBanner() {
       <div className="auto-crew-actions">
         {(status === 'ready' || status === 'current') && (
           <button
-            type="button"
             className="btn small accent"
             onClick={() => run((m) => (status === 'ready' ? m.previewAutoProposal() : m.keepAutoProposal(true)))}
           >
@@ -137,16 +135,27 @@ export function AutoCrewBanner() {
         )}
         {(status === 'ready' || status === 'preview') && (
           <button
-            type="button"
             className="btn small accent"
             onClick={() => run((m) => m.keepAutoProposal(status !== 'preview'))}
           >
             Garder
           </button>
         )}
+        {(status === 'ready' || status === 'preview' || status === 'current') && (
+          <button
+            className="btn small"
+            title="Ouvrir la proposition et la retoucher avec la crew (sans verdict forcé)"
+            onClick={() => {
+              const go = () => requestUnifiedNavigate({ destId: 'creer', anchor: 'panneau-discussion' });
+              if (status === 'ready') run((m) => m.previewAutoProposal().then(go));
+              else go();
+            }}
+          >
+            Retoucher
+          </button>
+        )}
         {status === 'preview' && (
           <button
-            type="button"
             className="btn small"
             onClick={() => run((m) => m.returnFromAutoPreview())}
           >
@@ -155,7 +164,6 @@ export function AutoCrewBanner() {
         )}
         {(status === 'ready' || status === 'preview') && (
           <button
-            type="button"
             className="btn small ghost"
             onClick={() => run((m) => m.discardAutoProposal())}
           >
@@ -164,7 +172,6 @@ export function AutoCrewBanner() {
         )}
         {status === 'error' && (
           <button
-            type="button"
             className="btn small accent"
             disabled={busy}
             onClick={() => run((m) => m.requestAutoProposal())}
@@ -173,7 +180,7 @@ export function AutoCrewBanner() {
           </button>
         )}
         {status !== 'preview' && (
-          <button type="button" className="btn small ghost" onClick={() => run((m) => m.pauseAutoCrew())}>
+          <button className="btn small ghost" onClick={() => run((m) => m.pauseAutoCrew())}>
             Pause auto
           </button>
         )}

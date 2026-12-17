@@ -31,6 +31,7 @@ import { RadioPanel } from './RadioPanel';
 import { LessonsPanel } from './LessonsPanel';
 import { CrewChat } from './CrewChat';
 import { Pts2Panel } from '../Pts2Panel';
+import { Chip, Tgl } from '../Chip';
 
 const QUICK: Array<{ id: Parameters<typeof quickAction>[0]; label: string }> = [
   { id: 'drums', label: 'Nouvelle batterie' },
@@ -56,6 +57,7 @@ const KIND_LABEL: Record<AgentEvent['kind'], string> = {
 };
 
 const REPORT_REASONS = ['Offensant ou haineux', 'Dangereux ou illégal', 'Faux ou trompeur', 'Autre'];
+
 
 /** Reporting a text written by Claude (stores and AI rules ask for it). */
 function Report({ e }: { e: AgentEvent }) {
@@ -192,8 +194,15 @@ export function AgentsView() {
   // Défauts choisis par la crew (goût + rotation musique du monde), pas
   // trap/sombre en dur : même logique que la création automatique.
   const [crewChoice] = useState(() => (pending ? null : chooseAutoBrief(loadTaste(), Date.now(), useStore.getState().settings.styleLock)));
-  const [genre, setGenre] = useState(pending?.genre && GENRES.some((x) => x.id === pending.genre) ? pending.genre : crewChoice?.brief.genre ?? project.genre ?? 'trap');
-  const [mood, setMood] = useState(pending?.mood && MOODS.some((m) => m.id === pending.mood) ? pending.mood : crewChoice?.brief.mood ?? project.mood ?? 'sombre');
+  // LIBRE PAR DÉFAUT : sans pilotage explicite (univers, style,
+  // blueprint, verrou, brief prérempli typé), aucun genre n'est
+  // sélectionné ni affiché comme imposé — les agents mélangent leurs
+  // grammaires. Une humeur tapée oriente le libre sans le quitter.
+  const [freeMode, setFreeMode] = useState(() => !settings.styleLock
+    && !pending?.subgenre && !pending?.worldBlueprintId
+    && (!pending || pending.free || !GENRES.some((x) => x.id === pending.genre)));
+  const [genre, setGenre] = useState(pending?.genre && GENRES.some((x) => x.id === pending.genre) ? pending.genre : crewChoice?.brief.genre || project.genre || 'trap');
+  const [mood, setMood] = useState(pending?.mood && MOODS.some((m) => m.id === pending.mood) ? pending.mood : crewChoice?.brief.mood || '');
   // Sous-genre réglable (demande Lorenzo : « je veux juste rap, les
   // sous-domaines on devrait pouvoir les régler à notre guise »).
   // Défaut automatique (crew/goût/rotation, ou ton verrou) ; 1 tap
@@ -205,6 +214,7 @@ export function AgentsView() {
   const [styleLocked, setStyleLocked] = useState(!!settings.styleLock && settings.styleLock.subgenre === initialSub);
   const sub = subgenreById(subgenreId);
   const pickSubgenre = (id: string) => {
+    if (id) setFreeMode(false);
     setSubgenreId(id);
     const next = subgenreById(id);
     if (next) {
@@ -309,8 +319,8 @@ export function AgentsView() {
 
   const start = () => {
     const brief: Brief = {
-      genre,
-      mood,
+      genre: freeMode ? '' : genre, free: freeMode || undefined,
+      mood: freeMode ? mood : mood || 'neutre',
       structure,
       sampling,
       energy,
@@ -319,11 +329,11 @@ export function AgentsView() {
       bpm: autoBpm ? undefined : bpm,
       key: autoKey ? undefined : { root: keyRoot, scale: keyScale },
       reference: reference ?? undefined,
-      subgenre: subgenreId || undefined,
-      subgenreIntensity: subgenreId ? subIntensity : undefined,
-      styleLocked: subgenreId ? styleLocked : undefined,
-      worldBlueprintId: worldBlueprintId || undefined,
-      worldDeep: !!worldBlueprintId,
+      subgenre: !freeMode && subgenreId ? subgenreId : undefined,
+      subgenreIntensity: !freeMode && subgenreId ? subIntensity : undefined,
+      styleLocked: !freeMode && subgenreId ? styleLocked : undefined,
+      worldBlueprintId: !freeMode && worldBlueprintId ? worldBlueprintId : undefined,
+      worldDeep: !freeMode && !!worldBlueprintId,
     };
     void generateBeat(brief);
     // on a phone the crew is below the brief: show the team at work
@@ -343,9 +353,9 @@ export function AgentsView() {
         {/* ---------- Brief : primaire visible, secondaire en accordéons ---------- */}
         <section className="card cv-brief">
           <div className="cv-brief-head">
-            <h2>Nouveau beat</h2>
-            <p>Un seul geste — ou même zéro : la crew crée aussi toute seule à l’ouverture. Quand tu lances l’équipe, tout est automatique : composition des 12 agents → arrangement → effets auto → mix → mastering/QC → lecteur et exports prêts.</p>
-            {crewChoice && <p className="cv-hint">Choisi par la crew pour aujourd’hui : {crewChoice.label}. Change ce que tu veux, ou lance directement.</p>}
+            <h2>Nouveau morceau — libre par défaut</h2>
+            <p>Zéro geste : la crew crée toute seule à l’ouverture, en piochant et mélangeant ses grammaires internes. Aucun genre à choisir. Pilote en une phrase ou une humeur si tu veux ; genre, sous-genre et fusion restent en option avancée, jamais un passage forcé.</p>
+            {crewChoice && <p className="cv-hint">{freeMode ? `Libre par défaut (${crewChoice.label}) : lance ou pilote.` : `Choisi par la crew : ${crewChoice.label}. Change ce que tu veux, ou lance directement.`}</p>}
           </div>
 
           {/* Crew vivante dès le premier écran mobile (sur PC : grille latérale) */}
@@ -358,24 +368,27 @@ export function AgentsView() {
             <textarea
               id="cv-prompt"
               className="cv-prompt"
-              placeholder="« un drill sombre avec un sample de chœur », « afro joyeux avec de la guitare à 104 BPM »…"
+              placeholder="« quelque chose de sombre et lent », « festif, ça danse », « planant avec de la guitare »… (facultatif)"
               value={prompt}
               onChange={(e) => setPrompt(e.target.value)}
               rows={2}
             />
           </div>
 
-          <div className="field" id="panneau-sousgenres" tabIndex={-1}>
+          <details className="cv-advanced-genre" id="panneau-sousgenres" tabIndex={-1} open={!!sub || styleLocked}>
+            <summary>Option avancée : genre, sous-genre et fusion (facultatif)</summary>
+            <p className="cv-hint">Par défaut, musique libre : les agents mélangent leurs grammaires et ton goût appris sur tes gardés/jetés. Ouvre seulement si tu veux imposer une couleur précise.</p>
+          <div className="field">
             <span className="label" id="lbl-univers">Univers et sous-genre ({SUBGENRES.length} sous-genres réglables)</span>
             <div className="row wrap" role="group" aria-labelledby="lbl-univers">
               {FAMILIES.map((f) => (
-                <button key={f.id} className={`chip ${family === f.id && sub ? 'on' : ''}`} aria-pressed={family === f.id && !!sub} onClick={() => pickFamily(f.id)}>{f.label}</button>
+                <Chip key={f.id} on={family === f.id && sub} aria-pressed={family === f.id && !!sub} onClick={() => pickFamily(f.id)}>{f.label}</Chip>
               ))}
-              <button className={`chip ${!sub ? 'on' : ''}`} aria-pressed={!sub} onClick={() => pickSubgenre('')}>Auto (la crew choisit)</button>
+              <Chip on={freeMode} onClick={() => { pickSubgenre(''); setFreeMode(true); }}>Libre (les agents mélangent)</Chip>
             </div>
             <div className="row wrap" role="group" aria-label="Sous-genre" style={{ marginTop: 8 }}>
               {subgenresOf(family).map((x) => (
-                <button key={x.id} className={`chip ${subgenreId === x.id ? 'on' : ''}`} aria-pressed={subgenreId === x.id} onClick={() => pickSubgenre(x.id)} title={x.description}>{x.label}</button>
+                <Chip key={x.id} on={subgenreId === x.id} onClick={() => pickSubgenre(x.id)} title={x.description}>{x.label}</Chip>
               ))}
             </div>
             {sub ? (
@@ -392,13 +405,13 @@ export function AgentsView() {
                   <span className="val">{Math.round(subIntensity * 100)} %</span>
                 </div>
                 <div className="row wrap">
-                  <button className={`chip ${styleLocked ? 'on' : ''}`} aria-pressed={styleLocked} onClick={toggleLock}>
+                  <Chip on={styleLocked} onClick={toggleLock}>
                     {styleLocked ? 'Verrouillé : la crew autonome respecte ce sous-genre' : 'Verrouiller ce sous-genre'}
-                  </button>
+                  </Chip>
                 </div>
               </>
             ) : (
-              <p className="cv-genre-desc">Automatique : rotation musique du monde et ton goût décident. Tape un univers pour sa base neutre, puis règle la couleur à ta guise.</p>
+              <p className="cv-genre-desc">Libre : aucun genre imposé, mélange selon ton goût.</p>
             )}
           </div>
 
@@ -406,20 +419,21 @@ export function AgentsView() {
             <span className="label" id="lbl-style">Style</span>
             <div className="genres" ref={genresRef} role="group" aria-labelledby="lbl-style">
               {GENRES.map((x) => (
-                <button key={x.id} className={`genre ${genre === x.id ? 'on' : ''}`} aria-pressed={genre === x.id} onClick={() => { setGenre(x.id); if (sub && sub.genre !== x.id) { if (styleLocked) useStore.getState().toast(`Style changé : le verrou « ${sub.label} » est levé, retour en automatique pour le sous-genre.`); pickSubgenre(''); } }} title={x.description}>
+                <Tgl key={x.id} cls="genre" on={!freeMode && genre === x.id} onClick={() => { setFreeMode(false); setGenre(x.id); if (sub && sub.genre !== x.id) { if (styleLocked) useStore.getState().toast(`Style changé : le verrou « ${sub.label} » est levé, retour en automatique pour le sous-genre.`); pickSubgenre(''); } }} title={x.description}>
                   <b>{x.name}</b>
                   <span>{x.bpm[0]}–{x.bpm[1]} BPM</span>
-                </button>
+                </Tgl>
               ))}
             </div>
-            <p className="cv-genre-desc">{g.description}</p>
+            <p className="cv-genre-desc">{freeMode ? 'Aucun style imposé. Tape un style pour piloter.' : g.description}</p>
           </div>
+          </details>
 
           <div className="field">
-            <span className="label" id="lbl-ambiance">Ambiance</span>
+            <span className="label" id="lbl-ambiance">Humeur — pilotage en 1 tap (optionnel)</span>
             <div className="row wrap" role="group" aria-labelledby="lbl-ambiance">
               {MOODS.map((m) => (
-                <button key={m.id} className={`chip ${mood === m.id ? 'on' : ''}`} aria-pressed={mood === m.id} onClick={() => setMood(m.id)}>{m.label}</button>
+                <Chip key={m.id} on={mood === m.id} onClick={() => setMood(m.id)}>{m.label}</Chip>
               ))}
             </div>
           </div>
@@ -427,9 +441,9 @@ export function AgentsView() {
           <div className="cv-groups">
             <Group id="moteur" title="Moteur des agents" value={engineLabel} open={openGroups.moteur} onToggle={toggleGroup}>
               <div className="seg" role="group" aria-label="Moteur des agents">
-                <button className={!claude && !gateway ? 'on' : ''} aria-pressed={!claude && !gateway} onClick={() => useStore.getState().setSettings({ agentMode: 'local' })}>Intégré léger</button>
-                <button className={gateway ? 'on' : ''} aria-pressed={gateway} disabled={DEMO} title={DEMO ? 'Disponible dans l’app Android ou Windows' : 'Renfort cloud gratuit ponctuel, résultats distillés localement'} onClick={() => useStore.getState().setSettings({ agentMode: 'gateway' })}>Cloud gratuit</button>
-                <button className={claude ? 'on' : ''} aria-pressed={claude} disabled={DEMO} title={DEMO ? 'Disponible dans l’app Android ou Windows' : undefined} onClick={() => useStore.getState().setSettings({ agentMode: 'claude' })}>Claude</button>
+                <Tgl on={!claude && !gateway} onClick={() => useStore.getState().setSettings({ agentMode: 'local' })}>Intégré léger</Tgl>
+                <Tgl on={gateway} disabled={DEMO} title={DEMO ? 'Disponible dans l’app Android ou Windows' : 'Renfort cloud gratuit ponctuel, résultats distillés localement'} onClick={() => useStore.getState().setSettings({ agentMode: 'gateway' })}>Cloud gratuit</Tgl>
+                <Tgl on={claude} disabled={DEMO} title={DEMO ? 'Disponible dans l’app Android ou Windows' : undefined} onClick={() => useStore.getState().setSettings({ agentMode: 'claude' })}>Claude</Tgl>
               </div>
               <p className="cv-hint">
                 {claude
@@ -453,16 +467,16 @@ export function AgentsView() {
                 <div className="field">
                   <span className="label">Structure</span>
                   <div className="seg" role="group" aria-label="Structure">
-                    <button className={structure === 'loop' ? 'on' : ''} aria-pressed={structure === 'loop'} onClick={() => setStructure('loop')}>Boucle</button>
-                    <button className={structure === 'song' ? 'on' : ''} aria-pressed={structure === 'song'} onClick={() => setStructure('song')}>Morceau complet</button>
+                    <Tgl on={structure === 'loop'} onClick={() => setStructure('loop')}>Boucle</Tgl>
+                    <Tgl on={structure === 'song'} onClick={() => setStructure('song')}>Morceau complet</Tgl>
                   </div>
                 </div>
                 <div className="field">
                   <span className="label">Sample</span>
                   <div className="seg" role="group" aria-label="Sample">
-                    <button className={sampling === 'auto' ? 'on' : ''} aria-pressed={sampling === 'auto'} onClick={() => setSampling('auto')}>Auto</button>
-                    <button className={sampling === 'on' ? 'on' : ''} aria-pressed={sampling === 'on'} onClick={() => setSampling('on')}>Oui</button>
-                    <button className={sampling === 'off' ? 'on' : ''} aria-pressed={sampling === 'off'} onClick={() => setSampling('off')}>Non</button>
+                    <Tgl on={sampling === 'auto'} onClick={() => setSampling('auto')}>Auto</Tgl>
+                    <Tgl on={sampling === 'on'} onClick={() => setSampling('on')}>Oui</Tgl>
+                    <Tgl on={sampling === 'off'} onClick={() => setSampling('off')}>Non</Tgl>
                   </div>
                 </div>
               </div>
@@ -487,11 +501,11 @@ export function AgentsView() {
             >
               <div className="row wrap" style={{ gap: 14 }}>
                 <div className="row">
-                  <button className={`chip ${autoBpm ? 'on' : ''}`} aria-pressed={autoBpm} onClick={() => setAutoBpm(!autoBpm)}>Tempo auto</button>
+                  <Chip on={autoBpm} onClick={() => setAutoBpm(!autoBpm)}>Tempo auto</Chip>
                   {!autoBpm && <input className="input" type="number" min={50} max={220} value={bpm} onChange={(e) => setBpm(+e.target.value)} style={{ width: 88 }} aria-label="BPM" />}
                 </div>
                 <div className="row wrap">
-                  <button className={`chip ${autoKey ? 'on' : ''}`} aria-pressed={autoKey} onClick={() => setAutoKey(!autoKey)}>Tonalité auto</button>
+                  <Chip on={autoKey} onClick={() => setAutoKey(!autoKey)}>Tonalité auto</Chip>
                   {!autoKey && (
                     <>
                       <select value={keyRoot} onChange={(e) => setKeyRoot(+e.target.value)} aria-label="Tonique">
@@ -517,6 +531,7 @@ export function AgentsView() {
                 <label htmlFor="world-blueprint">Blueprint musique du monde (profond)</label>
                 <select id="world-blueprint" value={worldBlueprintId} onChange={(e) => {
                   const id = e.target.value;
+                  if (id) setFreeMode(false);
                   setWorldBlueprintId(id);
                   const bp = ALL_MUSIC_BLUEPRINTS.find((b) => b.id === id);
                   // Tempo auto suit le blueprint : le producteur choisit
@@ -579,9 +594,9 @@ export function AgentsView() {
           </div>
 
           <p className="cv-summary">
-            <span><b>{g.name}</b> · {moodLabel}</span>
+            <span><b>{freeMode ? 'Libre' : g.name}</b>{moodLabel ? ` · ${moodLabel}` : ''}</span>
             <span>{structure === 'song' ? 'Morceau complet' : 'Boucle'}</span>
-            <span>{autoBpm ? `${blueprint ? `${blueprint.bpm[0]}–${blueprint.bpm[1]}` : `${g.bpm[0]}–${g.bpm[1]}`} BPM (auto)` : `${bpm} BPM`}</span>
+            <span>{autoBpm ? `${freeMode ? 'tempo libre' : `${(blueprint ?? g).bpm[0]}–${(blueprint ?? g).bpm[1]}`} BPM (auto)` : `${bpm} BPM`}</span>
             <span>Moteur {engineLabel.toLowerCase()}</span>
             {blueprint && <span>Blueprint {blueprint.name}</span>}
             {reference && <span>Référence {reference.name}</span>}
@@ -647,9 +662,7 @@ export function AgentsView() {
           {log.length > 0 && (
             <div className="row wrap" role="group" aria-label="Filtrer le fil d’activité">
               {([['tout', 'Tout'], ['messages', 'Messages'], ['outils', 'Outils']] as Array<[FeedFilter, string]>).map(([id, label]) => (
-                <button key={id} className={`chip ${feedFilter === id ? 'on' : ''}`} aria-pressed={feedFilter === id} onClick={() => setFeedFilter(id)}>
-                  {label}
-                </button>
+                <Chip key={id} on={feedFilter === id} onClick={() => setFeedFilter(id)}>{label}</Chip>
               ))}
               <span className="tiny muted">{shownLog.length} / {log.length} événements</span>
             </div>

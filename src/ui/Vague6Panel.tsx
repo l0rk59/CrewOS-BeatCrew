@@ -25,6 +25,7 @@ import { useStore } from '../state/store';
 import { pickFile, saveFile } from '../platform';
 import { encodeWav } from '../audio/dsp/wav';
 import { Icon } from './Icon';
+import { Chip } from './Chip';
 
 const stepSecOf = (bpm: number) => 60 / Math.max(20, bpm) / 4;
 const bars = (steps: number) => `${(steps / 16).toFixed(steps % 16 === 0 ? 0 : 2)} mes.`;
@@ -377,10 +378,10 @@ export function AudioVoicePanel() {
       {audioTracks.length > 0 && (
         <div className="row wrap" role="group" aria-label="Choisir la piste audio">
           {audioTracks.map((t) => (
-            <button key={t.id} className={`chip ${track?.id === t.id ? 'on' : ''}`} aria-pressed={track?.id === t.id}
+            <Chip key={t.id} on={track?.id === t.id}
               onClick={() => useStore.getState().selectTrack(t.id)}>
               <span className="dot" style={{ background: t.color }} /> {t.name}
-            </button>
+            </Chip>
           ))}
         </div>
       )}
@@ -401,10 +402,10 @@ export function AudioVoicePanel() {
               }}>
               {Object.entries(VOICE_PRESETS).map(([id, p]) => <option key={id} value={id}>{p.label}</option>)}
             </select>
-            <button className={`chip ${settings.armed ? 'on' : ''}`} aria-pressed={settings.armed}
-              onClick={() => editSettings(track.id, 'armed', (s) => ({ ...s, armed: !s.armed }))}>Armée</button>
-            <button className={`chip ${settings.monitor ? 'on' : ''}`} aria-pressed={settings.monitor}
-              onClick={() => void toggleMonitor(!settings.monitor)}>Monitoring (casque)</button>
+            <Chip on={settings.armed}
+              onClick={() => editSettings(track.id, 'armed', (s) => ({ ...s, armed: !s.armed }))}>Armée</Chip>
+            <Chip on={settings.monitor}
+              onClick={() => void toggleMonitor(!settings.monitor)}>Monitoring (casque)</Chip>
             <label className="small">Décompte
               <select value={settings.countInBars} aria-label="Mesures de décompte"
                 onChange={(e) => editSettings(track.id, 'countin', (s) => ({ ...s, countInBars: +e.target.value }))}>
@@ -428,10 +429,10 @@ export function AudioVoicePanel() {
             <button className="btn" disabled={!!busy} onClick={toMidi}><Icon name="piano" /> Audio → MIDI</button>
           </div>
           <div className="row wrap">
-            <button className={`chip ${settings.punch.enabled ? 'on' : ''}`} aria-pressed={settings.punch.enabled}
+            <Chip on={settings.punch.enabled}
               onClick={() => editSettings(track.id, 'punch', (s) => ({ ...s, punch: { ...s.punch, enabled: !s.punch.enabled } }))}>
               Punch-in/out
-            </button>
+            </Chip>
             <label className="small">de
               <input className="input" type="number" min={0} step={1} style={{ width: 64 }}
                 value={settings.punch.startStep / 16} aria-label="Début punch en mesures"
@@ -473,10 +474,10 @@ export function AudioVoicePanel() {
               <Range label="Gain entrée" value={settings.inputGainDb} min={-24} max={24} step={0.5} fmt={(v) => `${v > 0 ? '+' : ''}${v.toFixed(1)} dB`}
                 onChange={(v) => editSettings(track.id, 'gain', (s) => ({ ...s, inputGainDb: v }))} />
               <div className="row wrap">
-                <button className={`chip ${settings.autoLevel ? 'on' : ''}`} aria-pressed={settings.autoLevel}
-                  onClick={() => editSettings(track.id, 'level', (s) => ({ ...s, autoLevel: !s.autoLevel }))}>Niveau auto</button>
-                <button className={`chip ${settings.pitchCorrect.enabled ? 'on' : ''}`} aria-pressed={settings.pitchCorrect.enabled}
-                  onClick={() => editSettings(track.id, 'pitchon', (s) => ({ ...s, pitchCorrect: { ...s.pitchCorrect, enabled: !s.pitchCorrect.enabled } }))}>Correction active</button>
+                <Chip on={settings.autoLevel}
+                  onClick={() => editSettings(track.id, 'level', (s) => ({ ...s, autoLevel: !s.autoLevel }))}>Niveau auto</Chip>
+                <Chip on={settings.pitchCorrect.enabled}
+                  onClick={() => editSettings(track.id, 'pitchon', (s) => ({ ...s, pitchCorrect: { ...s.pitchCorrect, enabled: !s.pitchCorrect.enabled } }))}>Correction active</Chip>
               </div>
             </div>
           </details>
@@ -487,8 +488,8 @@ export function AudioVoicePanel() {
               <div className="row wrap">
                 <b className="small grow">{clip.name ?? samples.get(clip.sampleId)?.meta.name ?? 'Clip'}</b>
                 <span className="small muted">à {bars(clip.startStep)} · {bars(clip.lenSteps)}{clip.rate && clip.rate !== 1 ? ` · tempo ×${clip.rate.toFixed(2)}` : ''}</span>
-                <button className={`chip ${clip.muted ? 'on' : ''}`} aria-pressed={!!clip.muted}
-                  onClick={() => editSettings(track.id, 'clipmute', (s) => ({ ...s, clips: s.clips.map((c) => c.id === clip.id ? { ...c, muted: !c.muted } : c) }))}>Muet</button>
+                <Chip on={clip.muted}
+                  onClick={() => editSettings(track.id, 'clipmute', (s) => ({ ...s, clips: s.clips.map((c) => c.id === clip.id ? { ...c, muted: !c.muted } : c) }))}>Muet</Chip>
               </div>
               <div className="row wrap">
                 <button className="btn small" aria-label="Reculer le clip d’une mesure" onClick={() => editSettings(track.id, 'clipmove', (s) => ({ ...s, clips: s.clips.map((c) => c.id === clip.id ? moveClip(c, -16) : c) }))}>−1 mes.</button>
@@ -645,9 +646,9 @@ export function SongMapsPanel() {
       <h3 className="h3">Automation master</h3>
       <div className="row wrap" role="group" aria-label="Paramètre master automatisé">
         {(['volume', 'pan', 'filter'] as AutoParam[]).map((p) => (
-          <button key={p} className={`chip ${param === p ? 'on' : ''}`} aria-pressed={param === p} onClick={() => setParam(p)}>
+          <Chip key={p} on={param === p} onClick={() => setParam(p)}>
             {AUTO_PARAMS[p].label}{(project.masterAutomation ?? []).some((l) => l.param === p && l.points.length) ? ' •' : ''}
-          </button>
+          </Chip>
         ))}
         <button className="chip" onClick={() => writeLane(autoShape(param, 'fadeIn', total))}>Fondu entrant</button>
         <button className="chip" onClick={() => writeLane(autoShape(param, 'fadeOut', total))}>Fondu sortant</button>
@@ -789,10 +790,10 @@ export function RoutingPanel() {
                 {outputOptions(bus.id)}
               </select>
             </label>
-            <button className={`chip ${bus.mixer.mute ? 'on' : ''}`} aria-pressed={bus.mixer.mute}
-              onClick={() => editBus(bus.id, 'mute', (b) => { b.mixer.mute = !b.mixer.mute; })}>Muet</button>
-            <button className={`chip ${bus.mixer.solo ? 'on' : ''}`} aria-pressed={bus.mixer.solo}
-              onClick={() => editBus(bus.id, 'solo', (b) => { b.mixer.solo = !b.mixer.solo; })}>Solo</button>
+            <Chip on={bus.mixer.mute}
+              onClick={() => editBus(bus.id, 'mute', (b) => { b.mixer.mute = !b.mixer.mute; })}>Muet</Chip>
+            <Chip on={bus.mixer.solo}
+              onClick={() => editBus(bus.id, 'solo', (b) => { b.mixer.solo = !b.mixer.solo; })}>Solo</Chip>
             <button className="btn small danger" onClick={() => deleteBus(bus.id)}>Supprimer</button>
           </div>
           <Range label={`Volume ${bus.name}`} value={bus.mixer.volume} min={-40} max={6} step={0.5}
@@ -838,14 +839,14 @@ export function RoutingPanel() {
             const send = (track.routing?.sends ?? []).find((s) => s.busId === bus.id);
             return (
               <div key={bus.id} className="row wrap">
-                <button className={`chip ${send ? 'on' : ''}`} aria-pressed={!!send}
+                <Chip on={send}
                   onClick={() => editTrack(track.id, 'send', (t) => {
                     const sends = (t.routing?.sends ?? []).filter((s) => s.busId !== bus.id);
                     if (!send) sends.push({ busId: bus.id, level: 0.35, preFader: false });
                     t.routing = { ...t.routing, sends };
                   })}>
                   → {bus.name}
-                </button>
+                </Chip>
                 {send && (
                   <>
                     <Range label={`Niveau envoi ${bus.name}`} value={send.level} min={0} max={1.5}
@@ -853,12 +854,12 @@ export function RoutingPanel() {
                       onChange={(v) => editTrack(track.id, 'sendlevel', (t) => {
                         t.routing = { ...t.routing, sends: (t.routing?.sends ?? []).map((s) => s.busId === bus.id ? { ...s, level: v } : s) };
                       })} />
-                    <button className={`chip ${send.preFader ? 'on' : ''}`} aria-pressed={send.preFader}
+                    <Chip on={send.preFader}
                       onClick={() => editTrack(track.id, 'sendpre', (t) => {
                         t.routing = { ...t.routing, sends: (t.routing?.sends ?? []).map((s) => s.busId === bus.id ? { ...s, preFader: !s.preFader } : s) };
                       })}>
                       {send.preFader ? 'Pré-fader' : 'Post-fader'}
-                    </button>
+                    </Chip>
                   </>
                 )}
               </div>
@@ -868,16 +869,14 @@ export function RoutingPanel() {
           {(track.plugins ?? []).map((plugin, i) => (
             <div key={`${plugin.pluginId}-${i}`} className="row wrap">
               <span className="small grow">{plugin.pluginId}{plugin.bypass ? ' (bypass)' : ''}</span>
-              <button className={`chip ${(plugin.position ?? 'pre') === 'pre' ? 'on' : ''}`}
-                aria-pressed={(plugin.position ?? 'pre') === 'pre'}
+              <Chip on={(plugin.position ?? 'pre') === 'pre'}
                 onClick={() => editTrack(track.id, 'insertpos', (t) => {
                   t.plugins = (t.plugins ?? []).map((p, k) => k === i ? { ...p, position: 'pre' as const } : p);
-                })}>Pré-fader</button>
-              <button className={`chip ${plugin.position === 'post' ? 'on' : ''}`}
-                aria-pressed={plugin.position === 'post'}
+                })}>Pré-fader</Chip>
+              <Chip on={plugin.position === 'post'}
                 onClick={() => editTrack(track.id, 'insertpos', (t) => {
                   t.plugins = (t.plugins ?? []).map((p, k) => k === i ? { ...p, position: 'post' as const } : p);
-                })}>Post-fader</button>
+                })}>Post-fader</Chip>
             </div>
           ))}
         </div>
