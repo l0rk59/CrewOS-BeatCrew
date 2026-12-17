@@ -479,7 +479,15 @@ export function chordPart(chords: ChordInfo[], p: ChordPartParams, rng: Rng): No
     };
     switch (p.rhythm) {
       case 'sustain':
-        add(start, len - 0.15, 0.68);
+        // v7 : accord tenu respiré — ré-attaque douce à mi-durée
+        // (avant : un bloc de 16-32 pas à vélocité constante, nappe
+        // statique mesurée len moyenne 15,7 pas en rap mélancolique).
+        if (len >= 16) {
+          add(start, len / 2 - 0.1, 0.68, 0.02);
+          add(start + len / 2, len / 2 - 0.15, 0.54, 0.03);
+        } else {
+          add(start, len - 0.15, 0.68);
+        }
         break;
       case 'pulse':
         for (let s = 0; s < len; s += 2) add(start + s, 1.6, s % 4 === 0 ? 0.75 : 0.6);
