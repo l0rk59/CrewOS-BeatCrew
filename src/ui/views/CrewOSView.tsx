@@ -485,16 +485,19 @@ export function CrewOSView() {
     }
     setAiAsk('');
     void run('Assistant CrewOS…', async () => {
+      const briefFallback = (note: string, tail = '') =>
+        `Brief structuré (règles locales${note}) :\n\nObjectif : ${prompt}\nProjet : ${project.name} · ${Math.round(project.bpm)} BPM${project.genre ? ` · ${project.genre}` : ''}${tail}`;
       if (decision.target === 'rules') {
         setAiResult({
-          text: `Brief structuré (règles locales, aucune IA appelée) :\n\nObjectif : ${prompt}\nProjet : ${project.name} · ${Math.round(project.bpm)} BPM${project.genre ? ` · ${project.genre}` : ''}\nÀ préciser : style, ambiance, références, samples à utiliser, structure visée.`,
+          text: briefFallback(', aucune IA appelée', '\nÀ préciser : style, ambiance, références, samples à utiliser, structure visée.'),
           provenance: `Règles locales — ${decision.reason}`,
         });
         return;
       }
+      const projectAsk = `Projet actuel : ${project.name}, ${Math.round(project.bpm)} BPM${project.genre ? `, style ${project.genre}` : ''}`;
       const messages = [
-        { role: 'system' as const, content: 'Tu es l’assistant de brief de BeatCrew, connecté à l’écosystème CrewOS. Réponds en français, concret et musical : direction, tempo, tonalité, sons, structure, prochaines actions pour les agents. Ne prétends pas avoir modifié le projet.' },
-        { role: 'user' as const, content: `Projet actuel : ${project.name}, ${Math.round(project.bpm)} BPM${project.genre ? `, style ${project.genre}` : ''}.\n\nDemande : ${prompt}` },
+        { role: 'system' as const, content: 'Assistant de brief BeatCrew/CrewOS. Français, concret, musical : direction, tempo, tonalité, sons, structure, prochaines actions agents. Ne prétends pas avoir modifié le projet.' },
+        { role: 'user' as const, content: `${projectAsk}.\n\nDemande : ${prompt}` },
       ];
       // Exécution locale embarquée : routage « local » sans endpoint
       // local configuré, mais Qwen opt-in prêt sur l'appareil. Usage
@@ -502,9 +505,7 @@ export function CrewOSView() {
       if (decision.target === 'local' && !localAvailable && embeddedQwen) {
         try {
           const { localBriefToJson } = await import('../../localai/tasks');
-          const structured = await localBriefToJson(
-            `Projet actuel : ${project.name}, ${Math.round(project.bpm)} BPM${project.genre ? `, style ${project.genre}` : ''}. Demande : ${prompt}`,
-          );
+          const structured = await localBriefToJson(`${projectAsk}. Demande : ${prompt}`);
           setAiResult({
             text: `Brief structuré par le modèle embarqué (JSON validé) :\n${Object.entries(structured.brief).map(([k, v]) => `- ${k} : ${v}`).join('\n')}`,
             provenance: `IA locale embarquée · ${structured.model} — ${decision.reason}`,
@@ -512,7 +513,7 @@ export function CrewOSView() {
         } catch (e) {
           // Repli propre : règles locales, erreur dite, rien n'est parti.
           setAiResult({
-            text: `Brief structuré (règles locales) :\n\nObjectif : ${prompt}\nProjet : ${project.name} · ${Math.round(project.bpm)} BPM${project.genre ? ` · ${project.genre}` : ''}`,
+            text: briefFallback(''),
             provenance: `Règles locales — modèle embarqué en échec : ${e instanceof Error ? e.message : String(e)}`,
           });
         }
