@@ -249,7 +249,7 @@ export default function RelayPanel({ projects, onSynced }: {
             </label>
           </div>
           <div className="relay-actions">
-            <button type="button" className="btn" disabled={busy} onClick={() => void testConnection()}>
+            <button className="btn" disabled={busy} onClick={() => void testConnection()}>
               Tester la connexion
             </button>
             <label className="check">
@@ -274,7 +274,7 @@ export default function RelayPanel({ projects, onSynced }: {
               <span className="muted">Même empreinte sur l’autre appareil = même clé. À comparer de vive voix.</span></p>
             : <p className="muted">Pas encore de clé pour ce projet sur cet appareil.</p>}
           <div className="relay-actions">
-            <button type="button" className="btn" disabled={busy || !project} onClick={() => void makeKey()}>
+            <button className="btn" disabled={busy || !project} onClick={() => void makeKey()}>
               Créer une clé aléatoire
             </button>
           </div>
@@ -284,7 +284,7 @@ export default function RelayPanel({ projects, onSynced }: {
                 placeholder="10 caractères minimum"
                 onChange={(e) => setPassphrase(e.target.value)} />
             </label>
-            <button type="button" className="btn" disabled={busy || !project || passphrase.length < 10}
+            <button className="btn" disabled={busy || !project || passphrase.length < 10}
               onClick={() => void deriveKey()}>
               Dériver la clé
             </button>
@@ -308,7 +308,7 @@ export default function RelayPanel({ projects, onSynced }: {
             </label>
           </div>
           <div className="relay-actions">
-            <button type="button" className="btn" disabled={busy || !project} onClick={() => void makePairing()}>
+            <button className="btn" disabled={busy || !project} onClick={() => void makePairing()}>
               Créer le code d’appairage
             </button>
           </div>
@@ -332,10 +332,10 @@ export default function RelayPanel({ projects, onSynced }: {
             </label>
           </div>
           <div className="relay-actions">
-            <button type="button" className="btn" disabled={!pairingInput.trim()} onClick={previewPairing}>
+            <button className="btn" disabled={!pairingInput.trim()} onClick={previewPairing}>
               Vérifier le code
             </button>
-            <button type="button" className="btn primary" disabled={busy || !pairingInput.trim()}
+            <button className="btn primary" disabled={busy || !pairingInput.trim()}
               onClick={() => void acceptPairing()}>
               Accepter l’appairage
             </button>
@@ -351,10 +351,10 @@ export default function RelayPanel({ projects, onSynced }: {
             {presence.length > 0 && presenceView(presence).map((line) => <li key={line}>Présence : {line}</li>)}
           </ul>
           <div className="relay-actions">
-            <button type="button" className="btn primary" disabled={busy || !project} onClick={() => void syncNow()}>
+            <button className="btn primary" disabled={busy || !project} onClick={() => void syncNow()}>
               Synchroniser maintenant
             </button>
-            <button type="button" className="btn" disabled={busy || queueCounts.dead === 0} onClick={reviveDead}>
+            <button className="btn" disabled={busy || queueCounts.dead === 0} onClick={reviveDead}>
               Relancer les lettres mortes ({queueCounts.dead})
             </button>
           </div>

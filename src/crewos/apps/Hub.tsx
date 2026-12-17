@@ -74,14 +74,14 @@ export default function Hub() {
           )}
         </ul>
         <div className="card-actions">
-          <button type="button" className="btn primary" onClick={() => navigate('agentos')}>Voir les missions autonomes</button>
-          <button type="button" className="btn" onClick={() => navigate('ideacatcher')}>Idée proposée par la crew</button>
+          <button className="btn primary" onClick={() => navigate('agentos')}>Voir les missions autonomes</button>
+          <button className="btn" onClick={() => navigate('ideacatcher')}>Idée proposée par la crew</button>
         </div>
       </section>
 
       <section aria-label="Chiffres de l’espace de travail" className="stats-row">
         {stats.map((s) => (
-          <button key={s.label} type="button" className="stat" onClick={() => navigate(s.app)}>
+          <button key={s.label} className="stat" onClick={() => navigate(s.app)}>
             <strong>{s.value}</strong>
             <span>{s.label}</span>
           </button>
@@ -113,7 +113,7 @@ export default function Hub() {
                 {visible
                   .filter((app) => (CORE_IDS.has(app.id) ? 'Essentiels' : PHASE_MODULES.find((m) => m.id === app.id)?.family ?? 'Autres') === family)
                   .map((app) => (
-                    <button key={app.id} type="button" className="app-card" onClick={() => navigate(app.id)}>
+                    <button key={app.id} className="app-card" onClick={() => navigate(app.id)}>
                       <span className="app-emoji" aria-hidden="true">{app.emoji}</span>
                       <strong>{APP_LABELS[app.id]}</strong>
                       <span>{app.tagline}</span>
@@ -130,7 +130,7 @@ export default function Hub() {
           <div className="panel-head">
             <h2>Boîte de réception {unread > 0 && <span className="badge">{unread}</span>}</h2>
             {unread > 0 && (
-              <button type="button" className="btn small ghost" onClick={() => dispatch({ type: 'inbox/markAllRead' })}>
+              <button className="btn small ghost" onClick={() => dispatch({ type: 'inbox/markAllRead' })}>
                 Tout marquer lu
               </button>
             )}
@@ -140,7 +140,6 @@ export default function Hub() {
             {state.inbox.slice(0, 12).map((m) => (
               <li key={m.id} className={m.read ? '' : 'unread'}>
                 <button
-                  type="button"
                   className="feed-item"
                   onClick={() => {
                     dispatch({ type: 'inbox/markRead', id: m.id });
@@ -176,7 +175,7 @@ export default function Hub() {
       <section className="panel" aria-label="Démarrage et diagnostics">
         <h2>Bien démarrer</h2>
         <p>Zéro geste : ouvre l’app, la crew crée et propose ; écoute, garde, retouche ou jette. Tout le reste (import, personnalisation) est optionnel. Annuler restaure l’état précédent.</p>
-        <button type="button" className="btn small" onClick={() => downloadFile('crewos-diagnostics.json', JSON.stringify(redactDiagnostics({ exportedAt: new Date().toISOString(), counts: { samples: state.samples.length, ideas: state.ideas.length, notes: state.notes.length, activity: state.activity.slice(0, 20) } }), null, 2))}>
+        <button className="btn small" onClick={() => downloadFile('crewos-diagnostics.json', JSON.stringify(redactDiagnostics({ exportedAt: new Date().toISOString(), counts: { samples: state.samples.length, ideas: state.ideas.length, notes: state.notes.length, activity: state.activity.slice(0, 20) } }), null, 2))}>
           Exporter diagnostics expurgés
         </button>
       </section>
@@ -188,7 +187,7 @@ export default function Hub() {
         <h3>Templates workflows</h3>
         <div className="card-actions">
           {WORKFLOW_TEMPLATES.map((t) => (
-            <button key={t.id} type="button" className="btn small" title={t.description}
+            <button key={t.id} className="btn small" title={t.description}
               onClick={() => dispatch({ type: 'workspace/replace', state: buildWorkflowState(state, t.id), message: `Workflow ${t.title} créé et relié.` })}>
               {t.title}
             </button>
@@ -198,7 +197,7 @@ export default function Hub() {
         <p>{learningQuestion.question}</p>
         <div className="card-actions">
           {learningQuestion.options.map((option) => (
-            <button key={option} type="button" className="btn small"
+            <button key={option} className="btn small"
               onClick={() => dispatch({ type: 'learning/tasteSeed', weights: { [option]: 1 }, source: 'question A/B Hub' })}>
               {option}
             </button>
@@ -210,11 +209,11 @@ export default function Hub() {
         <ul>{privacy.map((row) => <li key={row.category}>{row.category} : {row.count} · {row.destination} · contrôle : {row.control}</li>)}</ul>
         <p>{backup.rule} — {backup.copies.map((c) => `${c.label}: ${c.ok ? 'OK' : 'manquant'}`).join(' · ')}. {backup.restoreTest}.</p>
         <div className="card-actions">
-          <button type="button" className="btn small" onClick={() => downloadFile('crewos-open-formats.json', JSON.stringify(openFormatsManifest(state), null, 2))}>Formats ouverts</button>
-          <button type="button" className="btn small" onClick={() => downloadFile('crewos-droits.csv', rightsCsv(state), 'text/csv')}>Droits CSV</button>
-          <button type="button" className="btn small" onClick={() => downloadFile('crewos-melodie.musicxml', musicXmlForNotes('CrewOS'), 'application/vnd.recordare.musicxml+xml')}>MusicXML</button>
-          <button type="button" className="btn small" onClick={() => navigate('agentos')}>Studio autonome</button>
-          <button type="button" className="btn small" onClick={() => navigate('modellab')}>Intelligence locale</button>
+          <button className="btn small" onClick={() => downloadFile('crewos-open-formats.json', JSON.stringify(openFormatsManifest(state), null, 2))}>Formats ouverts</button>
+          <button className="btn small" onClick={() => downloadFile('crewos-droits.csv', rightsCsv(state), 'text/csv')}>Droits CSV</button>
+          <button className="btn small" onClick={() => downloadFile('crewos-melodie.musicxml', musicXmlForNotes('CrewOS'), 'application/vnd.recordare.musicxml+xml')}>MusicXML</button>
+          <button className="btn small" onClick={() => navigate('agentos')}>Studio autonome</button>
+          <button className="btn small" onClick={() => navigate('modellab')}>Intelligence locale</button>
         </div>
         <h3>Stockage intelligence Xiaomi 1 To</h3>
         <p>Budgets configurables par défaut : chaud {DEFAULT_STORAGE_BUDGET.hotGb} Go, tiède {DEFAULT_STORAGE_BUDGET.warmGb} Go, froid {DEFAULT_STORAGE_BUDGET.coldGb} Go, garde libre {DEFAULT_STORAGE_BUDGET.safetyFreeGb} Go. Volumes ci-dessous estimés depuis les fiches locales (pas une mesure disque de l’appareil). {storage.note}</p>

@@ -102,7 +102,7 @@ export default function ProOutputPanel() {
           </div>
           <p className="muted">{profile.note}</p>
           <div className="relay-actions">
-            <button type="button" className="btn primary" onClick={exportPack}>
+            <button className="btn primary" onClick={exportPack}>
               Exporter le paquet métadonnées
             </button>
           </div>
