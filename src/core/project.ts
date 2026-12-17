@@ -327,7 +327,11 @@ function cleanBankRef(x: unknown): BankRef | undefined {
   if (!isRecord(x)) return undefined;
   const id = optStr(x.id, 200);
   if (!id) return undefined;
-  return { id, bank: int(x.bank, 0, 0, 65535), program: int(x.program, 0, 0, 65535), name: str(x.name, 'Banque', 200) };
+  const preset = optStr(x.preset, 500);
+  return {
+    id, bank: int(x.bank, 0, 0, 65535), program: int(x.program, 0, 0, 65535),
+    name: str(x.name, 'Banque', 200), ...(preset ? { preset } : {}),
+  };
 }
 
 function cleanDrum(x: unknown, role: TrackRole): DrumSound {
@@ -402,7 +406,9 @@ function cleanBass(x: unknown): BassPatch {
   const r = rec(x);
   const preset = str(r.preset, '808', 100);
   const d = bassPreset(preset);
+  const bank = cleanBankRef(r.bank);
   return {
+    ...(bank ? { bank } : {}),
     preset,
     type: oneOf(r.type, BASS_TYPES, d.type),
     decay: num(r.decay, d.decay, 0, 4),
