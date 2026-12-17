@@ -1,6 +1,7 @@
 /** Modules phases 2–4 : outils fonctionnels interconnectés, sans paroles. */
 import { Suspense, lazy, useEffect, useMemo, useRef, useState } from 'react';
 import { analyzeAudioFile, audioCtx, playMidi } from '../core/audio';
+import { encodeWav } from '../../audio/dsp/wav';
 import { getBlob, putBlob } from '../core/idb';
 import { moduleById, type ModuleDef } from '../core/modules';
 import {
@@ -28,7 +29,7 @@ import { CREWMESH_LIMITS, simulateCluster } from '../core/crewMesh';
 import { BRAIN_V3_LIMITS, modelMemory, routeBrainV3 } from '../core/brainV3';
 import { REALISTIC_AUDIO_LIMITS, chooseRenderEngine } from '../core/realisticAudio';
 import { COMPLETENESS_MATRIX, HELP_FR, ONBOARDING_STEPS, offlinePlan, onboardingProgress, storageQuotas } from '../core/completeness';
-import { CrewProposalCard, CrossActions, EmptyState, RelationsList, SendToBeatCrew, TagList, downloadFile, formatDate } from './shared';
+import { CrewProposalCard, CrossActions, EmptyState, RelationsList, AutonomyOptions, SendToBeatCrew, SentNote, TagList, downloadFile, formatDate } from './shared';
 import { crewProposalForModule } from '../core/crewDefaults';
 import { validateLanWebSocketUrl } from '../../integration/cluster-transport';
 import { requestUnifiedNavigate } from '../../unified/navigate-event';
@@ -70,14 +71,8 @@ async function decodeMetrics(file:File){
   const channels=Array.from({length:buf.numberOfChannels},(_,i)=>buf.getChannelData(i));
   return {buf,metrics:computeAudioMetrics(channels,buf.sampleRate)};
 }
-function encodeWav(channels:Float32Array[],sampleRate:number):Blob{
-  const len=channels[0]?.length??0,n=channels.length,bytes=44+len*n*2,ab=new ArrayBuffer(bytes),v=new DataView(ab);
-  const wstr=(o:number,s:string)=>{for(let i=0;i<s.length;i++)v.setUint8(o+i,s.charCodeAt(i));};
-  wstr(0,'RIFF');v.setUint32(4,bytes-8,true);wstr(8,'WAVEfmt ');v.setUint32(16,16,true);v.setUint16(20,1,true);v.setUint16(22,n,true);
-  v.setUint32(24,sampleRate,true);v.setUint32(28,sampleRate*n*2,true);v.setUint16(32,n*2,true);v.setUint16(34,16,true);wstr(36,'data');v.setUint32(40,len*n*2,true);
-  let o=44;for(let i=0;i<len;i++)for(let c=0;c<n;c++){const x=Math.max(-1,Math.min(1,channels[c]?.[i]??0));v.setInt16(o,x*32767,true);o+=2;}
-  return new Blob([ab],{type:'audio/wav'});
-}
+const encodeWavBlob=(channels:Float32Array[],sampleRate:number):Blob=>
+  new Blob([encodeWav({sampleRate,channels},16) as BlobPart],{type:'audio/wav'});
 
 export default function PhaseModule({appId}:{appId:AppId}){
   const def=moduleById(appId)!;const {state,dispatch,route,navigate}=useStore();
@@ -99,7 +94,7 @@ export default function PhaseModule({appId}:{appId:AppId}){
       <h1>{def.emoji} {APP_LABELS[def.id]}</h1>
       <p className="subtitle">{def.tagline}. Connecté à la vue d’ensemble, aux agents, aux notes, à la synchro et à BeatCrew.</p>
       <p className="muted"><strong>État réel : {def.reality}</strong> — {def.realityNote}.</p></header>
-    {notice&&<p role="status" className="sent-note">{notice}</p>}
+    <SentNote msg={notice} />
     {!proposalHidden&&<CrewProposalCard
       title={proposal.title} notes={proposal.notes} rationale={proposal.rationale} agentLabel={proposal.agentLabel}
       keepLabel="Garder la proposition"
@@ -242,7 +237,7 @@ function ToolPanel({def,records,create,update:_update}:{def:ModuleDef;records:Mo
         const {buf,metrics}=await decodeMetrics(new File([b],'audio'));const gain=Math.min(4,0.89/Math.pow(10,metrics.peakDb/20));
         const chans=Array.from({length:buf.numberOfChannels},(_,c)=>{const src=buf.getChannelData(c),out=new Float32Array(src.length);
           for(let i=0;i<src.length;i++){let x=src[i]!*gain;if(Math.abs(x)<0.003)x=0;out[i]=Math.max(-0.98,Math.min(0.98,x));}return out;});
-        downloadFile('repair-normalized.wav',encodeWav(chans,buf.sampleRate),'audio/wav');setMsg('WAV normalisé + gate exporté ✓');}}>Exporter WAV normalisé/gate</button>}
+        downloadFile('repair-normalized.wav',encodeWavBlob(chans,buf.sampleRate),'audio/wav');setMsg('WAV normalisé + gate exporté ✓');}}>Exporter WAV normalisé/gate</button>}
       </>;break;
     case 'fieldrecorder':
       tool=<><button className="btn primary" onClick={()=>void recordMic()}>🎙️ Enregistrer / arrêter</button>
@@ -440,7 +435,7 @@ function ToolPanel({def,records,create,update:_update}:{def:ModuleDef;records:Mo
     default:
       tool=<p className="muted">Outil interconnecté prêt.</p>;
   }
-  return <section className="panel tool-panel"><h2>Outil · {APP_LABELS[def.id]}</h2><Suspense fallback={<p className="muted">Chargement de l’outil…</p>}>{tool}</Suspense>{msg&&<p role="status" className="sent-note">{msg}</p>}</section>;
+  return <section className="panel tool-panel"><h2>Outil · {APP_LABELS[def.id]}</h2><Suspense fallback={<p className="muted">Chargement de l’outil…</p>}>{tool}</Suspense><SentNote msg={msg} /></section>;
 }
 
 function AutonomousPanel(){
@@ -461,8 +456,7 @@ function AutonomousPanel(){
     <p>Objectif persistant, planificateur goût/projets, budgets, journal, snapshot/rollback. Publication/vente/dépense/contact/suppression/partage sensible toujours avec approbation.</p>
     <div className="form-row">
       <label>Niveau<select value={level} onChange={e=>setLevel(e.target.value as AutonomyLevel)}>
-        <option value="manuel">Manuel</option><option value="assisté">Assisté</option>
-        <option value="autonome créatif">Autonome créatif</option><option value="autonome studio">Autonome studio</option>
+        <AutonomyOptions/>
       </select></label>
       <label>Objectif<input value={goal} onChange={e=>setGoal(e.target.value)} placeholder="Pack rap FR mélancolique prêt à publier"/></label>
       <label className="check"><input type="checkbox" checked={kill} onChange={e=>setKill(e.target.checked)}/> Kill switch (arrête aussi la crew à l’ouverture)</label>
@@ -480,7 +474,7 @@ function AutonomousPanel(){
       <button className="btn" onClick={()=>{setKill(true);setMsg('Kill switch activé : autonomie arrêtée partout, crew à l’ouverture comprise.');}}>Pause / kill switch</button>
     </div>
     <p className="muted">Arrière-plan : minuteur premier plan web/Electron/Capacitor selon plateforme ; Android peut suspendre l’app, reprise par cooldown et journal. Validation Xiaomi/PC requise.</p>
-    {msg&&<p role="status" className="sent-note">{msg}</p>}
+    <SentNote msg={msg} />
   </section>;
 }
 
@@ -536,8 +530,7 @@ function LocalIntelPanel({saveData}:{saveData:(data:Record<string,unknown>,title
     <div className="form-row">
       <label>Brief / objectif<input value={brainBrief} onChange={e=>setBrainBrief(e.target.value)} /></label>
       <label>Autonomie<select value={brainAutonomy} onChange={e=>setBrainAutonomy(e.target.value as typeof brainAutonomy)}>
-        <option value="manuel">Manuel</option><option value="assisté">Assisté</option>
-        <option value="autonome créatif">Autonome créatif</option><option value="autonome studio">Autonome studio</option>
+        <AutonomyOptions/>
       </select></label>
     </div>
     <p>{brain.language.dialogue}</p>
@@ -643,6 +636,6 @@ function LocalIntelPanel({saveData}:{saveData:(data:Record<string,unknown>,title
     <p className="muted">Aucun score inventé : seuls les benchmarks intégrés exécutés ci-dessus (bouton « Lancer benchmarks réels ») comptent. {MUSIC_BENCHMARKS.length} cas définis, qualité mesurée à l’exécution.</p>
     <p className="muted">Distillation : {distilled.examples.length} exemples, cache local prioritaire, LoRA seulement option avancée si matériel adapté.</p>
     </details>
-    {msg&&<p role="status" className="sent-note">{msg}</p>}
+    <SentNote msg={msg} />
   </>;
 }
