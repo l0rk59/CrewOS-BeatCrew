@@ -42,6 +42,14 @@ export interface RhythmCycle {
 export interface HarmonySystem {
   /** Degrés d'échelle (indices) par mesure du cycle harmonique. */
   progression: number[];
+  /**
+   * Fondamentales explicites en cents depuis la tonique, quand la
+   * cadence sort de l'échelle mélodique (flamenco : la cadence
+   * andalouse iv–III–bII–I a sa fondamentale III à 300 cents alors
+   * que l'échelle phrygienne dominante porte 400 — sans ceci,
+   * l'accord III naissait sur la mauvaise fondamentale).
+   */
+  rootCents?: number[];
   qualities: string[];
   extensions: number[][];
   voicing: { spacing: 'close' | 'open' | 'drop2' | 'quartal' | 'drone'; maxLeapSemitones: number; register: [number, number] };
@@ -246,22 +254,31 @@ export const WORLD_BLUEPRINTS_DEEP: WorldBlueprint[] = [
     sources: ['clave son et tumbao, paramètres génériques'],
   },
   {
-    id: 'flamenco-celtique-balkan', name: 'Flamenco, celtique, balkan', culture: 'Andalousie, Irlande/Écosse/Bretagne, Balkans',
-    context: 'Compás 12 temps, reel, aksak asymétrique selon variante choisie.',
-    bpm: [90, 150], energy: [0.55, 0.92],
-    scale: { name: 'phrygien flamenco / dorien celtique', cents: [0, 100, 400, 500, 700, 800, 1000], droneDegrees: [0], intonation: '12-TET, cadence andalouse' },
-    rhythm: { name: 'compás flamenco 12 temps (accents 3-6-8-10-12)', cycleSteps: 24, stepsPerBar: 12, accents: [4, 10, 14, 18, 22], swing: 0.5, humanizeMs: 9, layers: [
-      L('perc', [4, 10, 14, 18, 22], [72, 104], 0.97, 'palmas accents compás'), L('shaker', [0, 2, 4, 6, 8, 10, 12, 14, 16, 18, 20, 22], [26, 46], 0.85, 'subdivision'),
-      L('kick', [0, 12], [76, 98], 0.75, 'cajón grave'), L('snare', [6, 18], [64, 88], 0.8, 'cajón claqué')] },
-    harmony: { progression: [3, 2, 1, 0], qualities: ['m', 'maj', 'maj', 'maj'], extensions: [[], [11], [], []], voicing: { spacing: 'close', maxLeapSemitones: 4, register: [48, 74] }, pedal: false, cadence: 'andalouse iv–III–II–I phrygienne' },
-    melody: { motifContour: [0, 1, 0, -1, 2, 1, 0], phraseBars: 2, callResponse: true, density: 0.58, register: [60, 86], ornaments: ['rasgueado', 'rolls fiddle', 'accents aksak'], ornamentProbability: 0.32, leapProbability: 0.2 },
-    bass: { patternSteps: [0, 12], octave: 1, glideProbability: 0.1, fifthProbability: 0.3, articulation: 'bourdon / basse de cadence', monoBelowHz: 115 },
-    instruments: [I('guitare flamenca', 'rasgueado, picado', [45, 81], -0.1), I('fiddle/accordéon', 'rolls, bourdon', [55, 88], 0.2), I('palmas/cajón', 'compás', [0, 0], 0)],
-    arrangement: [S('thème', 4, 0.55, 0.6, ['guitare', 'palmas'], 'llamada'), S('variations', 8, 0.78, 0.82, ['virtuosité', 'réponses'], 'falseta'), S('break', 2, 0.45, 0.4, ['palmas seules'], 'silence compás'), S('final', 8, 0.92, 0.95, ['plein'], 'cierre')],
-    mix: { reverbMix: 0.2, reverbDecaySec: 2, preDelayMs: 30, delayDivision: 0.5, delayFeedback: 0.24, delayMix: 0.09, chorusMix: 0.05, saturationDrive: 0.12, compression: { thresholdDb: -15, ratio: 2.2, attackMs: 18, releaseBeats: 0.5 }, width: 0.84, monoBelowHz: 115, lowCutHz: 24, presenceDb: 0.9, airDb: 0.8, sidechainDb: -2.5, loudnessTargetLufsApprox: -13, ceilingDbtpApprox: -1 },
-    qc: { maxPeakDbtpApprox: -1, minCrestDb: 8, maxDcOffset: 0.01, correlationMin: 0.34 },
-    avoid: ['réduire une tradition à un preset', 'accents compás faux'],
-    sources: ['compás flamenco, reel celtique, aksak balkan — variantes à choisir explicitement'],
+    // id historique conservé (référencé partout) ; le contenu est le
+    // flamenco seul — celtique et balkan ont leurs blueprints propres.
+    // Mélanger les trois traditions donnait rolls de fiddle et accents
+    // aksak sur un compás (verdict d'écoute Lorenzo 2026-12-17).
+    id: 'flamenco-celtique-balkan', name: 'Flamenco (compás 12 temps)', culture: 'Andalousie (gitans calé, cante/toque/baile)',
+    context: 'Palos en 12 temps (soleá lente et grave, bulerías rapide de fiesta) : compás accents 3-6-8-10-12, mode flamenco, cadence andalouse, guitare rasgueado/picado, palmas et cajón. Un pas moteur = double-croche : un temps du compás = 2 pas, donc bpm moteur 52 ≈ 104 temps/min (soleá), 105 ≈ 210 (bulerías).',
+    bpm: [50, 110], energy: [0.45, 0.95],
+    scale: { name: 'mode flamenco (phrygien, tierce majeure sur la tonique)', cents: [0, 100, 400, 500, 700, 800, 1000], droneDegrees: [0], intonation: '12-TET, 1 b2 (b3/3) 4 5 b6 b7 — la tierce mineure vit hors accord de tonique' },
+    rhythm: { name: 'compás flamenco 12 temps (accents 3-6-8-10-12)', cycleSteps: 24, stepsPerBar: 12, accents: [4, 10, 14, 18, 22], swing: 0.5, humanizeMs: 7, layers: [
+      // Toutes les couches portent le compás : palmas sur les accents,
+      // cajón grave sur 3/8/12, cajón claqué sur 6/10, palmas sordas
+      // feutrées sur les temps. Aucune couche ne marque 1/4/7 (l'ancien
+      // kick 1-7 + snare 4-10 imposait un backbeat contre le compás).
+      L('perc', [4, 10, 14, 18, 22], [84, 112], 0.98, 'palmas claras accents compás'),
+      L('shaker', [0, 2, 6, 8, 12, 16, 20], [16, 30], 0.8, 'palmas sordas temps faibles'),
+      L('kick', [4, 14, 22], [70, 92], 0.85, 'cajón grave 3-8-12'), L('snare', [10, 18], [62, 84], 0.85, 'cajón claqué 6-10')] },
+    harmony: { progression: [3, 2, 1, 0], rootCents: [500, 300, 100, 0], qualities: ['m', 'maj', 'maj', 'maj'], extensions: [[], [], [], []], voicing: { spacing: 'close', maxLeapSemitones: 4, register: [43, 69] }, pedal: false, cadence: 'andalouse iv–III–bII–I (Am–G–F–E por arriba), remate bII–I sur le temps 10' },
+    melody: { motifContour: [0, -1, 0, 1, 0, -1, 0], phraseBars: 2, callResponse: true, density: 0.62, register: [55, 79], ornaments: ['picado', 'ligado', 'mordente flamenco', 'rasgueado'], ornamentProbability: 0.3, leapProbability: 0.14 },
+    bass: { patternSteps: [4, 14, 22], octave: 0, glideProbability: 0, fifthProbability: 0.22, articulation: 'basses de guitare sur les accents 3-8-12, fondamentale de la cadence', monoBelowHz: 115 },
+    instruments: [I('guitare flamenca', 'rasgueado, picado, golpe', [40, 76], -0.1), I('guitare flamenca réponse', 'falseta, alzapúa, ligado', [43, 74], 0.16), I('palmas/cajón', 'compás', [0, 0], 0)],
+    arrangement: [S('llamada', 4, 0.5, 0.55, ['guitare', 'palmas'], 'llamada'), S('falseta', 8, 0.75, 0.8, ['picado', 'réponses'], 'falseta'), S('silence', 2, 0.4, 0.35, ['palmas seules'], 'silence compás'), S('cierre', 8, 0.9, 0.95, ['plein', 'remate'], 'cierre')],
+    mix: { reverbMix: 0.16, reverbDecaySec: 1.6, preDelayMs: 24, delayDivision: 0.5, delayFeedback: 0.14, delayMix: 0.04, chorusMix: 0, saturationDrive: 0.1, compression: { thresholdDb: -15, ratio: 2.2, attackMs: 18, releaseBeats: 0.5 }, width: 0.8, monoBelowHz: 115, lowCutHz: 24, presenceDb: 1.1, airDb: 0.6, sidechainDb: -1.5, loudnessTargetLufsApprox: -14, ceilingDbtpApprox: -1 },
+    qc: { maxPeakDbtpApprox: -1, minCrestDb: 9, maxDcOffset: 0.01, correlationMin: 0.34 },
+    avoid: ['réduire une tradition à un preset', 'accents compás faux', 'backbeat 4/4 sous un compás', 'accord III sur la tierce majeure de l’échelle'],
+    sources: ['compás 12 temps accents 3-6-8-10-12 (3+3+2+2+2), mode flamenco 1 b2 (b3/3) 4 5 b6 b7, cadence andalouse Am–G–F–E, remate sur le 10, soleá lente / bulerías rapide — grammaire générique documentée'],
   },
   {
     id: 'jazz-classique', name: 'Jazz / classique / cinématique', culture: 'Jazz, musique savante occidentale, film',
@@ -431,7 +448,7 @@ const r2 = (v: number) => Math.round(v * 100) / 100;
 export interface WorldNote { step: number; midi: number; centsDetune: number; length: number; velocity: number; ornament?: string }
 export interface WorldCandidate {
   id: string; blueprintId: string; bpm: number; rootMidi: number;
-  chords: { degree: number; quality: string; notes: number[]; cents: number[] }[];
+  chords: { degree: number; quality: string; notes: number[]; cents: number[]; rootCents: number }[];
   melody: WorldNote[];
   bass: { step: number; midi: number; glide: boolean; length: number; centsDetune: number }[];
   drums: Record<string, { step: number; velocity: number; probability: number; articulation: string }[]>;
@@ -496,15 +513,16 @@ export function generateWorldCandidate(
     const quality = bp.harmony.qualities[i] ?? 'maj';
     const ext = bp.harmony.extensions[i] ?? [];
     const third = quality.startsWith('m') && !quality.startsWith('maj') ? 300 : 400;
-    const baseCents = [degreeCents(degree), degreeCents(degree) + third, degreeCents(degree) + 700,
-      ...ext.map((e) => degreeCents(degree) + (e === 9 ? 900 : e === 10 ? 1000 : e === 11 ? 1100 : e === 13 ? 900 : e === 14 ? 1400 : e === 21 ? 2100 : e * 100))];
+    const rootCents = bp.harmony.rootCents?.[i] ?? degreeCents(degree);
+    const baseCents = [rootCents, rootCents + third, rootCents + 700,
+      ...ext.map((e) => rootCents + (e === 9 ? 900 : e === 10 ? 1000 : e === 11 ? 1100 : e === 13 ? 900 : e === 14 ? 1400 : e === 21 ? 2100 : e * 100))];
     let notes = baseCents.map((c) => rootMidi + Math.round(c / 100));
     if (bp.harmony.voicing.spacing === 'open') notes = notes.map((n, j) => (j % 2 === 1 ? n + 12 : n));
     if (bp.harmony.voicing.spacing === 'drop2' && notes.length > 2) notes[notes.length - 2]! -= 12;
     if (bp.harmony.voicing.spacing === 'drone') notes = [rootMidi - 12, rootMidi + Math.round(degreeCents(bp.scale.droneDegrees[1] ?? 4) / 100) - 12];
     notes = voiceLead(prevVoicing, [...new Set(notes)].sort((a, b) => a - b), bp.harmony.voicing.maxLeapSemitones);
     prevVoicing = notes;
-    chords.push({ degree, quality, notes, cents: baseCents });
+    chords.push({ degree, quality, notes, cents: baseCents, rootCents });
   });
 
   // Mélodie : motif du blueprint, call-response, ornements, microtons
@@ -550,12 +568,18 @@ export function generateWorldCandidate(
       if (rng() < 0.1) continue;
       const fifth = rng() < bp.bass.fifthProbability;
       const bassDegree = chord.degree + (fifth ? 4 : 0);
+      // Fondamentale explicite de la cadence (flamenco III à 300 cents)
+      // prioritaire sur le degré d'échelle ; quinte = +700 cents.
+      const explicit = bp.harmony.rootCents?.[cycle % chords.length];
+      const bassCents = explicit !== undefined
+        ? explicit + (fifth ? 700 : 0)
+        : degreeCents(bassDegree);
       bass.push({
         step: cycle * bp.rhythm.cycleSteps + s,
-        midi: degreeMidi(bassDegree, bp.bass.octave - 2),
+        midi: rootMidi + (bp.bass.octave - 2) * 12 + Math.round(bassCents / 100),
         glide: rng() < bp.bass.glideProbability,
         length: 4,
-        centsDetune: degreeDetune(bassDegree),
+        centsDetune: Math.round(bassCents - Math.round(bassCents / 100) * 100),
       });
     }
   }
