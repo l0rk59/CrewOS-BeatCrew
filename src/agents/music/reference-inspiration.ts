@@ -9,6 +9,7 @@
 // ni la batterie, ni aucune note. Fonctions pures, profil hostile borné.
 
 import type { ProductionProfile } from '../../core/types';
+import { clamp, finiteOr as finite, percentile } from '../../core/util';
 
 export interface ReferenceSectionInspiration {
   /** position relative du début dans le morceau, 0..1 */
@@ -39,14 +40,6 @@ export interface ReferenceInspiration {
   summary: string;
 }
 
-const finite = (v: unknown, fallback: number): number =>
-  typeof v === 'number' && Number.isFinite(v) ? v : fallback;
-const clamp = (v: number, lo: number, hi: number): number => Math.max(lo, Math.min(hi, v));
-
-function percentile(sorted: number[], p: number): number {
-  if (!sorted.length) return 0;
-  return sorted[clamp(Math.floor(p * (sorted.length - 1)), 0, sorted.length - 1)]!;
-}
 
 /** Énergie (dB relatifs) -> 0..1 : -18 dB sous le pic ≈ 0, pic ≈ 1. */
 const energy01 = (db: number): number => clamp(1 + clamp(db, -60, 6) / 18, 0, 1);

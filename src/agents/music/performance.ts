@@ -20,6 +20,7 @@
 
 import type { Note, Project, TrackRole } from '../../core/types';
 import type { Rng } from '../../core/random';
+import { clamp } from '../../core/util';
 
 /** Pocket de base par rôle, en pas de double-croche (positif = laid-back). */
 const POCKET: Partial<Record<TrackRole, number>> = {
@@ -36,7 +37,6 @@ const INTERPRETED: ReadonlySet<TrackRole> = new Set([
   'bass', 'chords', 'melody', 'counter', 'pad', 'arp', 'sample', 'chops',
 ]);
 
-const clamp = (v: number, lo: number, hi: number) => Math.max(lo, Math.min(hi, v));
 
 /**
  * Arc dynamique intra-phrase (v4) : une phrase jouée par un humain
