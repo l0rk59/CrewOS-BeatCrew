@@ -276,7 +276,9 @@ function transitionFx(section: ArrangementSection, isPeak: boolean): SectionFx {
 /** Traditions où la densification 1:2:4 (irama, interlocking…) a un sens. */
 const DENSIFY_BLUEPRINTS = new Set([
   'gamelan', 'asie-est', 'inde', 'afrobeat', 'latin-caraibes', 'celtique',
-  'balkan-aksak', 'amapiano', 'flamenco-celtique-balkan',
+  'balkan-aksak', 'amapiano',
+  // flamenco exclu : densifier les palmas en double-croches casse le
+  // compás (palmas mitrailleuses, verdict d'écoute 2026-12-17).
 ]);
 
 export interface WorldDeepResult {
@@ -454,12 +456,16 @@ export function applyWorldDeep(
   // articulations monde vague 4 : la couche perc/shaker du cycle est
   // répartie sur les frappes réelles de la tradition (accent = frappe
   // grave, hors accent = frappe aiguë/sèche), pas un perc générique.
-  const ARTICULATIONS: Record<string, { perc?: [DrumType, DrumType]; shaker?: DrumType }> = {
+  const ARTICULATIONS: Record<string, { perc?: [DrumType, DrumType]; shaker?: DrumType; kick?: DrumType; snare?: DrumType }> = {
     'maghreb-levant': { perc: ['darbuka-dum', 'darbuka-tek'], shaker: 'riq' },
     inde: { perc: ['tabla-bayan', 'tabla-dayan'] },
     afrobeat: { perc: ['djembe-bass', 'djembe-tone'], shaker: 'shekere' },
     'latin-caraibes': { perc: ['conga-slap', 'conga-muted'], shaker: 'guiro' },
-    'flamenco-celtique-balkan': { perc: ['cajon-bass', 'cajon-slap'], shaker: 'palmas' },
+    // Flamenco : la couche perc EST les palmas (accents du compás) et
+    // la couche shaker les palmas sordas ; le cajón porte kick/snare.
+    // L'ancien mapping inversait tout : accents en cajón, subdivision
+    // en palmas mitrailleuses.
+    'flamenco-celtique-balkan': { perc: ['palmas', 'palmas'], shaker: 'palmas', kick: 'cajon-bass', snare: 'cajon-slap' },
     'balkan-aksak': { perc: ['darbuka-dum', 'darbuka-ka'], shaker: 'riq' },
     amapiano: { shaker: 'shekere' },
     celtique: { perc: ['cajon-bass', 'cajon-slap'] },
@@ -480,9 +486,9 @@ export function applyWorldDeep(
   const byRole = (roles: string[], types: string[] = []) =>
     tracks.find((t) => roles.includes(t.role)) ?? tracks.find((t) => t.drum && types.includes(t.drum.type));
   const drumTracks: Record<string, Track | undefined> = {
-    kick: byRole(['kick'], ['kick', 'kick808']),
-    bassDrum: byRole(['kick'], ['kick', 'kick808']),
-    snare: byRole(['snare'], ['snare', 'clap']),
+    kick: articulation?.kick ? ensureDrum(articulation.kick, `Grave du cycle (${articulation.kick})`) : byRole(['kick'], ['kick', 'kick808']),
+    bassDrum: articulation?.kick ? ensureDrum(articulation.kick, `Grave du cycle (${articulation.kick})`) : byRole(['kick'], ['kick', 'kick808']),
+    snare: articulation?.snare ? ensureDrum(articulation.snare, `Claqué du cycle (${articulation.snare})`) : byRole(['snare'], ['snare', 'clap']),
     hat: byRole(['hat'], ['hat', 'openhat']),
     perc: percTrack ?? byRole(['perc'], ['perc', 'conga', 'bongo', 'tom']),
     clave: claveTrack ?? byRole(['perc'], ['clave', 'perc', 'woodblock']),
@@ -491,6 +497,7 @@ export function applyWorldDeep(
   const replaced = new Set<string>([...assigned.values()].map((t) => t.name));
   const cycle = patternCycleOf(bp);
   const accents = new Set(bp.rhythm.accents);
+  const isFlamenco = bp.id === 'flamenco-celtique-balkan';
   const anchorTones = scaleTones(bp, rootMidi, rootMidi - 12, rootMidi + 36)
     .filter((t) => bp.scale.droneDegrees.some((d) =>
       Math.abs(((bp.scale.cents[d] ?? 0) % 1200) - (((t.pitch - rootMidi) * 100 + t.cents) % 1200 + 1200) % 1200) <= 60)
@@ -520,7 +527,11 @@ export function applyWorldDeep(
     //    ancrage tonique/bourdon sur les accents, densité de section.
     const melodyRegister = assignments[0].register;
     const rawMelody: Note[] = cand.melody.map((n) => ({
-      step: n.step, len: n.length, pitch: intoRegister(n.midi, melodyRegister),
+      // Flamenco : la falseta vit dans le registre de la guitare, une
+      // octave sous la génération générique (sinon picado perché et
+      // notes hors registre silencieusement perdues).
+      step: n.step, len: n.length,
+      pitch: intoRegister(isFlamenco ? n.midi - 12 : n.midi, melodyRegister),
       vel: Math.min(1, n.velocity / 127),
       ...(Math.abs(n.centsDetune) >= 1 ? { cents: n.centsDetune } : {}),
       ...(n.ornament ? { ornament: n.ornament } : {}),
@@ -544,13 +555,27 @@ export function applyWorldDeep(
       ...anchorEnding(phraseB, 'bourdon').map((n) => ({ ...n, step: n.step + cycleSteps * 3, vel: Math.min(1, n.vel * 1.05) })),
     ].filter((n) => {
       const pos = ((Math.round(n.step) % cycleSteps) + cycleSteps) % cycleSteps;
+      // Flamenco : la phrase se scelle sur le temps 10 (pas 18) puis
+      // respire — pas de nouvelle attaque mélodique sur 11 (pas 20-21),
+      // le cierre 12 appartient aux palmas/guitare.
+      if (isFlamenco && (pos === 20 || pos === 21)) return false;
       if (accents.has(pos)) return true;
       return hash01(`${seedKey}|mel|${Math.round(n.step)}|${n.pitch}`) < 0.22 + densityF * 0.78;
     }).map((n) => {
+      // Flamenco, mode 1 b2 (b3/3) : la tierce majeure n'existe que
+      // sur l'accord de tonique (4e cycle de la cadence) ; sur
+      // iv/III/bII elle retombe en tierce mineure, sinon elle frotte
+      // contre l'accord III (sol# contre sol majeur por arriba).
+      if (isFlamenco && Math.floor(n.step / cycleSteps) % 4 !== 3
+        && ((n.pitch - rootMidi) % 12 + 12) % 12 === 4) {
+        return { ...n, pitch: n.pitch - 1 };
+      }
       // Ancrage : sur un accent du cycle, la mélodie se pose sur la
       // tonique/le bourdon du système (2 fois sur 3, déterministe).
+      // Pas en flamenco : forcer la tonique sur chaque accent casse
+      // la falseta, qui doit traverser la cadence.
       const pos = ((Math.round(n.step) % cycleSteps) + cycleSteps) % cycleSteps;
-      if (accents.has(pos) && hash01(`${seedKey}|anchor|${Math.round(n.step)}`) < 0.68) {
+      if (!isFlamenco && accents.has(pos) && hash01(`${seedKey}|anchor|${Math.round(n.step)}`) < 0.68) {
         const tone = nearestTone(anchorTones, n.pitch);
         if (tone && Math.abs(tone.pitch - n.pitch) <= 4) {
           return { ...n, pitch: tone.pitch, ...(Math.abs(tone.cents) >= 1 ? { cents: tone.cents } : { cents: undefined }) };
@@ -564,7 +589,44 @@ export function applyWorldDeep(
     // -- accords/bourdon : voicings du candidat, raréfiés aux creux,
     //    sans note à ≤1 demi-ton de la mélodie qui sonne (masquage).
     const chordNotes: Note[] = [];
-    for (let c = 0; c < patternCycles; c++) {
+    if (isFlamenco) {
+      // Guitare d'accompagnement, pas une nappe : rasgueado sur les
+      // accents du compás (3-6-8-10-12), voicing de guitare avec
+      // fondamentale grave, remate bII→I sur le temps 10 du 3e cycle
+      // de la cadence, cierre renforcé sur le 12. Densité de section :
+      // aux creux, seuls 3/8/12 sont frappés (palmas devant).
+      const guitarVoicing = (chord: typeof cand.chords[number]): number[] => {
+        const rootPc = ((Math.round(chord.rootCents / 100)) % 12 + 12) % 12;
+        const pcs = [...new Set(chord.notes.map((p) => ((p - rootMidi) % 12 + 12) % 12))];
+        const low = rootMidi - 24 + rootPc;
+        // La fondamentale grave est portée par la piste basse : la
+        // guitare ne la triple pas (corps 60-120 mesuré à 64 % sinon).
+        const notes = [low + 12,
+          ...pcs.filter((pc) => pc !== rootPc).map((pc) => rootMidi - 12 + pc),
+          rootMidi + rootPc];
+        return [...new Set(notes)].sort((a, b) => a - b).filter((p) => p >= 40 && p <= 72);
+      };
+      const hits = densityF < 0.45 ? [4, 14, 22] : [4, 10, 14, 18, 22];
+      for (let c = 0; c < patternCycles; c++) {
+        for (const pos of hits) {
+          // Remate : dans le cycle bII (c=2), les temps 10 et 12
+          // appartiennent déjà à la tonique (cierre de la cadence).
+          const chordIdx = c === 2 && pos >= 18 ? 3 : c % cand.chords.length;
+          const chord = cand.chords[chordIdx]!;
+          const cierre = pos === 22;
+          for (const pitch of guitarVoicing(chord)) {
+            chordNotes.push({
+              step: c * cycleSteps + pos,
+              len: cierre ? 2 : 3,
+              pitch,
+              vel: cierre ? 0.62 : pos === 18 ? 0.58 : 0.5,
+              ornament: 'rasgueado',
+            });
+          }
+        }
+      }
+    }
+    for (let c = 0; !isFlamenco && c < patternCycles; c++) {
       const chord = cand.chords[c % cand.chords.length]!;
       const pitches = densityF < 0.3 ? chord.notes.slice(0, 2) : chord.notes;
       pitches.forEach((pitch, i) => {
@@ -612,7 +674,9 @@ export function applyWorldDeep(
         return accents.has(pos) || hash01(`${seedKey}|bass|${n.step}`) < 0.15 + densityF * 0.85;
       })
       .map((n) => ({
-        step: n.step, len: n.length, pitch: n.midi, vel: 0.88,
+        // Flamenco : basse de guitare brève (2 pas), pas un bourdon
+        // de 4 pas qui remplit tout le compás en 60-120 Hz.
+        step: n.step, len: isFlamenco ? 2 : n.length, pitch: n.midi, vel: 0.88,
         ...(n.glide ? { slide: true } : {}),
         ...(Math.abs(n.centsDetune) >= 1 ? { cents: n.centsDetune } : {}),
       }));
@@ -621,7 +685,19 @@ export function applyWorldDeep(
     // (sam, temps 1 du compás/clave…) si le pattern du blueprint l'évite
     // seulement quand ce n'est pas déjà le cas — sauf clave, où la basse
     // évite volontairement le temps 1 (tumbao) : on respecte le pattern.
-    if (bp.id !== 'latin-caraibes') {
+    // Sauf flamenco aussi : une pédale de tonique sur le temps 3
+    // contredit la cadence (la basse suit la fondamentale de l'accord).
+    if (isFlamenco) {
+      // Remate basse : tonique grave sur le temps 10 du cycle bII.
+      const bassNotes = notes[bassTrack.id]
+        .filter((n) => !(Math.floor(n.step / cycleSteps) === 2 && n.step % cycleSteps >= 18));
+      bassNotes.push({
+        step: 2 * cycleSteps + 18, len: 4, pitch: rootMidi - 24, vel: 0.9,
+        ornament: 'remate bII–I',
+      });
+      notes[bassTrack.id] = bassNotes.sort((a, b) => a.step - b.step);
+    }
+    if (bp.id !== 'latin-caraibes' && !isFlamenco) {
       const bassNotes = notes[bassTrack.id];
       const firstAccent = Math.min(...bp.rhythm.accents);
       const refPitch = bassNotes.length
@@ -708,7 +784,8 @@ export function applyWorldDeep(
     // Plafond 84 (audit v3 : +12 plafonné à 108, arpège qanun mesuré
     // 81-91) : les notes qui dépasseraient se taisent au lieu de
     // changer de classe de hauteur.
-    if (arpTrack && densityF > 0.72) {
+    // Pas de doublure glockenspiel en flamenco : la falseta reste seule.
+    if (arpTrack && densityF > 0.72 && !isFlamenco) {
       notes[arpTrack.id] = melodyAll.filter((n, i) => i % 2 === 0 && n.pitch + 12 <= 84)
         .map((n) => ({ ...n, pitch: n.pitch + 12, vel: n.vel * 0.38 }));
     }

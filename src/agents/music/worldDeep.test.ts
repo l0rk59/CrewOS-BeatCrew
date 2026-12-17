@@ -102,6 +102,57 @@ describe('musique du monde profonde propagée dans produceBeat', () => {
     }
   });
 
+  it('flamenco soleá : cadence andalouse Am–G–F–E, palmas/cajón sur le compás, rasgueado', async () => {
+    // Régression verdict d'écoute 2026-12-17 (« ça sonne n'importe
+    // comment ») : accord III sur mauvaise fondamentale, palmas et
+    // cajón inversés, backbeat 4/4, nappe d'accords, tempo double.
+    const project = await produceBeat(brief('flamenco sombre compas palmas guitare nuit', {
+      structure: 'song', seed: 19,
+    }), ctx());
+    expect(project.crew?.worldDeep?.blueprintId).toBe('flamenco-celtique-balkan');
+    expect(project.bpm).toBe(52); // soleá : ~104 temps de compás/min
+    expect(project.key.root).toBe(4); // por arriba, mi
+    const tones = project.chords[project.patterns[0].id]!.map((c) =>
+      [...c.tones].sort((a, b) => a - b));
+    expect(tones).toEqual([[0, 4, 9], [2, 7, 11], [0, 5, 9], [4, 8, 11]]);
+    const drumTypes = new Set(project.tracks.map((t) => t.drum?.type).filter(Boolean));
+    expect(drumTypes.has('palmas')).toBe(true);
+    expect(drumTypes.has('cajon-bass')).toBe(true);
+    expect(drumTypes.has('cajon-slap')).toBe(true);
+    for (const pattern of project.patterns) {
+      for (const t of project.tracks) {
+        for (const n of pattern.notes[t.id] ?? []) {
+          const pos = ((Math.round(n.step) % 24) + 24) % 24;
+          if (t.drum?.type === 'cajon-bass') expect([4, 14, 22]).toContain(pos);
+          if (t.drum?.type === 'cajon-slap') expect([10, 18]).toContain(pos);
+          if (t.drum?.type === 'palmas' && n.vel > 0.5) {
+            expect([4, 10, 14, 18, 22]).toContain(pos);
+          }
+          if (t.role === 'chords') {
+            expect(n.ornament).toBe('rasgueado');
+            expect(n.len).toBeLessThanOrEqual(4);
+            expect([4, 10, 14, 18, 22]).toContain(pos);
+          }
+          if (t.role === 'melody') {
+            expect(n.pitch).toBeLessThanOrEqual(79);
+            expect([20, 21]).not.toContain(pos);
+          }
+        }
+      }
+    }
+    const ornaments = allNotes(project).map((n) => n.ornament ?? '').join(' ');
+    expect(ornaments).not.toMatch(/fiddle|aksak/);
+  });
+
+  it('flamenco bulerías : palo rapide por medio, même compás', async () => {
+    const project = await produceBeat(brief('flamenco bulerías fiesta palmas guitare', {
+      structure: 'song', mood: 'joyeux', energy: 0.85, seed: 23,
+    }), ctx());
+    expect(project.bpm).toBe(105); // ~210 temps de compás/min
+    expect(project.key.root).toBe(9); // por medio, la
+    expect(project.patterns[0].cycle?.accents).toEqual([4, 10, 14, 18, 22]);
+  });
+
   it('gamelan pelog : cents dans le système, gong de fin de cycle', async () => {
     const project = await produceBeat(brief('gamelan pelog cycle metallophones'), ctx());
     expect(project.crew?.worldDeep?.blueprintId).toBe('gamelan');
