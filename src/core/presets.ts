@@ -44,11 +44,13 @@ export const DEFAULT_MASTER: MasterSettings = {
 
 export const DEFAULT_FX: FxReturns = {
   reverbSize: 2.2,
-  reverbTone: 0.6,
-  reverbPredelayMs: 32,
+  // anti-cartoon : retour sombre, pré-delay qui laisse l'attaque sèche
+  // devant, échos passe-bas qui s'assombrissent (pas de brillance jouet)
+  reverbTone: 0.42,
+  reverbPredelayMs: 56,
   delaySteps: 3,
-  delayFeedback: 0.35,
-  delayTone: 0.5,
+  delayFeedback: 0.28,
+  delayTone: 0.24,
   delayPingPong: true,
   delayDucking: 0.4,
   fxMode: 'auto',
@@ -747,28 +749,60 @@ export function applyMacros(
     }
   }
   if (!applied.length) return applied;
+  // Anti-cartoon (verdict Lorenzo : « jeux vidéos / enfantin ») : les macros
+  // sont RELATIVES au preset, plus des valeurs absolues. Avant, une ambiance
+  // mélancolique posait cutoff 2,2 kHz et attack 81 ms sur TOUS les
+  // instruments (piano étouffé, pad sans attaque, cloches sans air) et le
+  // corps posait gain/sub absolus qui gonflaient le grave. Maintenant :
+  // brillance 0,58 = le preset tel quel, ±~1 octave autour ; gain du preset
+  // ±3 dB ; attaque du preset modulée, jamais écrasée si elle est lente ;
+  // sub/noise jamais ajoutés aux instruments modélisés (leur timbre est
+  // déjà la vraie matière, pas un oscillateur à épaissir).
+  const prevMacros = track.macros;
   track.macros = macros;
   const { brightness: br, body: bo, attack: at, buzz: bz } = macros;
   if (track.synth) {
     const s = track.synth;
-    if (applied.includes('brightness')) s.cutoff = Math.round(500 * Math.pow(17000 / 500, br));
-    if (applied.includes('body')) { s.gain = Math.round((-15 + bo * 11) * 10) / 10; s.sub = Math.round(bo * 0.35 * 100) / 100; }
-    if (applied.includes('attack')) s.attack = Math.round((0.35 * Math.pow(0.001 / 0.35, at)) * 1000) / 1000;
+    const base = synthPreset(s.preset);
+    if (applied.includes('brightness')) {
+      // référence = cutoff courant dés-macroté (préserve la variation
+      // varySynth de makeInstrument et tout réglage manuel proportionnel)
+      const prevBr = prevMacros?.brightness ?? 0.58;
+      const refCutoff = s.cutoff / Math.pow(2, (prevBr - 0.58) * 2);
+      const floor = s.model ? 7000 : 280;
+      s.cutoff = Math.round(Math.max(floor, Math.min(18000, refCutoff * Math.pow(2, (br - 0.58) * 2))));
+    }
+    if (applied.includes('body')) {
+      s.gain = Math.round((base.gain + Math.max(-3, Math.min(3, (bo - 0.52) * 6.25))) * 10) / 10;
+      if (!s.model) s.sub = Math.round(Math.max(0, Math.min(0.5, base.sub + (bo - 0.52) * 0.3)) * 100) / 100;
+    }
+    if (applied.includes('attack')) {
+      const scaled = base.attack * Math.pow(2, -(at - 0.5) * 2);
+      // une attaque lente de preset (pad, cordes, chœur) reste lente :
+      // au moins 70 % de sa valeur, sinon tout devient un pluck de jeu vidéo
+      const floor = base.attack > 0.1 ? base.attack * 0.7 : 0.0008;
+      s.attack = Math.round(Math.max(floor, Math.min(2, scaled)) * 1000) / 1000;
+    }
     if (applied.includes('buzz')) {
-      s.noise = Math.round(bz * 0.22 * 1000) / 1000;
+      if (!s.model) s.noise = Math.round(Math.max(0, Math.min(0.25, base.noise + (bz - 0.28) * 0.15)) * 1000) / 1000;
       track.mixer.chorus = Math.round(bz * 0.55 * 100) / 100;
-      track.mixer.width = Math.round(bz * 0.7 * 100) / 100;
+      track.mixer.width = Math.round(bz * 0.9 * 100) / 100;
     }
   } else if (track.drum) {
     const d = track.drum;
     if (applied.includes('brightness')) d.tone = br;
-    if (applied.includes('body')) d.decay = Math.round((0.35 + bo * 1.9) * 100) / 100;
+    // mapping identité avec buildKit (body = decay / 2,2) : avant,
+    // 0,35 + body×1,9 regonflait chaque decay de ~20 % (kick afro
+    // 0,9 → 1,13) et le sub tenait toute la mesure
+    if (applied.includes('body')) d.decay = Math.round(Math.max(0.2, Math.min(2.6, bo * 2.2)) * 100) / 100;
     if (applied.includes('attack')) d.punch = at;
     if (applied.includes('buzz')) d.noise = bz;
   } else if (track.bass) {
     const b = track.bass;
     if (applied.includes('brightness')) b.tone = br;
-    if (applied.includes('body')) b.decay = Math.round((0.2 + bo * 2.2) * 100) / 100;
+    // identité avec makeBass (body = decay / 2,4) : le log drum passait
+    // de 0,45 à 0,61 s (+36 %) avant même de jouer
+    if (applied.includes('body')) b.decay = Math.round(Math.max(0.15, Math.min(3, bo * 2.4)) * 100) / 100;
     if (applied.includes('attack')) b.punch = at;
     if (applied.includes('buzz')) b.drive = bz;
   } else if (track.sampler) {

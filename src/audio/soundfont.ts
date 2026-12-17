@@ -35,6 +35,34 @@ export interface SfZone {
   attenuation: number;
   /** -1 (left) .. 1 (right) */
   pan: number;
+  /* --- zones SFZ (voir src/audio/sfz.ts), absents en SF2/SF3 --- */
+  /** gain signé en dB (opcode volume SFZ + calibration), ajouté au niveau */
+  gainDb?: number;
+  /** amp_veltrack 0..1 : force de la courbe de vélocité */
+  velTrack?: number;
+  /** loop_mode=one_shot : la note va au bout du sample */
+  oneShot?: boolean;
+  /** loop_mode=loop_sustain : boucle pendant la tenue seulement */
+  loopSustain?: boolean;
+  /** plafond de release en secondes (SFZ : 30, pas le clamp SF2 de 6) */
+  releaseCap?: number;
+  /** trigger SFZ ; seul 'attack' est joué par la sélection */
+  trigger?: string;
+  /** touche de keyswitch (sw_last), articulation par défaut seule jouée */
+  keyswitch?: number | null;
+  seqLength?: number;
+  seqPosition?: number;
+  loRand?: number;
+  hiRand?: number;
+  /** groupe SFZ (cible de off_by) */
+  group?: number;
+  /** groupe qui étouffe cette zone quand il sonne (choke SFZ) */
+  offBy?: number;
+  offMode?: 'fast' | 'normal';
+  /** chemin du sample dans le pack SFZ (diagnostic/sélection) */
+  samplePath?: string;
+  /** pitch_keytrack en % (100 = chromatique normal) */
+  keytrack?: number;
 }
 
 export interface SfPreset {
@@ -43,6 +71,9 @@ export interface SfPreset {
   /** General MIDI program (0-127) */
   program: number;
   zones: SfZone[];
+  /** preset SFZ : chemin du .sfz dans le pack (discriminant BankRef.preset) */
+  path?: string;
+  kind?: 'sfz';
 }
 
 export interface SfSample {
@@ -367,12 +398,24 @@ export function parseSoundFont(bytes: ArrayBuffer): SoundFont {
 /** The zones that sound for this key and velocity (several for layers and stereo pairs). */
 export function zonesFor(preset: SfPreset, pitch: number, vel127: number): SfZone[] {
   const key = Math.round(pitch);
-  const exact = preset.zones.filter((z) => key >= z.lo && key <= z.hi && vel127 >= z.velLo && vel127 <= z.velHi);
+  // SFZ : trigger=release/first/legato ne sonnent pas à l'attaque, et une
+  // seule articulation keyswitch (la première déclarée) joue par défaut —
+  // sinon toutes les articulations se superposeraient en chorus.
+  let pool = preset.zones.filter((z) => !z.trigger || z.trigger === 'attack');
+  const keyswitches = pool.filter((z) => z.keyswitch != null);
+  if (keyswitches.length && keyswitches.length < pool.length) {
+    const dflt = keyswitches[0].keyswitch;
+    pool = pool.filter((z) => z.keyswitch == null || z.keyswitch === dflt);
+  } else if (keyswitches.length) {
+    const dflt = keyswitches[0].keyswitch;
+    pool = pool.filter((z) => z.keyswitch === dflt);
+  }
+  const exact = pool.filter((z) => key >= z.lo && key <= z.hi && vel127 >= z.velLo && vel127 <= z.velHi);
   if (exact.length) return exact;
   // outside every range: the zone with the nearest key, so a note never stays silent
   let best: SfZone | null = null;
   let dist = Infinity;
-  for (const z of preset.zones) {
+  for (const z of pool) {
     const d = key < z.lo ? z.lo - key : key > z.hi ? key - z.hi : 0;
     if (d < dist) {
       dist = d;
@@ -384,7 +427,8 @@ export function zonesFor(preset: SfPreset, pitch: number, vel127: number): SfZon
 
 /** Playback rate of a zone for a key. */
 export function zoneRate(z: SfZone, pitch: number): number {
-  return Math.pow(2, (pitch - z.root + z.tune / 100) / 12);
+  const semis = (pitch - z.root) * ((z.keytrack ?? 100) / 100) + z.tune / 100;
+  return Math.pow(2, semis / 12);
 }
 
 /**
