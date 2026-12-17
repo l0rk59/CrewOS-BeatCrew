@@ -5,6 +5,9 @@
 
 import { listen, type ListenHint, type ProductionProfile } from './dsp/listen';
 import type { AudioData, ReferenceTrack } from '../core/types';
+import { referenceInspiration } from '../agents/music/reference-inspiration';
+
+export { referenceInspiration, inspirationEnergyAt, type ReferenceInspiration } from '../agents/music/reference-inspiration';
 
 /** The ear works at 22.05 kHz; seven minutes are plenty. */
 const EAR_RATE = 22050;
@@ -69,10 +72,15 @@ export function describeReference(ref: ReferenceTrack): string {
   const p = ref.profile;
   const notes = ['Do', 'Do#', 'Ré', 'Ré#', 'Mi', 'Fa', 'Fa#', 'Sol', 'Sol#', 'La', 'La#', 'Si'];
   const swing = Math.max(p.swing8, p.swing16);
+  const insp = referenceInspiration(p);
+  const mins = Math.floor(p.seconds / 60);
+  const secs = Math.round(p.seconds % 60);
   return [
-    `${Math.round(p.bpm)} BPM`,
+    `${Math.round(p.bpm)} BPM${p.bpmConfidence < 0.08 ? ' (tempo incertain)' : ''}`,
     p.key.confidence >= 0.25 ? `${notes[p.key.root]} ${p.key.minor ? 'mineur' : 'majeur'}` : 'tonalité incertaine',
     swing >= 52 ? `swing ${Math.round(swing)} %` : 'droit',
+    `${mins}:${String(secs).padStart(2, '0')}`,
+    insp.summary,
     `${p.loudness.lufs.toFixed(1)} LUFS`,
     `punch ${p.loudness.psrDb.toFixed(1)} dB`,
     `largeur ${(p.stereo.width * 100).toFixed(1)} %`,

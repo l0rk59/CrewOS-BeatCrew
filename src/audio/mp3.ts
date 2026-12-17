@@ -16,6 +16,18 @@ export interface Mp3Tags {
   date?: string;
   /** adds TXXX AI_GENERATED=yes */
   aiGenerated?: boolean;
+  bpm?: number;
+  musicalKey?: string;
+  /** pochette PNG embarquée (APIC, type 3 = avant) */
+  coverPng?: Uint8Array;
+  /** TCOP */
+  copyright?: string;
+  /** TCOM */
+  composer?: string;
+  /** TPUB */
+  publisher?: string;
+  /** TSRC (ISRC) */
+  isrc?: string;
 }
 
 // ------------------------------------------------------------------ ID3v2.3
@@ -46,10 +58,37 @@ export function id3Tag(tags: Mp3Tags): Uint8Array {
   if (tags.date) frames.push(...text('TYER', tags.date.slice(0, 4)));
   if (tags.comment) frames.push(...frame('COMM', [1, ...'fra'.split('').map((c) => c.charCodeAt(0)), ...utf16(''), 0, 0, ...utf16(tags.comment)]));
   if (tags.aiGenerated) frames.push(...frame('TXXX', [1, ...utf16('AI_GENERATED'), 0, 0, ...utf16('yes')]));
-  const size = frames.length;
+  if (tags.bpm) frames.push(...text('TBPM', String(Math.round(tags.bpm))));
+  if (tags.copyright) frames.push(...text('TCOP', tags.copyright));
+  if (tags.composer) frames.push(...text('TCOM', tags.composer));
+  if (tags.publisher) frames.push(...text('TPUB', tags.publisher));
+  if (tags.isrc) frames.push(...text('TSRC', tags.isrc));
+  if (tags.musicalKey) frames.push(...text('TKEY', tags.musicalKey));
+  const head = new Uint8Array(frames);
+  let apic = new Uint8Array(0);
+  if (tags.coverPng?.length) {
+    // APIC construit en octets : une pochette 1024 ne passe pas en spread
+    const mime = new TextEncoder().encode('image/png');
+    const body = new Uint8Array(1 + mime.length + 1 + 1 + 1 + tags.coverPng.length);
+    body[0] = 0; // encodage latin1
+    body.set(mime, 1);
+    body[1 + mime.length] = 0;
+    body[2 + mime.length] = 3; // pochette avant
+    body[3 + mime.length] = 0; // description vide
+    body.set(tags.coverPng, 4 + mime.length);
+    apic = new Uint8Array(10 + body.length);
+    apic.set(new TextEncoder().encode('APIC'), 0);
+    new DataView(apic.buffer).setUint32(4, body.length);
+    apic.set(body, 10);
+  }
+  const size = head.length + apic.length;
   // the size is written in 7-bit bytes ("syncsafe")
   const header = [0x49, 0x44, 0x33, 3, 0, 0, (size >> 21) & 0x7f, (size >> 14) & 0x7f, (size >> 7) & 0x7f, size & 0x7f];
-  return new Uint8Array([...header, ...frames]);
+  const out = new Uint8Array(10 + size);
+  out.set(header, 0);
+  out.set(head, 10);
+  out.set(apic, 10 + head.length);
+  return out;
 }
 
 // ------------------------------------------------------------------ encoding
@@ -102,4 +141,44 @@ export async function encodeMp3(audio: AudioData, kbps = 320, tags?: Mp3Tags, on
   }
   onProgress?.(1);
   return bytes;
+}
+
+/** Relit un tag ID3v2.3 produit ici (vérification d'export, sans paroles). */
+export function readId3Tag(bytes: Uint8Array): {
+  frames: string[]; title: string | null; artist: string | null;
+  hasCover: boolean; coverBytes: number; tagBytes: number; hasLyrics: boolean;
+} | null {
+  if (bytes.length < 10 || bytes[0] !== 0x49 || bytes[1] !== 0x44 || bytes[2] !== 0x33) return null;
+  const size = ((bytes[6]! & 0x7f) << 21) | ((bytes[7]! & 0x7f) << 14)
+    | ((bytes[8]! & 0x7f) << 7) | (bytes[9]! & 0x7f);
+  const frames: string[] = [];
+  let title: string | null = null;
+  let artist: string | null = null;
+  let hasCover = false;
+  let coverBytes = 0;
+  let pos = 10;
+  const end = Math.min(bytes.length, 10 + size);
+  const decodeUtf16 = (body: Uint8Array): string => {
+    let out = '';
+    for (let i = 3; i + 1 < body.length; i += 2) {
+      out += String.fromCharCode(body[i]! | (body[i + 1]! << 8));
+    }
+    return out;
+  };
+  while (pos + 10 <= end) {
+    const id = String.fromCharCode(...bytes.subarray(pos, pos + 4));
+    if (!/^[A-Z0-9]{4}$/.test(id)) break;
+    const frameSize = new DataView(bytes.buffer, bytes.byteOffset + pos + 4).getUint32(0);
+    const body = bytes.slice(pos + 10, pos + 10 + frameSize);
+    if (body.length < frameSize) break;
+    frames.push(id);
+    if (id === 'TIT2') title = decodeUtf16(body);
+    if (id === 'TPE1') artist = decodeUtf16(body);
+    if (id === 'APIC') { hasCover = true; coverBytes = frameSize; }
+    pos += 10 + frameSize;
+  }
+  return {
+    frames, title, artist, hasCover, coverBytes,
+    tagBytes: 10 + size, hasLyrics: frames.includes('USLT') || frames.includes('SYLT'),
+  };
 }
