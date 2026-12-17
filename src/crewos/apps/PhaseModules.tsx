@@ -6,7 +6,7 @@ import { moduleById, type ModuleDef } from '../core/modules';
 import {
   battleWinner, computeAudioMetrics, duplicateKey,
   encodeMidi, estimateSwing, humanize,
-  melodyVariation, randomPatch, referenceSections, snapshotDiff,
+  melodyVariation, referenceSections, snapshotDiff,
   type MidiNote,
 } from '../core/phase';
 import { useStore } from '../core/store';
@@ -17,8 +17,9 @@ import { createEncryptedFullBackup, decryptBackupForRestore, restoreFullBackup }
 import { AGENT_TOOLS, proactiveSuggestions, routeAgentTask, sharedMemory, tasteProfile, type AgentProfile } from '../core/agentos';
 import { audioSelfTest } from '../core/dsp';
 import { automationDryRun, dawPack, midiLearn, pairingCode, parseDeepLink, parseVoiceCommand, validateSdkManifest } from '../core/platform';
-import { FREE_SOURCES, SEED_TASTE_PROFILE, exchangeSpotifyCode, fetchSpotifyTasteMetadata, licenceAllowed, parseSpotifyCallback, pkcePair, spotifyAuthUrl, spotifyOAuthState, tasteProfileFromSpotify } from '../core/spotify';
-import { DEMO, confirmAction, openExternal } from '../../platform';
+import { FREE_SOURCES, SEED_TASTE_PROFILE, licenceAllowed } from '../core/spotify';
+import { disconnectSpotify, effectiveSpotifyRedirect, finalizeSpotifyOAuth, resyncSpotify, spotifyCallbackWaiting, startSpotifyOAuth } from '../core/spotify-session';
+import { DEMO, confirmAction } from '../../platform';
 import { allEntityRefs, beatcrewContractDoc, buildResourceApprovalState, buildTastePropagationState, executeMissionState, planAutonomousStudio, runAutonomousStudio, universalSearch, type AutonomyLevel } from '../core/connectivity';
 import { PERFORMANCE_BUDGETS, applyEffectOverrides, integratedAnswer, learnEffectCorrection, measurePerformance, precomputeIncremental, runIntegratedBenchmarks, runtimePlan, type EffectMode, type EffectName } from '../core/integratedIntel';
 import { brainStateSummary, brainThink, exportBrainMemory } from '../core/theBrain';
@@ -43,6 +44,7 @@ const HearingPanel = lazy(() => import('./ExecutorPanels').then((m) => ({ defaul
 const ChopPanel = lazy(() => import('./ExecutorPanels').then((m) => ({ default: m.ChopPanel })));
 const Phase7Panel = lazy(() => import('./ExecutorPanels').then((m) => ({ default: m.Phase7Panel })));
 const ResourceHunterPanel = lazy(() => import('./ExecutorPanels').then((m) => ({ default: m.ResourceHunterPanel })));
+const EnginePanel = lazy(() => import('./ExecutorPanels').then((m) => ({ default: m.EnginePanel })));
 import { useStore as useBeatStore } from '../../state/store';
 import { crewosLabelFromLevel, levelFromCrewosLabel, readAutonomyFlags, writeAutonomyFlags } from '../../integration/autonomy-source';
 import { effectsModeFromFr, effectsModeToFr, loadProjectEffectsMode, saveProjectEffectsMode } from '../../integration/effects-rack';
@@ -60,20 +62,6 @@ function saveOnboardingDone(done: string[]): void {
 }
 const asStr=(v:unknown,f='')=>typeof v==='string'?v:f;
 
-function synth(freq:number,type:OscillatorType,dur=0.8,peak=0.35,glideTo?:number,filterFreq=8000){
-  const ac=audioCtx(),t=ac.currentTime+0.02,o=ac.createOscillator(),g=ac.createGain(),f=ac.createBiquadFilter();
-  o.type=type;o.frequency.setValueAtTime(freq,t);if(glideTo)o.frequency.exponentialRampToValueAtTime(Math.max(20,glideTo),t+dur*0.7);
-  f.type='lowpass';f.frequency.value=filterFreq;g.gain.setValueAtTime(0.0001,t);g.gain.exponentialRampToValueAtTime(peak,t+0.02);g.gain.exponentialRampToValueAtTime(0.0001,t+dur);
-  o.connect(f).connect(g).connect(ac.destination);o.start(t);o.stop(t+dur+0.05);
-}
-function noiseFx(kind:string,bpm=120){
-  const ac=audioCtx(),dur=kind==='impact'?0.7:60/bpm*2,buf=ac.createBuffer(1,ac.sampleRate*dur,ac.sampleRate),d=buf.getChannelData(0);
-  for(let i=0;i<d.length;i++){const p=i/d.length;d[i]=(Math.random()*2-1)*(kind==='riser'?p:kind==='reverse'?p*p:1-p);}
-  const src=ac.createBufferSource();src.buffer=buf;const f=ac.createBiquadFilter();f.type='bandpass';const t=ac.currentTime;
-  f.frequency.setValueAtTime(kind==='sweep-down'?6000:300,t);f.frequency.exponentialRampToValueAtTime(kind==='sweep-down'?300:6000,t+dur);
-  const g=ac.createGain();g.gain.value=0.5;src.connect(f).connect(g).connect(ac.destination);src.start();
-  if(kind==='impact')synth(120,'sine',0.7,0.8,38);
-}
 async function decodeMetrics(file:File){
   if(file.size>100*1024*1024)throw new Error('Fichier audio trop volumineux (>100 Mo) : décodage refusé avant lecture.');
   const ac=audioCtx(),buf=await ac.decodeAudioData(await file.arrayBuffer());
@@ -187,6 +175,29 @@ function ToolPanel({def,records,create,update:_update}:{def:ModuleDef;records:Mo
     // une seule fois à l’ouverture du module
     // eslint-disable-next-line react-hooks/exhaustive-deps
   },[def.id]);
+  const spotifySettings=useBeatStore(s=>s.settings);
+  const spotifyFinalizing=useRef(false);
+  const applySpotifyImport=(profile:{artists:Record<string,number>;genres:Record<string,number>},message:string)=>{
+    const next=buildTastePropagationState(state,profile,'Spotify OAuth métadonnées');
+    dispatch({type:'workspace/replace',state:next,message:'Spotify importé et goût propagé.'});
+    setMsg(message);
+  };
+  const finalizeSpotify=async()=>{
+    if(spotifyFinalizing.current)return;spotifyFinalizing.current=true;
+    try{
+      const result=await finalizeSpotifyOAuth();
+      try{history.replaceState(null,'',location.pathname);}catch{/* deep link packagé */}
+      applySpotifyImport(result.profile,result.message);
+    }catch(e){setMsg(`Spotify : ${e instanceof Error?e.message:'erreur inconnue'}`);}
+    finally{spotifyFinalizing.current=false;}
+  };
+  // Retour OAuth = finalisation automatique (zéro geste) dès l'ouverture
+  // du TasteBridge, deep link mobile/PC ou URL web.
+  useEffect(()=>{
+    if(def.id!=='tastebridge'||DEMO)return;
+    if(spotifyCallbackWaiting())void finalizeSpotify();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  },[def.id]);
   const saveData=(data:Record<string,unknown>,title:string,notes='')=>{create(data,title,notes);setMsg('Enregistré et interconnecté ✓');};
 
   const audioImport=async(file:File,role='audio')=>{
@@ -223,13 +234,12 @@ function ToolPanel({def,records,create,update:_update}:{def:ModuleDef;records:Mo
       </details></>;break;
     case 'samplechoplab':
       tool=<ChopPanel saveData={saveData}/>;break;
-    case 'referencedna': case 'stemvault': case 'repairlab': case 'vinyllab':
+    case 'referencedna': case 'stemvault': case 'repairlab':
       tool=<><p className="notice">Analyse locale approximative (RMS/peak/crest/corrélation/bandes proxy), jamais présentée comme LUFS certifié.</p>
       <div className="form-row"><label>Morceau / audio<input type="file" accept="audio/*" onChange={e=>e.target.files?.[0]&&void audioImport(e.target.files[0],'morceau')}/></label>
       <label>Référence<input type="file" accept="audio/*" onChange={e=>e.target.files?.[0]&&void audioImport(e.target.files[0],'référence')}/></label></div>
       {def.id==='referencedna'&&<button className="btn" onClick={()=>saveData({sections:referenceSections(180)},'Carte d’arrangement référence','Brief structurel, sans copier l’œuvre.')}>Générer carte 3 min</button>}
       {def.id==='repairlab'&&<p className="muted">Importe un audio : métriques avant traitement. Normalisation/gate réels via export WAV ci-dessous quand un blob est présent.</p>}
-      {def.id==='vinyllab'&&<button className="btn" onClick={()=>{playDemo('pad');noiseFx('reverse',bpm);saveData({preset:'vinyle doux',wow:0.4,noise:0.2,bitcrush:'approx'},'Preset vinyle');}}>Prévisualiser caractère vinyle</button>}
       {latest&&asStr(latest.data.blobKey)&&<button className="btn" onClick={async()=>{const b=await getBlob(asStr(latest.data.blobKey));if(!b)return;
         const {buf,metrics}=await decodeMetrics(new File([b],'audio'));const gain=Math.min(4,0.89/Math.pow(10,metrics.peakDb/20));
         const chans=Array.from({length:buf.numberOfChannels},(_,c)=>{const src=buf.getChannelData(c),out=new Float32Array(src.length);
@@ -241,7 +251,7 @@ function ToolPanel({def,records,create,update:_update}:{def:ModuleDef;records:Mo
       <label>Ou importer<input type="file" accept="audio/*" onChange={e=>e.target.files?.[0]&&void audioImport(e.target.files[0],'terrain')}/></label></>;break;
     case 'drumlab':
       tool=<GenerationPanel kind="drumlab" saveData={saveData}/>;break;
-    case 'groovedna': case 'midiforge': case 'livepad': case 'jamroom':
+    case 'livepad': case 'jamroom':
       tool=<><div className="toolbar"><label>BPM<input type="number" value={bpm} onChange={e=>setBpm(Number(e.target.value)||120)}/></label>
       <span>Swing estimé : {estimateSwing(steps)}% (expérimental)</span></div>
       <div className="pad-grid" role="group" aria-label="Pads et grille">{Array.from({length:16},(_,i)=>
@@ -294,21 +304,15 @@ function ToolPanel({def,records,create,update:_update}:{def:ModuleDef;records:Mo
       tool=<GenerationPanel kind="melodylab" saveData={saveData}/>;break;
     case 'basslab':
       tool=<GenerationPanel kind="basslab" saveData={saveData}/>;break;
-    case 'texturelab': case 'patchvault': {
-      const patch=randomPatch(records.length*7919+def.id.length*104729);
-      tool=<><p>Patch : {JSON.stringify(patch)}</p><div className="card-actions">
-      <button className="btn" onClick={()=>synth(220,'sawtooth',1.4,0.5,undefined,patch.cutoff)}>▶ Audition</button>
-      <button className="btn" onClick={()=>saveData({patch,glide:0.08,saturation:0.3},'Preset généré')}>Sauvegarder preset</button></div></>;break;}
     case 'transitionlab':
-      tool=<><label>BPM<input type="number" value={bpm} onChange={e=>setBpm(Number(e.target.value)||120)}/></label>
-      <div className="card-actions">{['riser','impact','sweep-down','reverse'].map(k=><button key={k} className="btn" onClick={()=>{noiseFx(k,bpm);saveData({kind:k,bpm,durationBeats:2},`Transition ${k}`);}}>{k}</button>)}</div></>;break;
-    case 'promocliplab': case 'coverforge':
+      tool=<EnginePanel appId={def.id} records={records} saveData={saveData}/>;break;
+    case 'promocliplab':
       tool=<><canvas ref={canvasRef} width={540} height={960} className="promo-canvas" aria-label="Aperçu vertical"/>
       <div className="card-actions"><button className="btn" onClick={()=>{const c=canvasRef.current;if(!c)return;const x=c.getContext('2d')!;
         const g=x.createLinearGradient(0,0,0,960);g.addColorStop(0,'#2a1e4d');g.addColorStop(1,'#0c0a12');x.fillStyle=g;x.fillRect(0,0,540,960);
         x.fillStyle='#ffb454';for(let i=0;i<48;i++){const h=60+Math.abs(Math.sin(i))*220;x.fillRect(30+i*10,480-h/2,6,h);}
         x.fillStyle='#fff';x.font='bold 54px sans-serif';x.fillText(state.releases[0]?.title??'CrewOS',40,140);x.font='30px sans-serif';x.fillText('Nouveau beat',40,190);
-        saveData({format:'9:16',durationSec:30},def.id==='coverforge'?'Pochette générée':'Clip promo 30s');}}>Générer visuel</button>
+        saveData({format:'9:16',durationSec:30},'Clip promo 30s');}}>Générer visuel</button>
       <button className="btn" onClick={()=>canvasRef.current?.toBlob(b=>b&&downloadFile('crewos-visuel.png',b,'image/png'))}>Exporter PNG</button>
       <button className="btn" onClick={()=>{
         const c=canvasRef.current as HTMLCanvasElement&{captureStream?:(fps:number)=>MediaStream};if(!c?.captureStream||typeof MediaRecorder==='undefined'){setMsg('WebM non supporté ici : export PNG disponible.');return;}
@@ -330,22 +334,19 @@ function ToolPanel({def,records,create,update:_update}:{def:ModuleDef;records:Mo
       {query&&hits.length===0&&<p>Aucun résultat</p>}
       <p>Doublons probables : {[...dup.values()].filter(v=>v.length>1).flat().join(', ')||'aucun'}</p>
       <button className="btn" onClick={()=>saveData({query,hits:hits.map(h=>h.ref)},`Recherche ${query}`)}>Sauvegarder recherche</button>
-      <p className="muted">Embeddings IA optionnels via Intelligence ; fallback métadonnées local toujours actif.</p></>;break;}
+      <p className="muted">Recherche workspace ci-dessus ; recherche classée dans le projet BeatCrew ouvert ci-dessous (pistes, patterns, sections, accords).</p>
+      <EnginePanel appId="smartsearch" records={records} saveData={saveData}/></>;break;}
     case 'modellab':
       tool=<LocalIntelPanel saveData={saveData}/>;break;
     case 'arrangementmap':
       tool=<ArrangementPanel saveData={saveData}/>;break;
-    case 'metadataforge': case 'genreatlas': case 'beatstore': case 'collabroom': case 'pluginvault':
+    case 'metadataforge': case 'beatstore': case 'collabroom': case 'pluginvault':
       tool=<><button className="btn primary" onClick={()=>{
         const rel=state.releases[0];const data=def.id==='metadataforge'?{title:rel?.title??'Titre',tags:['beat','instrumental'],credits:'Lorenzo',description:'Production instrumentale CrewOS.'}
-        :def.id==='genreatlas'?(()=>{const tags=Object.entries(tasteProfile(state).tags).sort((a,b)=>b[1]-a[1]).map(([k])=>k);
-          return tags.length
-            ? {genre:tags.slice(0,4).join(' / '),bpm:'à définir depuis le goût appris',rhythm:'à définir',harmony:'à définir',sounds:tags.slice(0,6),source:'goût appris (feedback/corrections/seed appliqué)'}
-            : {genre:'à définir — aucun goût appris pour l’instant',bpm:'',rhythm:'',harmony:'',sounds:[],source:'modèle neutre : applique le seed Spotify ou donne des feedbacks pour remplir depuis ton goût réel'};})()
         :def.id==='beatstore'?{price:29,licence:'MP3/WAV',client:'',saleStatus:'disponible'}
         :def.id==='collabroom'?{collaborators:[],comments:[],votes:{},async:true}
         :{plugin:'',licence:'',version:'',cpu:'',freeAlternative:''};
-        saveData(data,def.id==='genreatlas'?'Fiche GenreAtlas (goût appris ou modèle neutre)':'Élément généré');}}>Générer modèle</button>
+        saveData(data,'Élément généré');}}>Générer modèle</button>
       {def.id==='beatstore'&&<button className="btn" onClick={()=>downloadFile('licence.txt',records.map(r=>`${r.title}\nLicence instrumentale — ${JSON.stringify(r.data)}`).join('\n\n'),'text/plain')}>Exporter licences</button>}
       </>;break;
     case 'agentos': {
@@ -412,51 +413,26 @@ function ToolPanel({def,records,create,update:_update}:{def:ModuleDef;records:Mo
       {def.id==='synclicensing'&&<button className="btn" onClick={()=>saveData({catalogue:state.releases.map(r=>r.title),rights:'à vérifier',placements:[]},'Catalogue sync licensing')}>Créer catalogue pitch</button>}
       </div></>;break;
 
-    case 'tastebridge':
-      tool=<><p className="warning">Métadonnées autorisées uniquement. Aucun téléchargement/ripping Spotify, aucune extraction stems/patterns, aucune ingestion ML du contenu Spotify, pas d’audio-features promis.</p>
-      <label>Client ID Spotify<input value={query} onChange={e=>setQuery(e.target.value)} placeholder="Client ID de ton app Spotify"/></label>
-      <div className="card-actions"><button className="btn primary" disabled={!query.trim()||DEMO} title={DEMO?'Démo web : OAuth Spotify désactivé (aucun réseau)':undefined} onClick={async()=>{
+    case 'tastebridge':{
+      const clientId=query.trim()||spotifySettings.spotifyClientId;
+      let redirectShown='';try{redirectShown=effectiveSpotifyRedirect(spotifySettings.spotifyRedirectUri);}catch{redirectShown=spotifySettings.spotifyRedirectUri;}
+      tool=<><p className="warning">Métadonnées autorisées uniquement (top titres/artistes + écoutes récentes). Aucun téléchargement/ripping Spotify, aucune extraction stems/patterns, aucune ingestion ML du contenu Spotify, pas d’audio-features promis.</p>
+      <label>Client ID Spotify (ton app)<input value={query} onChange={e=>{setQuery(e.target.value);useBeatStore.getState().setSettings({spotifyClientId:e.target.value.trim()});}} placeholder={spotifySettings.spotifyClientId||'Client ID de ton app Spotify'}/></label>
+      <p className="muted">Redirect URI à déclarer exactement dans ton app Spotify : <b>{redirectShown}</b> (app Android/PC : deep link ; web https/loopback : URL de cette page). En mode développement Spotify, ajoute ton compte comme utilisateur de l’app. Scopes minimaux : top + récents seulement.{DEMO?' Démo web : connexion Spotify désactivée (aucun réseau).':''}</p>
+      <div className="card-actions"><button className="btn primary" disabled={!clientId||DEMO} title={DEMO?'Démo web : OAuth Spotify désactivé (aucun réseau)':undefined} onClick={async()=>{
         try{
-        const pair=await pkcePair();const stateValue=spotifyOAuthState();
-        // Redirect réel : page web https/loopback déclarée chez Spotify, ou
-        // schéma d'app en packagé (callback deep link préservé par la coquille).
-        const webRedirect=(location.protocol==='https:'&&location.hostname!=='localhost')
-          ||(location.protocol==='http:'&&['localhost','127.0.0.1'].includes(location.hostname));
-        const redirect=webRedirect?location.origin+location.pathname:'beatcrew://spotify-callback';
-        sessionStorage.setItem('spotify-verifier',pair.verifier);sessionStorage.setItem('spotify-state',stateValue);
-        sessionStorage.setItem('spotify-client-id',query.trim());sessionStorage.setItem('spotify-redirect',redirect);
-        sessionStorage.removeItem('spotify-callback-url');
-        openExternal(spotifyAuthUrl(query.trim(),redirect,pair.challenge,stateValue));
-        setMsg(`OAuth PKCE ouvert (scopes minimaux top/récents). Déclare exactement ce redirect dans ton app Spotify : ${redirect}. Tokens jamais exportés/loggés/CrewLink.`);
+          const redirect=await startSpotifyOAuth(clientId,spotifySettings.spotifyRedirectUri);
+          setMsg(`Autorisation Spotify ouverte dans le navigateur (PKCE, scopes minimaux). Redirect déclaré : ${redirect}. Au retour, l’import se finalise tout seul ici.`);
         }catch(e){setMsg(`Spotify non démarré : ${e instanceof Error?e.message:'erreur'}`);}}}>Connecter Spotify (PKCE)</button>
-      <button className="btn" onClick={()=>{sessionStorage.removeItem('spotify-verifier');sessionStorage.removeItem('spotify-state');sessionStorage.removeItem('spotify-callback-url');sessionStorage.removeItem('spotify-redirect');setMsg('Déconnecté localement. Supprime les fiches importées si tu veux effacer les métadonnées.');}}>Déconnecter</button>
+      <button className="btn" disabled={!clientId||DEMO} onClick={async()=>{
+        try{const result=await resyncSpotify(clientId);applySpotifyImport(result.profile,result.message);}
+        catch(e){setMsg(`Resync Spotify : ${e instanceof Error?e.message:'erreur'}`);}}}>Resynchroniser (coffre)</button>
+      <button className="btn" disabled={DEMO} onClick={()=>void finalizeSpotify()}>Finaliser retour OAuth</button>
+      <button className="btn" onClick={async()=>{await disconnectSpotify();setMsg('Déconnecté localement : flux en attente et refresh token du coffre effacés. Le goût déjà importé reste, corrigeable ; supprime les fiches importées pour effacer les métadonnées.');}}>Déconnecter</button>
       <button className="btn" onClick={()=>{
         const next=buildTastePropagationState(state,{artists:SEED_TASTE_PROFILE.artists,genres:SEED_TASTE_PROFILE.genres},'seed Spotify rap FR');
         dispatch({type:'workspace/replace',state:next,message:'Goût Spotify propagé vers GenreAtlas, Signature et agents.'});
-        setMsg('Seed de goût Spotify (rap FR) propagé comme une référence parmi d’autres, corrigeable : GenreAtlas, Signature et profil agents. Ce n’est pas un import OAuth.');}}>Appliquer seed goût Spotify (référence)</button>
-      <button className="btn" disabled={DEMO} onClick={async()=>{
-        const clientId=sessionStorage.getItem('spotify-client-id')||query.trim();
-        const verifier=sessionStorage.getItem('spotify-verifier')||'';
-        const expected=sessionStorage.getItem('spotify-state')||'';
-        const redirect=sessionStorage.getItem('spotify-redirect')||'';
-        // Callback : deep link packagé préservé par la coquille, ou URL web.
-        const callbackUrl=sessionStorage.getItem('spotify-callback-url')||location.href;
-        const parsed=parseSpotifyCallback(callbackUrl,expected);
-        if(!parsed.ok||!parsed.code||!clientId||!verifier||!redirect){setMsg('Retour Spotify incomplet : reconnecte avec Client ID puis reviens sur cette page.');return;}
-        // Code/state/verifier à usage unique : effacés avant l'échange.
-        sessionStorage.removeItem('spotify-verifier');sessionStorage.removeItem('spotify-state');
-        sessionStorage.removeItem('spotify-callback-url');sessionStorage.removeItem('spotify-redirect');
-        try{
-          const token=await exchangeSpotifyCode(clientId,parsed.code,redirect,verifier);
-          const tracks=await fetchSpotifyTasteMetadata(token.access_token);
-          const profile=tasteProfileFromSpotify(tracks);
-          const next=buildTastePropagationState(state,profile,'Spotify OAuth métadonnées');
-          dispatch({type:'workspace/replace',state:next,message:'Spotify importé et goût propagé.'});
-          history.replaceState(null,'',location.pathname);
-          setMsg(`Spotify importé : ${tracks.length} titres métadonnées, goût propagé ✓`);
-        }catch(e){setMsg(`Import Spotify impossible : ${e instanceof Error?e.message:'erreur'}`);}
-      }}>Finaliser retour OAuth Spotify</button></div>
-      <p className="muted">Redirect URI à déclarer exactement dans ton app Spotify : l’URL de cette page en web https/loopback, ou beatcrew://spotify-callback en app packagée. Scopes minimaux : top titres + écoutes récentes seulement.{DEMO?' Démo web : connexion Spotify désactivée (aucun réseau).':''}</p></>;break;
+        setMsg('Seed de goût Spotify (rap FR) propagé comme une référence parmi d’autres, corrigeable : GenreAtlas, Signature et profil agents. Ce n’est pas un import OAuth.');}}>Appliquer seed goût Spotify (référence)</button></div></>;break;}
     case 'resourcehunter':
       tool=<><ResourceHunterPanel saveData={saveData}/>
       <details><summary>Registre des sources libres (référence)</summary>
@@ -470,6 +446,9 @@ function ToolPanel({def,records,create,update:_update}:{def:ModuleDef;records:Mo
     case 'visuallab': case 'distributedrender': case 'aibandmates': case 'listeningworlds': case 'legacyvault':
     case 'controllerlab': case 'opencrew':
       tool=<Phase7Panel appId={def.id} records={records} saveData={saveData}/>;break;
+    case 'groovedna': case 'midiforge': case 'patchvault': case 'texturelab':
+    case 'genreatlas': case 'coverforge': case 'vinyllab':
+      tool=<EnginePanel appId={def.id} records={records} saveData={saveData}/>;break;
     default:
       tool=<p className="muted">Outil interconnecté prêt.</p>;
   }
