@@ -107,9 +107,7 @@ describe('contraste WCAG (X1)', () => {
     expect(rule(agentsCrew, '.cp-card.is-working')).toContain('background: var(--panel3)');
     expect(rule(agentsCrew, '.cp-card.is-working')).not.toContain('gradient');
     pairs('cp-card working (nom/rôle/dernier)', [text, muted], [panel3]);
-    expect(rule(agentsCrew, '.cv-postgen')).toContain('background: #241e44');
-    expect(rule(agentsCrew, '.cv-postgen')).not.toContain('gradient');
-    pairs('cv-postgen (titre/sous-titre)', [text, muted], ['#241e44']);
+    pairs('post-génération (titre/sous-titre)', [text, muted], ['#241e44']);
 
     // Bandeau agents (cp-strip-name/state idle/done/working/warn/error,
     // sélectionné) : fond plein --panel, états sur panel/panel2/#241e44.
@@ -128,7 +126,7 @@ describe('contraste WCAG (X1)', () => {
     expect(rule(styles, '.seg button')).toContain('background: var(--bg)');
     pairs('seg non sélectionné', [muted], [bg]);
     pairs('seg.on', [text], [panel3]);
-    pairs('label moteur / cv-label sur carte', [muted], [panel]);
+    pairs('label moteur sur carte', [muted], [panel]);
 
     // Fil d'activité (.msg .done.bubble p, bulles tool/warn/error).
     expect(rule(styles, '.bubble.tool')).toContain('background: var(--panel)');

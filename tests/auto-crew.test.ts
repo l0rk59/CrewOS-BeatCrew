@@ -2,7 +2,9 @@
 // « les agents devraient créer seuls », « tout automatique une fois
 // lancé », « les effets/mix devraient se régler seuls »).
 import { describe, expect, it } from 'vitest';
-import { autoCrewRotation, chooseAutoBrief, decideAutoCrew, favouriteGenre, tasteChoiceGenre, AUTO_CREW_MIN_INTERVAL_MS } from '../src/integration/auto-crew';
+import { chooseAutoBrief, decideAutoCrew, AUTO_CREW_MIN_INTERVAL_MS } from '../src/integration/auto-crew';
+import { planFree } from '../src/agents/music/free';
+import { GENRES } from '../src/agents/genres';
 import { applyAutoEffectsRack, defaultEffectsRackState } from '../src/integration/effects-rack';
 import { DEFAULT_SETTINGS, normalizeSettings } from '../src/state/settings';
 import { emptyTaste } from '../src/agents/taste';
@@ -51,55 +53,71 @@ describe('crew autonome : activée par défaut, décision honnête', () => {
     expect(decideAutoCrew({ ...base, demo: true }).action).toBe('skip');
   });
 
-  it('brief zéro-geste : morceau complet, rotation 15 genres + 16 blueprints', () => {
-    const { brief } = chooseAutoBrief(emptyTaste(), base.now);
+  it('brief zéro-geste LIBRE : aucun genre imposé, mélange du jour déterministe', () => {
+    const { brief, label } = chooseAutoBrief(emptyTaste(), base.now);
     expect(brief.structure).toBe('song');
     expect(brief.sampling).toBe('auto');
-    expect(brief.genre).toBeTruthy();
-    const rotation = autoCrewRotation();
-    expect(rotation).toHaveLength(31);
-    expect(new Set(rotation.filter((x) => x.kind === 'genre').map((x) => x.genre)).size).toBe(15);
-    expect(new Set(rotation.filter((x) => x.kind === 'blueprint').map((x) => x.worldBlueprintId)).size).toBe(16);
-    // Sur 31 jours sans goût : chaque genre et chaque blueprint passe.
+    expect(brief.free).toBe(true);
+    expect(brief.genre).toBe('');
+    expect(brief.subgenre).toBeUndefined();
+    expect(brief.worldBlueprintId).toBeUndefined();
+    expect(label.startsWith('libre — ')).toBe(true);
+    for (const g of GENRES) expect(label).not.toContain(g.name);
+    // Même jour = même proposition ; le label est celui du plan exact.
+    expect(chooseAutoBrief(emptyTaste(), base.now)).toEqual({ brief, label });
+    expect(label).toBe(planFree(brief.seed!, {
+      energy: brief.energy, complexity: brief.complexity,
+    }).label);
+    // Sur 31 jours : diversité réelle des mélanges, énergie/humeur variées.
     const day0 = Math.floor(base.now / 86400000) * 86400000;
-    const briefs = Array.from({ length: 31 }, (_, i) => chooseAutoBrief(emptyTaste(), day0 + i * 86400000).brief);
-    expect(new Set(briefs.filter((b) => !b.worldBlueprintId).map((b) => b.genre)).size).toBe(15);
-    expect(new Set(briefs.map((b) => b.worldBlueprintId).filter(Boolean)).size).toBe(16);
-    // Énergie/complexité tournantes, pas figées.
-    expect(new Set(briefs.map((b) => b.energy)).size).toBeGreaterThan(3);
-    expect(new Set(briefs.map((b) => b.complexity)).size).toBeGreaterThan(3);
-    // Ambiances variées, jamais que mélancolique.
-    expect(new Set(briefs.map((b) => b.mood)).size).toBeGreaterThan(3);
+    const days = Array.from({ length: 31 }, (_, i) => chooseAutoBrief(emptyTaste(), day0 + i * 86400000));
+    const plans = days.map((d) => planFree(d.brief.seed!, {
+      energy: d.brief.energy, complexity: d.brief.complexity,
+    }));
+    expect(new Set(plans.map((x) => x.anchorGenre)).size).toBeGreaterThanOrEqual(8);
+    expect(new Set(plans.map((x) => x.sources.map((y) => y.id).join('+'))).size)
+      .toBeGreaterThanOrEqual(20);
+    expect(new Set(days.map((d) => d.brief.energy)).size).toBeGreaterThan(3);
+    expect(new Set(plans.map((x) => x.mood)).size).toBeGreaterThan(3);
   });
 
-  it('goût : emplacement dédié, ambiance apprise pas imposée mélancolique', () => {
+  it('goût : caractéristiques gardées/jetées dans le brief, pas d’étiquette imposée', () => {
     const taste = emptyTaste();
     taste.genres.drill = { likes: 4, dislikes: 0, lanes: {}, presets: {}, bpm: 145, moods: { joyeux: 3 } };
-    expect(favouriteGenre(taste)).toBe('drill');
-    expect(tasteChoiceGenre(taste)?.genre).toBe('drill');
-    const day0 = Math.floor(base.now / 86400000) * 86400000;
-    const briefs = Array.from({ length: 32 }, (_, i) => chooseAutoBrief(taste, day0 + i * 86400000));
-    const tasteDays = briefs.filter((b) => b.label.includes('style préféré'));
-    expect(tasteDays).toHaveLength(1);
-    expect(tasteDays[0].brief.genre).toBe('drill');
-    // Ambiance apprise des beats aimés (joyeux), pas mélancolique imposée.
-    expect(tasteDays[0].brief.mood).toBe('joyeux');
-    // La rotation monde reste complète malgré l'emplacement goût.
-    expect(new Set(briefs.map((b) => b.brief.worldBlueprintId).filter(Boolean)).size).toBe(16);
+    taste.verdicts = {
+      'a@1': {
+        genre: 'drill', mood: 'joyeux', presets: [], bpm: 145, liked: true,
+        features: { energy: 0.8, complexity: 0.6, bpm: 145, swing: 52, density: 40, structure: 'song' },
+        freeSources: ['drill', 'rap-drill'],
+      },
+    };
+    const { brief, label } = chooseAutoBrief(taste, base.now);
+    expect(brief.free).toBe(true);
+    expect(brief.genre).toBe('');
+    expect(brief.taste?.free?.liked).toBeTruthy();
+    expect(brief.taste?.free?.avoid).toContain('rap-drill');
+    expect(label).not.toContain('Drill');
   });
 
-  it('pont goût : affinité Spotify/CrewOS choisit le style sans verdict fabriqué', () => {
+  it('pont goût Spotify : prior faible dans le signal libre, jamais un genre forcé', () => {
     const taste = emptyTaste();
     taste.affinities = { trap: 7.8, drill: 6.2, rnb: 4 };
     taste.moodAffinities = { 'mélancolique': 8 };
     taste.affinitySource = 'seed Spotify de premier lancement';
-    expect(tasteChoiceGenre(taste)?.genre).toBe('trap');
-    const day0 = Math.floor(base.now / 86400000) * 86400000;
-    const briefs = Array.from({ length: 32 }, (_, i) => chooseAutoBrief(taste, day0 + i * 86400000));
-    const tasteDays = briefs.filter((b) => b.label.includes('goût Spotify'));
-    expect(tasteDays).toHaveLength(1);
-    expect(tasteDays[0].brief.genre).toBe('trap');
-    expect(tasteDays[0].brief.mood).toBe('mélancolique'); // affinité d'ambiance du pont
+    const { brief } = chooseAutoBrief(taste, base.now);
+    expect(brief.free).toBe(true);
+    expect(brief.genre).toBe('');
+    expect(brief.taste?.free?.affinities?.trap).toBe(7.8);
+    expect(brief.taste?.free?.moods?.['mélancolique']).toBeGreaterThan(0);
+  });
+
+  it('verrou de style : prime sur le libre, tous les jours', () => {
+    const { brief, label } = chooseAutoBrief(emptyTaste(), base.now,
+      { subgenre: 'rap-cloud', intensity: 0.8 });
+    expect(brief.free).toBeUndefined();
+    expect(brief.subgenre).toBe('rap-cloud');
+    expect(brief.styleLocked).toBe(true);
+    expect(label).toContain('verrou');
   });
 });
 

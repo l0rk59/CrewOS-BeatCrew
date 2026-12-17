@@ -10,10 +10,9 @@
 .unified-hits small{color:#9aa4b5}
 .unified-offline{color:#8ee6b0;font-size:.85rem;border:1px solid #245c38;padding:.25rem .6rem;border-radius:999px}
 .unified-nav{flex:none;display:flex;gap:.35rem;padding:.5rem 1rem;overflow-x:auto;border-bottom:1px solid #232838}
-.unified-nav button,.unified-subnav button{white-space:nowrap;background:#12151f;color:#cfd6e4;border:1px solid #2b3247;border-radius:999px;padding:.5rem .85rem;cursor:pointer;min-height:44px}
-.unified-nav button.on,.unified-subnav button.on{background:#5b4bdb;border-color:#5b4bdb;color:#fff}
-.unified-nav button:focus-visible,.unified-subnav button:focus-visible,.unified-search input:focus-visible{outline:2px solid #8ee6b0;outline-offset:2px}
-.unified-subnav{flex:none;display:flex;gap:.35rem;padding:.45rem 1rem;overflow-x:auto;background:#0e1119}
+.unified-nav button{white-space:nowrap;background:#12151f;color:#cfd6e4;border:1px solid #2b3247;border-radius:999px;padding:.5rem .85rem;cursor:pointer;min-height:44px}
+.unified-nav button.on{background:#5b4bdb;border-color:#5b4bdb;color:#fff}
+.unified-nav button:focus-visible,.unified-search input:focus-visible{outline:2px solid #8ee6b0;outline-offset:2px}
 .unified-main{flex:1;min-height:0;overflow-y:auto;overflow-x:hidden;-webkit-overflow-scrolling:touch;touch-action:pan-y;overscroll-behavior:contain}
 @media (max-width:720px){.unified-top{padding:.5rem .7rem}}
 .unified-help-btn{min-height:44px;border-radius:999px;border:1px solid #2b3247;background:#12151f;color:#eef1f6;padding:.5rem .9rem;cursor:pointer}
@@ -30,19 +29,10 @@
 .unified-empty{padding:.8rem;color:#c7cedd}
 .unified-hits-wrap{position:absolute;z-index:50;left:0;right:0;top:calc(100% + 4px)}
 .unified-hits-wrap .unified-hits{position:static}
-@media (max-width:720px){.unified-nav,.unified-subnav{padding-inline:.6rem}.unified-help,.unified-onboarding{margin-inline:.6rem}.unified-search{min-width:180px}}
 @media (prefers-reduced-motion:reduce){.unified-shell *{scroll-behavior:auto!important;transition:none!important;animation:none!important}}
 :root{--cb-bg:#0b0e16;--cb-surface:#12151f;--cb-border:#2b3247;--cb-text:#eef1f6;--cb-muted:#c7cedd;--cb-accent:#5b4bdb;--cb-teal:#2dd4bf;--cb-gold:#f5c542;--cb-radius:16px}
-.unified-hero{margin:.8rem 1rem 0;padding:1.1rem;border:1px solid var(--cb-border);border-radius:20px;background:var(--cb-surface);display:grid;grid-template-columns:1.2fr .8fr;gap:1rem;align-items:center}
-.unified-hero h1{margin:.1rem 0 .5rem;font-size:clamp(1.35rem,3vw,2.1rem);line-height:1.15}
-.unified-hero p{color:var(--cb-muted);line-height:1.55;max-width:62ch}
-.unified-hero canvas{width:100%;height:auto;display:block}
-.unified-hero-tags{display:flex;flex-wrap:wrap;gap:.45rem;list-style:none;padding:0;margin:.7rem 0 0}
-.unified-hero-tags li{border:1px solid var(--cb-border);border-radius:999px;padding:.35rem .7rem;font-size:.85rem;color:var(--cb-text)}
-.unified-hero-bpm{font-weight:600;color:var(--cb-gold)!important}
-.unified-nav button,.unified-subnav button{transition:transform .16s ease,background .16s ease}
-.unified-nav button:active,.unified-subnav button:active{transform:scale(.97)}
-@media (max-width:820px){.unified-hero{grid-template-columns:1fr;margin-inline:.6rem}}
+.unified-nav button{transition:transform .16s ease,background .16s ease}
+.unified-nav button:active{transform:scale(.97)}
 
 .unified-skip:focus{min-height:24px;display:inline-flex;align-items:center}
 .unified-shell button{min-height:24px}
@@ -68,7 +58,7 @@
 .unified-capture-error{flex-basis:100%;margin:0;color:#ff9d9d}
 .unified-notice{flex:none;margin:.7rem 1rem 0;padding:.6rem 1rem;border:1px solid #245c38;border-radius:12px;background:#0f1a13;color:#c9f2d8}
 .unified-hits button.active{background:#1e2436}
-.unified-nav button:disabled,.unified-subnav button:disabled{opacity:.45;cursor:wait}
+.unified-nav button:disabled{opacity:.45;cursor:wait}
 @media (max-width:720px){.unified-capture,.unified-notice{margin-inline:.6rem}}
 
 /* Accessibilité liftée de CrewOS vers toute la coquille unifiée (même clé
@@ -76,12 +66,10 @@
 .unified-shell.a11y-large{font-size:112.5%}
 .unified-shell.a11y-reduce-motion *{animation:none!important;transition:none!important;scroll-behavior:auto!important}
 .unified-shell.a11y-contrast{color:#fff}
-.unified-shell.a11y-contrast .unified-top,.unified-shell.a11y-contrast .unified-nav,.unified-shell.a11y-contrast .unified-subnav{border-color:#fff}
 .unified-shell.a11y-contrast button,.unified-shell.a11y-contrast input{border-color:#fff}
 .unified-a11y{position:relative}
 .unified-a11y summary{cursor:pointer;min-height:44px;display:flex;align-items:center;padding:.5rem .9rem;border:1px solid #2b3247;border-radius:999px;background:#12151f}
 .unified-a11y label{display:flex;gap:.5rem;align-items:center;padding:.35rem .6rem;background:#151926;border:1px solid #2b3247}
-.unified-hero-tags li button{background:none;border:0;color:inherit;font:inherit;cursor:pointer;padding:0}
 
 .unified-shell input:not([type="checkbox"]):not([type="radio"]):not([type="range"]),.unified-shell select{min-height:28px}
 
@@ -91,16 +79,11 @@
    unified-main sans overflow => contenu sous le pli inatteignable.
    Ici : shell hauteur fixe 100dvh, chrome flex:none hors scroll,
    unified-main seul scroller vertical du contenu. */
-.unified-hero canvas{touch-action:pan-y}
-.unified-hero-cta{min-height:48px;margin-top:.8rem;border:0;border-radius:12px;background:#5b4bdb;color:#fff;padding:.7rem 1.2rem;font-weight:650;cursor:pointer}
-.unified-hero-cta:focus-visible{outline:3px solid #8ee6b0;outline-offset:2px}
-.unified-mobile-brand,.unified-menu-btn,.unified-menu-panel,.unified-plus-panel,
+.unified-mobile-brand,.unified-menu-btn,.unified-menu-panel,
 .unified-transport-mini,.unified-bottom-nav,.unified-help-touch{display:none}
 /* Embarqué : plus de colonne/rangée fantôme du grid BeatCrew (logo/nav absents) */
 /* Embarqué : pas de topbar interne (transport unique), pas de rangée fantôme */
 .unified-shell .app.embedded{grid-template-columns:1fr;grid-template-rows:minmax(0,1fr);grid-template-areas:'main'}
-.unified-subnav{scrollbar-width:none}
-.unified-subnav::-webkit-scrollbar{display:none}
 
 @media (max-width:820px){
   .unified-desktop-only{display:none!important}
@@ -118,7 +101,7 @@
   .unified-menu-btn{display:flex;align-items:center;justify-content:center;flex:none;width:44px;height:44px;
     border-radius:12px;border:1px solid #2b3247;background:#12151f;color:#eef1f6;font-size:1.3rem;cursor:pointer}
   .unified-menu-btn:focus-visible,.unified-bottom-nav button:focus-visible,
-  .unified-plus-panel button:focus-visible,.unified-transport-mini button:focus-visible,
+  .unified-transport-mini button:focus-visible,
   .unified-menu-panel button:focus-visible{outline:3px solid #8ee6b0;outline-offset:2px}
   /* Menu ⋯ : idée express, accessibilité, aide, Local-first */
   .unified-menu-panel{flex:none;display:flex;flex-direction:column;gap:.5rem;padding:.7rem;
@@ -129,30 +112,15 @@
   .unified-menu-a11y label{display:flex;gap:.6rem;align-items:center;min-height:44px;cursor:pointer}
   .unified-menu-local{margin:0;color:#8ee6b0;font-size:.9rem}
   /* Subnav chips scrollables dans le chrome, actif ramené en vue (JS) */
-  .unified-subnav{padding:.4rem .6rem;overflow-x:auto;-webkit-overflow-scrolling:touch}
-  .unified-subnav button{min-height:40px;padding:.4rem .8rem;flex:none}
   /* Un seul scroller vertical : les surfaces embarquées ne scrollent plus
      en interne, leur contenu grandit dans unified-main. */
   .unified-shell .app.embedded{height:auto;min-height:100%;grid-template-rows:1fr;grid-template-areas:'main'}
-  .unified-shell .app.embedded .topbar{display:none}
-  .unified-shell .app.embedded .subnav{display:none}
-  .unified-shell .app.embedded .main{overflow:visible}
+      .unified-shell .app.embedded .main{overflow:visible}
   .unified-shell .app.embedded .view.fill{height:auto}
   .unified-shell .app.embedded .roll-wrap{flex:none;height:58dvh}
   .unified-shell .crewos-scope .shell-embedded{min-height:0}
   .unified-shell .crewos-scope .embedded-bar{padding:.35rem .6rem;gap:.4rem}
   /* Accueil compact : CTA pleine largeur tôt, canvas masqué, rangées horizontales */
-  .unified-hero{margin:.6rem .6rem 0;padding:.9rem;grid-template-columns:1fr}
-  .unified-hero canvas{display:none}
-  .unified-hero h1{font-size:1.3rem}
-  .unified-hero p{margin:.3rem 0 0}
-  .unified-hero-desc-long{display:none}
-  .unified-hero-cta{display:block;width:100%;min-height:48px;margin-top:.7rem}
-  .unified-hero-tags{flex-wrap:nowrap;overflow-x:auto;-webkit-overflow-scrolling:touch;
-    padding-bottom:.3rem;scrollbar-width:none;margin-inline:-.2rem;padding-inline:.2rem}
-  .unified-hero-tags::-webkit-scrollbar{display:none}
-  .unified-hero-tags li{flex:none;padding:0}
-  .unified-hero-tags li button{min-height:40px;padding:.45rem .8rem;white-space:nowrap}
   .unified-onboarding{margin:.6rem .6rem 0;padding:.8rem;gap:.6rem}
   .unified-onboarding p{overflow-wrap:anywhere}
   .unified-onboarding-actions{display:grid;grid-template-columns:1fr 1fr;width:100%}
@@ -163,31 +131,15 @@
   /* Panneau Plus : écran plein propre qui REMPLACE le contenu (verdict
      terrain 2026-12-16 : il se superposait à l'écran Mix ouvert).
      L'écran précédent reste monté mais masqué, état et scroll intacts. */
-  .unified-shell.plus-open .unified-main,.unified-shell.plus-open .unified-subnav{display:none}
-  .unified-plus-panel{flex:1;min-height:0;display:block;background:#0e1119;
-    padding:.7rem;overflow-y:auto;overscroll-behavior:contain}
-  .unified-plus-grid{display:grid;grid-template-columns:1fr 1fr;gap:.5rem}
-  .unified-plus-grid button{display:flex;flex-direction:column;align-items:flex-start;gap:.15rem;
-    min-height:64px;padding:.6rem .8rem;border-radius:14px;border:1px solid #2b3247;
-    background:#12151f;color:#eef1f6;cursor:pointer;text-align:left}
-  .unified-plus-grid button.on{border-color:#5b4bdb;background:#1d1845}
-  .unified-plus-grid button:disabled{opacity:.45;cursor:wait}
-  .unified-plus-label{font-weight:650}
-  .unified-plus-grid small{color:#9aa4b5;line-height:1.3}
   /* Transport mini sticky (chrome flex, au-dessus de la bottom nav) */
   .unified-transport-mini{flex:none;display:flex;align-items:center;gap:.5rem;
     padding:.4rem max(.6rem,env(safe-area-inset-right)) .4rem max(.6rem,env(safe-area-inset-left));
     background:#0e1119;border-top:1px solid #232838}
-  .unified-play{flex:none;width:48px;height:48px;border-radius:50%;border:0;background:#5b4bdb;color:#fff;
-    font-size:1.05rem;cursor:pointer;display:flex;align-items:center;justify-content:center}
-  .unified-play.on{background:#2dd4bf;color:#04261d}
   .unified-transport-title{flex:1;min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;font-weight:600}
   .unified-transport-bpm{flex:none;display:flex;align-items:center;gap:.25rem;color:#9aa4b5;font-size:.8rem}
   .unified-transport-bpm input{width:52px;min-height:40px;text-align:center;border-radius:10px;
     border:1px solid #2b3247;background:#12151f;color:#eef1f6;padding:.3rem}
-  .unified-transport-seg{flex:none;display:flex;border:1px solid #2b3247;border-radius:999px;overflow:hidden}
   .unified-transport-seg button{min-height:40px;padding:.4rem .65rem;border:0;background:#12151f;color:#cfd6e4;cursor:pointer}
-  .unified-transport-seg button.on{background:#5b4bdb;color:#fff}
   /* Bottom nav 5 entrées + safe area gestuelle */
   .unified-bottom-nav{flex:none;display:flex;background:#0e1119;border-top:1px solid #232838;
     padding:0 max(.3rem,env(safe-area-inset-right)) env(safe-area-inset-bottom) max(.3rem,env(safe-area-inset-left))}
@@ -211,21 +163,15 @@
    dégradé), cibles ≥44 mobile / ≥40 desktop, focus toujours visible. */
 .daw-home{display:grid;grid-template-columns:minmax(0,1fr) 320px;gap:1rem;align-items:start;
   padding:1rem;max-width:1600px;margin:0 auto;width:100%;box-sizing:border-box}
-.daw-main{display:flex;flex-direction:column;gap:1rem;min-width:0}
 .daw-home section,.daw-crew{background:#12151f;border:1px solid #2b3247;border-radius:16px;padding:1rem}
 .daw-home h2{margin:0;font-size:1rem}
 .daw-home button{font:inherit;color:#eef1f6;cursor:pointer}
 .daw-home button:focus-visible,.unified-transport-mini button:focus-visible,
 .unified-transport-mini input:focus-visible{outline:3px solid #8ee6b0;outline-offset:2px}
 .daw-home button:hover{border-color:#5b4bdb}
-.daw-project{border-left:4px solid #5b4bdb!important}
 .daw-project-head{display:flex;gap:1rem;justify-content:space-between;flex-wrap:wrap}
 .daw-eyebrow{margin:0;color:#aeb8cc;font-size:.82rem;text-transform:uppercase;letter-spacing:.06em}
-.daw-project h1{margin:.15rem 0;font-size:clamp(1.4rem,2.6vw,2rem);line-height:1.15;overflow-wrap:anywhere}
 .daw-save{margin:0;color:#8ee6b0;font-size:.88rem}
-.daw-meta{display:grid;grid-template-columns:repeat(3,minmax(84px,auto));gap:.5rem 1.1rem;margin:0}
-.daw-meta dt{color:#aeb8cc;font-size:.75rem;text-transform:uppercase;letter-spacing:.05em}
-.daw-meta dd{margin:0;font-weight:650;font-variant-numeric:tabular-nums}
 .daw-project-actions{display:flex;gap:.5rem;flex-wrap:wrap;margin-top:.9rem}
 .daw-project-actions button{min-height:44px;padding:.55rem 1rem;border-radius:12px;border:1px solid #2b3247;background:#0e1119}
 .daw-cta{background:#5b4bdb!important;border:1px solid #5b4bdb!important;color:#fff!important;font-weight:700;
@@ -234,26 +180,6 @@
 .daw-panel-head{display:flex;align-items:center;justify-content:space-between;gap:.6rem;margin-bottom:.7rem}
 .daw-link{min-height:40px;padding:.4rem .7rem;border-radius:10px;border:1px solid #2b3247;background:#0e1119}
 .daw-empty{margin:0;color:#c7cedd;line-height:1.5}
-.daw-sections{display:flex;gap:.35rem;overflow-x:auto;padding-bottom:.3rem;scrollbar-width:thin}
-.daw-section{flex:1 1 0;min-width:82px;min-height:56px;border:0;border-radius:10px;color:#fff!important;
-  display:flex;flex-direction:column;align-items:flex-start;justify-content:center;gap:.1rem;padding:.45rem .6rem;text-align:left}
-.daw-section span{font-weight:700;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;max-width:100%}
-.daw-section small{color:#fff}
-.daw-tracks{list-style:none;margin:.6rem 0 0;padding:0;display:flex;flex-direction:column;gap:.3rem}
-.daw-track{width:100%;min-height:44px;display:flex;align-items:center;gap:.6rem;padding:.4rem .6rem;
-  border:1px solid #232838;border-radius:10px;background:#0e1119;text-align:left}
-.daw-track.on{border-color:#5b4bdb;background:#1d1845}
-.daw-track-dot{flex:none;width:12px;height:12px;border-radius:4px}
-.daw-track-name{flex:none;min-width:96px;max-width:180px;font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
-.daw-track-cells{flex:1;display:flex;gap:2px;min-width:0}
-.daw-track-cells span{flex:1;height:14px;border-radius:3px;background:#232838}
-.daw-track-state{flex:none;color:#aeb8cc;font-size:.85rem;font-variant-numeric:tabular-nums}
-.daw-tools{display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:.6rem;margin-top:.7rem}
-.daw-tools button{min-height:76px;display:flex;flex-direction:column;align-items:flex-start;gap:.15rem;
-  padding:.7rem .8rem;border:1px solid #2b3247;border-radius:14px;background:#0e1119;text-align:left}
-.daw-tool-icon{font-size:1.3rem;line-height:1;color:#2dd4bf}
-.daw-tool-label{font-weight:700}
-.daw-tools small,.daw-styles small,.daw-templates small,.daw-recents small,.daw-agent small{color:#aeb8cc;line-height:1.35}
 .daw-styles{list-style:none;margin:.7rem 0 0;padding:0;display:flex;flex-wrap:wrap;gap:.5rem}
 .daw-styles li{flex:1 1 200px}
 .daw-styles button{width:100%;min-height:56px;display:flex;flex-direction:column;align-items:flex-start;gap:.15rem;
@@ -263,8 +189,6 @@
   padding:.7rem .8rem;border:1px solid #2b3247;border-radius:14px;background:#0e1119;text-align:left}
 .daw-template-name{font-weight:700}
 .daw-template-tracks{color:#8ee6b0!important}
-.daw-first-track{margin-top:.8rem;color:#c7cedd}
-.daw-first-track summary{min-height:40px;display:flex;align-items:center;cursor:pointer;font-weight:600;color:#eef1f6}
 .daw-recents{list-style:none;margin:0;padding:0;display:grid;grid-template-columns:repeat(auto-fill,minmax(230px,1fr));gap:.6rem}
 .daw-recents button{width:100%;min-height:64px;display:flex;flex-direction:column;align-items:flex-start;gap:.2rem;
   padding:.65rem .8rem;border:1px solid #2b3247;border-radius:14px;background:#0e1119;text-align:left}
@@ -276,39 +200,27 @@
   border:1px solid #232838;border-radius:12px;background:#0e1119;text-align:left}
 .daw-avatar{flex:none;width:38px;height:38px;border-radius:50%;display:flex;align-items:center;justify-content:center;
   color:#10131c;font-weight:800;font-size:.85rem}
-.daw-agent-text{flex:1;min-width:0;display:flex;flex-direction:column}
 .daw-agent-name{font-weight:700}
 .daw-agent small{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
-.daw-agent-status{flex:none;display:flex;align-items:center;gap:.35rem;color:#aeb8cc;font-size:.82rem}
 .daw-status-dot{flex:none;width:9px;height:9px;border-radius:50%;background:#64748b;display:inline-block}
-.daw-agent-status.working{color:#8ee6b0}
-.daw-agent-status.working .daw-status-dot,.unified-transport-crew.working .daw-status-dot{background:#2dd4bf}
-@media (prefers-reduced-motion:no-preference){
-  .daw-agent-status.working .daw-status-dot{animation:daw-pulse 1.2s ease-in-out infinite}
-  @keyframes daw-pulse{50%{opacity:.35}}
-}
-.daw-crew-cta{width:100%;margin-top:.8rem}
-.daw-shortcuts{margin-top:1rem;border-top:1px solid #232838;padding-top:.7rem}
-.daw-shortcuts h3{margin:0 0 .4rem;font-size:.9rem}
-.daw-shortcuts ul{list-style:none;margin:0;padding:0;color:#c7cedd;line-height:1.9;font-size:.9rem}
-.daw-shortcuts strong{color:#eef1f6;background:#232838;border-radius:6px;padding:.1rem .4rem;font-size:.82rem}
+.unified-transport-crew.working .daw-status-dot{background:#2dd4bf}
+
 .unified-transport-extra{display:none}
 
+.unified-play{flex:none;width:48px;height:48px;border-radius:50%;border:0;background:#5b4bdb;color:#fff;font-size:1.05rem;cursor:pointer;display:flex;align-items:center;justify-content:center}
+.unified-play.on{background:#2dd4bf;color:#04261d}
+.unified-transport-seg{flex:none;display:flex;border:1px solid #2b3247;border-radius:999px;overflow:hidden}
+.unified-transport-seg button.on{background:#5b4bdb;color:#fff}
 /* PC : transport omniprésent riche en bas de coquille */
 @media (min-width:821px){
   .unified-transport-mini{flex:none;display:flex;align-items:center;gap:.7rem;
     padding:.45rem max(1rem,env(safe-area-inset-right)) calc(.45rem + env(safe-area-inset-bottom)) max(1rem,env(safe-area-inset-left));
     background:#0e1119;border-top:1px solid #232838}
-  .unified-play{flex:none;width:48px;height:48px;border-radius:50%;border:0;background:#5b4bdb;color:#fff;
-    font-size:1.05rem;cursor:pointer;display:flex;align-items:center;justify-content:center}
-  .unified-play.on{background:#2dd4bf;color:#04261d}
   .unified-transport-title{flex:0 1 320px;min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;font-weight:650}
   .unified-transport-bpm{flex:none;display:flex;align-items:center;gap:.3rem;color:#aeb8cc;font-size:.82rem}
   .unified-transport-bpm input{width:58px;min-height:40px;text-align:center;border-radius:10px;
     border:1px solid #2b3247;background:#12151f;color:#eef1f6;padding:.3rem;font-variant-numeric:tabular-nums}
-  .unified-transport-seg{flex:none;display:flex;border:1px solid #2b3247;border-radius:999px;overflow:hidden}
   .unified-transport-seg button{min-height:40px;padding:.4rem .8rem;border:0;background:#12151f;color:#cfd6e4;cursor:pointer}
-  .unified-transport-seg button.on{background:#5b4bdb;color:#fff}
   .unified-transport-extra{display:flex;align-items:center;gap:.6rem;margin-left:auto}
   .unified-transport-key{color:#aeb8cc;white-space:nowrap}
   .unified-transport-extra button{min-height:40px;padding:.4rem .8rem;border-radius:10px;
@@ -325,16 +237,11 @@
 /* Mobile : DAW natif dense, crew et cartes en rangées horizontales */
 @media (max-width:820px){
   .daw-home{grid-template-columns:minmax(0,1fr);gap:.6rem;padding:.6rem}
-  .daw-main{gap:.6rem}
   .daw-home section,.daw-crew{padding:.8rem;border-radius:14px}
   .daw-crew{position:static;order:2;max-height:none;overflow:visible}
-  .daw-meta{grid-template-columns:repeat(3,1fr);width:100%;gap:.45rem .7rem}
   .daw-project-actions{display:grid;grid-template-columns:1fr 1fr}
   .daw-project-actions .daw-cta{grid-column:1/-1;width:100%}
   .daw-project-actions button{min-height:48px}
-  .daw-track-name{min-width:76px;max-width:110px}
-  .daw-tools{grid-template-columns:repeat(3,1fr);gap:.5rem}
-  .daw-tools button{min-height:72px;padding:.6rem}
   .daw-styles{flex-wrap:nowrap;overflow-x:auto;padding-bottom:.3rem;scrollbar-width:none;margin-inline:-.2rem;padding-inline:.2rem}
   .daw-styles::-webkit-scrollbar,.daw-templates::-webkit-scrollbar,.daw-agents::-webkit-scrollbar,.daw-recents::-webkit-scrollbar{display:none}
   .daw-styles li{flex:0 0 190px}
@@ -345,14 +252,8 @@
   .daw-agents{flex-direction:row;overflow-x:auto;padding-bottom:.3rem;scrollbar-width:none}
   .daw-agents li{flex:0 0 168px}
   .daw-agent{min-height:64px;align-items:flex-start;flex-wrap:wrap}
-  .daw-agent-status{width:100%}
-  .daw-shortcuts{display:none}
-  .daw-crew-cta{min-height:52px}
 }
 @media (max-width:420px){
-  .daw-tools{grid-template-columns:repeat(2,1fr)}
-  .daw-track-cells{display:none}
-  .daw-track-name{flex:1;max-width:none}
 }
 
 /* ===== Vague UX premium : rail PC unique, hiérarchie, anti-débordement =====
@@ -363,7 +264,6 @@
    débordement horizontal (minmax(0,1fr) + overflow-x de secours). */
 :root{--cb-bg:#0a0c11;--cb-surface:#12151f;--cb-border:#262d42;--cb-text:#eef1f6;--cb-muted:#aeb8cc;--cb-accent:#5b4bdb;--cb-teal:#2dd4bf;--cb-gold:#f5c542;--cb-radius:16px}
 .unified-shell{background:#0a0c11;max-width:100vw}
-.unified-hero{background:#12151f}
 .unified-rail-brand{display:none}
 .unified-transport-step{display:none}
 @media (min-width:821px){
@@ -374,11 +274,8 @@
   .unified-search{max-width:620px}
   .unified-notice{grid-area:notice}
   .unified-menu-panel{grid-area:notice}
-  .unified-subnav-chips{grid-area:chips;background:#0d1017;border-bottom:1px solid #1c2233}
-  .unified-subnav-chips button{min-height:40px}
   .unified-main{grid-area:main;min-width:0}
   .unified-transport-mini{grid-area:transport;min-width:0}
-  .unified-plus-panel{grid-area:main;align-self:end;z-index:30}
   /* Rail : destinations verticales, sous-écrans dépliés sous l'actif */
   .unified-nav{grid-area:rail;flex-direction:column;align-items:stretch;gap:2px;
     padding:.7rem .55rem calc(.7rem + env(safe-area-inset-bottom));overflow-y:auto;overflow-x:hidden;
@@ -410,7 +307,6 @@
 }
 @media (min-width:1024px){
   .unified-shell{grid-template-columns:236px minmax(0,1fr)}
-  .unified-subnav-chips{display:none}
   .unified-rail-brand{font-size:1.35rem;padding-inline:.6rem}
   .unified-rail-brand-text{display:flex}
   .unified-nav{padding:.8rem .65rem calc(.8rem + env(safe-area-inset-bottom))}
@@ -498,8 +394,6 @@ button.crew-mini:hover{border-color:#5b4bdb}
 .unified-onboarding-steps li{flex:1 1 180px;background:#0e1119;border:1px solid #2b3247;
   border-radius:12px;padding:.6rem .8rem;color:#c7cedd;line-height:1.45}
 .unified-help h3{margin:.8rem 0 .3rem;font-size:.95rem}
-.unified-plus-head{display:flex;flex-direction:column;gap:.1rem;margin:0 0 .7rem}
-.unified-plus-head span{color:#aeb8cc;font-size:.85rem}
 /* Transport unique : encombrement calculé par largeur (rail déduit),
    secondaire masqué progressivement, jamais de débordement. */
 @media (min-width:821px){
@@ -528,5 +422,80 @@ button.crew-mini:hover{border-color:#5b4bdb}
 
 [id^=panneau-],#ab-aveugle,#ab-serie{scroll-margin-top:12px}[id^=panneau-]:focus,#ab-aveugle:focus,#ab-serie:focus{outline:3px solid #8ee6b0;outline-offset:3px}
 
-@media(max-width:820px){.daw-nouveautes{grid-template-columns:1fr 1fr}}
-.dl-banner{position:fixed;inset-inline:12px;z-index:60;bottom:calc(76px + env(safe-area-inset-bottom,0px));display:flex;flex-wrap:wrap;gap:8px;align-items:center;padding:10px 12px;border-radius:14px;background:#171a21;border:1px solid #2c313c;font-size:13px}.dl-banner button{min-width:40px;min-height:40px}.dl-progress{flex:1 1 100%;height:8px;border-radius:99px;background:#232838;overflow:hidden}.dl-progress>span{display:block;height:100%;background:#2dd4bf}@media(max-width:820px){.dl-banner{bottom:calc(132px + env(safe-area-inset-bottom,0px));inset-inline:8px}}
+.dl-banner{display:flex;flex-wrap:wrap;gap:8px;align-items:center;padding:10px 12px;border-radius:14px;background:#171a21;border:1px solid #2c313c;font-size:13px}.dl-banner button{min-width:40px;min-height:40px}.dl-progress{flex:1 1 100%;height:8px;border-radius:99px;background:#232838;overflow:hidden}.dl-progress>span{display:block;height:100%;background:#2dd4bf}
+
+/* ===== Refonte A (2026-12-17) : 5 onglets, listes groupées, zéro chip ===== */
+.unified-shell button{min-height:40px}
+.unified-shell summary{min-height:40px}
+.unified-shell input:not([type="checkbox"]):not([type="radio"]):not([type="range"]),.unified-shell select{min-height:40px}
+.unified-top{flex-wrap:nowrap;gap:.6rem}
+.unified-mobile-brand{display:flex;align-items:center;gap:.5rem;min-width:0;flex:0 1 auto}
+.unified-list-btn{flex:none;width:44px;height:44px;border-radius:12px;border:1px solid #2b3247;background:#12151f;color:#eef1f6;font-size:1.1rem;cursor:pointer}
+.unified-brand-text{display:flex;flex-direction:column;min-width:0;line-height:1.15}
+.unified-brand-text strong{white-space:nowrap;overflow:hidden;text-overflow:ellipsis;font-size:1rem}
+.unified-brand-text small{color:#aeb8cc;font-size:.74rem;white-space:nowrap}
+.unified-search{flex:1;min-width:0}
+.unified-search input{min-height:44px}
+.tab-list{max-width:860px;margin:0 auto;padding:1rem;width:100%;box-sizing:border-box}
+.tab-list-head h1{margin:0;font-size:1.45rem}
+.tab-list-head p{margin:.2rem 0 .8rem;color:#aeb8cc}
+.tab-list-head input{width:100%;min-height:48px;padding:.6rem .9rem;border-radius:12px;border:1px solid #2b3247;background:#12151f;color:#eef1f6;box-sizing:border-box}
+.tab-group{margin-top:1.1rem}
+.tab-group h2{margin:0 0 .45rem;font-size:.82rem;text-transform:uppercase;letter-spacing:.07em;color:#aeb8cc}
+.tab-group ul{list-style:none;margin:0;padding:0;border:1px solid #232838;border-radius:14px;overflow:hidden;background:#12151f}
+.tab-group li+li{border-top:1px solid #1c2233}
+.tab-group button{width:100%;min-height:56px;display:flex;align-items:center;gap:.7rem;padding:.55rem .9rem;border:0;background:transparent;color:#eef1f6;text-align:left;cursor:pointer;font:inherit}
+.tab-group button:hover{background:#151926}
+.tab-group button.on{background:#1d1845;box-shadow:inset 3px 0 0 #5b4bdb}
+.tab-group button:disabled{opacity:.45;cursor:wait}
+.tab-group button:focus-visible,.unified-list-btn:focus-visible,.tab-list-head input:focus-visible{outline:3px solid #8ee6b0;outline-offset:-3px}
+.tab-row-text{flex:1;min-width:0;display:flex;flex-direction:column;gap:.1rem}
+.tab-row-label{font-weight:650;overflow-wrap:anywhere}
+.tab-row-text small{color:#aeb8cc;line-height:1.3;overflow-wrap:anywhere}
+.tab-row-chevron{flex:none;color:#aeb8cc;font-size:1.3rem}
+.tab-list-empty{color:#c7cedd;line-height:1.5}
+.daw-home{display:flex;flex-direction:column;max-width:880px}
+.daw-home>section,.daw-home>details{background:#12151f;border:1px solid #2b3247;border-radius:16px;padding:1rem}
+.daw-listen{border-left:4px solid #2dd4bf!important}
+.daw-listen h1{margin:.15rem 0;font-size:clamp(1.35rem,3vw,1.9rem);line-height:1.15;overflow-wrap:anywhere}
+.daw-agents-compact{flex-direction:row;flex-wrap:wrap;overflow:visible}
+.daw-agents-compact li{flex:1 1 118px}
+.daw-agents-compact .daw-agent{min-height:48px}
+.daw-fold>summary{min-height:48px;display:flex;align-items:center;cursor:pointer;font-weight:700;font-size:1rem}
+.daw-fold h2{margin:.9rem 0 .2rem}
+.auto-crew-banner{margin:.6rem auto 0;max-width:880px;width:calc(100% - 1.2rem);box-sizing:border-box}
+.dl-banner{position:static;margin:.6rem auto 0;max-width:880px;width:calc(100% - 1.2rem);box-sizing:border-box}
+.unified-hearing-banner{margin:.6rem auto 0!important;max-width:880px;width:calc(100% - 1.2rem);box-sizing:border-box}
+.unified-rail-group-label{margin:.55rem .65rem .2rem;font-size:.7rem;text-transform:uppercase;letter-spacing:.07em;color:#aeb8cc}
+@media (max-width:820px){
+  .unified-mobile-brand{max-width:44%}
+  .unified-brand-text small{display:none}
+  .unified-shell:not(.transport-on) .unified-transport-mini{display:none}
+  .unified-transport-mini{border-top:1px solid #232838}
+  .unified-bottom-nav{border-top:0}
+  .daw-home{padding:.6rem}
+  .daw-styles{flex-wrap:wrap;overflow:visible;margin-inline:0;padding-inline:0}
+  .daw-styles li{flex:1 1 150px}
+  .daw-templates{display:grid;overflow:visible}
+  .daw-templates li{flex:none}
+  .daw-recents{display:grid;overflow:visible}
+  .daw-recents li{flex:none}
+  .tab-list{padding:.8rem .6rem 1.2rem}
+  .ux-jump{flex-wrap:wrap;overflow:visible}
+}
+@media (min-width:821px){
+  .unified-shell{grid-template-rows:auto auto minmax(0,1fr) auto;grid-template-areas:'rail top' 'rail notice' 'rail main' 'rail transport'}
+  .unified-list-btn{display:none}
+  .unified-mobile-brand{flex:none}
+}
+@media (min-width:821px) and (max-width:1023px){
+  .unified-shell{grid-template-columns:76px minmax(0,1fr)}
+  .unified-subnav-rail{display:none}
+  .unified-list-btn{display:flex;align-items:center;justify-content:center}
+}
+@media (min-width:1024px){
+  .unified-shell{grid-template-columns:252px minmax(0,1fr)}
+  .unified-subnav-rail{display:flex;flex-direction:column;gap:2px;overflow:visible;margin:0 0 .3rem 1.55rem;padding:0;background:transparent}
+}
+.cv-advanced-genre{border:1px solid #2b3247;border-radius:12px;padding:.4rem .8rem;margin:.6rem 0}
+.cv-advanced-genre>summary{min-height:48px;display:flex;align-items:center;cursor:pointer;font-weight:650}
