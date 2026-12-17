@@ -10,7 +10,8 @@ import { useBanks } from '../ui/hooks';
 import { confirmAction, openExternal } from '../platform';
 import { CONTENT_PACKS, TIER_LABELS, tierBytes, type ContentPack } from './catalog';
 import {
-  downloadAndInstallPack, importPackFolder, importPackZip, storageEstimate,
+  downloadAndInstallPack, importAnything, importPackFolder, importPackZip,
+  recalibrateInstalledPack, storageEstimate, summarizeImport,
   type PackInstallResult, type PackProgress,
 } from './download';
 
@@ -25,6 +26,7 @@ const PHASE_LABELS: Record<PackProgress['phase'], string> = {
   extraction: 'extraction',
   indexation: 'indexation des instruments',
   verification: 'vérification des samples',
+  calibration: 'calibration des niveaux (mesure des samples)',
   installation: 'installation',
   termine: 'terminé',
 };
@@ -73,6 +75,62 @@ export function PacksPanel() {
 
   const onProgress = (pack: ContentPack) => (p: PackProgress) =>
     setProgress((prev) => ({ ...prev, [pack.id]: p }));
+
+  // Import universel 1 tap : zip, dossier, SFZ+WAV en vrac, samples
+  // seuls, SF2/SF3 — détection automatique, zéro formulaire. En cas
+  // d'échec, la sélection est gardée en mémoire : « Réessayer »
+  // reprend sans re-choisir les fichiers (reprise après interruption).
+  const anyInput = useRef<HTMLInputElement>(null);
+  const anyFolderInput = useRef<HTMLInputElement>(null);
+  const [anyProgress, setAnyProgress] = useState<PackProgress | null>(null);
+  const [anyBusy, setAnyBusy] = useState(false);
+  const [retryFiles, setRetryFiles] = useState<File[] | null>(null);
+
+  const runUniversal = async (files: File[]) => {
+    if (!files.length) return;
+    setAnyBusy(true);
+    setAnyProgress(null);
+    const ctrl = new AbortController();
+    abortRef.current = ctrl;
+    try {
+      const result = await importAnything(files, setAnyProgress, ctrl.signal);
+      toast(summarizeImport(result), result.errors.length && !result.installed.length ? 'error' : undefined);
+      setRetryFiles(result.errors.length ? files : null);
+    } catch (e) {
+      const aborted = e instanceof DOMException && e.name === 'AbortError';
+      toast(
+        aborted
+          ? 'Import annulé. Rien de partiel n’a été installé ; réimporter le même fichier reprend proprement.'
+          : `Import impossible : ${e instanceof Error ? e.message : String(e)}`,
+        'error',
+      );
+      setRetryFiles(aborted ? null : files);
+    } finally {
+      setAnyBusy(false);
+      abortRef.current = null;
+    }
+  };
+
+  const recalibrate = async (pack: ContentPack) => {
+    setBusyId(pack.id);
+    const ctrl = new AbortController();
+    abortRef.current = ctrl;
+    try {
+      const r = await recalibrateInstalledPack(pack.id, onProgress(pack), ctrl.signal);
+      setReports((prev) => ({ ...prev, [pack.id]: r }));
+      toast(
+        `${pack.name} : niveaux re-mesurés sur les samples installés, ${r.calibrated ?? 0} instruments calibrés` +
+        `${r.unmeasured ? `, ${r.unmeasured} non mesurables en WAV (niveau générique)` : ''}. ` +
+        'Les verrous manuels éventuels sont respectés.',
+      );
+    } catch (e) {
+      const aborted = e instanceof DOMException && e.name === 'AbortError';
+      toast(aborted ? 'Recalibration annulée, niveaux inchangés.' : `Recalibration impossible : ${e instanceof Error ? e.message : String(e)}`, 'error');
+    } finally {
+      setBusyId(null);
+      abortRef.current = null;
+    }
+  };
 
   const remove = async (pack: ContentPack, bankId: string) => {
     if (!confirmAction(`Retirer « ${pack.name} » de cet appareil ? Les fichiers du pack sont supprimés, les pistes qui l’utilisent reprendront leur son BeatCrew.`)) return;
@@ -125,6 +183,61 @@ export function PacksPanel() {
           if (files.length && pack) void run(pack, (signal) => importPackFolder(pack, files, onProgress(pack), signal));
         }}
       />
+      <div
+        className="col" style={{ gap: 6, border: '1px dashed var(--border, #444)', borderRadius: 8, padding: 10 }}
+        onDragOver={(e) => e.preventDefault()}
+        onDrop={(e) => {
+          e.preventDefault();
+          void runUniversal([...e.dataTransfer.files]);
+        }}
+      >
+        <strong>Importer en 1 tap, sans te poser de question</strong>
+        <span className="small muted">
+          Choisis ce que tu as téléchargé — zip VSCO2/VCSL/Karoryfer, dossier dézippé,
+          fichiers .sfz + WAV en vrac, samples seuls ou banque .sf2/.sf3 — ou dépose-le ici.
+          L’app détecte le contenu, reconnaît les instruments (confiance affichée), calibre
+          les niveaux en mesurant les samples, et les agents s’en servent. Rien à régler.
+        </span>
+        <input
+          ref={anyInput} type="file" multiple hidden aria-label="Importer un pack ou des samples"
+          accept=".zip,.sfz,.sf2,.sf3,.wav,.flac,.ogg,.mp3,.aif,.aiff"
+          onChange={(e) => {
+            const files = [...(e.target.files ?? [])];
+            e.target.value = '';
+            void runUniversal(files);
+          }}
+        />
+        <input
+          ref={anyFolderInput} type="file" hidden aria-label="Importer un dossier de pack"
+          {...({ webkitdirectory: '' } as Record<string, string>)}
+          onChange={(e) => {
+            const files = [...(e.target.files ?? [])];
+            e.target.value = '';
+            void runUniversal(files);
+          }}
+        />
+        <div className="row wrap" style={{ gap: 8, alignItems: 'center' }}>
+          <button type="button" className="btn small accent" disabled={anyBusy || busyId !== null} onClick={() => anyInput.current?.click()}>
+            {anyBusy ? `${PHASE_LABELS[anyProgress?.phase ?? 'indexation']}…` : 'Importer (détection automatique)'}
+          </button>
+          <button type="button" className="btn small ghost" disabled={anyBusy || busyId !== null} onClick={() => anyFolderInput.current?.click()}>
+            Importer un dossier
+          </button>
+          {anyBusy && (
+            <button type="button" className="btn small ghost" onClick={() => abortRef.current?.abort()}>
+              Annuler
+            </button>
+          )}
+          {!anyBusy && retryFiles && (
+            <button type="button" className="btn small ghost" onClick={() => void runUniversal(retryFiles)}>
+              Réessayer la même sélection
+            </button>
+          )}
+          {anyBusy && anyProgress?.current && (
+            <span className="small muted">{anyProgress.current.split('/').pop()}</span>
+          )}
+        </div>
+      </div>
       {CONTENT_PACKS.map((pack) => {
         const installedBank = bankList.find((b) => b.packId === pack.id);
         const p = progress[pack.id];
@@ -145,9 +258,16 @@ export function PacksPanel() {
             {installedBank ? (
               <div className="row wrap" style={{ gap: 8, alignItems: 'center' }}>
                 <span className="small">
-                  ✅ Installé ({fmt(installedBank.size)}, {installedBank.presets.length} instruments) — les agents s’en servent.
+                  ✅ Installé ({fmt(installedBank.size)}, {installedBank.presets.length} instruments) — les agents s’en servent en priorité.
                   {report?.missingSamples ? ` ${report.missingSamples} samples manquants signalés à l’installation.` : ''}
+                  {report?.meanConfidence !== undefined ? ` Mapping reconnu à ${Math.round(report.meanConfidence * 100)} % en moyenne.` : ''}
+                  {report?.calibrated !== undefined ? ` Niveaux calibrés par mesure : ${report.calibrated} instruments${report.unmeasured ? `, ${report.unmeasured} non mesurables en WAV` : ''}.` : ''}
                 </span>
+                {pack.format === 'sfz' && (
+                  <button type="button" className="btn small ghost" disabled={busyId !== null} onClick={() => void recalibrate(pack)}>
+                    {busy ? `${PHASE_LABELS[p?.phase ?? 'calibration']}…` : 'Recalibrer les niveaux'}
+                  </button>
+                )}
                 <button type="button" className="btn small ghost" disabled={busyId !== null} onClick={() => void remove(pack, installedBank.id)}>
                   Retirer
                 </button>
