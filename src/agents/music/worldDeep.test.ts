@@ -149,16 +149,22 @@ describe('critique adverse : veto borné branché dans produceBeat', () => {
   it('produceBeat : arrangement figé mesuré → veto journalisé, une seule relance, prise finale livrée', async () => {
     // Le tournoi borné corrige ce cas au stade notes, le veto ne se
     // déclenche plus sur la prise par défaut. On teste donc le mécanisme
-    // veto sur la première prise (tournoi désactivé) — graine 3 : le chantier vécu réel (pocket réparé,
-    // interprétation) a réparé l'ancienne graine 27 (plus de veto).
+    // veto sur la première prise (tournoi désactivé) — graine 49.
+    // Recalibrage anti-cartoon (2026-12-17) : la graine 3 ne déclenche
+    // plus le veto parce que l'arrangement y est désormais mesuré à
+    // 85/100 (mouvement du groove dans la zone saine 20-60 %, densité
+    // retenue mais vivante) : comportement adulte voulu, pas un défaut
+    // à corriger. Le seuil du garde-fou (arrangement < 35) est inchangé
+    // et tire toujours, ex. graine 49 : arrangement 30/100 mesuré sur la
+    // première prise, veto + une relance, tournoi actif = réparé.
     const repaired = await produceBeat(
-      { genre: 'boombap', mood: '', structure: 'loop', sampling: 'off', complexity: 0.5, energy: 0.5, seed: 3, prompt: '' },
+      { genre: 'boombap', mood: '', structure: 'loop', sampling: 'off', complexity: 0.5, energy: 0.5, seed: 49, prompt: '' },
       ctx(),
     );
     expect(repaired.crew?.veto?.active).toBe(false);
     const logs: string[] = [];
     const project = await produceBeat(
-      { genre: 'boombap', mood: '', structure: 'loop', sampling: 'off', complexity: 0.5, energy: 0.5, seed: 3, prompt: '', tournament: false },
+      { genre: 'boombap', mood: '', structure: 'loop', sampling: 'off', complexity: 0.5, energy: 0.5, seed: 49, prompt: '', tournament: false },
       { log: (_agent: string, _kind: string, message: string) => { logs.push(message); }, samples: new SampleStore() } as never,
     );
     expect(logs.some((l) => /Veto critique borné/.test(l))).toBe(true);
@@ -204,7 +210,7 @@ describe('évidence externe + verdict veto persistés dans le projet', () => {
 
   it('verdict veto persisté dans crew, survit au round-trip, formes bornées à l’import', async () => {
     const project = await produceBeat(
-      { genre: 'boombap', mood: '', structure: 'loop', sampling: 'off', complexity: 0.5, energy: 0.5, seed: 3, prompt: '', tournament: false },
+      { genre: 'boombap', mood: '', structure: 'loop', sampling: 'off', complexity: 0.5, energy: 0.5, seed: 49, prompt: '', tournament: false },
       ctx(),
     );
     const veto = project.crew!.veto!;

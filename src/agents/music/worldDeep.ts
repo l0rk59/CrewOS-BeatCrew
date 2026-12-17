@@ -704,10 +704,13 @@ export function applyWorldDeep(
       void out;
     }
 
-    // -- doublure arpège seulement au sommet (lift), sinon silence
+    // -- doublure arpège seulement au sommet (lift), sinon silence.
+    // Plafond 84 (audit v3 : +12 plafonné à 108, arpège qanun mesuré
+    // 81-91) : les notes qui dépasseraient se taisent au lieu de
+    // changer de classe de hauteur.
     if (arpTrack && densityF > 0.72) {
-      notes[arpTrack.id] = melodyAll.filter((_, i) => i % 2 === 0)
-        .map((n) => ({ ...n, pitch: Math.min(108, n.pitch + 12), vel: n.vel * 0.38 }));
+      notes[arpTrack.id] = melodyAll.filter((n, i) => i % 2 === 0 && n.pitch + 12 <= 84)
+        .map((n) => ({ ...n, pitch: n.pitch + 12, vel: n.vel * 0.38 }));
     }
 
     microtonalNotes += Object.values(notes).flat().filter((n) => Math.abs(n.cents ?? 0) >= 40).length;
