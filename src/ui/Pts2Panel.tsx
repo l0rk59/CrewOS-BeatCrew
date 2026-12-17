@@ -1,0 +1,455 @@
+// Surfaces points 1-4 (2026-12-17) : album automatique, fusion de genres
+// au curseur, téléphone comme instrument, voix fredonnée / rythme tapé.
+// Automatique partout : un geste lance, les agents décident du reste ;
+// chaque réglage reste touchable. Mobile et PC : même grille responsive.
+import { useEffect, useRef, useState } from 'react';
+import { GENRES } from '../agents/genres';
+import type { Brief } from '../agents/types';
+import { engine } from '../audio/engine/engine';
+import {
+  applyHumToProject, applyTapToProject, humToMelody, tapsToBeat, type TapHit,
+} from '../audio/hum-tap';
+import { decodeAudioFile, MicRecorder } from '../audio/io';
+import {
+  sensorAvailability, SensorInstrument, tiltPitch, type TiltParams,
+} from '../audio/sensors';
+import { pickFile } from '../platform';
+import { generateAlbum, generateBeat, openStoredProject, stopCrew } from '../state/session';
+import { useStore } from '../state/store';
+import { ALL_MUSIC_BLUEPRINTS } from '../unified/musicBlueprints';
+import './pts2.css';
+
+interface Props {
+  genre: string;
+  mood: string;
+  energy: number;
+  complexity: number;
+}
+
+function DosageSlider(props: {
+  labelA: string; labelB: string; mix: number; onChange: (mix: number) => void;
+}) {
+  const pctB = Math.round(props.mix * 100);
+  return (
+    <div className="slider pts2-dosage">
+      <span>{props.labelA} {100 - pctB} %</span>
+      <input
+        type="range" min={0} max={1} step={0.05} value={props.mix}
+        onChange={(e) => props.onChange(+e.target.value)}
+        aria-label={`Dosage ${props.labelA} / ${props.labelB}`}
+        aria-valuetext={`${100 - pctB} % ${props.labelA}, ${pctB} % ${props.labelB}`}
+      />
+      <span className="val">{props.labelB} {pctB} %</span>
+    </div>
+  );
+}
+
+export function Pts2Panel({ genre, mood, energy, complexity }: Props) {
+  const busy = useStore((s) => s.busy);
+  const busyLabel = useStore((s) => s.busyLabel);
+  const project = useStore((s) => s.project);
+  const patternId = useStore((s) => s.patternId);
+  const [message, setMessage] = useState('');
+
+  // ---- fusion
+  const [fusionSource, setFusionSource] = useState('world:flamenco-celtique-balkan');
+  const [fusionMix, setFusionMix] = useState(0.6);
+
+  // ---- album
+  const [albumCount, setAlbumCount] = useState(0); // 0 = auto (agents)
+  const [albumFusion, setAlbumFusion] = useState(false);
+  const [albumTracks, setAlbumTracks] = useState<Array<{ id: string; name: string; role: string; saved: boolean }>>([]);
+  const startAlbum = async () => {
+    setAlbumTracks([]);
+    const result = await generateAlbum({
+      genre, mood, energy, complexity,
+      ...(albumCount ? { trackCount: albumCount } : {}),
+      // Extension récursive : l'album entier dans la fusion dosée ci-contre.
+      ...(albumFusion ? {
+        fusion: fusionSource.startsWith('world:')
+          ? { worldBlueprintId: fusionSource.slice(6), mix: fusionMix }
+          : { genreB: fusionSource, mix: fusionMix },
+      } : {}),
+    });
+    if (result) {
+      setAlbumTracks(result.tracks);
+      setMessage(`Album « ${result.title} » prêt : ${result.tracks.length} titres dans Mes projets, le premier joue. Garde, retouche ou jette titre par titre.`);
+    }
+  };
+
+  const fusionLabelB = fusionSource.startsWith('world:')
+    ? ALL_MUSIC_BLUEPRINTS.find((b) => b.id === fusionSource.slice(6))?.name ?? 'Monde'
+    : GENRES.find((g) => g.id === fusionSource)?.name ?? fusionSource;
+  const genreLabel = GENRES.find((g) => g.id === genre)?.name ?? genre;
+  const startFusion = () => {
+    const brief: Brief = {
+      genre, mood, structure: 'song', sampling: 'auto', energy, complexity,
+      fusion: fusionSource.startsWith('world:')
+        ? { worldBlueprintId: fusionSource.slice(6), mix: fusionMix }
+        : { genreB: fusionSource, mix: fusionMix },
+    };
+    void generateBeat(brief);
+  };
+
+  // ---- téléphone-instrument
+  const [sensorOn, setSensorOn] = useState(false);
+  const [sensorMode, setSensorMode] = useState<'kit' | 'melodie'>('kit');
+  const [tilt, setTilt] = useState<TiltParams | null>(null);
+  const [hits, setHits] = useState(0);
+  const [gestureRec, setGestureRec] = useState(false);
+  const gestureTapsRef = useRef<TapHit[]>([]);
+  const gestureRecRef = useRef(false);
+  const sensorRef = useRef<SensorInstrument | null>(null);
+  const modeRef = useRef(sensorMode);
+  useEffect(() => { modeRef.current = sensorMode; }, [sensorMode]);
+  const tiltRef = useRef<TiltParams | null>(null);
+
+  const playShake = (velocity: number) => {
+    const p = useStore.getState().project;
+    setHits((h) => h + 1);
+    if (gestureRecRef.current) {
+      gestureTapsRef.current = [...gestureTapsRef.current.slice(-63), { t: performance.now(), velocity }];
+    }
+    if (modeRef.current === 'melodie') {
+      const track = p.tracks.find((t) => t.role === 'melody') ?? p.tracks.find((t) => t.kind === 'synth');
+      if (track) void engine.preview(track, tiltPitch(p.key, tiltRef.current?.degree ?? 3), velocity, 0.6);
+    } else {
+      const kit = p.tracks.filter((t) => t.kind === 'drum');
+      const track = kit[hits % Math.max(1, kit.length)] ?? kit[0];
+      if (track) void engine.preview(track, 60, velocity, 0.4);
+    }
+  };
+  const playShakeRef = useRef(playShake);
+  useEffect(() => { playShakeRef.current = playShake; });
+
+  const ensureSensor = (): SensorInstrument => {
+    sensorRef.current ??= new SensorInstrument({
+      onShake: (hit) => playShakeRef.current(hit.velocity),
+      onTilt: (params) => {
+        tiltRef.current = params;
+        setTilt(params);
+        engine.setLiveTilt(params.filter01, params.pan);
+      },
+      onError: (m) => setMessage(m),
+    });
+    return sensorRef.current;
+  };
+
+  const toggleSensors = async () => {
+    const sensor = ensureSensor();
+    if (sensorOn) {
+      sensor.stop();
+      engine.setLiveTilt(null);
+      setSensorOn(false);
+      setTilt(null);
+      setMessage('Capteurs coupés, filtre/pan revenus au neutre.');
+      return;
+    }
+    const ok = await sensor.start();
+    setSensorOn(ok);
+    if (ok) {
+      setMessage('Téléphone-instrument actif : secoue pour frapper, penche en avant/arrière pour le filtre, gauche/droite pour le pan et la hauteur. À valider sur ton Xiaomi : seuils et latence réels.');
+    }
+  };
+
+  useEffect(() => () => {
+    sensorRef.current?.stop();
+    engine.setLiveTilt(null);
+  }, []);
+
+  const availability = typeof window !== 'undefined' ? sensorAvailability() : null;
+
+  // ---- fredonné / tapé
+  const [recording, setRecording] = useState(false);
+  const [humBusy, setHumBusy] = useState('');
+  const recorderRef = useRef<MicRecorder | null>(null);
+  const [taps, setTaps] = useState<TapHit[]>([]);
+  const [tapMessage, setTapMessage] = useState('');
+  const [humNotes, setHumNotes] = useState<import('../core/types').Note[]>([]);
+
+  const applyHum = async (audio: Parameters<typeof humToMelody>[0]) => {
+    const p = useStore.getState().project;
+    const hum = humToMelody(audio, { bpm: p.bpm, key: p.key });
+    if (!hum.notes.length) {
+      setMessage(hum.message);
+      return;
+    }
+    const applied = applyHumToProject(p, patternId, hum.notes);
+    setHumNotes(hum.notes);
+    useStore.getState().replaceProject(applied.project);
+    setMessage(`${hum.message} Posée sur « ${applied.trackName} » du pattern courant (annulable). Lance la lecture pour l’entendre dans le beat.`);
+  };
+
+  const toggleHumRecord = async () => {
+    if (recording) {
+      const recorder = recorderRef.current;
+      recorderRef.current = null;
+      setRecording(false);
+      if (!recorder) return;
+      setHumBusy('Transcription du fredonnement…');
+      try {
+        await applyHum(await recorder.stop());
+      } catch (e) {
+        setMessage((e as Error).message);
+      } finally {
+        setHumBusy('');
+      }
+      return;
+    }
+    if (!MicRecorder.supported()) {
+      setMessage('Micro non disponible ici : importe un fichier audio fredonné à la place.');
+      return;
+    }
+    const recorder = new MicRecorder();
+    recorder.maxDurationSec = 30;
+    recorder.onMaxDuration = () => void toggleHumRecord();
+    try {
+      await recorder.start();
+      recorderRef.current = recorder;
+      setRecording(true);
+      setMessage('Fredonne ta mélodie (une seule voix, sans paroles à transcrire : seule la hauteur est lue), puis appuie sur Arrêter.');
+    } catch (e) {
+      setMessage((e as Error).message);
+    }
+  };
+
+  const importHum = async () => {
+    const files = await pickFile('audio/*,.wav,.mp3,.ogg,.flac,.m4a');
+    if (!files[0]) return;
+    setHumBusy('Transcription du fichier…');
+    try {
+      await applyHum(await decodeAudioFile(files[0]));
+    } catch (e) {
+      setMessage((e as Error).message);
+    } finally {
+      setHumBusy('');
+    }
+  };
+
+  const tapPad = (e: React.PointerEvent) => {
+    const velocity = e.pressure > 0 && e.pressure !== 0.5 ? e.pressure : undefined;
+    setTaps((prev) => [...prev.slice(-63), { t: performance.now(), velocity }]);
+  };
+
+  const applyTaps = () => {
+    const result = tapsToBeat(taps);
+    if (!Object.keys(result.byRole).length) {
+      setTapMessage(result.message);
+      return;
+    }
+    const p = useStore.getState().project;
+    const applied = applyTapToProject(p, patternId, result);
+    useStore.getState().replaceProject(applied.project);
+    setTapMessage(`${result.message}${applied.missingRoles.length ? ` Voix absentes du kit actuel : ${applied.missingRoles.join(', ')} (frappes non posées).` : ''} (annulable)`);
+    setTaps([]);
+  };
+
+  return (
+    <section className="pts2" aria-label="Album, fusion, téléphone-instrument, fredonné et tapé">
+      <div className="pts2-grid">
+        <article className="card pts2-card">
+          <h3>Album complet automatique</h3>
+          <p className="tiny muted">
+            8 à 12 titres cohérents décidés seuls : arc ouverture → sommets → interludes →
+            clôture, même univers ({genreLabel}, {mood}), tonique commune, chaque titre
+            produit puis sauvegardé dans Mes projets. Le premier s’ouvre et joue.
+          </p>
+          <div className="row wrap" role="group" aria-label="Nombre de titres">
+            <button className={`chip ${albumCount === 0 ? 'on' : ''}`} aria-pressed={albumCount === 0} onClick={() => setAlbumCount(0)}>Auto (agents)</button>
+            {[8, 10, 12].map((n) => (
+              <button key={n} className={`chip ${albumCount === n ? 'on' : ''}`} aria-pressed={albumCount === n} onClick={() => setAlbumCount(n)}>{n} titres</button>
+            ))}
+            <button className={`chip ${albumFusion ? 'on' : ''}`} aria-pressed={albumFusion} onClick={() => setAlbumFusion(!albumFusion)}>
+              Album en fusion {genreLabel} × {fusionLabelB} ({Math.round(fusionMix * 100)} %)
+            </button>
+          </div>
+          {busy ? (
+            <button className="btn danger" onClick={() => stopCrew()}>
+              <span className="spinner" /> Arrêter — {busyLabel || 'équipe au travail'}
+            </button>
+          ) : (
+            <button className="btn primary" onClick={() => void startAlbum()}>Fabriquer l’album</button>
+          )}
+          <p className="tiny muted">Durée : un vrai morceau complet par titre, selon l’appareil. Les titres déjà faits restent sauvegardés si tu arrêtes.</p>
+          {albumTracks.length > 0 && (
+            <ol className="pts2-tracklist">
+              {albumTracks.map((t) => (
+                <li key={t.id}>
+                  <button className="chip" disabled={!t.saved} onClick={() => void openStoredProject(t.id)} title={t.saved ? 'Ouvrir ce titre' : 'Non sauvegardé'}>
+                    {t.name.replace(/^.*— /, '')} · {t.role}{t.saved ? '' : ' (non sauvegardé)'}
+                  </button>
+                </li>
+              ))}
+            </ol>
+          )}
+        </article>
+
+        <article className="card pts2-card">
+          <h3>Fusion de genres au curseur</h3>
+          <p className="tiny muted">
+            {genreLabel} × une autre source, dosée. Genre × genre : profils interpolés
+            (tempo, batterie, gammes, mix). Monde × genre (flamenco×trap, raga×drill) :
+            le système monde porte échelle/cycle/forme, le kit {genreLabel} revient en
+            densité dosée dessous.
+          </p>
+          <div className="field">
+            <label htmlFor="pts2-fusion-source">Seconde source</label>
+            <select id="pts2-fusion-source" value={fusionSource} onChange={(e) => setFusionSource(e.target.value)}>
+              <optgroup label="Musique du monde (blueprints profonds)">
+                {ALL_MUSIC_BLUEPRINTS.map((b) => (
+                  <option key={b.id} value={`world:${b.id}`}>{b.name}</option>
+                ))}
+              </optgroup>
+              <optgroup label="Genres">
+                {GENRES.filter((g) => g.id !== genre).map((g) => (
+                  <option key={g.id} value={g.id}>{g.name}</option>
+                ))}
+              </optgroup>
+            </select>
+          </div>
+          <div className="row wrap" role="group" aria-label="Fusions toutes prêtes">
+            {[
+              { label: 'Flamenco × trap', source: 'world:flamenco-celtique-balkan', mix: 0.6 },
+              { label: 'Raga × drill', source: 'world:inde', mix: 0.6 },
+              { label: 'Maqâm × trap', source: 'world:maghreb-levant', mix: 0.55 },
+              { label: 'Afrobeats × trap', source: 'afrobeats', mix: 0.5 },
+            ].map((preset) => (
+              <button key={preset.label} className="chip" onClick={() => { setFusionSource(preset.source); setFusionMix(preset.mix); }}>
+                {preset.label}
+              </button>
+            ))}
+          </div>
+          <DosageSlider labelA={genreLabel} labelB={fusionLabelB} mix={fusionMix} onChange={setFusionMix} />
+          <button className="btn primary" disabled={busy} onClick={startFusion}>
+            Générer la fusion {genreLabel} × {fusionLabelB}
+          </button>
+          <p className="tiny muted">Aussi au prompt : « flamenco × trap », « drill + raga 70 % ».</p>
+        </article>
+
+        <article className="card pts2-card">
+          <h3>Téléphone comme instrument</h3>
+          <p className="tiny muted">
+            Secousse = frappe, inclinaison avant/arrière = filtre master,
+            gauche/droite = pan + hauteur dans la gamme du projet.
+            {availability?.status === 'unavailable'
+              ? ` Ici : ${availability.reason}`
+              : ' Capteurs exposés ici ; seuils et latence à valider sur ton Xiaomi dans l’app installée.'}
+          </p>
+          <div className="row wrap" role="group" aria-label="Mode de frappe">
+            <button className={`chip ${sensorMode === 'kit' ? 'on' : ''}`} aria-pressed={sensorMode === 'kit'} onClick={() => setSensorMode('kit')}>Secousse = kit</button>
+            <button className={`chip ${sensorMode === 'melodie' ? 'on' : ''}`} aria-pressed={sensorMode === 'melodie'} onClick={() => setSensorMode('melodie')}>Secousse = mélodie</button>
+          </div>
+          <div className="row wrap">
+            <button className={`btn ${sensorOn ? 'danger' : 'primary'}`} onClick={() => void toggleSensors()}>
+              {sensorOn ? 'Couper les capteurs' : 'Activer les capteurs'}
+            </button>
+            <button className="btn" onClick={() => { ensureSensor().simulateShake(0.85); }}>
+              Simuler une secousse (test PC)
+            </button>
+          </div>
+          <div className="slider">
+            <span>Simuler inclinaison</span>
+            <input
+              type="range" min={-60} max={60} step={1} defaultValue={0}
+              aria-label="Simuler l’inclinaison gauche/droite"
+              onChange={(e) => ensureSensor().simulateTilt(45 + (+e.target.value) / 2, +e.target.value)}
+            />
+            <span className="val">{tilt ? `filtre ${Math.round(tilt.filter01 * 100)} % · pan ${tilt.pan.toFixed(2)}` : 'neutre'}</span>
+          </div>
+          <div className="row wrap">
+            <button
+              className={`chip ${gestureRec ? 'on' : ''}`}
+              aria-pressed={gestureRec}
+              onClick={() => {
+                if (gestureRec) {
+                  gestureRecRef.current = false;
+                  setGestureRec(false);
+                  const result = tapsToBeat(gestureTapsRef.current);
+                  gestureTapsRef.current = [];
+                  if (Object.keys(result.byRole).length) {
+                    const p = useStore.getState().project;
+                    const applied = applyTapToProject(p, patternId, result);
+                    useStore.getState().replaceProject(applied.project);
+                    setMessage(`Secousses enregistrées → pattern : ${result.message} (annulable)`);
+                  } else {
+                    setMessage(result.message);
+                  }
+                } else {
+                  gestureTapsRef.current = [];
+                  gestureRecRef.current = true;
+                  setGestureRec(true);
+                  setMessage('Enregistrement des secousses : secoue ton rythme, puis appuie à nouveau pour l’orchestrer dans le pattern courant.');
+                }
+              }}
+            >
+              {gestureRec ? 'Arrêter et orchestrer les secousses' : 'Enregistrer les secousses → pattern'}
+            </button>
+          </div>
+          <p className="tiny muted">
+            {hits} frappe(s) jouée(s). Si une automation master dessinée joue, elle prime
+            sur l’inclinaison pendant la lecture.
+          </p>
+        </article>
+
+        <article className="card pts2-card">
+          <h3>Fredonner / taper → mélodie et beat</h3>
+          <p className="tiny muted">
+            Fredonne une mélodie : transcrite, recalée sur la gamme de « {project.name} »,
+            posée sur la piste mélodie du pattern courant. Ou tape un rythme : orchestré
+            en kick/snare/hat automatiquement. Aucune parole lue, monophonique.
+          </p>
+          <div className="row wrap">
+            <button className={`btn ${recording ? 'danger' : 'primary'}`} disabled={!!humBusy} onClick={() => void toggleHumRecord()}>
+              {recording ? 'Arrêter et transcrire' : 'Fredonner au micro'}
+            </button>
+            <button className="btn" disabled={!!humBusy || recording} onClick={() => void importHum()}>
+              Importer un fredonnement…
+            </button>
+            {humBusy && <span className="tiny"><span className="spinner" /> {humBusy}</span>}
+          </div>
+          <button
+            type="button"
+            className="pts2-tappad"
+            onPointerDown={tapPad}
+            aria-label={`Pad de rythme : tape ton rythme ici (${taps.length} frappes)`}
+          >
+            Tape ton rythme ici
+            <span>{taps.length} frappe(s)</span>
+          </button>
+          <div className="row wrap">
+            <button className="btn primary" disabled={taps.length < 2} onClick={applyTaps}>
+              Orchestrer ce rythme
+            </button>
+            <button className="btn ghost" disabled={!taps.length} onClick={() => setTaps([])}>Effacer</button>
+          </div>
+          {humNotes.length > 0 && (
+            <button
+              className="btn"
+              disabled={busy}
+              onClick={async () => {
+                // Extension récursive : la crew compose un morceau complet
+                // dans la tonalité/tempo actuels, puis ta mélodie fredonnée
+                // devient le hook du premier pattern.
+                const before = useStore.getState().project;
+                await generateBeat({
+                  genre, mood, structure: 'song', sampling: 'auto', energy, complexity,
+                  bpm: Math.round(before.bpm), key: before.key,
+                }, false);
+                const made = useStore.getState().project;
+                if (made.id !== before.id) {
+                  const applied = applyHumToProject(made, made.patterns[0]!.id, humNotes);
+                  useStore.getState().replaceProject(applied.project);
+                  setMessage('Morceau complet arrangé par la crew autour de ta mélodie fredonnée (hook du premier pattern, éditable).');
+                }
+              }}
+            >
+              La crew arrange un morceau complet autour
+            </button>
+          )}
+          {tapMessage && <p className="tiny" role="status">{tapMessage}</p>}
+        </article>
+      </div>
+      {message && <p className="tiny pts2-message" role="status">{message}</p>}
+    </section>
+  );
+}

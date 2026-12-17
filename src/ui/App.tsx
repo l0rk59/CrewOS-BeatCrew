@@ -18,6 +18,7 @@ const PadsView = lazy(() => import('./views/PadsView').then((m) => ({ default: m
 const SamplerView = lazy(() => import('./views/SamplerView').then((m) => ({ default: m.SamplerView })));
 const MixerView = lazy(() => import('./views/MixerView').then((m) => ({ default: m.MixerView })));
 const SongView = lazy(() => import('./views/SongView').then((m) => ({ default: m.SongView })));
+const VersionsLiveView = lazy(() => import('./views/VersionsLiveView').then((m) => ({ default: m.VersionsLiveView })));
 const ProjectView = lazy(() => import('./views/ProjectView').then((m) => ({ default: m.ProjectView })));
 const SettingsView = lazy(() => import('./views/SettingsView').then((m) => ({ default: m.SettingsView })));
 const CrewOSView = lazy(() => import('./views/CrewOSView').then((m) => ({ default: m.CrewOSView })));
@@ -52,6 +53,7 @@ export const GROUPS: Group[] = [
       { id: 'pianoroll', label: 'Piano roll', icon: 'piano', title: 'Piano roll' },
       { id: 'pads', label: 'Pads', icon: 'pads', title: 'Pads' },
       { id: 'sampler', label: 'Sampler', icon: 'wave', title: 'Sampler' },
+      { id: 'versions', label: 'Versions & Live', icon: 'vinyl', title: 'A/B aveugle, signature, stems, remix et live' },
     ],
   },
   { id: 'song', label: 'Morceau', icon: 'timeline', screens: [{ id: 'song', label: 'Morceau', icon: 'timeline', title: 'Structure du morceau' }] },
@@ -69,7 +71,7 @@ export const GROUPS: Group[] = [
   },
 ];
 
-/** Navigation interne Studio (direction B) : les 6 écrans de création,
+/** Navigation interne Studio (direction B) : les écrans de création,
  *  Morceau et Mix inclus, actif toujours visible. Les groupes de la
  *  barre principale (Alt+1..5, mémoire du dernier écran) ne changent pas. */
 const STUDIO_TABS: Screen[] = [
@@ -79,6 +81,7 @@ const STUDIO_TABS: Screen[] = [
   { id: 'sampler', label: 'Sampler', icon: 'wave', title: 'Sampler' },
   { id: 'song', label: 'Morceau', icon: 'timeline', title: 'Structure du morceau' },
   { id: 'mixer', label: 'Mix', icon: 'sliders', title: 'Mixage et mastering' },
+  { id: 'versions', label: 'Versions & Live', icon: 'vinyl', title: 'A/B aveugle, signature, stems, remix et live' },
 ];
 
 const groupOf = (view: View): Group => GROUPS.find((g) => g.screens.some((x) => x.id === view)) ?? GROUPS[0];
@@ -142,6 +145,8 @@ function CurrentView({ view }: { view: View }) {
       return <MixerView />;
     case 'song':
       return <SongView />;
+    case 'versions':
+      return <VersionsLiveView />;
     case 'project':
       return <ProjectView />;
     case 'crewos':
@@ -174,9 +179,9 @@ export function App({ embedded = false }: { embedded?: boolean } = {}) {
         // Callback Spotify : préserver code+state pour l'échange PKCE
         // explicite dans TasteBridge (aucun échange automatique).
         if (url.startsWith('beatcrew://spotify-callback')) {
-          try { sessionStorage.setItem('spotify-callback-url', url.slice(0, 4096)); } catch { /* session indisponible */ }
+          try { localStorage.setItem('spotify-callback-url', url.slice(0, 4096)); } catch { /* stockage indisponible */ }
           st.setView('crewos');
-          st.toast('Retour Spotify reçu : finalise l’échange dans CrewOS → TasteBridge.');
+          st.toast('Retour Spotify reçu : import automatique dans CrewOS → TasteBridge.');
         }
         return;
       }
@@ -220,6 +225,10 @@ export function App({ embedded = false }: { embedded?: boolean } = {}) {
     return () => window.removeEventListener('keydown', onKey);
   }, [embedded]);
 
+  // Embarqué dans la coquille unifiée, le landmark main est celui de la
+  // coquille (#unified-main) : ici un simple div, sinon deux mains
+  // imbriqués (axe landmark-one-main/no-duplicate, CI #16).
+  const MainTag = embedded ? 'div' : 'main';
   const group = groupOf(view);
   const screen = group.screens.find((x) => x.id === view) ?? group.screens[0];
   lastScreen.set(group.id, view);
@@ -244,7 +253,7 @@ export function App({ embedded = false }: { embedded?: boolean } = {}) {
           </button>
         ))}
       </nav>)}
-      <main className="main" ref={mainRef} id="main" tabIndex={-1}>
+      <MainTag className="main" ref={(el: HTMLElement | null) => { mainRef.current = el; }} id="main" tabIndex={-1}>
         <h1 className="sr-only">{screen.title}</h1>
         {/* Embarqué : le rail PC / les chips mobile sont la seule
             navigation (tous ces écrans y sont, Pont CrewOS compris).
@@ -278,7 +287,7 @@ export function App({ embedded = false }: { embedded?: boolean } = {}) {
             <CurrentView view={view} />
           </Suspense>
         </ViewErrorBoundary>
-      </main>
+      </MainTag>
       {busy && view !== 'agents' && (
         <div className="busy" role="status">
           <span className="spinner" />
