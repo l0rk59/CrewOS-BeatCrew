@@ -7,6 +7,14 @@
 //   paramètres de mix interpolés). Le profil fusionné passe ensuite dans
 //   le pipeline ordinaire : direction, composition, tournoi, mix/master
 //   mesurés. Aucun chemin parallèle, aucune simulation.
+// - lot A « infinité » (2026-12-17, harnais scripts/eval/inf-son.ts) :
+//   les extrémités fuitaient (voix propres à B présentes à 15 % à
+//   mix=0, presets/dig/moods de B dans les pools dès mix=0) et le
+//   timbre restait celui de la lane A quel que soit le dosage.
+//   Présences propres dosées en courbe de puissance (γ entraîné par
+//   balayage du harnais, voir FUSION_PRESENCE_GAMMA), pools dosés par
+//   duplication pondérée, palette B injectée dans la direction
+//   (GenreProfile.paletteBlend). À mix=0/1, le profil est pur.
 // - monde × genre (flamenco×trap, raga×drill…) : le système monde profond
 //   existant (échelle/cycle/forme du blueprint) porte la part B ; la part
 //   A réinjecte le kit et la 808/basse du genre, dosés en densité
@@ -53,6 +61,18 @@ function dosedPatterns(a: string[], b: string[], mix: number): string[] {
   return out;
 }
 
+/**
+ * Exposant des courbes de présence des voix propres à un genre :
+ * présence_B = p · mix^γ, présence_A = p · (1−mix)^γ. γ < 1 garde les
+ * voix signature audibles dès les dosages faibles, γ > 1 les réserve
+ * aux dosages francs. Valeur entraînée par balayage du harnais inf-son
+ * (6 paires × 3 dosages × 4 graines = 72 beats, score médian profil
+ * effectif) : γ 0,5 → 90,4 ; 0,75 → 90,5 ; 1 → 90,8 ; 1,25 → 90,9 ;
+ * 1,5 → 90,8. Plateau 1–1,5, optimum mesuré 1,25 (écarts faibles,
+ * n=4 graines : ne pas sur-interpréter, l'oreille de Lorenzo tranche).
+ */
+export const FUSION_PRESENCE_GAMMA = 1.25;
+
 function mergeDrums(a: GenreProfile, b: GenreProfile, mix: number): DrumSpec[] {
   const out: DrumSpec[] = [];
   const usedB = new Set<number>();
@@ -68,22 +88,36 @@ function mergeDrums(a: GenreProfile, b: GenreProfile, mix: number): DrumSpec[] {
         accentByBeat: specA.accentByBeat || specB.accentByBeat,
       });
     } else {
-      // Voix propre à A : sa présence s'efface quand B domine.
-      out.push({ ...specA, presence: (specA.presence ?? 1) * (1 - mix * 0.85) });
+      // Voix propre à A : elle s'efface en courbe de puissance quand B
+      // domine, et disparaît à mix=1 (avant : 15 % de fuite résiduelle).
+      out.push({ ...specA, presence: (specA.presence ?? 1) * Math.pow(1 - mix, FUSION_PRESENCE_GAMMA) });
     }
   }
   b.drums.forEach((specB, i) => {
     if (usedB.has(i)) return;
-    // Voix propre à B (conga afro, cowbell phonk…) : elle entre au dosage.
-    out.push({ ...specB, presence: (specB.presence ?? 1) * (0.15 + mix * 0.85) });
+    // Voix propre à B (conga afro, cowbell phonk…) : elle entre au
+    // dosage, absente à mix=0 (avant : 15 % dès le curseur à zéro).
+    out.push({ ...specB, presence: (specB.presence ?? 1) * Math.pow(mix, FUSION_PRESENCE_GAMMA) });
   });
   return out;
 }
 
+/**
+ * Pool dosé par duplication pondérée : le tirage pondéré de la
+ * direction voit la proportion demandée (copies 4·(1−mix) contre
+ * 4·mix, arrondies). À mix=0/1 le pool est pur — avant, les presets
+ * de B fuitait dans le pool dès mix=0.
+ */
+function dosedPool<T>(a: T[] | undefined, b: T[] | undefined, mix: number): T[] {
+  const copies = (share: number) => Math.round(4 * share);
+  const expand = (xs: T[] | undefined, n: number) =>
+    Array.from({ length: n }, () => [...new Set(xs ?? [])]).flat();
+  const pool = [...expand(a, copies(1 - mix)), ...expand(b, copies(mix))];
+  return pool.length ? pool : [...new Set([...(a ?? []), ...(b ?? [])])];
+}
+
 function mergePresets(a: string[] | undefined, b: string[] | undefined, mix: number): string[] {
-  const first = mix >= 0.5 ? b ?? [] : a ?? [];
-  const second = mix >= 0.5 ? a ?? [] : b ?? [];
-  return [...new Set([...first, ...second])];
+  return dosedPool(a, b, mix);
 }
 
 /**
@@ -148,7 +182,13 @@ export function fuseGenreProfiles(a: GenreProfile, b: GenreProfile, rawMix: numb
       presence: lerp(a.counter?.presence ?? 0, b.counter?.presence ?? 0, mix),
     } : null,
     sampling: lerp(a.sampling, b.sampling, mix),
-    digStyles: [...new Set([...a.digStyles, ...b.digStyles])],
+    digStyles: dosedPool(a.digStyles, b.digStyles, mix),
+    paletteBlend: mix <= 0.02 ? undefined : {
+      share: mix,
+      chords: [...new Set(b.chords?.presets ?? [])],
+      melody: [...new Set(b.melody?.presets ?? [])],
+      counter: [...new Set(b.counter?.presets ?? [])],
+    },
     structure: dom.structure,
     mix: {
       lufs: lerp(a.mix.lufs, b.mix.lufs, mix),
@@ -160,7 +200,7 @@ export function fuseGenreProfiles(a: GenreProfile, b: GenreProfile, rawMix: numb
       bassDrive: lerp(a.mix.bassDrive, b.mix.bassDrive, mix),
       glue: lerp(a.mix.glue, b.mix.glue, mix),
     },
-    moods: [...new Set([...a.moods, ...b.moods])],
+    moods: dosedPool(a.moods, b.moods, mix),
   };
 }
 
