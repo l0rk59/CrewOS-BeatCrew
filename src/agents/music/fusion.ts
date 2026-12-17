@@ -25,6 +25,7 @@
 
 import type { Note, Project, Track } from '../../core/types';
 import type { DrumSpec, GenreProfile } from '../genres';
+import { hash01 } from '../../core/util';
 
 export interface FusionSpec {
   /** second genre (fusion genre×genre) */
@@ -204,12 +205,6 @@ export function fuseGenreProfiles(a: GenreProfile, b: GenreProfile, rawMix: numb
   };
 }
 
-/** Hash déterministe 0..1 (même famille que worldDeep : reproductible). */
-function hash01(key: string): number {
-  let h = 2166136261;
-  for (let i = 0; i < key.length; i++) { h ^= key.charCodeAt(i); h = Math.imul(h, 16777619); }
-  return ((h >>> 0) % 10000) / 10000;
-}
 
 export interface FusionDosageReport {
   /** notes du kit/basse du genre réinjectées */

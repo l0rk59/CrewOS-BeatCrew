@@ -64,7 +64,7 @@ export function seriesDecided(state: BlindSeriesState): boolean {
 
 export function recordRound(
   state: BlindSeriesState,
-  outcome: { championWon: boolean; challengerReveal: string; championReveal: string },
+  outcome: { championWon: boolean; challengerReveal: string; championReveal: string; axis?: ChallengerAxis },
 ): BlindSeriesState {
   if (state.finished) return state;
   const round = state.played + 1;
@@ -75,7 +75,7 @@ export function recordRound(
     challengerWins: state.challengerWins + (outcome.championWon ? 0 : 1),
     championStreak: outcome.championWon ? state.championStreak + 1 : 1,
     records: [...state.records, {
-      round, axis: axisForRound(round), championWon: outcome.championWon,
+      round, axis: outcome.axis ?? axisForRound(round), championWon: outcome.championWon,
       challengerReveal: outcome.challengerReveal, championReveal: outcome.championReveal,
     }],
     finished: false, finishReason: null,

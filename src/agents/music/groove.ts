@@ -9,6 +9,7 @@
 import type { DrumType, Note, TrackRole } from '../../core/types';
 import type { Rng } from '../../core/random';
 import { trainedData } from '../trained-data';
+import { clamp01, round3 as r3 } from '../../core/util';
 
 export type GrooveFamily = 'hiphop' | 'funk' | 'soul' | 'afro' | 'latin' | 'reggae' | 'dance' | 'pop';
 
@@ -364,7 +365,6 @@ export interface PocketOptions {
   cycleSteps?: number;
 }
 
-const clamp01 = (v: number) => Math.max(0, Math.min(1, v));
 
 /**
  * Mesure le pocket d'un ensemble de frappes (par rôle). Déterministe.
@@ -449,7 +449,6 @@ export function analyzePocket(
   const score = Math.round(100 * clamp01(
     systematicScore * 0.38 + bounded * 0.22 + magnitude * 0.25 + swingScore * 0.15,
   ));
-  const r3 = (v: number) => Math.round(v * 1000) / 1000;
   return {
     hits: hits.length, meanOffset: r3(mean), meanAbsOffset: r3(meanAbs),
     spread: r3(spread), systematic: r3(systematic), boundedShare: r3(boundedShare),
