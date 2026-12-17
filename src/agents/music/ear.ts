@@ -78,7 +78,7 @@ const STYLE_VALENCE: Record<GenreId, number> = {
 };
 
 const MOOD_VALENCE: Record<string, number> = {
-  sombre: -0.72, agressif: -0.6, 'mélancolique': -0.5, 'épique': -0.3, planant: -0.05, chill: 0.05, romantique: 0, 'énergique': 0.3, joyeux: 0.62,
+  neutre: 0, sombre: -0.72, agressif: -0.6, 'mélancolique': -0.5, 'épique': -0.3, planant: -0.05, chill: 0.05, romantique: 0, 'énergique': 0.3, joyeux: 0.62,
 };
 
 /** Tension each style lives with: drill and phonk rub, afrobeats and house flow. */

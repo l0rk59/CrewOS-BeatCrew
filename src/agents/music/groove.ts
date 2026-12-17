@@ -76,6 +76,13 @@ export interface Feel {
   realFills: number;
   /** 1 = swing on sixteenths (MPC), 2 = swing on eighths */
   swingUnit: 1 | 2;
+  /**
+   * Priors de placement Groove MIDI (vague 2 lot D) : 0..1, combien les
+   * probabilités p[16] par rôle/famille guident ghost notes, variations
+   * et sélection des prises. 0 (défaut) = styles programmés et univers
+   * monde, strictement inchangés.
+   */
+  priors?: number;
 }
 
 /** Which trained lane a track of the kit reads. */
@@ -116,14 +123,14 @@ export function applyFeel(notes: Note[], role: TrackRole, type: DrumType | undef
     const pos = ((gridStep % 16) + 16) % 16;
     let step = n.step;
     if (timing && onGrid && !(role === 'kick' && pos === 0)) {
-      const dt = m.dt[pos] * feel.pocket + rng.gauss() * m.sd[pos] * feel.loose * 0.55;
+      const dt = m.dt[pos] * feel.pocket + rng.gauss() * m.sd[pos] * feel.loose * 0.85;
       step = Math.max(0, gridStep + Math.max(-0.3, Math.min(0.3, dt)));
     }
     let vel = n.vel;
     if (feel.dynamics > 0 && m.p[pos] > 0.01 && m.v[pos] > 0) {
       const ghost = n.vel < 0.5;
       const target = ghost ? Math.max(0.18, Math.min(0.46, (m.v[pos] / top) * 0.55)) : Math.max(0.5, Math.min(1, m.v[pos] / top));
-      vel = n.vel * (1 - feel.dynamics) + target * feel.dynamics + rng.gauss() * m.vsd[pos] * feel.dynamics * 0.35;
+      vel = n.vel * (1 - feel.dynamics) + target * feel.dynamics + rng.gauss() * m.vsd[pos] * feel.dynamics * 0.5;
       // keep the programmed accent hierarchy: an accent stays above a plain hit
       if (n.vel >= 0.95) vel = Math.max(vel, 0.85);
     }
@@ -163,6 +170,137 @@ export function pickTrainedFill(feel: Feel, from: number, rng: Rng): TrainedFill
   const pool = fam.fills.filter((f) => f.length > 0 && f[0][1] >= from && f[0][1] <= from + 4);
   if (pool.length === 0) return null;
   return rng.pick(pool);
+}
+
+/* ------------------------------------------------------------------ priors
+ *
+ * Les probabilités de placement p[16] (part des mesures où un vrai
+ * batteur de la famille frappe à cette position) étaient entraînées
+ * mais inutilisées en génération : seuls pocket (dt/sd), dynamiques
+ * (v/vsd), grooves et fills servaient. Elles guident maintenant, pour
+ * les styles joués seulement (feel.priors > 0) :
+ *   - les positions des ghost notes (là où les batteurs en mettent),
+ *   - les variations de mesure (syncopes plausibles de la famille),
+ *   - la sélection des prises (vraisemblance Bernoulli bornée).
+ * Statistiques générales CC BY 4.0, aucun pattern copié : un prior dit
+ * « souvent ici », jamais « exactement ce groove ».
+ */
+
+const smoothP = (p: number) => Math.max(0.004, Math.min(0.996, p));
+
+/** Probabilité apprise d'une frappe du rôle à cette position (0..15). */
+export function placementPrior(family: GrooveFamily, role: TrackRole, type: DrumType | undefined, pos: number): number {
+  const fam = grooveFamily(family);
+  const m = fam.roles[modelRole(role, type)] ?? fam.roles.hat;
+  if (!m) return 0;
+  return smoothP(m.p[((pos % 16) + 16) % 16] ?? 0);
+}
+
+/** Vélocité moyenne apprise du rôle à cette position (0 si jamais joué). */
+export function velocityPrior(family: GrooveFamily, role: TrackRole, type: DrumType | undefined, pos: number): number {
+  const fam = grooveFamily(family);
+  const m = fam.roles[modelRole(role, type)] ?? fam.roles.hat;
+  if (!m) return 0;
+  return m.v[((pos % 16) + 16) % 16] ?? 0;
+}
+
+export interface PriorLikelihood {
+  /** log-vraisemblance Bernoulli moyenne par cellule rôle×position×mesure */
+  meanLogLik: number;
+  /** log-vraisemblance attendue si les frappes suivaient exactement le prior */
+  expectedLogLik: number;
+  /** cellules évaluées */
+  cells: number;
+  /** frappes comptées */
+  hits: number;
+}
+
+/**
+ * Vraisemblance d'un jeu de lanes batterie sous les priors de la
+ * famille. Déterministe, bornée : sert à départager des prises et à
+ * mesurer GrooveDNA, pas à noter un morceau à elle seule.
+ */
+export function priorLikelihood(
+  lanes: Array<{ role: TrackRole; type?: DrumType; notes: Note[] }>,
+  bars: number,
+  family: GrooveFamily,
+): PriorLikelihood {
+  const fam = grooveFamily(family);
+  const safeBars = Math.max(1, Math.floor(bars));
+  let ll = 0;
+  let expected = 0;
+  let cells = 0;
+  let hits = 0;
+  for (const lane of lanes) {
+    const m = fam.roles[modelRole(lane.role, lane.type)];
+    if (!m) continue;
+    const hitPos = new Set<number>();
+    for (const n of lane.notes) {
+      const step = Math.round(n.step);
+      if (Math.abs(n.step - step) > 0.34) continue; // rolls/fractions : pas du placement
+      if (step < 0 || step >= safeBars * 16) continue;
+      hitPos.add(step);
+    }
+    hits += hitPos.size;
+    for (let bar = 0; bar < safeBars; bar++) {
+      for (let pos = 0; pos < 16; pos++) {
+        const p = smoothP(m.p[pos] ?? 0);
+        ll += hitPos.has(bar * 16 + pos) ? Math.log(p) : Math.log(1 - p);
+        expected += p * Math.log(p) + (1 - p) * Math.log(1 - p);
+        cells++;
+      }
+    }
+  }
+  if (!cells) return { meanLogLik: 0, expectedLogLik: 0, cells: 0, hits: 0 };
+  return {
+    meanLogLik: Math.round((ll / cells) * 10000) / 10000,
+    expectedLogLik: Math.round((expected / cells) * 10000) / 10000,
+    cells,
+    hits,
+  };
+}
+
+/**
+ * Bonus de sélection borné (±0,025 × priors) : une prise dont le
+ * placement ressemble à celui des batteurs de la famille gagne un
+ * peu, une prise invraisemblable perd un peu. Le critique reste juge.
+ */
+export function priorSelectionBonus(
+  lanes: Array<{ role: TrackRole; type?: DrumType; notes: Note[] }>,
+  bars: number,
+  feel: Feel,
+): number {
+  const strength = Math.max(0, Math.min(1, feel.priors ?? 0));
+  if (!strength) return 0;
+  const { meanLogLik, expectedLogLik, cells } = priorLikelihood(lanes, bars, feel.family);
+  if (!cells) return 0;
+  return strength * 0.025 * Math.tanh((meanLogLik - expectedLogLik) / 0.12);
+}
+
+/**
+ * Positions de ghost notes choisies selon les priors : là où les
+ * batteurs de la famille frappent souvent mais doucement (p élevé,
+ * v basse), hors backbeat. Sans priors, retourne null (ancien choix).
+ */
+export function priorGhostSpots(feel: Feel, chance: number, rng: Rng): number[] | null {
+  if (!(feel.priors ?? 0)) return null;
+  const fam = grooveFamily(feel.family);
+  const snare = fam.roles.snare;
+  if (!snare) return null;
+  // Mêmes positions candidates et même nombre de tirages que le choix
+  // historique : seul le poids de chaque position change (prior ghost =
+  // souvent frappé, doucement), le flux aléatoire du reste du morceau
+  // n'est pas décalé.
+  const candidates = [3, 7, 9, 11, 15]
+    .map((pos) => ({ pos, w: Math.max(0.001, (snare.p[pos] ?? 0) * Math.max(0, 1 - (snare.v[pos] ?? 1))) }));
+  const maxW = Math.max(...candidates.map((c) => c.w));
+  const spots: number[] = [];
+  for (const c of candidates) {
+    const rel = maxW > 0 ? c.w / maxW : 0;
+    const p = Math.max(0.02, Math.min(0.92, chance * 0.45 * (0.45 + 1.1 * rel * (feel.priors ?? 0) + 0.55 * (1 - (feel.priors ?? 0)))));
+    if (rng.chance(p)) spots.push(c.pos);
+  }
+  return spots;
 }
 
 export function grooveCredit(): string {

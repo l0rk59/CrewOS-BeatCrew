@@ -10,7 +10,7 @@ import { Rng } from '../../core/random';
 import type { DrumSpec, GenreProfile, RollKind } from '../genres';
 import { scoreDrums, syncopation, type DrumReference } from './critic';
 import type { DrumMode } from './direction';
-import { applyFeel, grooveCells, pickTrainedFill, pickTrainedGroove, type Feel, type TrainedGroove } from './groove';
+import { applyFeel, grooveCells, pickTrainedFill, pickTrainedGroove, placementPrior, priorGhostSpots, priorSelectionBonus, type Feel, type TrainedGroove } from './groove';
 
 export interface DrumTrackRef {
   id: string;
@@ -102,7 +102,14 @@ function isBackbone(role: TrackRole, step: number, base: Array<number | null>): 
 }
 
 /** One change in one bar: a kick moved or added, a hat added or removed. */
-function varyBar(role: TrackRole, cells: Array<number | null>, base: Array<number | null>, bar: number, rng: Rng, protect: Set<number>): void {
+function varyBar(role: TrackRole, cells: Array<number | null>, base: Array<number | null>, bar: number, rng: Rng, protect: Set<number>, feel?: Feel): void {
+  // Priors Groove MIDI (styles joués) : les syncopes ajoutées tombent là
+  // où les batteurs de la famille frappent vraiment. Sans priors, tirage
+  // uniforme historique, strictement inchangé.
+  const pickCell = (candidates: number[]): number => {
+    if (!feel?.priors || candidates.length < 2) return rng.pick(candidates);
+    return rng.weighted(candidates.map((x) => [x, 0.12 + placementPrior(feel.family, role, undefined, x % 16) * feel.priors!] as const));
+  };
   const o = bar * 16;
   const hits: number[] = [];
   for (let i = 0; i < 16; i++) if (cells[o + i] !== null && cells[o + i] !== undefined) hits.push(o + i);
@@ -119,7 +126,7 @@ function varyBar(role: TrackRole, cells: Array<number | null>, base: Array<numbe
       }
     } else if (op < 0.8) {
       const candidates = [3, 6, 7, 11, 13, 14, 15].map((x) => o + x).filter((x) => cells[x] === null && !protect.has(x));
-      if (candidates.length) cells[rng.pick(candidates)] = rng.chance(0.5) ? 0.88 : 0.7;
+      if (candidates.length) cells[pickCell(candidates)] = rng.chance(0.5) ? 0.88 : 0.7;
     } else if (hits.length > 2) {
       const removable = hits.filter((x) => !isBackbone(role, x, base));
       if (removable.length) cells[rng.pick(removable)] = null;
@@ -127,7 +134,7 @@ function varyBar(role: TrackRole, cells: Array<number | null>, base: Array<numbe
   } else if (role === 'hat' || role === 'perc' || role === 'openhat') {
     if (op < 0.6) {
       const odd = [1, 3, 5, 7, 9, 11, 13, 15].map((x) => o + x).filter((x) => cells[x] === null);
-      if (odd.length) cells[rng.pick(odd)] = 0.6;
+      if (odd.length) cells[pickCell(odd)] = 0.6;
     } else if (hits.length > 3) {
       cells[rng.pick(hits)] = null;
     }
@@ -148,7 +155,7 @@ function arrangeGroove(role: TrackRole, core: Array<number | null>, unit: number
   // the answer bar, made once
   const answer = core.slice(0, 16);
   if (unit === 16 && rng.chance(0.25 + p.complexity * 0.45)) {
-    varyBar(role, answer, core, 0, rng, new Set([...protect].map((x) => x % 16)));
+    varyBar(role, answer, core, 0, rng, new Set([...protect].map((x) => x % 16)), p.feel);
     for (let b = 1; b < bars; b += 2) {
       if ((b + 1) % 4 === 0) continue; // phrase ends get their own change
       for (let i = 0; i < 16; i++) cells[b * 16 + i] = answer[i];
@@ -156,7 +163,7 @@ function arrangeGroove(role: TrackRole, core: Array<number | null>, unit: number
   }
   // the bar that closes each 4-bar phrase moves
   for (let b = 3; b < bars; b += 4) {
-    if (rng.chance(0.45 + p.complexity * 0.4)) varyBar(role, cells, core, b, rng, protect);
+    if (rng.chance(0.45 + p.complexity * 0.4)) varyBar(role, cells, core, b, rng, protect, p.feel);
   }
   return cells;
 }
@@ -246,10 +253,10 @@ function addRolls(notes: Note[], bars: number, genre: GenreProfile, amount: numb
   return count;
 }
 
-function addGhosts(notes: Note[], bars: number, chance: number, rng: Rng): void {
+function addGhosts(notes: Note[], bars: number, chance: number, rng: Rng, feel?: Feel): void {
   const taken = new Set(notes.map((n) => Math.round(n.step)));
   // the ghost notes are part of the groove: chosen once, played (almost) every bar
-  const spots = [3, 7, 9, 11, 15].filter(() => rng.chance(chance * 0.45));
+  const spots = (feel ? priorGhostSpots(feel, chance, rng) : null) ?? [3, 7, 9, 11, 15].filter(() => rng.chance(chance * 0.45));
   for (let b = 0; b < bars; b++) {
     for (const s of spots) {
       const step = b * 16 + s;
@@ -393,7 +400,7 @@ function oneTake(genre: GenreProfile, tracks: DrumTrackRef[], p: DrumParams, rea
     if (t.role === 'hat' && t.type === 'hat' && genre.hatRolls > 0 && (mode === 'full' || mode === 'light')) {
       rolls += addRolls(n, p.bars, genre, p.rolls * (p.variant === 'B' ? 0.5 : 1) * (mode === 'light' ? 0.5 : 1), rng);
     }
-    if (t.role === 'snare' && genre.ghostSnares > 0 && (mode === 'full' || mode === 'light')) addGhosts(n, p.bars, genre.ghostSnares, rng);
+    if (t.role === 'snare' && genre.ghostSnares > 0 && (mode === 'full' || mode === 'light')) addGhosts(n, p.bars, genre.ghostSnares, rng, p.feel);
     n = n.filter((x) => x.step < length);
     notes[t.id] = n;
     for (const x of n) {
@@ -502,8 +509,16 @@ export function generateDrums(genre: GenreProfile, tracks: DrumTrackRef[], p: Dr
     const s = mode === 'full' || mode === 'light'
       ? scoreDrums({ kick: byRole('kick'), snare: byRole('snare') ?? byRole('clap'), hat: byRole('hat') }, p.bars * 16, real ? { ...ref, kickDensity: (real.k.match(/[xX]/g) ?? []).length, kickSync: syncopation(grooveKickNotes(real)), hatDensity: (real.h.match(/[xXo]/g) ?? []).length, snareDensity: (real.s.match(/[xXo]/g) ?? []).length } : ref)
       : { score: 0.8, notes: [] as string[] };
+    // Priors de placement (styles joués) : départage borné entre prises,
+    // le critique garde le dernier mot. 0 pour les styles programmés.
+    const priorBonus = p.feel && (mode === 'full' || mode === 'light')
+      ? priorSelectionBonus(
+        tracks.filter((t) => ['kick', 'snare', 'clap', 'hat', 'openhat', 'cymbal'].includes(t.role))
+          .map((t) => ({ role: t.role, type: t.type, notes: take.notes[t.id] ?? [] })),
+        p.bars, p.feel)
+      : 0;
     // small random preference keeps results from being always the same
-    const score = s.score + rng.next() * 0.04;
+    const score = s.score + priorBonus + rng.next() * 0.04;
     if (score > bestScore) {
       bestScore = score;
       best = take;
@@ -514,6 +529,7 @@ export function generateDrums(genre: GenreProfile, tracks: DrumTrackRef[], p: Dr
   const parts = [
     `${takes} prises, meilleure note ${Math.round(Math.min(1, bestScore) * 100)}/100`,
     real ? 'groove de départ joué par un vrai batteur' : '',
+    p.feel?.priors ? `placement guidé par les priors Groove MIDI (${p.feel.family}, ${Math.round(p.feel.priors * 100)} %)` : '',
     ...bestNotes,
     result.rolls ? `${result.rolls} roll${result.rolls > 1 ? 's' : ''} de hi-hat` : '',
     result.fills ? `${result.fills} fill${result.fills > 1 ? 's' : ''}${result.realFills ? ` (dont ${result.realFills} de vrais batteurs)` : ''}` : '',
