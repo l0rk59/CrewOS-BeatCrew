@@ -16,6 +16,7 @@ import {
   feedbackScoreFromVerdicts, maxJaccardSimilarity, qcScoreFromRecords,
 } from './externalEvidence';
 import type { ModuleCollection, WorkspaceState } from './types';
+import { clamp, round2 } from '../../core/util';
 
 /**
  * Budgets de performance par appareil (vague 5, device-budgets) :
@@ -51,8 +52,6 @@ export const INTELLIGENCE_LEVEL = {
   limits: ['pas de compréhension générale niveau LLM frontière', 'pas de génération audio réaliste', 'pas d’écoute subjective humaine', 'références artistes utilisées comme traits abstraits, jamais copie', 'qualité musicale finale à valider à l’oreille'],
 } as const;
 
-const clamp = (v: number, min = 0, max = 1) => Math.min(max, Math.max(min, v));
-const round2 = (v: number) => Math.round(v * 100) / 100;
 export const normalizeText = (text: string) => text.normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase();
 
 export function tokenize(text: string): string[] {
