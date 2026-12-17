@@ -2,7 +2,9 @@
 const { app, BrowserWindow, ipcMain, dialog, shell, session, safeStorage } = require('electron');
 const path = require('node:path');
 const fs = require('node:fs/promises');
-const { isAppUrl, allowedExternalUrl, isAllowedSecretName, isAllowedSecretValue, allowedDeepLink } = require('./guards.cjs');
+const { isAppUrl, allowedExternalUrl, isAllowedSecretName, isAllowedSecretValue, allowedDeepLink, allowedUpdateUrl } = require('./guards.cjs');
+const nodeCrypto = require('node:crypto');
+const { spawn } = require('node:child_process');
 
 // least privilege: the microphone (sampler), MIDI notes (no SysEx) and writing to the clipboard
 const ALLOWED = new Set(['media', 'midi', 'clipboard-sanitized-write']);
@@ -190,6 +192,46 @@ app.whenReady().then(() => {
     });
     await secretQueue;
     return ok;
+  });
+
+  // Mise à jour automatique (point 8) : téléchargement depuis les hôtes
+  // de release GitHub seulement (guards.cjs), SHA-256 + taille vérifiés
+  // contre le manifeste AVANT lancement, installateur lancé détaché puis
+  // l'app se ferme pour laisser l'installation se faire. Tout échec est
+  // dit, rien n'est lancé si la vérification ne passe pas.
+  ipcMain.handle('update-download-install', async (e, url, sha256, size, fileName) => {
+    if (!fromApp(e)) return { ok: false, error: 'émetteur refusé' };
+    const allowed = allowedUpdateUrl(url);
+    if (!allowed) return { ok: false, error: 'URL de mise à jour refusée (hôte non autorisé)' };
+    if (typeof sha256 !== 'string' || !/^[0-9a-f]{64}$/.test(sha256)
+      || typeof size !== 'number' || size <= 0 || size > 2 * 1024 * 1024 * 1024) {
+      return { ok: false, error: 'manifeste de mise à jour invalide' };
+    }
+    const safeName = path.basename(String(fileName || 'CrewOS-BeatCrew-Setup.exe'))
+      .replace(/[^\w. -]+/g, '_');
+    if (!/\.(exe|AppImage|dmg)$/i.test(safeName)) {
+      return { ok: false, error: 'type d’artefact de mise à jour refusé' };
+    }
+    try {
+      const res = await fetch(allowed, { redirect: 'follow' });
+      if (!res.ok) return { ok: false, error: `téléchargement refusé (HTTP ${res.status})` };
+      const bytes = Buffer.from(await res.arrayBuffer());
+      if (bytes.length !== size) {
+        return { ok: false, error: `taille téléchargée ${bytes.length} ≠ ${size} annoncée : rien n’est installé` };
+      }
+      const digest = nodeCrypto.createHash('sha256').update(bytes).digest('hex');
+      if (digest !== sha256) {
+        return { ok: false, error: 'SHA-256 différent du manifeste : fichier altéré, rien n’est installé' };
+      }
+      const target = path.join(app.getPath('temp'), safeName);
+      await fs.writeFile(target, bytes, { mode: 0o755 });
+      const child = spawn(target, [], { detached: true, stdio: 'ignore' });
+      child.unref();
+      setTimeout(() => app.quit(), 800);
+      return { ok: true, message: `Installateur ${safeName} vérifié (SHA-256) et lancé ; l’app se ferme pour la mise à jour.` };
+    } catch (err) {
+      return { ok: false, error: `mise à jour impossible : ${err && err.message ? err.message : String(err)}` };
+    }
   });
 
   ipcMain.handle('open-external', (e, url) => {

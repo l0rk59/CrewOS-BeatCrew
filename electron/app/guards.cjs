@@ -83,6 +83,8 @@ const SECRET_NAMES = new Set([
   'free-provider-openrouter-free',
   'free-provider-gemini',
   'free-provider-cloudflare',
+  // refresh token Spotify personnel (PKCE, jamais exporté)
+  'spotify-refresh-token',
 ]);
 
 /** Une clé API fait une centaine de caractères ; 1024 laisse de la marge. */
@@ -96,7 +98,7 @@ function isAllowedSecretValue(value) {
   return typeof value === 'string' && value.length <= MAX_SECRET_VALUE;
 }
 
-const DEEP_LINK_ACTIONS = new Set(['open-crewos', 'open-project', 'open-studio', 'brief', 'control', 'spotify-callback']);
+const DEEP_LINK_ACTIONS = new Set(['open-crewos', 'open-project', 'open-studio', 'brief', 'control', 'spotify-callback', 'invite']);
 
 /** Deep link BeatCrew strict : navigation/brief seulement, jamais d'action directe. */
 function allowedDeepLink(url) {
@@ -113,4 +115,21 @@ function allowedDeepLink(url) {
   return parsed.href;
 }
 
-module.exports = { isAppUrl, allowedExternalUrl, isAllowedSecretName, isAllowedSecretValue, allowedDeepLink };
+/**
+ * URL de téléchargement de mise à jour (point 8) : https vers les hôtes
+ * de release GitHub uniquement, sans identifiants. Le SHA-256 du
+ * manifeste est ensuite vérifié dans main.cjs avant tout lancement :
+ * même un hôte compromis ne peut pas faire installer un autre binaire.
+ */
+const UPDATE_HOSTS = new Set(['github.com', 'objects.githubusercontent.com', 'release-assets.githubusercontent.com']);
+function allowedUpdateUrl(url) {
+  if (typeof url !== 'string' || url.length === 0 || url.length > 2048) return null;
+  let parsed;
+  try { parsed = new URL(url); } catch { return null; }
+  if (parsed.protocol !== 'https:') return null;
+  if (!UPDATE_HOSTS.has(parsed.hostname)) return null;
+  if (parsed.username || parsed.password) return null;
+  return parsed.href;
+}
+
+module.exports = { isAppUrl, allowedExternalUrl, isAllowedSecretName, isAllowedSecretValue, allowedDeepLink, allowedUpdateUrl };
