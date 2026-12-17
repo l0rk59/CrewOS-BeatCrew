@@ -32,6 +32,7 @@ import { enableMidi, onMidiMessage } from '../../audio/midi-input';
 import { StudioHero } from '../StudioHero';
 import { PlayerB } from './PlayerB';
 import { RoutingPanel } from '../Vague6Panel';
+import { Chip, Tgl } from '../Chip';
 
 
 const DELAYS: Array<{ v: number; label: string }> = [
@@ -56,7 +57,7 @@ function Strip({ track, selected, meterRef }: { track: Track; selected: boolean;
   return (
     <div className={`strip sb-strip ${selected ? 'sel' : ''}`}>
       {/* le nom est le bouton de sélection de la piste (audit X1) */}
-      <button type="button" className="nm" title={track.name} aria-pressed={selected} aria-label={`Sélectionner la piste ${track.name}`} onClick={() => useStore.getState().selectTrack(track.id)}>
+      <button className="nm" title={track.name} aria-pressed={selected} aria-label={`Sélectionner la piste ${track.name}`} onClick={() => useStore.getState().selectTrack(track.id)}>
         <span className="dot" style={{ background: track.color }} />
         <span className="nm-text">{track.name}</span>
       </button>
@@ -72,8 +73,8 @@ function Strip({ track, selected, meterRef }: { track: Track; selected: boolean;
       <label>Delay {Math.round(m.delay * 100)} %</label>
       <input type="range" min={0} max={1} step={0.01} value={m.delay} onChange={(e) => setMix(track.id, 'del', (t) => { t.mixer.delay = +e.target.value; })} aria-label={`Delay ${track.name}`} />
       <div className="ms" style={{ justifyContent: 'center' }}>
-        <button className={`m ${m.mute ? 'on' : ''}`} aria-pressed={m.mute} onClick={() => setMix(track.id, 'mute', (t) => { t.mixer.mute = !t.mixer.mute; })} aria-label={`Muet ${track.name}`} title={`Muet ${track.name}`}>M</button>
-        <button className={`s ${m.solo ? 'on' : ''}`} aria-pressed={m.solo} onClick={() => setMix(track.id, 'solo', (t) => { t.mixer.solo = !t.mixer.solo; })} aria-label={`Solo ${track.name}`} title={`Solo ${track.name}`}>S</button>
+        <Tgl cls="m" on={m.mute} onClick={() => setMix(track.id, 'mute', (t) => { t.mixer.mute = !t.mixer.mute; })} aria-label={`Muet ${track.name}`} title={`Muet ${track.name}`}>M</Tgl>
+        <Tgl cls="s" on={m.solo} onClick={() => setMix(track.id, 'solo', (t) => { t.mixer.solo = !t.mixer.solo; })} aria-label={`Solo ${track.name}`} title={`Solo ${track.name}`}>S</Tgl>
       </div>
     </div>
   );
@@ -134,7 +135,7 @@ function MasterPanel() {
           <label>Volume visé par le master auto</label>
           <div className="seg" role="group" aria-label="Volume visé">
             {LOUDNESS.map((g) => (
-              <button key={g.id} className={(master.loudness ?? 'balanced') === g.id ? 'on' : ''} aria-pressed={(master.loudness ?? 'balanced') === g.id} title={g.hint} onClick={() => up('goal', (p) => { p.master.loudness = g.id; })}>{g.label}</button>
+              <Tgl key={g.id} on={(master.loudness ?? 'balanced') === g.id} title={g.hint} onClick={() => up('goal', (p) => { p.master.loudness = g.id; })}>{g.label}</Tgl>
             ))}
           </div>
           <p className="tiny muted">{LOUDNESS.find((g) => g.id === (master.loudness ?? 'balanced'))!.hint}</p>
@@ -327,22 +328,22 @@ function EffectsRackPanel({ track }: { track: Track }) {
       <div className="row wrap">
         <span className="small"><b>Projet</b></span>
         {(['auto', 'assisted', 'manual'] as EffectsMode[]).map((m) => (
-          <button key={m} className={`chip ${rack.projectMode === m ? 'on' : ''}`} aria-pressed={rack.projectMode === m} onClick={() => setProjectMode(m)}>
+          <Chip key={m} on={rack.projectMode === m} onClick={() => setProjectMode(m)}>
             {m === 'auto' ? 'Auto agents' : m === 'assisted' ? 'Assisté' : 'Manuel total'}
-          </button>
+          </Chip>
         ))}
         <span className="small"><b>Piste</b></span>
         {(['auto', 'assisted', 'manual'] as EffectsMode[]).map((m) => (
-          <button key={m} className={`chip ${mode === m ? 'on' : ''}`} aria-pressed={mode === m} onClick={() => setTrackMode(m)}>
+          <Chip key={m} on={mode === m} onClick={() => setTrackMode(m)}>
             {m === 'auto' ? 'Auto' : m === 'assisted' ? 'Assisté' : 'Manuel'}
-          </button>
+          </Chip>
         ))}
-        <button className={`chip ${track.mixer.fxBypass ? 'on' : ''}`} aria-pressed={!!track.mixer.fxBypass} onClick={() => {
+        <Chip on={track.mixer.fxBypass} onClick={() => {
           useStore.getState().update((p) => {
             const t = p.tracks.find((x) => x.id === track.id);
             if (t) t.mixer.fxBypass = !t.mixer.fxBypass;
           });
-        }}>Bypass rack</button>
+        }}>Bypass rack</Chip>
       </div>
       <div className="row wrap">
         <button className="btn small accent" onClick={applyAuto}>Appliquer Auto agents/THE Brain</button>
@@ -398,16 +399,14 @@ function EffectsRackPanel({ track }: { track: Track }) {
                   onChange={(v) => manualParam(slider.effect, slider.param, v)}
                 />
               </div>
-              <button
-                className={`chip ${locked.has(String(slider.param)) ? 'on' : ''}`}
-                aria-pressed={locked.has(String(slider.param))}
+              <Chip
+                on={locked.has(String(slider.param))}
                 aria-label={`${locked.has(String(slider.param)) ? 'Déverrouiller' : 'Verrouiller'} ${slider.label} contre les agents`}
                 title="Verrouiller contre les agents"
                 onClick={() => toggleLock(String(slider.param))}
-              >🔒</button>
-              <button
-                className={`chip ${midiLearn === slider.param ? 'on' : ''}`}
-                aria-pressed={midiLearn === slider.param}
+              >🔒</Chip>
+              <Chip
+                on={midiLearn === slider.param}
                 aria-label={`MIDI Learn pour ${slider.label}`}
                 title="MIDI Learn : bouge ensuite un contrôleur CC"
                 onClick={() => {
@@ -415,7 +414,7 @@ function EffectsRackPanel({ track }: { track: Track }) {
                   void enableMidi();
                   setMessage(`MIDI Learn armé pour ${slider.label} : bouge un CC.`);
                 }}
-              >MIDI</button>
+              >MIDI</Chip>
             </div>
           ))}
             </div>

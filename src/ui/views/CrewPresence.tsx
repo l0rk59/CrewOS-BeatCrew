@@ -143,7 +143,7 @@ export function AgentCard({ id, state = 'idle', last, selected, onSelect }: Agen
   const style = { ['--cp-c' as string]: a.color };
   if (!onSelect) return <div className={cls} style={style}>{inner}</div>;
   return (
-    <button type="button" className={cls} style={style} aria-pressed={!!selected} onClick={() => onSelect(id)}>
+    <button className={cls} style={style} aria-pressed={!!selected} onClick={() => onSelect(id)}>
       {inner}
     </button>
   );
@@ -215,7 +215,7 @@ function AgentSheet({ id, status, onClose }: { id: AgentId; status: CrewAgentSta
             <p>{a.role}</p>
             <span className={`cp-pill is-${status.state}`}>{CREW_STATE_LABEL[status.state]}</span>
           </div>
-          <button ref={closeRef} type="button" className="cp-sheet-close" onClick={onClose}>Fermer</button>
+          <button ref={closeRef} className="cp-sheet-close" onClick={onClose}>Fermer</button>
         </div>
         <p className="cp-sheet-skills">{a.skills}</p>
         {status.last ? (
@@ -254,7 +254,6 @@ export function CrewStrip(props: CrewCommonProps) {
         {CREW_AGENT_IDS.map((id) => (
           <button
             key={id}
-            type="button"
             className={`cp-strip-item is-${status[id].state}${selected === id ? ' is-selected' : ''}`}
             style={{ ['--cp-c' as string]: CREW[id].color }}
             aria-pressed={selected === id}

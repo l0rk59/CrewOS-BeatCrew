@@ -8,6 +8,7 @@ import { Icon } from '../Icon';
 import { StudioHero } from '../StudioHero';
 import { clampRollCursor, cycleNote, moveRollCursor, noteAtCursor, noteFromCursor, type RollBounds, type RollCursor } from '../a11y';
 import { ORNAMENT_CHOICES } from '../../audio/engine/ornaments';
+import { Chip, Tgl } from '../Chip';
 
 
 function PianoHero({ trackName, notesCount }: { trackName?: string; notesCount?: number }) {
@@ -498,8 +499,8 @@ export function PianoRollView() {
           {melodic.map((t) => <option key={t.id} value={t.id}>{t.name}</option>)}
         </select>
         <div className="seg" role="group" aria-label="Outil">
-          <button className={tool === 'draw' ? 'on' : ''} aria-pressed={tool === 'draw'} aria-label="Dessiner" onClick={() => setTool('draw')} title="Dessiner"><Icon name="pencil" size={16} /></button>
-          <button className={tool === 'erase' ? 'on' : ''} aria-pressed={tool === 'erase'} aria-label="Effacer" onClick={() => setTool('erase')} title="Effacer"><Icon name="eraser" size={16} /></button>
+          <Tgl on={tool === 'draw'} aria-label="Dessiner" onClick={() => setTool('draw')} title="Dessiner"><Icon name="pencil" size={16} /></Tgl>
+          <Tgl on={tool === 'erase'} aria-label="Effacer" onClick={() => setTool('erase')} title="Effacer"><Icon name="eraser" size={16} /></Tgl>
         </div>
         <select value={snap} onChange={(e) => setSnap(+e.target.value)} aria-label="Grille">
           {SNAPS.map((s) => <option key={s.label} value={s.v}>Grille {s.label}</option>)}
@@ -516,7 +517,7 @@ export function PianoRollView() {
           Vélocité
           <input type="range" min={0.1} max={1} step={0.01} value={vel} onChange={(e) => setVel(+e.target.value)} style={{ width: 90 }} aria-label="Vélocité des notes créées" />
         </label>
-        {track.kind === 'bass' && <button className={`chip ${slide ? 'on' : ''}`} aria-pressed={slide} onClick={() => setSlide(!slide)}>Glissé</button>}
+        {track.kind === 'bass' && <Chip on={slide} onClick={() => setSlide(!slide)}>Glissé</Chip>}
         <label className="row small" style={{ gap: 6 }}>
           Microton création
           <select value={drawCents} onChange={(e) => setDrawCents(+e.target.value)} aria-label="Offset microtonal des notes créées, en cents">
@@ -525,8 +526,8 @@ export function PianoRollView() {
             <option value={50}>+50 cents (quart de ton haut)</option>
           </select>
         </label>
-        <button className={`chip ${scaleOnly ? 'on' : ''}`} aria-pressed={scaleOnly} onClick={() => setScaleOnly(!scaleOnly)}>Gamme</button>
-        <button className={`chip ${ghosts ? 'on' : ''}`} aria-pressed={ghosts} onClick={() => setGhosts(!ghosts)}>Autres pistes</button>
+        <Chip on={scaleOnly} onClick={() => setScaleOnly(!scaleOnly)}>Gamme</Chip>
+        <Chip on={ghosts} onClick={() => setGhosts(!ghosts)}>Autres pistes</Chip>
         </div>
       </details>
       </section>
@@ -595,14 +596,13 @@ export function PianoRollView() {
             <span className="val">{chosenNote.cents ?? 0}</span>
           </label>
           {[-50, 0, 50].map((preset) => (
-            <button key={preset} className={`chip ${(chosenNote.cents ?? 0) === preset ? 'on' : ''}`}
-              aria-pressed={(chosenNote.cents ?? 0) === preset}
+            <Chip key={preset} on={(chosenNote.cents ?? 0) === preset}
               onClick={() => {
                 editChosen((n) => ({ ...n, ...(preset ? { cents: preset } : { cents: undefined }) }));
                 if (track) void engine.preview(track, chosenNote.pitch + preset / 100, chosenNote.vel, 0.5);
               }}>
               {preset > 0 ? `+${preset}` : preset}
-            </button>
+            </Chip>
           ))}
           <select value={chosenNote.ornament ?? ''} aria-label="Ornement de la note choisie"
             onChange={(e) => {

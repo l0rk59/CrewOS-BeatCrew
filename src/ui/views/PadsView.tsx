@@ -10,6 +10,7 @@ import { togglePlay } from '../Transport';
 import { enableMidi, midiState, onMidiNote, onMidiState, padOfNote } from '../../audio/midi-input';
 import { HeldKeys } from '../held-keys';
 import { StudioHero } from '../StudioHero';
+import { Chip, Tgl } from '../Chip';
 
 
 const KEYS = ['Digit1', 'Digit2', 'Digit3', 'Digit4', 'KeyQ', 'KeyW', 'KeyE', 'KeyR', 'KeyA', 'KeyS', 'KeyD', 'KeyF', 'KeyZ', 'KeyX', 'KeyC', 'KeyV'];
@@ -221,15 +222,15 @@ export function PadsView() {
           <option value={0.5}>Quantif. 1/32</option>
           <option value={0.001}>Sans quantif.</option>
         </select>
-        <button className={`chip ${repeat ? 'on' : ''}`} aria-pressed={repeat} onClick={() => setRepeat(!repeat)}>Note repeat</button>
+        <Chip on={repeat} onClick={() => setRepeat(!repeat)}>Note repeat</Chip>
         {repeat && (
           <div className="seg">
-            {RATES.map((r) => <button key={r.label} className={rate === r.steps ? 'on' : ''} aria-pressed={rate === r.steps} aria-label={`Répétition ${r.label}`} onClick={() => setRate(r.steps)}>{r.label}</button>)}
+            {RATES.map((r) => <Tgl key={r.label} on={rate === r.steps} aria-label={`Répétition ${r.label}`} onClick={() => setRate(r.steps)}>{r.label}</Tgl>)}
           </div>
         )}
-        <button className={`chip ${midi.ok ? 'on' : ''}`} aria-pressed={midi.ok} onClick={() => void enableMidi().then(setMidi)} title={midi.reason ?? 'Contrôleurs à pads et claviers MIDI'}>
+        <Chip on={midi.ok} onClick={() => void enableMidi().then(setMidi)} title={midi.reason ?? 'Contrôleurs à pads et claviers MIDI'}>
           {midi.ok ? `MIDI : ${midi.inputs.length ? midi.inputs.join(', ') : 'aucun contrôleur branché'}` : 'Activer le MIDI'}
-        </button>
+        </Chip>
         {midi.reason && <span className="tiny muted">{midi.reason}</span>}
         <label className="row small" style={{ gap: 6 }}>
           Vélocité
@@ -239,10 +240,10 @@ export function PadsView() {
           <span className="row small" style={{ gap: 6 }} role="group" aria-label="Offset microtonal des pads mélodiques">
             Microton
             {[-50, 0, 50].map((preset) => (
-              <button key={preset} className={`chip ${padCents === preset ? 'on' : ''}`} aria-pressed={padCents === preset}
+              <Chip key={preset} on={padCents === preset}
                 onClick={() => setPadCents(preset)}>
                 {preset > 0 ? `+${preset}` : preset} cents
-              </button>
+              </Chip>
             ))}
           </span>
         )}
