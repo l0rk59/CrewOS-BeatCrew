@@ -137,7 +137,8 @@ describe('ornements rendus, macros, choix scoré', () => {
   it('plans d’ornement bornés et audibles, marqueurs d’arrangement muets', () => {
     for (const o of ['meend (glissé)', 'gamak', 'kan', 'mordent', 'glissando oud',
       'tremolo koto', 'rasgueado', 'rolls fiddle', 'cuts', 'crans', 'trilles',
-      'appoggiature', 'slide guitare', 'vibrato tardif']) {
+      'appoggiature', 'slide guitare', 'vibrato tardif',
+      'picado', 'ligado', 'mordente flamenco']) {
       expect(ornamentIsAudible(o), o).toBe(true);
       const plan = planOrnament(o, 0.8);
       for (const pt of plan.pitchCurve) expect(Math.abs(pt.cents)).toBeLessThanOrEqual(400);
