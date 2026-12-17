@@ -15,6 +15,7 @@ import {
   synthPreset,
 } from './presets';
 import { SCALE_NAMES } from './theory';
+import { stepToSeconds } from './tempo-map';
 import { defaultAudioSettings } from './audio-track';
 import type { InternalPluginInstance,
   ArtDirection,
@@ -182,6 +183,31 @@ export function sectionSteps(section: Section, pattern?: Pattern): number {
 
 export function songSteps(project: Project): number {
   return project.sections.reduce((a, s) => a + sectionSteps(s, project.patterns.find((p) => p.id === s.patternId)), 0);
+}
+
+/**
+ * Durée réelle du morceau en secondes : pas des sections
+ * (sectionSteps : mesures × 16, ou cycles monde × cycleSteps —
+ * JAMAIS mesures × longueur du pattern, le pattern boucle dans la
+ * section) convertis par la carte tempo, comme la lecture et le
+ * rendu. Source unique pour accueil, lecteur, arrangement, projet
+ * et exports : un seul calcul, verrouillé par test contre la durée
+ * rendue (bug terrain 2026-12-17 : accueil affichait 26:45 pour un
+ * morceau de quelques minutes).
+ */
+export function songDurationSeconds(project: Project): number {
+  return stepToSeconds(project, songSteps(project));
+}
+
+/** Position d'un pas en secondes sous la carte tempo du projet. */
+export function stepPositionSeconds(project: Project, step: number): number {
+  return stepToSeconds(project, step);
+}
+
+/** Format horloge m:ss (arrondi à la seconde, jamais négatif). */
+export function formatClock(seconds: number): string {
+  const s = Math.max(0, Math.round(seconds));
+  return `${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')}`;
 }
 
 export function findTrack(project: Project, id: string): Track | undefined {
