@@ -8,6 +8,7 @@
 
 import type { ChannelSettings, FxReturns, InternalPluginInstance, MasterSettings, Project, Track, TrackRole } from '../core/types';
 import { genreById, isGenreId, type GenreProfile } from '../agents/genres';
+import { applySubgenre, subgenreById } from '../agents/subgenres';
 import { blueprintById, type WorldBlueprint } from '../crewos/core/worldMusic';
 
 export type EffectsMode = 'auto' | 'assisted' | 'manual';
@@ -263,8 +264,15 @@ export function isParamLocked(
 
 /** Genre/blueprint du projet, pour des suggestions qui suivent le contexte. */
 export function fxContextOf(project: Project): { genre?: GenreProfile; blueprint?: WorldBlueprint } {
+  // Sous-genre réglé par Lorenzo : le rack lit le profil EFFECTIF
+  // (grammaire appliquée), sinon il écraserait reverb/delay/glue du
+  // sous-genre avec les valeurs du genre de base.
+  const sub = subgenreById(project.crew?.subgenre?.id);
+  const base = isGenreId(project.genre) ? genreById(project.genre) : undefined;
   return {
-    genre: isGenreId(project.genre) ? genreById(project.genre) : undefined,
+    genre: base && sub
+      ? applySubgenre(base, sub, project.crew?.subgenre?.intensity ?? 0.7).profile
+      : base,
     blueprint: project.crew?.worldDeep?.blueprintId
       ? blueprintById(project.crew.worldDeep.blueprintId)
       : undefined,
@@ -308,21 +316,21 @@ const DEPTH_TABLE: Record<TrackRole, Omit<DepthPlacement, 'depth'>> = {
   kick: { reverb: 0.02, delay: 0, highCut: 20000, eqHigh: 0, width: 0 },
   bass: { reverb: 0.03, delay: 0, highCut: 20000, eqHigh: 0, width: 0.02 },
   voice: { reverb: 0.2, delay: 0.14, highCut: 18000, eqHigh: 0.5, width: 0.2 },
-  snare: { reverb: 0.2, delay: 0.04, highCut: 18000, eqHigh: 0.5, width: 0.1 },
-  melody: { reverb: 0.22, delay: 0.17, highCut: 16500, eqHigh: 0.7, width: 0.5 },
-  clap: { reverb: 0.24, delay: 0.06, highCut: 16000, eqHigh: 0, width: 0.35 },
+  snare: { reverb: 0.16, delay: 0.04, highCut: 18000, eqHigh: 0.5, width: 0.1 },
+  melody: { reverb: 0.16, delay: 0.15, highCut: 16500, eqHigh: 0.7, width: 0.5 },
+  clap: { reverb: 0.18, delay: 0.06, highCut: 16000, eqHigh: 0, width: 0.35 },
   sample: { reverb: 0.1, delay: 0.05, highCut: 15000, eqHigh: 0, width: 0.45 },
   chops: { reverb: 0.1, delay: 0.05, highCut: 15000, eqHigh: 0, width: 0.4 },
   audio: { reverb: 0.12, delay: 0.06, highCut: 15000, eqHigh: 0, width: 0.3 },
   hat: { reverb: 0.06, delay: 0.08, highCut: 18000, eqHigh: -0.6, width: 0.4 },
   perc: { reverb: 0.12, delay: 0.05, highCut: 14000, eqHigh: -0.2, width: 0.55 },
   openhat: { reverb: 0.1, delay: 0.06, highCut: 16000, eqHigh: -0.4, width: 0.5 },
-  arp: { reverb: 0.28, delay: 0.16, highCut: 13000, eqHigh: -0.2, width: 0.75 },
+  arp: { reverb: 0.2, delay: 0.14, highCut: 13000, eqHigh: -0.2, width: 0.75 },
   cymbal: { reverb: 0.14, delay: 0.04, highCut: 15000, eqHigh: -0.8, width: 0.65 },
-  counter: { reverb: 0.31, delay: 0.12, highCut: 12000, eqHigh: -0.4, width: 0.8 },
-  chords: { reverb: 0.33, delay: 0.07, highCut: 10500, eqHigh: -0.8, width: 0.65 },
-  fx: { reverb: 0.38, delay: 0.18, highCut: 9000, eqHigh: -1.2, width: 0.7 },
-  pad: { reverb: 0.42, delay: 0.05, highCut: 8200, eqHigh: -1.6, width: 0.85 },
+  counter: { reverb: 0.22, delay: 0.11, highCut: 12000, eqHigh: -0.4, width: 0.8 },
+  chords: { reverb: 0.24, delay: 0.07, highCut: 10500, eqHigh: -0.8, width: 0.65 },
+  fx: { reverb: 0.28, delay: 0.16, highCut: 9000, eqHigh: -1.2, width: 0.7 },
+  pad: { reverb: 0.3, delay: 0.05, highCut: 8200, eqHigh: -1.6, width: 0.85 },
 };
 
 export function depthPlacement(role: TrackRole): DepthPlacement {
@@ -348,12 +356,12 @@ function roleSuggestion(track: Track, project: Project): Array<Omit<EffectSugges
   // Échelles d'envoi : blueprint (reverbMix/delayMix) > genre (taille de
   // reverb) > neutre. Bornées pour ne jamais noyer ni assécher le rôle.
   const reverbScale = blueprint
-    ? Math.max(0.45, Math.min(1.6, blueprint.mix.reverbMix / 0.25))
+    ? Math.max(0.45, Math.min(1.3, blueprint.mix.reverbMix / 0.25))
     : genre ? Math.max(0.6, Math.min(1.35, genre.mix.reverbSize / 2.2)) : 1;
   const delayScale = blueprint
     ? Math.max(0.35, Math.min(1.5, blueprint.mix.delayMix / 0.15))
     : 1;
-  const send = (base: number) => r3(base * reverbScale * (melancholic ? 1.18 : 1));
+  const send = (base: number) => r3(base * reverbScale * (melancholic ? 1.1 : 1));
   const echo = (base: number) => r3(base * delayScale);
   const sidechain = blueprint
     ? r3(Math.abs(blueprint.mix.sidechainDb) / 9)
