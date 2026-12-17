@@ -656,8 +656,19 @@ export function spectralGuardrail(
     // en plus du peaking master. Verrous respectés.
     if (shares.lowMid > 0.4 && opts.blueprint !== 'flamenco-celtique-balkan'
       && ['chords', 'pad', 'counter'].includes(t.role)) {
-      if (!locked?.has('lowCut')) m.lowCut = Math.round(Math.min(220, m.lowCut * 1.5));
-      if (!locked?.has('eqLow')) m.eqLow = r1(clamp(m.eqLow - 1, -6, 6));
+      // v9 : boue très forte (>50 %, raga reps 61-64 % v8) — le
+      // coupe-bas monte plus haut et l'eqLow recule davantage ; le
+      // peaking master était déjà au plancher -4 sans suffire.
+      const strong = shares.lowMid > 0.5;
+      if (!locked?.has('lowCut')) m.lowCut = Math.round(Math.min(strong ? 260 : 220, m.lowCut * 1.5));
+      if (!locked?.has('eqLow')) m.eqLow = r1(clamp(m.eqLow - (strong ? 1.5 : 1), -6, 6));
+    }
+    // v9 : en boue très forte, mélodie/arpège (oud lowCut 110,
+    // sitar 100, fondamentales ≥440 Hz) perdent aussi leur bas
+    // inutile — résonances de caisse dans le 120-500.
+    if (shares.lowMid > 0.5 && opts.blueprint !== 'flamenco-celtique-balkan'
+      && ['melody', 'arp'].includes(t.role) && !locked?.has('lowCut')) {
+      m.lowCut = Math.round(Math.min(180, m.lowCut * 1.3));
     }
     if (presenceBoost && ['melody', 'chords', 'counter', 'arp'].includes(t.role) && !locked?.has('eqHigh')) {
       m.eqHigh = r1(clamp(m.eqHigh + 1.5, -6, 6));
@@ -738,9 +749,12 @@ export function spectralGuardrail(
   // raga (62 %). Seuil haut (34 %) et coupe bornée : le corps de
   // guitare flamenco (25-50 %) n'est pas une boue à effacer.
   if (shares.lowMid > 0.34) {
-    const mudCut = Math.min(2, -shareDb(shares.lowMid, 0.28) * 0.6 * strength);
+    // v9 : plancher -4,5 et coupe 2,5 en boue très forte (>50 %) —
+    // v8 saturait à -4 en deux passes (maqâm/raga) sans atterrir.
+    const strong = shares.lowMid > 0.5;
+    const mudCut = Math.min(strong ? 2.5 : 2, -shareDb(shares.lowMid, 0.28) * 0.6 * strength);
     if (mudCut > 0.15) {
-      master.eqLowMid = r1(clamp((master.eqLowMid ?? 0) - mudCut, -4, 1.2));
+      master.eqLowMid = r1(clamp((master.eqLowMid ?? 0) - mudCut, strong ? -4.5 : -4, 1.2));
       moved = true;
       lines.push(`boue 120-500 Hz à ${(shares.lowMid * 100).toFixed(1)} % de l’énergie → eqLowMid master ${master.eqLowMid >= 0 ? '+' : ''}${master.eqLowMid.toFixed(1)} dB (coupe bornée, le corps reste).`);
     }
@@ -1004,7 +1018,7 @@ export async function autoMaster(project: Project, genre: GenreProfile, ctx: Age
   // off the peaks (the productions the crew listened to keep 9-10 dB between
   // their peaks and their loudest moments)
   const goal = master.loudness ?? 'balanced';
-  const budget = LIMITER_BUDGET[goal];
+  const budget = limiterBudgetFor(goal, blueprint?.id);
   const target = palette
     ? goal === 'streaming' ? Math.min(palette.loudnessTargetLufsApprox, -13)
       : goal === 'balanced' ? palette.loudnessTargetLufsApprox
@@ -1041,6 +1055,24 @@ export async function autoMaster(project: Project, genre: GenreProfile, ctx: Age
 
 /** dB the limiter may take off the peaks, per loudness goal. */
 const LIMITER_BUDGET: Record<LoudnessGoal, number> = { streaming: 2, balanced: 4.5, loud: 7 };
+
+/**
+ * Budget limiteur par blueprint (v9, mesuré v8) : afro/amapiano
+ * visaient -12 LUFS mais s'arrêtaient à -16,2/-18,2 (RMS WAV
+ * -18,8/-20,9, crest 17,4/19,5, punch 14,2/15,9 dB — les
+ * transitoires shekere/kick/log drum mangeaient tout le budget
+ * de 4,5 dB). Genres club : +2 dB de budget en équilibré, le
+ * punch reste ≥~12 dB, loin d'un écrasement. Raga : +1 dB (cible
+ * palette relevée en parallèle, crest 17,5). Rap/flamenco et
+ * autres blueprints inchangés. Exporté (tests).
+ */
+export function limiterBudgetFor(goal: LoudnessGoal, blueprintId?: string): number {
+  const base = LIMITER_BUDGET[goal];
+  if (goal !== 'balanced') return base;
+  if (blueprintId === 'afrobeat' || blueprintId === 'amapiano') return base + 2;
+  if (blueprintId === 'inde') return base + 1;
+  return base;
+}
 const GOAL_FR: Record<LoudnessGoal, string> = { streaming: 'streaming', balanced: 'équilibré', loud: 'fort' };
 
 function fmtDb(x: number): string {
