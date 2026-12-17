@@ -35,16 +35,28 @@ export function previewTrack(t: Track): void {
   void engine.preview(t, pitch, 0.9, t.kind === 'bass' ? 0.8 : 0.5);
 }
 
-/** "id|bank|program" of a preset, for the selects. */
-function refKey(r?: { id: string; bank: number; program: number }): string {
-  return r ? `${r.id}|${r.bank}|${r.program}` : '';
+/**
+ * Clé d'un preset pour les selects : "id|bank|program" (SF2/SF3) ou
+ * "id|bank|program|chemin.sfz" (SFZ, plusieurs presets par programme).
+ */
+function refKey(r?: { id: string; bank: number; program: number; preset?: string }): string {
+  return r ? `${r.id}|${r.bank}|${r.program}${r.preset ? `|${r.preset}` : ''}` : '';
+}
+
+function presetKey(bankId: string, p: { bank: number; program: number; preset?: string }): string {
+  return `${bankId}|${p.bank}|${p.program}${p.preset ? `|${p.preset}` : ''}`;
 }
 
 function refOf(list: BankInfo[], key: string): BankRef | undefined {
-  const [bid, bank, program] = key.split('|');
+  const [bid, bank, program, ...rest] = key.split('|');
+  const preset = rest.join('|') || undefined;
   const b = list.find((x) => x.id === bid);
-  const p = b?.presets.find((x) => x.bank === +bank && x.program === +program);
-  return b && p ? { id: b.id, bank: p.bank, program: p.program, name: `${p.name} (${b.name})` } : undefined;
+  const p = preset
+    ? b?.presets.find((x) => x.preset === preset)
+    : b?.presets.find((x) => x.bank === +bank && x.program === +program);
+  return b && p
+    ? { id: b.id, bank: p.bank, program: p.program, name: `${p.name} (${b.name})`, ...(p.preset ? { preset: p.preset } : {}) }
+    : undefined;
 }
 
 function banksHave(list: BankInfo[], id: string): boolean {
@@ -148,7 +160,7 @@ export function TrackEditor({ track }: { track: Track }) {
                     const kits = b.presets.filter((p) => p.bank === 128);
                     return (
                       <optgroup key={b.id} label={b.name}>
-                        {(kits.length ? kits : b.presets).map((p) => <option key={`${p.bank}|${p.program}`} value={`${b.id}|${p.bank}|${p.program}`}>{p.name}</option>)}
+                        {(kits.length ? kits : b.presets).map((p) => <option key={presetKey(b.id, p)} value={presetKey(b.id, p)}>{p.name}</option>)}
                       </optgroup>
                     );
                   })}
@@ -202,7 +214,7 @@ export function TrackEditor({ track }: { track: Track }) {
                 <option value="">— son BeatCrew ({SYNTH_PRESETS[track.synth.preset]?.label ?? track.synth.preset}) —</option>
                 {bankList.map((b) => (
                   <optgroup key={b.id} label={b.name}>
-                    {b.presets.filter((p) => p.bank !== 128).map((p) => <option key={`${p.bank}|${p.program}`} value={`${b.id}|${p.bank}|${p.program}`}>{p.name}</option>)}
+                    {b.presets.filter((p) => p.bank !== 128).map((p) => <option key={presetKey(b.id, p)} value={presetKey(b.id, p)}>{p.name}</option>)}
                   </optgroup>
                 ))}
               </select>
@@ -229,9 +241,31 @@ export function TrackEditor({ track }: { track: Track }) {
 
         {track.kind === 'bass' && track.bass && (
           <Section title="Basse / 808">
-            <select value={track.bass.preset} onChange={(e) => edit(id, 'bpreset', (t) => { t.bass = bassPreset(e.target.value); })} aria-label="Preset de basse">
+            <select value={track.bass.preset} onChange={(e) => edit(id, 'bpreset', (t) => { const bank = t.bass?.bank; t.bass = bassPreset(e.target.value); if (bank) t.bass.bank = bank; })} aria-label="Preset de basse">
               {Object.entries(BASS_PRESETS).map(([k, v]) => <option key={k} value={k}>{v.label}</option>)}
             </select>
+            {bankList.length > 0 && (
+              <select
+                value={refKey(track.bass.bank)} aria-label="Basse enregistrée"
+                onChange={(e) => {
+                  const ref = refOf(bankList, e.target.value);
+                  edit(id, 'bbank', (t) => {
+                    if (!t.bass) return;
+                    if (ref) t.bass.bank = ref;
+                    else delete t.bass.bank;
+                  });
+                  previewLater(id);
+                }}
+              >
+                <option value="">— basse BeatCrew —</option>
+                {bankList.map((b) => (
+                  <optgroup key={b.id} label={b.name}>
+                    {b.presets.filter((p) => p.bank !== 128).map((p) => <option key={presetKey(b.id, p)} value={presetKey(b.id, p)}>{p.name}</option>)}
+                  </optgroup>
+                ))}
+              </select>
+            )}
+            {track.bass.bank && !banksHave(bankList, track.bass.bank.id) && <p className="muted small">La banque de « {track.bass.bank.name} » n’est pas sur cet appareil : la basse BeatCrew joue à sa place.</p>}
             <Slider label="Longueur" value={track.bass.decay} min={0} max={4} onChange={(v) => edit(id, 'bdecay', (t) => { t.bass!.decay = v; })} />
             <Slider label="Punch" value={track.bass.punch} min={0} max={1} fmt={pct} onChange={(v) => edit(id, 'bpunch', (t) => { t.bass!.punch = v; })} />
             <Slider label="Saturation" value={track.bass.drive} min={0} max={1} fmt={pct} onChange={(v) => edit(id, 'bdrive', (t) => { t.bass!.drive = v; })} />
