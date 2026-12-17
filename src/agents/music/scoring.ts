@@ -41,6 +41,7 @@ import { feelOf } from './direction';
 import { earTarget, musicalEar, type EarReport } from './ear';
 import { chordAtStep } from './harmony';
 import type { MasterReport } from './mixing';
+import { clamp } from '../../core/util';
 
 export const SCORING_VERSION = 'scorecard-v1';
 
@@ -175,7 +176,6 @@ export function audioEvidenceFromMaster(
 
 // ------------------------------------------------------------------ notation
 
-const clamp = (v: number, lo = 0, hi = 1) => Math.min(hi, Math.max(lo, v));
 const r1 = (v: number) => Math.round(v * 10) / 10;
 const r3 = (v: number) => Math.round(v * 1000) / 1000;
 
@@ -374,13 +374,41 @@ function centsFidelity(ctx: Ctx, notes: Note[]): { share: number; meanDev: numbe
 
 // ------------------------------------------------------------------ rôles
 
+/**
+ * Bande de tempo effective quand une fusion dosée a été appliquée
+ * (crew.fusion, inf3) : juger une fusion dnb×lofi à 75 % sur la seule
+ * plage dnb donnait director 48,6 et le tournoi apprenait à fuir les
+ * fusions demandées. La bande interpole les plages des deux sources
+ * au dosage réel ; sans fusion, bande du genre/blueprint inchangée.
+ */
+function effectiveBpmBand(ctx: Ctx): { band: [number, number]; fused: boolean } {
+  const fusion = ctx.project.crew?.fusion;
+  const mix = fusion && Number.isFinite(fusion.mix) ? clamp(fusion.mix) : null;
+  if (!fusion || mix === null || mix === 0) {
+    return { band: ctx.blueprint ? ctx.blueprint.bpm : ctx.genre.bpm, fused: false };
+  }
+  const genreA = isGenreId(fusion.genreA) ? genreById(fusion.genreA) : ctx.genre;
+  const lerpBand = (a: [number, number], b: [number, number]): [number, number] => [
+    Math.round(a[0] + (b[0] - a[0]) * mix),
+    Math.round(a[1] + (b[1] - a[1]) * mix),
+  ];
+  if (fusion.worldBlueprintId && ctx.blueprint) {
+    return { band: lerpBand(genreA.bpm, ctx.blueprint.bpm), fused: true };
+  }
+  if (fusion.genreB && isGenreId(fusion.genreB)) {
+    return { band: lerpBand(genreA.bpm, genreById(fusion.genreB).bpm), fused: true };
+  }
+  return { band: ctx.blueprint ? ctx.blueprint.bpm : ctx.genre.bpm, fused: false };
+}
+
 function scoreDirector(ctx: Ctx): MetricScore[] {
   const p = ctx.project;
   const out: MetricScore[] = [];
+  const bpmBand = effectiveBpmBand(ctx);
   if (ctx.blueprint) {
-    const [lo, hi] = ctx.blueprint.bpm;
-    out.push(metric('bpm-blueprint', 'Tempo dans la plage du blueprint', p.bpm,
-      bandScore(p.bpm, lo, hi, 18), 1, 'blueprint monde', { unit: 'BPM', target: [lo, hi] }));
+    const [lo, hi] = bpmBand.band;
+    out.push(metric('bpm-blueprint', bpmBand.fused ? 'Tempo dans la plage fusionnée (genre × blueprint dosés)' : 'Tempo dans la plage du blueprint', p.bpm,
+      bandScore(p.bpm, lo, hi, 18), 1, bpmBand.fused ? 'crew.fusion + blueprint' : 'blueprint monde', { unit: 'BPM', target: [lo, hi] }));
     const [elo, ehi] = ctx.blueprint.energy;
     out.push(metric('energie-blueprint', 'Énergie du brief dans la plage du blueprint', ctx.energy,
       bandScore(ctx.energy, elo, ehi, 0.35), 0.7, 'blueprint monde', { target: [elo, ehi] }));
@@ -389,10 +417,18 @@ function scoreDirector(ctx: Ctx): MetricScore[] {
     out.push(naMetric('valence', 'Valence vs cible du style', 1,
       'monde : intention jugée sur le blueprint, pas sur la valence du genre de base'));
   } else {
-    const [lo, hi] = ctx.genre.bpm;
-    out.push(metric('bpm-genre', 'Tempo dans la plage du style', p.bpm,
-      bandScore(p.bpm, lo, hi, 20), 1, 'profil de genre', { unit: 'BPM', target: [lo, hi] }));
-    const [slo, shi] = ctx.genre.swing;
+    const [lo, hi] = bpmBand.band;
+    out.push(metric('bpm-genre', bpmBand.fused ? 'Tempo dans la plage fusionnée des deux styles' : 'Tempo dans la plage du style', p.bpm,
+      bandScore(p.bpm, lo, hi, 20), 1, bpmBand.fused ? 'crew.fusion + profils de genre' : 'profil de genre', { unit: 'BPM', target: [lo, hi] }));
+    // Swing fusionné de même : interpolation des plages au dosage.
+    const fusion = p.crew?.fusion;
+    const swingBand: [number, number] = bpmBand.fused && fusion?.genreB && isGenreId(fusion.genreB)
+      ? [
+        Math.round(ctx.genre.swing[0] + (genreById(fusion.genreB).swing[0] - ctx.genre.swing[0]) * clamp(fusion.mix)),
+        Math.round(ctx.genre.swing[1] + (genreById(fusion.genreB).swing[1] - ctx.genre.swing[1]) * clamp(fusion.mix)),
+      ]
+      : ctx.genre.swing;
+    const [slo, shi] = swingBand;
     out.push(metric('swing-genre', 'Swing dans la plage du style', p.swing,
       bandScore(p.swing, slo, shi, 8), 0.7, 'profil de genre', { unit: '%', target: [slo, shi] }));
     if (ctx.ear) {
@@ -606,6 +642,43 @@ function scoreSound(ctx: Ctx): MetricScore[] {
   out.push(metric('collisions', 'Collisions preset+pan entre rôles pitchés', collisions,
     bandScore(collisions, -0.4, 0.4, 0.7, 1.6), 0.8, 'pistes (symbolique)',
     { target: [0, 0], detail: collisions ? `${collisions} paire(s) même preset au même pan` : 'aucune' }));
+  // v8 entraînement : empilement bas-médium et sommet actif, mesurés
+  // sur les WAV v7 — maqâm 53,6 % d'énergie en 120-500 Hz (qanun/
+  // ney/oud tous dans le même étage), afro/amapiano centroïdes
+  // effondrés (343/195 Hz, arpège sommet 6-7 notes). Le scorer ne
+  // voyait ni l'un ni l'autre. Blueprint hors flamenco seulement :
+  // le registre de la guitare flamenca est sa nature (corps 60-500
+  // documenté), et le rap sans blueprint n'est pas rejugé.
+  if (ctx.blueprint && ctx.blueprint.id !== 'flamenco-celtique-balkan') {
+    let totalDur = 0;
+    let mudDur = 0;
+    let topDur = 0;
+    for (const { pattern, bars } of ctx.uses) {
+      for (const track of tracksOf(ctx, ['melody', 'counter', 'chords', 'pad', 'arp'])) {
+        for (const n of pattern.notes[track.id] ?? []) {
+          const w = Math.max(0.25, n.len) * bars;
+          totalDur += w;
+          if (n.pitch >= 47 && n.pitch <= 71) mudDur += w;
+          if (n.pitch >= 72) topDur += w;
+        }
+      }
+    }
+    if (totalDur > 0) {
+      const mudShare = mudDur / totalDur;
+      out.push(metric('empilement-bas-medium',
+        'Part des harmoniques tenues dans le 120-500 Hz (pitch 47-71)',
+        // bande recalée sur mesures v8 (0,82-0,86 sur les 4 univers à
+        // risque : le pitch 47-71 est l'étage naturel des harmoniques,
+        // viser 0,68 saturait la métrique sans discriminer)
+        mudShare, bandScore(mudShare, 0.45, 0.78, 0.25, 0.18), 0.7,
+        'notes (symbolique)', { target: [0.45, 0.78] }));
+      const topShare = topDur / totalDur;
+      out.push(metric('sommet-actif',
+        'Part des harmoniques tenues au sommet (pitch ≥72)',
+        topShare, bandScore(topShare, 0.08, 0.45, 0.09, 0.3), 0.7,
+        'notes (symbolique)', { target: [0.08, 0.45] }));
+    }
+  }
   // Placement stéréo symbolique (réglages, pas audio) : centre pour le bas,
   // ouverture pour le reste — ni tout mono, ni tout aux extrêmes.
   const pans = played.map((t) => Math.abs(t.mixer.pan));
@@ -728,6 +801,17 @@ function scoreHarmony(ctx: Ctx): MetricScore[] {
     out.push(missingMetric('grille', 'Grille : surprise plaisante et familiarité du style', 0.8,
       'ear.expectation (appris)', 'oreille non mesurable sur la partie principale'));
   }
+  // Présence harmonique RÉELLE (inf3) : la grille seule ne suffit pas —
+  // retirer la piste d'accords améliorait le rôle harmony (88 -> 91
+  // mesuré) car fit/frottements ne lisent que mélodie/basse + grille.
+  // Attaques distinctes accords/pad/arp par mesure, comme le bourdon
+  // monde. Bande large mesurée sur les 15 genres (0,65 dnb soutenu à
+  // 6,05 rage) : seule l'absence ou l'effondrement est punie.
+  const chordDensity = densityPerUnit(ctx, ['chords', 'pad', 'arp']);
+  out.push(metric('presence-accords', 'Présence harmonique jouée (attaques accords/pad/arp par mesure)', chordDensity,
+    bandScore(chordDensity, 0.35, 7, 0.22, 3), 1.1, 'notes',
+    { unit: 'attaques/mesure', target: [0.35, 7],
+      detail: chordDensity === 0 ? 'aucune note d’accord jouée : absence mesurée, la grille seule ne sonne pas' : undefined }));
   // Rythme harmonique et variété de la grille principale.
   const chords = ctx.project.chords[ctx.primary.id] ?? [];
   if (chords.length) {
@@ -930,6 +1014,16 @@ function scoreMelodyRole(ctx: Ctx): MetricScore[] {
   out.push(metric('densite', 'Densité mélodique par mesure vs style', density,
     bandScore(density, target * 0.55, target * 1.55, Math.max(1, target * 0.6), Math.max(1.5, target * 0.8)),
     1, 'profil de genre', { unit: 'notes/mesure', detail: `cible ≈ ${target.toFixed(1)}/mesure` }));
+  // Respiration rythmique (inf3) : quantifier la mélodie au temps
+  // (pas % 4 == 0 partout) ne coûtait rien — aucune métrique ne lisait
+  // le placement rythmique. Part des notes hors temps, bande très
+  // basse mesurée (drill/dnb/rnb droits descendent à 0,04 légitimement) :
+  // seul le zéro exact d'une mélodie entièrement carrée est puni.
+  const offbeat = melody.filter((n) => mod(Math.round(n.step), 4) !== 0).length / melody.length;
+  out.push(metric('hors-temps', 'Part de notes de mélodie hors temps (respiration rythmique)', offbeat,
+    bandScore(offbeat, 0.02, 0.95, 0.015, 0.1), 0.7, 'notes',
+    { target: [0.02, 0.95],
+      detail: offbeat === 0 ? 'mélodie entièrement sur les temps : placement quantifié, aucune respiration' : undefined }));
   if (ctx.ear) {
     out.push(metric('interet', 'Intérêt mélodique (oreille musicale)', ctx.ear.interest,
       bandScore(ctx.ear.interest, 0.55, 0.95, 0.4, 0.25), 0.4, 'ear.musicalEar', { target: [0.45, 0.82] }));
