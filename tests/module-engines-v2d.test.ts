@@ -223,9 +223,13 @@ describe('étiquettes montées seulement si prouvé', () => {
     for (const id of ['vinyllab', 'listeningworlds', 'aibandmates'] as const) {
       expect(byId.get(id)!.reality, id).toBe('partiel');
     }
-    // non transformés : étiquette honnête conservée
-    for (const id of ['livepad', 'jamroom', 'promocliplab', 'visuallab'] as const) {
-      expect(byId.get(id)!.reality, id).toBe('aperçu');
+    // transformés au lot modules vague infinité : moteurs réels branchés,
+    // limites restantes dites (distant/multi-appareils/WebM selon appareil)
+    for (const id of ['livepad', 'jamroom', 'promocliplab'] as const) {
+      expect(byId.get(id)!.reality, id).toBe('partiel');
     }
+    expect(byId.get('visuallab')!.reality).toBe('réel');
+    // plus aucun module en simple aperçu
+    expect([...byId.values()].filter((m) => m.reality === 'aperçu')).toHaveLength(0);
   });
 });
