@@ -6,7 +6,8 @@
 // verifyModel / resyncLocalAiState. Sans OPFS (Electron file://),
 // on refuse proprement plutôt que de charger 135-490 Mo en RAM ou
 // de simuler un stockage : limite dite dans l'UI, pas contournée.
-import { LOCAL_MODELS, type LocalModel } from './manifest';
+import type { LocalModel } from './manifest';
+import { asQuotaError, OPFS_UNAVAILABLE, warnIfQuotaLow } from '../packs/store';
 
 const STATE_KEY = 'crewos-beatcrew:localai-state';
 
@@ -60,21 +61,30 @@ export interface DownloadProgress {
  * crypto.subtle, ce qu'on refuse sur téléphone/PC modeste).
  */
 export async function downloadModel(
+  ...args: Parameters<typeof downloadModelInner>
+): Promise<{ bytes: number }> {
+  try {
+    return await downloadModelInner(...args);
+  } catch (e) {
+    // Vrai plein en écriture : échec FR reprenable (fichiers déjà
+    // complets gardés, reprise fichier par fichier).
+    throw asQuotaError(e, args[0].name) ?? e;
+  }
+}
+
+async function downloadModelInner(
   model: LocalModel,
   onProgress: (p: DownloadProgress) => void,
   signal?: AbortSignal,
+  onWarning?: (message: string) => void,
 ): Promise<{ bytes: number }> {
   const dir = await opfsDir(model.id, true);
   if (!dir) {
-    throw new Error(
-      'Stockage OPFS indisponible sur cet appareil/navigateur : le modèle ne peut pas être gardé proprement ici. Sur le Xiaomi (WebView récente) et Chrome/Edge, OPFS est disponible ; sous Electron file://, ce n’est pas le cas.',
-    );
+    throw new Error(OPFS_UNAVAILABLE);
   }
-  try {
-    await navigator.storage.persist?.();
-  } catch {
-    /* best effort : sans persistance, le système peut évincer */
-  }
+  // Quota accordé à l'app : persist + ré-estimation + avertissement
+  // non bloquant, jamais un refus (voir packs/store.ts (quota)).
+  await warnIfQuotaLow(model.name, model.totalBytes, 1.1, onWarning);
   let totalReceived = 0;
   for (const file of model.files) {
     // Reprise après coupure/fermeture : un fichier déjà présent à la
@@ -88,7 +98,7 @@ export async function downloadModel(
     const name = safeName(file.path);
     const res = await fetch(file.url, { signal });
     if (!res.ok || !res.body) {
-      throw new Error(`Téléchargement de ${file.path} refusé (HTTP ${res.status}). Rien n’est marqué prêt.`);
+      throw new Error(`${file.path} refusé (HTTP ${res.status}), rien marqué prêt.`);
     }
     const handle = await dir.getFileHandle(`${name}.part`, { create: true });
     const writable = await (handle as unknown as {
@@ -111,7 +121,7 @@ export async function downloadModel(
     }
     if (received !== file.sizeBytes) {
       throw new Error(
-        `${file.path} incomplet : ${received} octets reçus, ${file.sizeBytes} attendus. Fichier partiel conservé en .part, modèle non prêt.`,
+        `${file.path} incomplet : ${received}/${file.sizeBytes} octets, .part gardé, modèle non prêt.`,
       );
     }
     // Renommage .part → final quand l'API le permet (move), sinon
@@ -127,7 +137,7 @@ export async function downloadModel(
   }
   const check = await verifyModel(model);
   if (!check.ok) {
-    throw new Error(`Modèle téléchargé mais incomplet sur l’appareil (${check.missing.join(', ')}) : non marqué prêt.`);
+    throw new Error(`Modèle incomplet (${check.missing.join(', ')}) : non marqué prêt.`);
   }
   const state = loadLocalAiState();
   state.downloaded[model.id] = { at: Date.now(), bytes: totalReceived };
@@ -200,7 +210,7 @@ export async function verifyModel(model: LocalModel): Promise<ModelVerification>
  * localStorage effacé) redevient « sur l'appareil ».
  */
 export async function resyncLocalAiState(
-  models: LocalModel[] = LOCAL_MODELS,
+  models: LocalModel[],
 ): Promise<{ state: LocalAiState; verifications: Record<string, ModelVerification> }> {
   const state = loadLocalAiState();
   const verifications: Record<string, ModelVerification> = {};
@@ -226,8 +236,8 @@ export async function resyncLocalAiState(
  * Tout le reste (fichier optionnel hors manifest, autre dépôt) =
  * undefined, donc absent — jamais cherché sur le réseau.
  */
-export function parseCacheKey(key: string): { model: LocalModel; path: string } | undefined {
-  for (const model of LOCAL_MODELS) {
+export function parseCacheKey(key: string, models: LocalModel[]): { model: LocalModel; path: string } | undefined {
+  for (const model of models) {
     const markers = [`${model.repoId}/resolve/${model.revision}/`, `${model.repoId}/`];
     for (const marker of markers) {
       const at = key.indexOf(marker);
