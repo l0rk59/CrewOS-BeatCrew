@@ -12,6 +12,7 @@
  * contexte et provenance, pas des presets décoratifs.
  */
 
+import { clamp, round2 as r2 } from '../../core/util';
 export interface ScaleSystem {
   name: string;
   /** Degrés en cents depuis la tonique (1200 = octave). Microtons inclus. */
@@ -442,8 +443,6 @@ export function seededRng(seed: string): () => number {
   for (let i = 0; i < seed.length; i++) { h ^= seed.charCodeAt(i); h = Math.imul(h, 16777619); }
   return () => { h = Math.imul(h ^ (h >>> 15), 2246822507); h ^= h >>> 13; return ((h >>> 0) / 4294967296); };
 }
-const clamp = (v: number, a = 0, b = 1) => Math.min(b, Math.max(a, v));
-const r2 = (v: number) => Math.round(v * 100) / 100;
 
 export interface WorldNote { step: number; midi: number; centsDetune: number; length: number; velocity: number; ornament?: string }
 export interface WorldCandidate {
