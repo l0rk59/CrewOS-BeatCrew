@@ -1,10 +1,12 @@
-// Stockage des modèles locaux sur l'appareil : OPFS si disponible,
-// sinon IndexedDB par morceaux (Electron file://). Téléchargement
-// en flux avec progression et annulation ; un fichier partiel
-// n'est jamais marqué prêt. L'inférence elle-même exige le runtime
-// ONNX embarqué (voir panel) : télécharger ≠ faire tourner, et
-// l'UI distingue les deux états sans les confondre.
-import type { LocalModel } from './manifest';
+// Stockage des modèles locaux sur l'appareil : OPFS uniquement.
+// Téléchargement en flux avec progression et annulation ; un
+// fichier partiel n'est jamais marqué prêt. L'état localStorage
+// n'est qu'un cache d'affichage : la vérité est OPFS, revérifiée
+// fichier par fichier (taille exacte du manifest épinglé) par
+// verifyModel / resyncLocalAiState. Sans OPFS (Electron file://),
+// on refuse proprement plutôt que de charger 135-490 Mo en RAM ou
+// de simuler un stockage : limite dite dans l'UI, pas contournée.
+import { LOCAL_MODELS, type LocalModel } from './manifest';
 
 const STATE_KEY = 'crewos-beatcrew:localai-state';
 
@@ -30,14 +32,18 @@ function saveLocalAiState(state: LocalAiState): void {
   }
 }
 
-async function opfsDir(modelId: string): Promise<FileSystemDirectoryHandle | null> {
+async function opfsDir(modelId: string, create: boolean): Promise<FileSystemDirectoryHandle | null> {
   try {
     const root = await navigator.storage.getDirectory();
-    const models = await root.getDirectoryHandle('localai-models', { create: true });
-    return await models.getDirectoryHandle(modelId, { create: true });
+    const models = await root.getDirectoryHandle('localai-models', { create });
+    return await models.getDirectoryHandle(modelId, { create });
   } catch {
     return null;
   }
+}
+
+function safeName(path: string): string {
+  return path.replace(/\//g, '__');
 }
 
 export interface DownloadProgress {
@@ -48,19 +54,20 @@ export interface DownloadProgress {
 
 /**
  * Télécharge tous les fichiers du modèle dans OPFS (flux, jamais
- * tout en RAM). Sans OPFS, refuse proprement plutôt que de charger
- * 135 Mo en mémoire : le repli IndexedDB chunké est le chantier
- * Electron, dit dans l'erreur.
+ * tout en RAM). Chaque fichier est contrôlé à l'octet près contre
+ * le manifest épinglé ; le sha256 LFS du manifest sert d'audit
+ * (le recalculer exigerait de charger 483 Mo en RAM via
+ * crypto.subtle, ce qu'on refuse sur téléphone/PC modeste).
  */
 export async function downloadModel(
   model: LocalModel,
   onProgress: (p: DownloadProgress) => void,
   signal?: AbortSignal,
 ): Promise<{ bytes: number }> {
-  const dir = await opfsDir(model.id);
+  const dir = await opfsDir(model.id, true);
   if (!dir) {
     throw new Error(
-      'Stockage OPFS indisponible sur cet appareil/navigateur : le modèle ne peut pas être gardé proprement ici. Sur le Xiaomi (WebView récente) et Chrome/Edge, OPFS est disponible.',
+      'Stockage OPFS indisponible sur cet appareil/navigateur : le modèle ne peut pas être gardé proprement ici. Sur le Xiaomi (WebView récente) et Chrome/Edge, OPFS est disponible ; sous Electron file://, ce n’est pas le cas.',
     );
   }
   try {
@@ -70,12 +77,12 @@ export async function downloadModel(
   }
   let totalReceived = 0;
   for (const file of model.files) {
-    const safeName = file.path.replace(/\//g, '__');
+    const name = safeName(file.path);
     const res = await fetch(file.url, { signal });
     if (!res.ok || !res.body) {
       throw new Error(`Téléchargement de ${file.path} refusé (HTTP ${res.status}). Rien n’est marqué prêt.`);
     }
-    const handle = await dir.getFileHandle(`${safeName}.part`, { create: true });
+    const handle = await dir.getFileHandle(`${name}.part`, { create: true });
     const writable = await (handle as unknown as {
       createWritable: () => Promise<{ write: (c: Uint8Array) => Promise<void>; close: () => Promise<void> }>;
     }).createWritable();
@@ -100,20 +107,130 @@ export async function downloadModel(
       );
     }
     // Renommage .part → final quand l'API le permet (move), sinon
-    // le .part complet fait foi et l'état le consigne.
+    // le .part complet fait foi et readModelFile le reconnaît à
+    // sa taille exacte.
     try {
       const movable = handle as unknown as { move?: (name: string) => Promise<void> };
-      if (movable.move) await movable.move(safeName);
+      if (movable.move) await movable.move(name);
     } catch {
       /* .part complet accepté */
     }
     totalReceived += received;
+  }
+  const check = await verifyModel(model);
+  if (!check.ok) {
+    throw new Error(`Modèle téléchargé mais incomplet sur l’appareil (${check.missing.join(', ')}) : non marqué prêt.`);
   }
   const state = loadLocalAiState();
   state.downloaded[model.id] = { at: Date.now(), bytes: totalReceived };
   saveLocalAiState(state);
   return { bytes: totalReceived };
 }
+
+/**
+ * Lit un fichier du modèle depuis OPFS. Renvoie null si absent ou
+ * de taille différente du manifest (partiel/corrompu = absent,
+ * jamais servi au runtime). Le .part complet est accepté quand
+ * move() n'existe pas sur la WebView.
+ */
+export async function readModelFile(model: LocalModel, path: string): Promise<File | null> {
+  const entry = model.files.find((f) => f.path === path);
+  if (!entry) return null;
+  const dir = await opfsDir(model.id, false);
+  if (!dir) return null;
+  for (const name of [safeName(path), `${safeName(path)}.part`]) {
+    try {
+      const handle = await dir.getFileHandle(name, { create: false });
+      const file = await handle.getFile();
+      if (file.size === entry.sizeBytes) return file;
+    } catch {
+      /* absent sous ce nom : essayer l'autre */
+    }
+  }
+  return null;
+}
+
+export interface ModelVerification {
+  ok: boolean;
+  /** Chemins absents ou de mauvaise taille. */
+  missing: string[];
+  /** Octets présents et exacts. */
+  bytes: number;
+  /** OPFS lui-même indisponible (≠ modèle absent). */
+  opfsUnavailable: boolean;
+}
+
+/** Vérification réelle contre OPFS, fichier par fichier. */
+export async function verifyModel(model: LocalModel): Promise<ModelVerification> {
+  const dir = await opfsDir(model.id, false);
+  if (!dir) {
+    // Distinguer « OPFS absent » de « dossier modèle absent » :
+    // si la racine OPFS répond, c'est juste un modèle non téléchargé.
+    let opfsUnavailable: boolean;
+    try {
+      await navigator.storage.getDirectory();
+      opfsUnavailable = false;
+    } catch {
+      opfsUnavailable = true;
+    }
+    return { ok: false, missing: model.files.map((f) => f.path), bytes: 0, opfsUnavailable };
+  }
+  const missing: string[] = [];
+  let bytes = 0;
+  for (const entry of model.files) {
+    const file = await readModelFile(model, entry.path);
+    if (file) bytes += file.size;
+    else missing.push(entry.path);
+  }
+  return { ok: missing.length === 0, missing, bytes, opfsUnavailable: false };
+}
+
+/**
+ * Resynchronise l'état affiché avec la vérité OPFS : un modèle
+ * évincé par le système ou partiellement supprimé redevient
+ * « non téléchargé », un modèle complet présent sans état (ex.
+ * localStorage effacé) redevient « sur l'appareil ».
+ */
+export async function resyncLocalAiState(
+  models: LocalModel[] = LOCAL_MODELS,
+): Promise<{ state: LocalAiState; verifications: Record<string, ModelVerification> }> {
+  const state = loadLocalAiState();
+  const verifications: Record<string, ModelVerification> = {};
+  for (const model of models) {
+    const verification = await verifyModel(model);
+    verifications[model.id] = verification;
+    if (verification.ok) {
+      if (!state.downloaded[model.id]) {
+        state.downloaded[model.id] = { at: Date.now(), bytes: verification.bytes };
+      }
+    } else {
+      delete state.downloaded[model.id];
+    }
+  }
+  saveLocalAiState(state);
+  return { state, verifications };
+}
+
+/**
+ * Retrouve (modèle, chemin) depuis une clé de cache Transformers.js :
+ * soit le chemin local « /models/<repo>/<fichier> », soit l'URL
+ * distante « https://huggingface.co/<repo>/resolve/<rév>/<fichier> ».
+ * Tout le reste (fichier optionnel hors manifest, autre dépôt) =
+ * undefined, donc absent — jamais cherché sur le réseau.
+ */
+export function parseCacheKey(key: string): { model: LocalModel; path: string } | undefined {
+  for (const model of LOCAL_MODELS) {
+    const markers = [`${model.repoId}/resolve/${model.revision}/`, `${model.repoId}/`];
+    for (const marker of markers) {
+      const at = key.indexOf(marker);
+      if (at < 0) continue;
+      const path = key.slice(at + marker.length).split(/[?#]/)[0];
+      if (model.files.some((f) => f.path === path)) return { model, path };
+    }
+  }
+  return undefined;
+}
+
 
 export async function deleteModel(model: LocalModel): Promise<void> {
   try {
