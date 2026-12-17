@@ -101,14 +101,29 @@ const INITIAL_MAX = 500_000, INITIAL_GZIP_MAX = 155_000;
 // RAG hybride, tâches bornées). Graphe initial inchangé (487 Ko /
 // gzip 145 Ko mesurés) : le premier écran ne paie rien. Ratchet
 // ensuite.
-const TOTAL_MAX = 3_680_000, TOTAL_GZIP_MAX = 1_180_000;
+// Téléchargements automatiques + correctifs terrain (2026-12-17) :
+// total 3 680 -> 3 720 Ko, mesuré 3 699 Ko / gzip 1 144 Ko.
+// Justifié par du code fonctionnel réel en chunks paresseux :
+// gestionnaire de téléchargement automatique zéro geste, client
+// GitHub fichier par fichier avec reprise, bannières discrètes
+// (crew + téléchargements, passées en lazy : entrée 410 Ko et
+// graphe initial 487 Ko, sous leurs plafonds). Aucune dépendance
+// ajoutée. Ratchet ensuite.
+// Discussion IA locale + goût + corpus libre + grands modèles
+// (2026-12-17) : total 3 720 -> 3 735 Ko, gzip 1 180 -> 1 190 Ko,
+// mesurés 3 722 Ko / gzip 1 182 Ko. Justifié par du code réel en
+// chunks paresseux : discussion crew branchée Qwen/repli honnête,
+// récap goût appris, quarantaine corpus libre, planificateur
+// grands modèles + job par tuiles. Graphe initial inchangé
+// (487 Ko / gzip 146 Ko). Aucune dépendance ajoutée. Ratchet ensuite.
+const TOTAL_MAX = 3_735_000, TOTAL_GZIP_MAX = 1_190_000;
 // WASM ONNX assumé et affiché : +~27 Mo dans l'APK/installateur
 // (ort-wasm-simd-threaded.asyncify.wasm 26,86 Mo + factory .mjs
 // 53 Ko), asyncify seul — le .jsep.wasm n'est pas requis en
 // Transformers.js v4 et ne doit jamais être émis. C'est le prix
 // de l'IA locale dans l'app sans CDN ni app parallèle, décidé
 // avec Lorenzo (stockage 1 To) ; les poids des modèles, eux, ne
-// sont pas livrés (opt-in OPFS).
+// sont pas livrés (téléchargés automatiquement en OPFS).
 const WASM_MAX = 28_000_000, WORKER_MAX = 600_000;
 let fail = false;
 const check = (label, value, max, hint) => {

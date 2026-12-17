@@ -98,6 +98,17 @@ const SUB_ALIASES = {
   'Projet BeatCrew': 'Projet et exports',
   'Réglages BeatCrew': "Réglages de l’app",
   RightsLedger: 'Droits et licences',
+  // Run #15 : « Hub » n'existe que dans le sous-titre du rail PC
+  // (« Vue d'ensemble / Hub CrewOS · … ») ; la chip mobile n'affiche
+  // que « Vue d'ensemble » -> timeout 30 s dès le premier écran phone.
+  // Même classe pour les noms techniques ci-dessous (sous-titre PC
+  // seulement) : tous aliasés vers le libellé visible des chips.
+  Hub: 'Vue d’ensemble',
+  SampleVault: 'Samples',
+  'Voice Sample Lab': 'Voix et tags',
+  'Plugins internes': 'Effets internes',
+  'ModelLab / THE Brain': 'Cerveau et modèles',
+  'Studio OS BeatCrew': 'Studio autonome',
 };
 
 /**
