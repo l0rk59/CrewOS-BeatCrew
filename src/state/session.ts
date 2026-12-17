@@ -13,7 +13,7 @@ import { createBlindBattle, excerptPatternOf, learnBlindChoice, revealSide, type
 import { Rng } from '../core/random';
 import { remixProject } from '../agents/remix';
 import { applySignature, deriveSignature, describeSignature, normalizeSignature, signatureFromBlindWin, type SignatureProfile } from '../agents/signature';
-import { biasFor, crewTastePrompt, emptyTaste, feedbackFor, mergeTaste, normalizeTaste, recordCorrection, recordFeedback, recordManualLocks, verdictFor, type Taste } from '../agents/taste';
+import { biasFor, crewTastePrompt, emptyTaste, feedbackFor, mergeTaste, normalizeTaste, recordCorrection, recordFeedback, recordManualLocks, tasteRecap, verdictFor, type Taste } from '../agents/taste';
 import { abortable, type AgentContext, type Brief } from '../agents/types';
 import type { ClaudeCrew } from '../agents/claude/crew';
 import type { Workspace } from '../agents/claude/tools';
@@ -1062,6 +1062,11 @@ function syncTasteBridge(taste: Taste): Taste {
   return taste;
 }
 
+/** Récap visible de l'apprentissage, pour l'accueil (import paresseux). */
+export function tasteRecapLines(): string[] {
+  return tasteRecap(loadTaste());
+}
+
 /** false = quota plein/indisponible : l'appelant doit le dire, pas l'avaler. */
 export function saveTaste(t: Taste): boolean {
   try {
@@ -1095,6 +1100,35 @@ export function rateBeat(liked: boolean): void {
   st.toast(liked
     ? `Noté : Visio penchera vers « ${p.crew?.vision?.lane ?? 'cette direction'} » pour tes prochains beats (${g?.likes ?? 1} j’aime sur ce style).`
     : `Noté : Visio s’éloignera de « ${p.crew?.vision?.lane ?? 'cette direction'} » la prochaine fois.`);
+}
+
+/**
+ * Verdict garder / pas pour moi sur un titre sauvegardé (album, radio,
+ * récents) sans l'ouvrir : même apprentissage que rateBeat, dédoublonné
+ * par verdictFor, échec de stockage dit franchement. Renvoie le verdict
+ * effectif, ou undefined si le titre est introuvable.
+ */
+export async function rateStoredProject(id: string, liked: boolean): Promise<boolean | undefined> {
+  const st = useStore.getState();
+  const project = st.project.id === id ? st.project : await db.loadProject(id).catch(() => undefined);
+  if (!project) {
+    st.toast('Titre introuvable : verdict non enregistré.', 'error');
+    return undefined;
+  }
+  const before = loadTaste();
+  const previous = verdictFor(before, project);
+  if (previous === liked) {
+    st.toast(`Avis déjà enregistré pour « ${project.name} ».`);
+    return liked;
+  }
+  if (!saveTaste(recordFeedback(before, project, liked))) {
+    st.toast('⚠️ Stockage plein : verdict non sauvegardé.', 'error');
+    return previous;
+  }
+  st.toast(liked
+    ? `« ${project.name} » gardé.`
+    : `« ${project.name} » écarté (conservé dans Mes projets).`);
+  return liked;
 }
 
 /**
@@ -1891,6 +1925,22 @@ function recordProposalVerdict(project: Project, liked: boolean): void {
   }
 }
 
+/** Fin commune « garder » (aperçu confirmé ou proposition ouverte). */
+function finishKeepProposal(project: Project, previousName: string, play: boolean): void {
+  const st = useStore.getState();
+  const record = loadAutoCrewRecord();
+  saveAutoCrewRecord({ ...record, proposalId: null, proposalName: null });
+  st.setAutoCrew({
+    status: 'current',
+    message: `« ${project.name} » est à toi. Ton projet précédent « ${previousName} » reste dans Mes projets.`,
+    proposalName: project.name,
+    proposalGenre: project.genre,
+    at: record.lastRunAt,
+  });
+  st.toast(`Proposition gardée : « ${project.name} ». « ${previousName} » reste dans Mes projets.`);
+  if (play) startPlayback('song', project.patterns[0]?.id);
+}
+
 export async function keepAutoProposal(play = true): Promise<void> {
   const st = useStore.getState();
   if (st.autoCrew.status === 'preview' && autoProposal) {
@@ -1900,17 +1950,7 @@ export async function keepAutoProposal(play = true): Promise<void> {
     const previousName = previewPrevious?.name ?? 'ton projet précédent';
     autoProposal = null;
     previewPrevious = null;
-    const record = loadAutoCrewRecord();
-    saveAutoCrewRecord({ ...record, proposalId: null, proposalName: null });
-    st.setAutoCrew({
-      status: 'current',
-      message: `« ${project.name} » est à toi. Ton projet précédent « ${previousName} » reste dans Mes projets.`,
-      proposalName: project.name,
-      proposalGenre: project.genre,
-      at: record.lastRunAt,
-    });
-    st.toast(`Proposition gardée : « ${project.name} ». « ${previousName} » reste dans Mes projets.`);
-    if (play) startPlayback('song', project.patterns[0]?.id);
+    finishKeepProposal(project, previousName, play);
     return;
   }
   if (!autoProposal) {
@@ -1930,17 +1970,7 @@ export async function keepAutoProposal(play = true): Promise<void> {
   const previousName = st.project.name;
   await openProject(project, { staged });
   useStore.setState({ playMode: 'song' });
-  const record = loadAutoCrewRecord();
-  saveAutoCrewRecord({ ...record, proposalId: null, proposalName: null });
-  st.setAutoCrew({
-    status: 'current',
-    message: `« ${project.name} » est à toi. Ton projet précédent « ${previousName} » reste dans Mes projets.`,
-    proposalName: project.name,
-    proposalGenre: project.genre,
-    at: record.lastRunAt,
-  });
-  st.toast(`Proposition gardée : « ${project.name} ». « ${previousName} » reste dans Mes projets.`);
-  if (play) startPlayback('song', project.patterns[0]?.id);
+  finishKeepProposal(project, previousName, play);
 }
 
 /** Jeter la proposition : le fichier reste dans Mes projets, et la
