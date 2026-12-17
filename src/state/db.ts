@@ -9,10 +9,21 @@
 // blocage d'ouverture (onblocked) est signalé plutôt que silencieux.
 
 import type { AudioData, Project, SampleMeta } from '../core/types';
+import { decodeWav, encodeWav } from '../audio/dsp/wav';
+import {
+  appendLocal, base64ToBytes, bytesToBase64, entityState, exportSyncBundle,
+  historyOf, MemoryVersionStore, mergeVersions, parseSyncBundle,
+  sha256Hex, type MergeReport, type SyncVersion,
+} from '../sync/engine';
+import {
+  appendCollabDoc, collabDocFromStore, collabEntityId, exportCollabBundle,
+  type CollabDoc,
+} from '../collab/collab';
 
 const DB_NAME = 'beatcrew';
 // 2: SoundFont banks (their bytes apart from their description, so listing them stays light)
-const VERSION = 2;
+// 3: historique de versions synchronisable (src/sync/engine.ts), rien perdu
+const VERSION = 3;
 
 let dbPromise: Promise<IDBDatabase> | null = null;
 
@@ -26,6 +37,7 @@ function open(): Promise<IDBDatabase> {
         if (!db.objectStoreNames.contains('samples')) db.createObjectStore('samples', { keyPath: 'id' });
         if (!db.objectStoreNames.contains('banks')) db.createObjectStore('banks', { keyPath: 'id' });
         if (!db.objectStoreNames.contains('bankinfo')) db.createObjectStore('bankinfo', { keyPath: 'id' });
+        if (!db.objectStoreNames.contains('versions')) db.createObjectStore('versions', { keyPath: 'id' });
       };
       req.onblocked = () => {
         // Un autre onglet (ou une ancienne version de l'app) tient la base :
@@ -303,6 +315,10 @@ export interface ProjectSaveOptions {
   writerId?: string;
   /** Écrasement explicite demandé par l'utilisateur (import, récupération). */
   force?: boolean;
+  /** Force l'enregistrement d'une version d'historique (sinon throttle 30 s). */
+  snapshot?: boolean;
+  /** Métadonnées portées par la version d'historique (ex. restoredFrom). */
+  versionMeta?: Record<string, string | number>;
   // Pas d'option d'effacement du slot conflit ici : seul
   // clearProjectConflict, gardé par l'identité du conflit lu, l'efface.
 }
@@ -318,6 +334,29 @@ export interface ProjectSaveResult {
 const tabWriterId = `tab-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`;
 /** Révision de base suivie par projet pour cet onglet (chargement/sauvegarde). */
 const baseRevisions = new Map<string, number>();
+
+/** Identité stable de l'appareil (Xiaomi/PC) pour l'historique synchronisable. */
+export function deviceId(): string {
+  try {
+    const key = 'crewos-device-id';
+    let id = localStorage.getItem(key);
+    if (!id) {
+      id = `appareil-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`;
+      localStorage.setItem(key, id);
+    }
+    return id;
+  } catch {
+    return tabWriterId;
+  }
+}
+
+/**
+ * Historique automatique sans geste : une version par sauvegarde au plus
+ * toutes les 30 s par projet (l'autosave part toutes les ~1,2 s, tout
+ * garder gonflerait IndexedDB sans rien apprendre). Le slot précédent A/B
+ * couvre l'intervalle ; snapshot explicite et conflits forcent toujours.
+ */
+export const VERSION_SNAPSHOT_MIN_INTERVAL_MS = 30_000;
 
 /** cyrb53, même discipline que CrewOS : détecte corruption/troncature, pas un MAC. */
 function projectChecksum(text: string): string {
@@ -479,13 +518,34 @@ function saveProjectAtomic(
   opts: ProjectSaveOptions = {},
 ): Promise<ProjectSaveResult> {
   const writerId = opts.writerId ?? tabWriterId;
-  const stores = entries ? ['projects', 'samples'] : 'projects';
+  const stores = entries ? ['projects', 'samples', 'versions'] : ['projects', 'versions'];
   return txCallback<ProjectSaveResult>(stores, 'readwrite', (t, settle) => {
     const projectsStore = t.objectStore('projects');
     const getReq = projectsStore.get(project.id) as IDBRequest<unknown>;
     getReq.onerror = () => settle({ error: getReq.error ?? new Error('Lecture du projet impossible') });
     getReq.onsuccess = () => {
+     const versionsReq = t.objectStore('versions').getAll() as IDBRequest<SyncVersion[]>;
+     versionsReq.onerror = () => settle({ error: versionsReq.error ?? new Error('Lecture de l’historique impossible') });
+     versionsReq.onsuccess = () => {
       try {
+        const versionStore = new MemoryVersionStore();
+        for (const v of versionsReq.result ?? []) {
+          if (v && v.entityId === project.id) versionStore.put(v);
+        }
+        const recordVersion = (force: boolean, parents?: string[], meta?: Record<string, string | number>) => {
+          const payload = JSON.stringify(project);
+          const history = historyOf(versionStore, project.id);
+          const last = history[history.length - 1];
+          if (last && !last.deleted && last.payloadHash === sha256Hex(payload)) return;
+          const nowMs = Date.now();
+          if (!force && last && nowMs - last.createdAt < VERSION_SNAPSHOT_MIN_INTERVAL_MS) return;
+          const version = appendLocal(versionStore, {
+            entityId: project.id, kind: 'project', deviceId: deviceId(),
+            payload, createdAt: nowMs, parents,
+            meta: { ...(meta ?? {}), ...(opts.versionMeta ?? {}) },
+          });
+          t.objectStore('versions').put(version);
+        };
         const existing = parseStoredProject(getReq.result);
         if (existing.kind === 'future') {
           settle({ error: new Error(existing.reason) });
@@ -567,6 +627,13 @@ function saveProjectAtomic(
             };
           }
           projectsStore.put(envelope);
+          // La version refusée entre aussi dans l'historique, branchée sur
+          // sa base : synchronisable et récupérable, jamais perdue.
+          const baseVersion = historyOf(versionStore, project.id)
+            .find((v) => v.meta?.revision === (baseRevision ?? -1));
+          recordVersion(true, baseVersion ? [baseVersion.id] : [], {
+            revision: baseRevision ?? 0, conflict: 1,
+          });
           settle({
             error: new ProjectConflictError(
               project.id, baseRevision,
@@ -579,12 +646,14 @@ function saveProjectAtomic(
         }
         const envelope = buildEnvelope(project, existing, now, writerId);
         projectsStore.put(envelope);
+        recordVersion(!!opts.snapshot, undefined, { revision: envelope.current.revision });
         writeSamples();
         if (writerId === tabWriterId) baseRevisions.set(project.id, envelope.current.revision);
         settle({ value: { revision: envelope.current.revision, writerId, unchanged: false } });
       } catch (e) {
         settle({ error: e instanceof Error ? e : new Error(String(e)) });
       }
+     };
     };
   });
 }
@@ -699,10 +768,220 @@ export const db = {
       };
     });
   },
-  async deleteProject(id: string): Promise<undefined> {
-    const result = await one('projects', 'readwrite', (s) => s.delete(id) as IDBRequest<undefined>);
-    baseRevisions.delete(id);
-    return result;
+  /**
+   * Suppression = version tombstone dans l'historique + enveloppe retirée,
+   * même transaction : la synchro propage la suppression au lieu de
+   * ressusciter le projet depuis l'autre appareil, et l'historique reste
+   * récupérable tant qu'on ne purge pas les versions.
+   */
+  deleteProject(id: string): Promise<undefined> {
+    return txCallback<undefined>(['projects', 'versions'], 'readwrite', (t, settle) => {
+      const versionsReq = t.objectStore('versions').getAll() as IDBRequest<SyncVersion[]>;
+      versionsReq.onerror = () => settle({ error: versionsReq.error ?? new Error('Lecture de l’historique impossible') });
+      versionsReq.onsuccess = () => {
+        try {
+          const store = new MemoryVersionStore();
+          for (const v of versionsReq.result ?? []) if (v && v.entityId === id) store.put(v);
+          if (store.all().length) {
+            const tombstone = appendLocal(store, {
+              entityId: id, kind: 'project', deviceId: deviceId(),
+              payload: null, deleted: true,
+            });
+            t.objectStore('versions').put(tombstone);
+          }
+          t.objectStore('projects').delete(id);
+          baseRevisions.delete(id);
+          settle({ value: undefined });
+        } catch (e) {
+          settle({ error: e instanceof Error ? e : new Error(String(e)) });
+        }
+      };
+    });
+  },
+  /** Historique complet d'un projet (plus ancien → plus récent). */
+  async listProjectVersions(id: string): Promise<SyncVersion[]> {
+    const all = await one('versions', 'readonly', (s) => s.getAll() as IDBRequest<SyncVersion[]>);
+    const store = new MemoryVersionStore();
+    for (const v of all ?? []) if (v && v.entityId === id) store.put(v);
+    return historyOf(store, id);
+  },
+  /** Toutes les versions connues (projets + samples), pour diagnostic/UI. */
+  async listAllVersions(): Promise<SyncVersion[]> {
+    const all = await one('versions', 'readonly', (s) => s.getAll() as IDBRequest<SyncVersion[]>);
+    return (all ?? []).filter((v) => v && typeof v.id === 'string');
+  },
+  /**
+   * Restaure une version d'historique comme NOUVELLE version (rien n'est
+   * réécrit) et l'applique comme projet courant.
+   */
+  async restoreProjectVersion(id: string, versionId: string): Promise<Project> {
+    const versions = await db.listProjectVersions(id);
+    const target = versions.find((v) => v.id === versionId);
+    if (!target || target.deleted || !target.payload) {
+      throw new Error('Version introuvable ou supprimée dans l’historique.');
+    }
+    const project = JSON.parse(target.payload) as Project;
+    await saveProjectAtomic(project, null, {
+      force: true, snapshot: true,
+      versionMeta: { restoredFrom: target.id.slice(0, 12) },
+    });
+    return project;
+  },
+  /**
+   * Bundle de synchro (transport fichier actuel) : tout l'historique des
+   * projets + les samples référencés en versions adressées par contenu
+   * (même sample sur les deux appareils = même version, dédupliqué).
+   */
+  async exportSyncBundle(): Promise<string> {
+    const store = new MemoryVersionStore();
+    for (const v of await db.listAllVersions()) store.put(v);
+    const sampleRecs = await one('samples', 'readonly', (s) => s.getAll() as IDBRequest<StoredSample[]>);
+    for (const rec of sampleRecs ?? []) {
+      if (!rec?.meta?.id || !rec.channels?.[0]?.length) continue;
+      const payload = bytesToBase64(encodeWav(
+        { sampleRate: rec.sampleRate, channels: rec.channels }, 24,
+      ));
+      const existing = store.byEntity(`sample:${rec.meta.id}`);
+      if (existing.some((v) => v.payloadHash === sha256Hex(payload))) continue;
+      appendLocal(store, {
+        entityId: `sample:${rec.meta.id}`, kind: 'sample', deviceId: deviceId(),
+        payload, createdAt: rec.meta.createdAt || Date.now(),
+        meta: {
+          name: rec.meta.name, source: rec.meta.source,
+          ...(rec.meta.bpm !== undefined ? { bpm: rec.meta.bpm } : {}),
+          ...(rec.meta.key ? { key: rec.meta.key } : {}),
+        },
+      });
+    }
+    return exportSyncBundle(store, deviceId());
+  },
+  /**
+   * Importe un bundle de synchro : fusion vérifiée (union, rien perdu),
+   * puis application des têtes choisies. Réimporter le même bundle est
+   * idempotent. Les conflits restent dans l'historique et sont rapportés.
+   */
+  async importSyncBundle(text: string): Promise<{
+    report: MergeReport; fromDevice: string;
+    appliedProjects: string[]; deletedProjects: string[]; appliedSamples: number;
+  }> {
+    const parsed = parseSyncBundle(text);
+    if (!parsed.ok) throw new Error(parsed.error);
+    const store = new MemoryVersionStore();
+    for (const v of await db.listAllVersions()) store.put(v);
+    const known = new Set(store.all().map((v) => v.id));
+    const report = mergeVersions(store, parsed.versions);
+    // Versions d'abord : un crash pendant l'application ne perd rien,
+    // réimporter le bundle réapplique proprement.
+    const added = store.all().filter((v) => !known.has(v.id));
+    if (added.length) {
+      await tx<undefined>('versions', 'readwrite', (t) => {
+        for (const v of added) t.objectStore('versions').put(v);
+        return undefined;
+      });
+    }
+    const appliedProjects: string[] = [];
+    const deletedProjects: string[] = [];
+    let appliedSamples = 0;
+    const entities = [...new Set(parsed.versions.map((v) => v.entityId))];
+    for (const entityId of entities) {
+      const state = entityState(store, entityId);
+      const chosen = state.chosen;
+      if (!chosen) continue;
+      if (chosen.kind === 'sample') {
+        if (chosen.deleted || !chosen.payload) continue;
+        const sampleId = entityId.replace(/^sample:/, '');
+        const existingRec = await db.loadSample(sampleId);
+        if (existingRec) {
+          const currentHash = sha256Hex(bytesToBase64(encodeWav(
+            { sampleRate: existingRec.sampleRate, channels: existingRec.channels }, 24,
+          )));
+          if (currentHash === chosen.payloadHash) continue;
+        }
+        const data = decodeWav(base64ToBytes(chosen.payload));
+        if (!data?.channels[0]?.length) continue;
+        await db.saveSample({
+          id: sampleId,
+          name: typeof chosen.meta?.name === 'string' ? chosen.meta.name : 'Sample synchronisé',
+          sampleRate: data.sampleRate,
+          duration: data.channels[0].length / data.sampleRate,
+          channels: data.channels.length,
+          source: 'import',
+          ...(typeof chosen.meta?.bpm === 'number' ? { bpm: chosen.meta.bpm } : {}),
+          ...(typeof chosen.meta?.key === 'string' ? { key: chosen.meta.key } : {}),
+          createdAt: chosen.createdAt,
+        }, data);
+        appliedSamples++;
+        continue;
+      }
+      if (chosen.kind !== 'project') continue;
+      if (state.deleted) {
+        const current = await readStoredProject(entityId);
+        if (current.kind === 'ok' && !current.conflictOnly) {
+          await one('projects', 'readwrite', (s) => s.delete(entityId) as IDBRequest<undefined>);
+          baseRevisions.delete(entityId);
+          deletedProjects.push(entityId);
+        }
+        continue;
+      }
+      if (!chosen.payload) continue;
+      let project: Project;
+      try { project = JSON.parse(chosen.payload) as Project; } catch { continue; }
+      if (!project || project.id !== entityId) continue;
+      const current = await readStoredProject(entityId);
+      if (current.kind === 'future') continue; // anti-downgrade : jamais écrasé
+      if (current.kind === 'ok' && !current.conflictOnly
+        && JSON.stringify(current.project) === chosen.payload) continue;
+      await saveProjectAtomic(project, null, { force: true, snapshot: false });
+      appliedProjects.push(entityId);
+    }
+    return { report, fromDevice: parsed.deviceId, appliedProjects, deletedProjects, appliedSamples };
+  },
+  /** Fil de collaboration d'un projet (têtes DAG fusionnées, rien perdu). */
+  async loadCollabDoc(projectId: string): Promise<CollabDoc | null> {
+    const store = new MemoryVersionStore();
+    for (const v of await db.listAllVersions()) {
+      if (v.entityId === collabEntityId(projectId)) store.put(v);
+    }
+    return collabDocFromStore(store, projectId);
+  },
+  /** Écrit le fil comme nouvelle version DAG persistée (parents = têtes). */
+  async saveCollabDoc(doc: CollabDoc): Promise<void> {
+    const store = new MemoryVersionStore();
+    for (const v of await db.listAllVersions()) {
+      if (v.entityId === collabEntityId(doc.projectId)) store.put(v);
+    }
+    const version = appendCollabDoc(store, doc, deviceId());
+    await tx<undefined>('versions', 'readwrite', (t) => {
+      t.objectStore('versions').put(version);
+      return undefined;
+    });
+  },
+  /**
+   * Bundle de partage d'UN projet (versions + commentaires + samples
+   * référencés). Les samples sont d'abord matérialisés en versions, comme
+   * dans exportSyncBundle, pour que le destinataire reçoive l'audio.
+   */
+  async exportCollabBundle(projectId: string): Promise<string> {
+    const store = new MemoryVersionStore();
+    for (const v of await db.listAllVersions()) store.put(v);
+    // Samples matérialisés en versions adressées par contenu (comme
+    // exportSyncBundle) : le destinataire reçoit l'audio référencé.
+    const sampleRecs = await one('samples', 'readonly', (s) => s.getAll() as IDBRequest<StoredSample[]>);
+    for (const rec of sampleRecs ?? []) {
+      if (!rec?.meta?.id || !rec.channels?.[0]?.length) continue;
+      const payload = bytesToBase64(encodeWav(
+        { sampleRate: rec.sampleRate, channels: rec.channels }, 24,
+      ));
+      const existing = store.byEntity(`sample:${rec.meta.id}`);
+      if (existing.some((v) => v.payloadHash === sha256Hex(payload))) continue;
+      appendLocal(store, {
+        entityId: `sample:${rec.meta.id}`, kind: 'sample', deviceId: deviceId(),
+        payload, createdAt: rec.meta.createdAt || Date.now(),
+        meta: { name: rec.meta.name, source: rec.meta.source },
+      });
+    }
+    const project = await db.loadProject(projectId).catch(() => undefined);
+    return exportCollabBundle(store, projectId, deviceId(), project?.library ?? []);
   },
   async listProjects(): Promise<ProjectInfo[]> {
     // Curseur plutôt que getAll : on ne garde que les champs affichés, pas
