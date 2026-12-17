@@ -117,10 +117,6 @@ function dosedPool<T>(a: T[] | undefined, b: T[] | undefined, mix: number): T[] 
   return pool.length ? pool : [...new Set([...(a ?? []), ...(b ?? [])])];
 }
 
-function mergePresets(a: string[] | undefined, b: string[] | undefined, mix: number): string[] {
-  return dosedPool(a, b, mix);
-}
-
 /**
  * Profil fusionné genre×genre. `id` reste celui de A : les lanes, le feel,
  * le goût appris et le cap de registre du genre de base continuent de
@@ -129,60 +125,59 @@ function mergePresets(a: string[] | undefined, b: string[] | undefined, mix: num
  */
 export function fuseGenreProfiles(a: GenreProfile, b: GenreProfile, rawMix: number): GenreProfile {
   const mix = clampMix(rawMix);
+  const L = (x: number, y: number) => lerp(x, y, mix);
   const dom = mix >= 0.5 ? b : a;
-  const scales = new Map<string, number>();
-  for (const [s, w] of a.scales) scales.set(s, (scales.get(s) ?? 0) + w * (1 - mix));
-  for (const [s, w] of b.scales) scales.set(s, (scales.get(s) ?? 0) + w * mix);
-  const rollKinds = new Map<string, number>();
-  for (const [k, w] of a.rollKinds) rollKinds.set(k, (rollKinds.get(k) ?? 0) + w * (1 - mix));
-  for (const [k, w] of b.rollKinds) rollKinds.set(k, (rollKinds.get(k) ?? 0) + w * mix);
+  const R = (x: number, y: number) => Math.round(L(x, y));
+  const weighted = <T,>(xs: Array<[T, number]>, ys: Array<[T, number]>): Array<[T, number]> => {
+    const map = new Map<T, number>();
+    for (const [k, w] of xs) map.set(k, (map.get(k) ?? 0) + w * (1 - mix));
+    for (const [k, w] of ys) map.set(k, (map.get(k) ?? 0) + w * mix);
+    return [...map.entries()].filter(([, w]) => w > 0.01);
+  };
   return {
     ...dom,
     id: a.id,
     name: `${a.name} × ${b.name}`,
-    description: `Fusion dosée : ${Math.round((1 - mix) * 100)} % ${a.name}, ${Math.round(mix * 100)} % ${b.name}. ${a.description} ${b.description}`,
+    description: `Fusion dosée : ${Math.round((1 - mix) * 100)} % ${a.name}, ${Math.round(mix * 100)} % ${b.name}.`,
     bpm: lerpRange(a.bpm, b.bpm, mix),
     swing: lerpRange(a.swing, b.swing, mix),
-    scales: [...scales.entries()].filter(([, w]) => w > 0.01) as GenreProfile['scales'],
+    scales: weighted(a.scales, b.scales) as GenreProfile['scales'],
     progressions: [
       ...a.progressions.map((p) => ({ ...p, weight: p.weight * (1 - mix) })),
       ...b.progressions.map((p) => ({ ...p, weight: p.weight * mix })),
     ].filter((p) => p.weight > 0.01),
-    chordSize: [
-      Math.round(lerp(a.chordSize[0], b.chordSize[0], mix)),
-      Math.round(lerp(a.chordSize[1], b.chordSize[1], mix)),
-    ],
+    chordSize: [R(a.chordSize[0], b.chordSize[0]), R(a.chordSize[1], b.chordSize[1])],
     drums: mergeDrums(a, b, mix),
-    hatRolls: lerp(a.hatRolls, b.hatRolls, mix),
-    rollKinds: [...rollKinds.entries()].filter(([, w]) => w > 0.01) as GenreProfile['rollKinds'],
-    pitchedRolls: lerp(a.pitchedRolls, b.pitchedRolls, mix),
-    ghostSnares: lerp(a.ghostSnares, b.ghostSnares, mix),
-    fills: lerp(a.fills, b.fills, mix),
-    humanize: lerp(a.humanize, b.humanize, mix),
+    hatRolls: L(a.hatRolls, b.hatRolls),
+    rollKinds: weighted(a.rollKinds, b.rollKinds) as GenreProfile['rollKinds'],
+    pitchedRolls: L(a.pitchedRolls, b.pitchedRolls),
+    ghostSnares: L(a.ghostSnares, b.ghostSnares),
+    fills: L(a.fills, b.fills),
+    humanize: L(a.humanize, b.humanize),
     bass: {
       ...dom.bass,
-      glide: lerp(a.bass.glide, b.bass.glide, mix),
-      octaveJumps: lerp(a.bass.octaveJumps, b.bass.octaveJumps, mix),
-      low: Math.round(lerp(a.bass.low, b.bass.low, mix)),
-      high: Math.round(lerp(a.bass.high, b.bass.high, mix)),
+      glide: L(a.bass.glide, b.bass.glide),
+      octaveJumps: L(a.bass.octaveJumps, b.bass.octaveJumps),
+      low: R(a.bass.low, b.bass.low),
+      high: R(a.bass.high, b.bass.high),
     },
     chords: a.chords || b.chords ? {
       ...(dom.chords ?? a.chords ?? b.chords)!,
-      presets: mergePresets(a.chords?.presets, b.chords?.presets, mix),
-      presence: lerp(a.chords?.presence ?? 0, b.chords?.presence ?? 0, mix),
+      presets: dosedPool(a.chords?.presets, b.chords?.presets, mix),
+      presence: L(a.chords?.presence ?? 0, b.chords?.presence ?? 0),
     } : null,
     melody: a.melody || b.melody ? {
       ...(dom.melody ?? a.melody ?? b.melody)!,
-      presets: mergePresets(a.melody?.presets, b.melody?.presets, mix),
-      density: lerp(a.melody?.density ?? 0.3, b.melody?.density ?? 0.3, mix),
-      triplets: lerp(a.melody?.triplets ?? 0, b.melody?.triplets ?? 0, mix),
-      presence: lerp(a.melody?.presence ?? 0, b.melody?.presence ?? 0, mix),
+      presets: dosedPool(a.melody?.presets, b.melody?.presets, mix),
+      density: L(a.melody?.density ?? 0.3, b.melody?.density ?? 0.3),
+      triplets: L(a.melody?.triplets ?? 0, b.melody?.triplets ?? 0),
+      presence: L(a.melody?.presence ?? 0, b.melody?.presence ?? 0),
     } : null,
     counter: a.counter || b.counter ? {
-      presets: mergePresets(a.counter?.presets, b.counter?.presets, mix),
-      presence: lerp(a.counter?.presence ?? 0, b.counter?.presence ?? 0, mix),
+      presets: dosedPool(a.counter?.presets, b.counter?.presets, mix),
+      presence: L(a.counter?.presence ?? 0, b.counter?.presence ?? 0),
     } : null,
-    sampling: lerp(a.sampling, b.sampling, mix),
+    sampling: L(a.sampling, b.sampling),
     digStyles: dosedPool(a.digStyles, b.digStyles, mix),
     paletteBlend: mix <= 0.02 ? undefined : {
       share: mix,
@@ -191,16 +186,11 @@ export function fuseGenreProfiles(a: GenreProfile, b: GenreProfile, rawMix: numb
       counter: [...new Set(b.counter?.presets ?? [])],
     },
     structure: dom.structure,
-    mix: {
-      lufs: lerp(a.mix.lufs, b.mix.lufs, mix),
-      lofi: lerp(a.mix.lofi, b.mix.lofi, mix),
-      reverbSize: lerp(a.mix.reverbSize, b.mix.reverbSize, mix),
-      delaySteps: Math.round(lerp(a.mix.delaySteps, b.mix.delaySteps, mix)),
-      sidechain: lerp(a.mix.sidechain, b.mix.sidechain, mix),
-      drumDrive: lerp(a.mix.drumDrive, b.mix.drumDrive, mix),
-      bassDrive: lerp(a.mix.bassDrive, b.mix.bassDrive, mix),
-      glue: lerp(a.mix.glue, b.mix.glue, mix),
-    },
+    mix: Object.fromEntries(Object.keys(a.mix).map((k) => {
+      const key = k as keyof GenreProfile['mix'];
+      const v = L(a.mix[key], b.mix[key]);
+      return [k, key === 'delaySteps' ? Math.round(v) : v];
+    })) as GenreProfile['mix'],
     moods: dosedPool(a.moods, b.moods, mix),
   };
 }
@@ -271,7 +261,16 @@ export function applyFusionDosage(
   }
   let injected = 0;
   const velScale = 0.55 + genreShare * 0.45;
+  const densityOf = (notes: number, length: number) => notes / Math.max(1, length);
+  const sourceTotalDensity = densityOf(Object.values(source.notes).flat().length, source.length);
   const patterns = world.patterns.map((pattern, pi) => {
+    // Marge globale : un rôle absent du monde (hat sous compás) a une
+    // marge par rôle infinie alors que le cycle est déjà chargé —
+    // le budget total borne l'empilement toutes couches confondues.
+    const worldTotalDensity = densityOf(world.tracks
+      .reduce((a, t) => a + (pattern.notes[t.id]?.length ?? 0), 0), pattern.length);
+    const globalHeadroom = Math.max(0.15, Math.min(1,
+      1 - worldTotalDensity / Math.max(1e-6, sourceTotalDensity * 1.3)));
     const notes: Record<string, Note[]> = { ...pattern.notes };
     for (const t of tracks) notes[t.id] = notes[t.id] ?? [];
     // Sections calmes du monde : le kit du genre y entre plus doucement.
@@ -280,6 +279,22 @@ export function applyFusionDosage(
       const srcNotes = source.notes[genreTrackId] ?? [];
       if (!srcNotes.length) continue;
       const existing = new Set((notes[target.id] ?? []).map((n) => Math.round(n.step * 4)));
+      // Dosage par marge de densité (inf4) : le kit du genre ne
+      // s'empile plus sur un cycle déjà plein. Mesuré harnais v2 :
+      // afrobeats×latin à 25 % monde = 105 attaques/mesure au sommet
+      // (cible ≤ 65), deux basses pleines en parallèle, drums
+      // 69,9/cycle pour ≈34 attendues. Budget d'injection ≈ densité
+      // du genre moins ce que le monde joue déjà sur ce rôle (piste
+      // ajoutée comprise : la 808 ne double pas un tumbao plein) ;
+      // plancher 8 % pour garder la signature audible. Les notes
+      // monde ne sont jamais touchées.
+      const worldRoleNotes = tracks
+        .filter((t) => t.role === target.role && !addedTracks.includes(t.id))
+        .reduce((a, t) => a + (pattern.notes[t.id]?.length ?? 0), 0);
+      const existingDensity = densityOf(worldRoleNotes, pattern.length);
+      const sourceDensity = densityOf(srcNotes.length, source.length);
+      const headroom = Math.max(0.08, Math.min(1,
+        1 - existingDensity / Math.max(1e-6, sourceDensity * 1.15)));
       const added: Note[] = [];
       for (let tile = 0; tile * source.length < pattern.length; tile++) {
         for (const n of srcNotes) {
@@ -288,7 +303,8 @@ export function applyFusionDosage(
           // Les temps forts du genre passent presque toujours ; le reste
           // est dosé. C'est ce qui garde le groove lisible à 30 %.
           const strong = Math.round(step) % 8 === 0;
-          const keepP = strong ? Math.min(1, sectionShare * 1.8) : sectionShare;
+          const keepP = (strong ? Math.min(1, sectionShare * 1.8) : sectionShare)
+            * (strong ? Math.max(headroom, 0.3) : headroom) * globalHeadroom;
           if (hash01(`${seed}|fusion|${pi}|${target.role}|${Math.round(step * 4)}|${n.pitch}`) > keepP) continue;
           if (existing.has(Math.round(step * 4))) continue; // pas de doublon sur la frappe monde
           added.push({
@@ -311,7 +327,8 @@ export function applyFusionDosage(
     report: {
       injectedNotes: injected,
       addedTracks: tracks.filter((t) => addedTracks.includes(t.id)).map((t) => t.name),
-      message: `Fusion ${labels.worldName} × ${labels.genreName} dosée à ${Math.round(mix * 100)} % monde / ${Math.round(genreShare * 100)} % ${labels.genreName} : ${injected} frappes du kit/basse ${labels.genreName} réinjectées en densité déterministe sous le système monde (échelle, cycle et forme du blueprint intacts).`,
+      message: `Fusion ${labels.worldName} × ${labels.genreName} : ${Math.round(mix * 100)} % monde, ${injected} frappes kit/basse réinjectées sous le système monde.`,
     },
   };
 }
+
