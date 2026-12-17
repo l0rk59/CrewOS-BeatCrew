@@ -92,6 +92,98 @@ export interface PackStore {
   remove(path: string): Promise<void>;
 }
 
+// Quota de stockage accordé à l'app ≠ espace libre réel de
+// l'appareil. navigator.storage.estimate() rend le quota que le
+// navigateur/WebView accorde à l'origine (souvent ~10 Go sur
+// Android, même avec 1 To libre) ; l'espace disque réel n'est pas
+// lisible depuis la WebView. Bug terrain Lorenzo 2026-12-17 :
+// « l'App me bloque un téléchargement car il dit que j'ai que
+// 10go d'espace libre sur les 11 nécessaire alors que j'ai 1to ».
+// Règle : ce quota n'arrête JAMAIS un téléchargement à lui seul.
+// On demande la persistance (best effort, peut élargir le quota),
+// on ré-estime, on avertit honnêtement si ça semble bas, et on
+// continue fichier par fichier avec reprise. Seule une vraie
+// QuotaExceededError en écriture arrête, proprement et reprenable.
+
+/** Message unique OPFS absent (factorisé : packs, GitHub, modèles). */
+export const OPFS_UNAVAILABLE =
+  'OPFS indisponible sur cet appareil/navigateur : ce contenu ne peut pas être gardé proprement ici. Sur le Xiaomi (WebView récente) et Chrome/Edge, OPFS est disponible.';
+
+export interface StorageLike {
+  estimate?: () => Promise<{ usage?: number; quota?: number }>;
+  persist?: () => Promise<boolean>;
+}
+
+function navStorage(): StorageLike | undefined {
+  try {
+    return navigator.storage;
+  } catch {
+    return undefined;
+  }
+}
+
+/** Quota accordé à l'app (usage/quota), ou null si inconnu. */
+export async function storageEstimate(
+  storage: StorageLike | undefined = navStorage(),
+): Promise<{ usage: number; quota: number } | null> {
+  try {
+    const est = await storage?.estimate?.();
+    return typeof est?.quota === 'number' ? { usage: est.usage ?? 0, quota: est.quota } : null;
+  } catch {
+    return null;
+  }
+}
+
+const go = (bytes: number) => (bytes / 1e9).toFixed(1);
+
+/**
+ * Avertissement non bloquant si le quota accordé à l'app semble
+ * bas pour le besoin (facteur = coexistence téléchargement +
+ * installé pendant l'installation). Null si inconnu ou suffisant.
+ * Ne sert jamais à refuser : l'appelant continue toujours.
+ */
+export function quotaWarning(
+  label: string, neededBytes: number, freeBytes: number | null, factor = 1,
+): string | null {
+  if (freeBytes === null || !neededBytes || freeBytes >= neededBytes * factor) return null;
+  return `Quota accordé à l’app bas pour ${label} : ~${go(neededBytes * factor)} Go utiles, ${go(freeBytes)} Go annoncés dans ce quota — pas l’espace libre réel (non lisible ici). Le téléchargement continue tout seul, fichier par fichier, reprise si refus réel.`;
+}
+
+/** Persist + ré-estimation + avertissement éventuel. Ne bloque jamais. */
+export async function warnIfQuotaLow(
+  label: string,
+  neededBytes: number,
+  factor: number,
+  onWarning?: (message: string) => void,
+  storage?: StorageLike,
+): Promise<string | null> {
+  // Persistance demandée d'abord (best effort, peut élargir le
+  // quota), ré-estimation ensuite.
+  try {
+    await (storage ?? navStorage())?.persist?.();
+  } catch {
+    /* sans persistance, le système peut évincer */
+  }
+  const est = await storageEstimate(storage);
+  const free = est ? Math.max(0, est.quota - est.usage) : null;
+  const warning = quotaWarning(label, neededBytes, free, factor);
+  if (warning) onWarning?.(warning);
+  return warning;
+}
+
+/** Traduit une QuotaExceededError (vrai plein) en erreur FR reprenable. */
+export function asQuotaError(e: unknown, label: string): Error | null {
+  return !!e && typeof e === 'object'
+    && (e as { name?: unknown }).name === 'QuotaExceededError'
+    ? new Error(`Stockage accordé à l’app plein pendant ${label} : écriture refusée (quota dépassé), pas forcément le disque plein. Rien d’installé à moitié ni de déjà installé perdu ; la reprise repartira proprement (fichiers déjà reçus gardés) à la relance.`) : null;
+}
+
+/** Message d'échec affichable, quota traduit en FR reprenable. */
+export function quotaText(e: unknown, label: string): string {
+  return asQuotaError(e, label)?.message
+    ?? (e instanceof Error ? e.message : String(e));
+}
+
 /** Store mémoire : tests et preuves, jamais un repli silencieux en prod. */
 export class MemoryPackStore implements PackStore {
   readonly files = new Map<string, Uint8Array>();

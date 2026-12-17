@@ -16,7 +16,7 @@ import {
 import {
   adaptiveExtension, extendSeries, extensionLines, fatigueVerdict, nextChallengerAxis,
 } from '../agents/blind-ab-extensions';
-import { genreById } from '../agents/genres';
+import { effectiveGenreProfile } from '../agents/music/scoring';
 import {
   mixMasterMeasured, redoBass, redoDrums, redoHarmony, redoMelody,
 } from '../agents/producer';
@@ -42,11 +42,19 @@ interface SeriesRuntime {
   audio: Array<AudioData | null>;
   playing: 0 | 1 | null;
   preparing: boolean;
+  /** records déjà versés à l'historique d'axes (anti double comptage) */
+  axisHistorySaved: number;
 }
 
 let runtime: SeriesRuntime | null = null;
+const newRuntime = (
+  state: BlindSeriesState, champion: Project, axisHistorySaved = 0,
+): SeriesRuntime => ({
+  state, champion, battle: null, championSide: 0, currentAxis: null,
+  audio: [null, null], playing: null, preparing: false, axisHistorySaved,
+});
 /** série terminée mais prolongeable (adaptiveExtension) : championne gardée */
-let finishedRuntime: { state: BlindSeriesState; champion: Project } | null = null;
+let finishedRuntime: { state: BlindSeriesState; champion: Project; axisHistorySaved: number } | null = null;
 /** rounds tranchés dans cette session d'app (garde-fou fatigue) */
 let sessionRounds = 0;
 
@@ -54,6 +62,7 @@ let sessionRounds = 0;
 // borné à 12 séries, local — l'apprentissage par axe ne repart plus de
 // zéro à chaque série. Aucune identité de version n'est conservée.
 const AXIS_HISTORY_KEY = 'beatcrew.blind-axis-history';
+const AXES = ['batterie', 'mélodie', 'basse', 'harmonie', 'tout'];
 function loadAxisHistory(): BlindSeriesState[] {
   try {
     const raw = JSON.parse(localStorage.getItem(AXIS_HISTORY_KEY) ?? '[]') as unknown;
@@ -64,7 +73,7 @@ function loadAxisHistory(): BlindSeriesState[] {
       records: (Array.isArray(records) ? records : [])
         .filter((r): r is { axis: ChallengerAxis; championWon: boolean } =>
           !!r && typeof r === 'object'
-          && ['batterie', 'mélodie', 'basse', 'harmonie', 'tout'].includes((r as { axis?: string }).axis ?? '')
+          && AXES.includes((r as { axis?: string }).axis ?? '')
           && typeof (r as { championWon?: unknown }).championWon === 'boolean')
         .map((r, i) => ({
           round: i + 1, axis: r.axis, championWon: r.championWon,
@@ -73,13 +82,23 @@ function loadAxisHistory(): BlindSeriesState[] {
     })).filter((st) => st.records.length > 0);
   } catch { return []; }
 }
-function saveAxisHistory(state: BlindSeriesState): void {
+/**
+ * Verse les rounds pas encore historisés (fromIndex..fin) : une série
+ * prolongée re-versait tout son historique à la seconde clôture et
+ * l'apprentissage par axe comptait les premiers rounds deux fois.
+ * Retourne le nouvel index versé.
+ */
+function saveAxisHistory(state: BlindSeriesState, fromIndex: number): number {
+  const fresh = state.records.slice(fromIndex);
+  if (!fresh.length) return state.records.length;
   try {
-    const history = loadAxisHistory().map((st) =>
-      st.records.map((r) => ({ axis: r.axis, championWon: r.championWon })));
-    history.push(state.records.map((r) => ({ axis: r.axis, championWon: r.championWon })));
+    const axisOf = (records: BlindSeriesState['records']) =>
+      records.map((r) => ({ axis: r.axis, championWon: r.championWon }));
+    const history = loadAxisHistory().map((st) => axisOf(st.records));
+    history.push(axisOf(fresh));
     localStorage.setItem(AXIS_HISTORY_KEY, JSON.stringify(history.slice(-12)));
   } catch { /* historique d'axes non persisté : la série reste apprise au goût */ }
+  return state.records.length;
 }
 
 export interface BlindSeriesView {
@@ -133,7 +152,9 @@ function seriesContext(): AgentContext {
 }
 
 function challengerFor(champion: Project, axis: ChallengerAxis, seed: number): Project {
-  const genre = genreById(champion.genre);
+  // Profil effectif : un challenger refait en genre pur effaçait la
+  // grammaire du sous-genre/fusion de la championne (et le verrou).
+  const genre = effectiveGenreProfile(champion);
   const rng = new Rng(seed);
   let p = champion;
   if (axis === 'batterie' || axis === 'tout') p = redoDrums(p, genre, rng, {});
@@ -160,9 +181,9 @@ async function prepareRound(): Promise<boolean> {
     runtime.currentAxis = axis;
     const seed = (Date.now() % 1e9) >>> 0;
     const raw = challengerFor(runtime.champion, axis, seed);
-    const finished = await mixMasterMeasured(raw, genreById(raw.genre), seriesContext(), {
+    const finished = await mixMasterMeasured(raw, effectiveGenreProfile(raw), seriesContext(), {
       patternId: raw.patterns[0]?.id,
-      tasteFx: biasFor(loadTaste(), genreById(raw.genre).id)?.fx,
+      tasteFx: biasFor(loadTaste(), raw.genre ?? '')?.fx,
     });
     const challenger = finished.project;
     const battle = createBlindBattle(runtime.champion, challenger, seed ^ 0x5eed);
@@ -175,6 +196,7 @@ async function prepareRound(): Promise<boolean> {
   } catch (e) {
     const played = runtime.state.played;
     const champion = runtime.champion;
+    saveAxisHistory(runtime.state, runtime.axisHistorySaved);
     st.toast(`Série A/B interrompue au round ${round} : ${e instanceof Error ? e.message : String(e)}`, 'error');
     if (played > 0) {
       // Ne pas perdre la championne gagnée à l'oreille parce que le
@@ -200,11 +222,7 @@ export async function startBlindSeries(totalRounds = 5): Promise<boolean> {
     return false;
   }
   finishedRuntime = null;
-  runtime = {
-    state: createSeries(totalRounds),
-    champion: current, battle: null, championSide: 0, currentAxis: null,
-    audio: [null, null], playing: null, preparing: false,
-  };
+  runtime = newRuntime(createSeries(totalRounds), current);
   st.pushLog({
     agent: 'critic', kind: 'info',
     text: `Série A/B aveugle lancée : ${runtime.state.totalRounds} rounds maximum, champion contre challengers secrets (batterie, mélodie, basse, harmonie…). Écoute, choisis à l’oreille — les identités ne seront révélées qu’à la fin, et chaque choix apprend aux agents.`,
@@ -317,9 +335,9 @@ export async function chooseSeriesSide(index: 0 | 1): Promise<string[]> {
   st.toast(`Série A/B terminée : championne installée, ${rt.state.played} choix appris par les agents.`);
   // Série serrée : la prolongation proposée dans le bilan a un vrai
   // bouton (extendBlindSeries) — championne et état conservés.
-  saveAxisHistory(rt.state);
+  rt.axisHistorySaved = saveAxisHistory(rt.state, rt.axisHistorySaved);
   finishedRuntime = adaptiveExtension(rt.state).addRounds > 0
-    ? { state: rt.state, champion: rt.champion } : null;
+    ? { state: rt.state, champion: rt.champion, axisHistorySaved: rt.axisHistorySaved } : null;
   runtime = null;
   return lines;
 }
@@ -332,11 +350,10 @@ export async function extendBlindSeries(): Promise<string[]> {
   if (!finishedRuntime || runtime) return [];
   const ext = adaptiveExtension(finishedRuntime.state);
   if (ext.addRounds <= 0) { finishedRuntime = null; return [ext.reason]; }
-  runtime = {
-    state: extendSeries(finishedRuntime.state, ext.addRounds),
-    champion: finishedRuntime.champion, battle: null, championSide: 0, currentAxis: null,
-    audio: [null, null], playing: null, preparing: false,
-  };
+  runtime = newRuntime(
+    extendSeries(finishedRuntime.state, ext.addRounds),
+    finishedRuntime.champion, finishedRuntime.axisHistorySaved,
+  );
   finishedRuntime = null;
   const ok = await prepareRound();
   return ok
@@ -348,6 +365,8 @@ export function cancelBlindSeries(): string[] {
   finishedRuntime = null;
   if (!runtime) return [];
   const played = runtime.state.played;
+  // Les rounds tranchés avant abandon nourrissent aussi l'axe appris.
+  saveAxisHistory(runtime.state, runtime.axisHistorySaved);
   runtime = null;
   engine.stopPreview();
   return [played
