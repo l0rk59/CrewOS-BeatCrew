@@ -1,4 +1,4 @@
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import { UxHead } from './UxHead';
 import { samples, SampleStore } from '../../audio/samples';
 import { encodeWav } from '../../audio/dsp/wav';
@@ -145,6 +145,17 @@ export function CrewOSView() {
   const [aiHeavy, setAiHeavy] = useState(false);
   const [aiResult, setAiResult] = useState<{ text: string; provenance: string } | null>(null);
   const [aiAsk, setAiAsk] = useState('');
+  // Modèle embarqué opt-in (Qwen2.5 0.5B, runtime ONNX dans l'app) :
+  // sondé réel, compte comme local pour le routage, usages bornés.
+  const [embeddedQwen, setEmbeddedQwen] = useState(false);
+  useEffect(() => {
+    let alive = true;
+    void import('../../localai/tasks')
+      .then((m) => m.embeddedQwenReady())
+      .then((ready) => { if (alive) setEmbeddedQwen(ready); })
+      .catch(() => undefined);
+    return () => { alive = false; };
+  }, []);
 
   const library = samples.list();
   const summary = useMemo(() => (bundle ? summarizeCrewLink(bundle) : null), [bundle]);
@@ -452,6 +463,7 @@ export function CrewOSView() {
     sensitivity: aiSensitivity,
     heavy: aiHeavy,
     localAvailable,
+    embeddedLocalAvailable: !DEMO && embeddedQwen,
     cloudAvailable,
   });
 
@@ -463,6 +475,7 @@ export function CrewOSView() {
       sensitivity: aiSensitivity,
       heavy: aiHeavy,
       localAvailable,
+      embeddedLocalAvailable: !DEMO && embeddedQwen,
       cloudAvailable,
       userApprovedCloud: approved,
     });
@@ -483,6 +496,28 @@ export function CrewOSView() {
         { role: 'system' as const, content: 'Tu es l’assistant de brief de BeatCrew, connecté à l’écosystème CrewOS. Réponds en français, concret et musical : direction, tempo, tonalité, sons, structure, prochaines actions pour les agents. Ne prétends pas avoir modifié le projet.' },
         { role: 'user' as const, content: `Projet actuel : ${project.name}, ${Math.round(project.bpm)} BPM${project.genre ? `, style ${project.genre}` : ''}.\n\nDemande : ${prompt}` },
       ];
+      // Exécution locale embarquée : routage « local » sans endpoint
+      // local configuré, mais Qwen opt-in prêt sur l'appareil. Usage
+      // borné brief→JSON validé, provenance locale, aucun envoi.
+      if (decision.target === 'local' && !localAvailable && embeddedQwen) {
+        try {
+          const { localBriefToJson } = await import('../../localai/tasks');
+          const structured = await localBriefToJson(
+            `Projet actuel : ${project.name}, ${Math.round(project.bpm)} BPM${project.genre ? `, style ${project.genre}` : ''}. Demande : ${prompt}`,
+          );
+          setAiResult({
+            text: `Brief structuré par le modèle embarqué (JSON validé) :\n${Object.entries(structured.brief).map(([k, v]) => `- ${k} : ${v}`).join('\n')}`,
+            provenance: `IA locale embarquée · ${structured.model} — ${decision.reason}`,
+          });
+        } catch (e) {
+          // Repli propre : règles locales, erreur dite, rien n'est parti.
+          setAiResult({
+            text: `Brief structuré (règles locales) :\n\nObjectif : ${prompt}\nProjet : ${project.name} · ${Math.round(project.bpm)} BPM${project.genre ? ` · ${project.genre}` : ''}`,
+            provenance: `Règles locales — modèle embarqué en échec : ${e instanceof Error ? e.message : String(e)}`,
+          });
+        }
+        return;
+      }
       // Chemin unique cloud gratuit : Groq/OpenRouter non sensibles passent
       // par free-provider-gateway + registre de quotas partagé + purpose
       // partagé (mêmes règles que Réglages/AgentHub/SampleVault). Le
