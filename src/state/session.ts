@@ -1063,7 +1063,7 @@ function syncTasteBridge(taste: Taste): Taste {
 }
 
 /** false = quota plein/indisponible : l'appelant doit le dire, pas l'avaler. */
-function saveTaste(t: Taste): boolean {
+export function saveTaste(t: Taste): boolean {
   try {
     localStorage.setItem(TASTE_KEY, JSON.stringify(t));
     return true;
