@@ -120,7 +120,7 @@ describe('the banks on the device and the crew', () => {
     p.patterns[0].notes[t.id] = [{ step: 0, len: 4, pitch: 64, vel: 0.8 }];
     expect(banks.sample(info.id, 0)).toBeUndefined();
     expect(await banks.warm(p)).toBe(1);
-    expect(banks.sample(info.id, 0)?.data.length).toBe(1000);
+    expect(banks.sample(info.id, 0)?.channels[0].length).toBe(1000);
     expect(await banks.warm(p)).toBe(0);
     expect(banks.preset(ref)?.name).toBe('Piano test');
 
