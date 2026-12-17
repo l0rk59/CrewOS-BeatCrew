@@ -1,0 +1,119 @@
+// Export album complet branché : charge chaque titre sauvegardé (avec
+// SES samples, pas ceux du projet ouvert), rend le morceau entier,
+// filigrane IA comme tous les exports, puis assemble le ZIP d'album
+// (release/album-bundle). Automatique : un geste, progression dite,
+// échecs nommés titre par titre — jamais un ZIP silencieusement amputé.
+
+import { renderProject } from '../audio/engine/render';
+import { SampleStore } from '../audio/samples';
+import { embedWatermark } from '../audio/dsp/watermark';
+import { normalizeProject } from '../core/project';
+import { keyLabel } from '../core/theory';
+import type { Project } from '../core/types';
+import { saveFile } from '../platform';
+import {
+  buildAlbumBundle, safeAlbumName, type AlbumBundleTrack,
+} from '../release/album-bundle';
+import { db } from './db';
+
+export interface AlbumExportResult {
+  where: string | null;
+  albumTitle: string;
+  trackCount: number;
+  totalDurationSec: number;
+  albumGainDb: number;
+  warnings: string[];
+}
+
+/** Samples propres à un projet chargé, + ids introuvables (dits, pas cachés). */
+async function sampleStoreFor(project: Project): Promise<{ store: SampleStore; missing: string[] }> {
+  const store = new SampleStore();
+  const missing: string[] = [];
+  for (const id of project.library ?? []) {
+    const rec = await db.loadSample(id).catch(() => undefined);
+    if (!rec) { missing.push(id); continue; }
+    store.add(
+      { sampleRate: rec.sampleRate, channels: rec.channels },
+      { ...rec.meta, id: rec.id },
+    );
+  }
+  return { store, missing };
+}
+
+export async function exportAlbumZip(
+  trackIds: string[],
+  opts: {
+    albumTitle?: string;
+    onProgress?: (done: number, total: number, label: string) => void;
+  } = {},
+): Promise<AlbumExportResult> {
+  const ids = [...new Set(trackIds)].filter(Boolean);
+  if (!ids.length) throw new Error('Export album : aucun titre à exporter (fabrique ou ouvre un album d’abord).');
+  const rendered: AlbumBundleTrack[] = [];
+  let albumTitle = opts.albumTitle ?? '';
+  let genre: string | undefined;
+  let mood: string | undefined;
+  for (let i = 0; i < ids.length; i++) {
+    const stored = await db.loadProject(ids[i]!);
+    if (!stored) {
+      throw new Error(`Export album interrompu : le titre ${i + 1}/${ids.length} est introuvable dans Mes projets (supprimé ou non sauvegardé). Rien n’a été exporté.`);
+    }
+    const project = normalizeProject(stored);
+    const album = project.crew?.album;
+    if (!albumTitle) albumTitle = album?.title ?? project.name;
+    genre ??= project.genre;
+    mood ??= project.mood;
+    opts.onProgress?.(i, ids.length, `Rendu du titre ${i + 1}/${ids.length} : ${project.name}…`);
+    const { store, missing } = await sampleStoreFor(project);
+    const audio = await renderProject(project, {
+      mode: 'song', sampleRate: 44100, tail: 2, samples: store,
+    });
+    rendered.push({
+      index: album?.index ?? i + 1,
+      title: project.name.replace(new RegExp(`^${albumTitle.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')} — \\d+ `), ''),
+      role: album?.role ?? 'titre',
+      interlude: album?.interlude,
+      bpm: project.bpm,
+      keyLabel: keyLabel(project.key),
+      genre: project.genre,
+      audio: embedWatermark(audio),
+      ...(missing.length ? { missingSamples: missing } : {}),
+    });
+  }
+  opts.onProgress?.(ids.length, ids.length, 'Assemblage du ZIP d’album (pochette, tracklist, manifeste)…');
+  const bundle = buildAlbumBundle({
+    albumTitle: albumTitle || 'Album', artist: 'Lorenzo', genre, mood, tracks: rendered,
+  });
+  const where = await saveFile(
+    `${safeAlbumName(albumTitle || 'Album')} (album complet).zip`, bundle.zip, 'application/zip',
+  );
+  return {
+    where, albumTitle: albumTitle || 'Album', trackCount: rendered.length,
+    totalDurationSec: bundle.totalDurationSec, albumGainDb: bundle.albumGainDb,
+    warnings: bundle.warnings,
+  };
+}
+
+/**
+ * Albums retrouvables dans Mes projets (après rechargement) : titres
+ * groupés par crew.album.title, triés par index. Lecture seule.
+ */
+export async function discoverAlbums(): Promise<Array<{ title: string; trackIds: string[] }>> {
+  const infos = await db.listProjects();
+  const byTitle = new Map<string, Array<{ id: string; index: number }>>();
+  for (const info of infos) {
+    if (info.conflictOnly) continue;
+    const project = await db.loadProject(info.id).catch(() => undefined);
+    const album = project?.crew?.album;
+    if (!album?.title) continue;
+    const list = byTitle.get(album.title) ?? [];
+    list.push({ id: info.id, index: album.index });
+    byTitle.set(album.title, list);
+  }
+  return [...byTitle.entries()]
+    .map(([title, list]) => ({
+      title,
+      trackIds: list.sort((a, b) => a.index - b.index).map((x) => x.id),
+    }))
+    .filter((a) => a.trackIds.length >= 2);
+}
