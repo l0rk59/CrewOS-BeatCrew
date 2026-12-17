@@ -12,6 +12,9 @@ public class MainActivity extends BridgeActivity {
         registerPlugin(SecureStorePlugin.class);
         // deep links beatcrew:// (retour OAuth Spotify) + navigateur système
         registerPlugin(AppLinksPlugin.class);
+        // pont natif llama.cpp (Qwen3.5-4B GGUF) : préparé, actif
+        // seulement si la lib native est compilée dans l'APK
+        registerPlugin(NativeLlmPlugin.class);
         super.onCreate(savedInstanceState);
         EdgeToEdge.enable(this);
     }
