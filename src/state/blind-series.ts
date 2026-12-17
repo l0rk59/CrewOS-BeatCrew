@@ -13,7 +13,9 @@ import {
   axisForRound, createSeries, recordRound, summarizeSeries,
   type BlindSeriesState, type ChallengerAxis,
 } from '../agents/blind-ab-series';
-import { extensionLines } from '../agents/blind-ab-extensions';
+import {
+  adaptiveExtension, extendSeries, extensionLines, fatigueVerdict, nextChallengerAxis,
+} from '../agents/blind-ab-extensions';
 import { genreById } from '../agents/genres';
 import {
   mixMasterMeasured, redoBass, redoDrums, redoHarmony, redoMelody,
@@ -33,6 +35,8 @@ interface SeriesRuntime {
   state: BlindSeriesState;
   champion: Project;
   battle: BlindBattle | null;
+  /** axe réellement fabriqué pour le round courant (apprentissage par axe) */
+  currentAxis: ChallengerAxis | null;
   /** index du côté champion dans le duel courant (secret) */
   championSide: 0 | 1;
   audio: Array<AudioData | null>;
@@ -41,6 +45,42 @@ interface SeriesRuntime {
 }
 
 let runtime: SeriesRuntime | null = null;
+/** série terminée mais prolongeable (adaptiveExtension) : championne gardée */
+let finishedRuntime: { state: BlindSeriesState; champion: Project } | null = null;
+/** rounds tranchés dans cette session d'app (garde-fou fatigue) */
+let sessionRounds = 0;
+
+// Historique d'axes entre séries (inf3) : seuls axe + issue par round,
+// borné à 12 séries, local — l'apprentissage par axe ne repart plus de
+// zéro à chaque série. Aucune identité de version n'est conservée.
+const AXIS_HISTORY_KEY = 'beatcrew.blind-axis-history';
+function loadAxisHistory(): BlindSeriesState[] {
+  try {
+    const raw = JSON.parse(localStorage.getItem(AXIS_HISTORY_KEY) ?? '[]') as unknown;
+    if (!Array.isArray(raw)) return [];
+    return raw.slice(-12).map((records) => ({
+      totalRounds: 0, played: 0, championWins: 0, challengerWins: 0,
+      championStreak: 0, finished: true, finishReason: null,
+      records: (Array.isArray(records) ? records : [])
+        .filter((r): r is { axis: ChallengerAxis; championWon: boolean } =>
+          !!r && typeof r === 'object'
+          && ['batterie', 'mélodie', 'basse', 'harmonie', 'tout'].includes((r as { axis?: string }).axis ?? '')
+          && typeof (r as { championWon?: unknown }).championWon === 'boolean')
+        .map((r, i) => ({
+          round: i + 1, axis: r.axis, championWon: r.championWon,
+          challengerReveal: '', championReveal: '',
+        })),
+    })).filter((st) => st.records.length > 0);
+  } catch { return []; }
+}
+function saveAxisHistory(state: BlindSeriesState): void {
+  try {
+    const history = loadAxisHistory().map((st) =>
+      st.records.map((r) => ({ axis: r.axis, championWon: r.championWon })));
+    history.push(state.records.map((r) => ({ axis: r.axis, championWon: r.championWon })));
+    localStorage.setItem(AXIS_HISTORY_KEY, JSON.stringify(history.slice(-12)));
+  } catch { /* historique d'axes non persisté : la série reste apprise au goût */ }
+}
 
 export interface BlindSeriesView {
   active: boolean;
@@ -52,13 +92,21 @@ export interface BlindSeriesView {
   /** score de la lignée, sans identité : affichable sans casser l'aveugle */
   championWins: number;
   challengerWins: number;
+  /** série serrée terminée : prolongation proposée (bouton réel, pas une promesse) */
+  canExtend: boolean;
+  extendReason: string | null;
 }
 
 export function blindSeriesState(): BlindSeriesView {
   if (!runtime) {
+    const ext = finishedRuntime ? adaptiveExtension(finishedRuntime.state) : null;
     return {
-      active: false, preparing: false, round: 0, totalRounds: 0,
-      played: 0, playing: null, championWins: 0, challengerWins: 0,
+      active: false, preparing: false, round: 0, totalRounds: finishedRuntime?.state.totalRounds ?? 0,
+      played: finishedRuntime?.state.played ?? 0, playing: null,
+      championWins: finishedRuntime?.state.championWins ?? 0,
+      challengerWins: finishedRuntime?.state.challengerWins ?? 0,
+      canExtend: !!ext && ext.addRounds > 0,
+      extendReason: ext && ext.addRounds > 0 ? ext.reason : null,
     };
   }
   return {
@@ -70,6 +118,7 @@ export function blindSeriesState(): BlindSeriesView {
     playing: runtime.playing,
     championWins: runtime.state.championWins,
     challengerWins: runtime.state.challengerWins,
+    canExtend: false, extendReason: null,
   };
 }
 
@@ -101,7 +150,14 @@ async function prepareRound(): Promise<boolean> {
   const round = runtime.state.played + 1;
   st.setBusy(true, `Série A/B — les agents préparent le challenger du round ${round}/${runtime.state.totalRounds} en secret…`);
   try {
-    const axis = axisForRound(round);
+    // Axe appris (inf3) : les challengers reviennent vers les axes que
+    // l'oreille récompense, au lieu de la rotation aveugle. Round 1 :
+    // rotation classique (aucune donnée).
+    const lastAxis = runtime.state.records[runtime.state.records.length - 1]?.axis ?? null;
+    const axis = runtime.state.played > 0
+      ? nextChallengerAxis([runtime.state, ...loadAxisHistory()], lastAxis).axis
+      : axisForRound(round);
+    runtime.currentAxis = axis;
     const seed = (Date.now() % 1e9) >>> 0;
     const raw = challengerFor(runtime.champion, axis, seed);
     const finished = await mixMasterMeasured(raw, genreById(raw.genre), seriesContext(), {
@@ -117,7 +173,17 @@ async function prepareRound(): Promise<boolean> {
     engine.stop();
     return true;
   } catch (e) {
+    const played = runtime.state.played;
+    const champion = runtime.champion;
     st.toast(`Série A/B interrompue au round ${round} : ${e instanceof Error ? e.message : String(e)}`, 'error');
+    if (played > 0) {
+      // Ne pas perdre la championne gagnée à l'oreille parce que le
+      // challenger suivant a échoué à se fabriquer.
+      if (champion.id !== st.project.id || champion.updatedAt !== st.project.updatedAt) {
+        st.replaceProject(champion);
+      }
+      st.toast(`Championne des ${played} round(s) tranchés installée malgré l’interruption.`);
+    }
     runtime = null;
     return false;
   } finally {
@@ -133,9 +199,10 @@ export async function startBlindSeries(totalRounds = 5): Promise<boolean> {
     st.toast('Série A/B : génère d’abord un morceau, les agents fabriqueront les challengers tout seuls.', 'error');
     return false;
   }
+  finishedRuntime = null;
   runtime = {
     state: createSeries(totalRounds),
-    champion: current, battle: null, championSide: 0,
+    champion: current, battle: null, championSide: 0, currentAxis: null,
     audio: [null, null], playing: null, preparing: false,
   };
   st.pushLog({
@@ -209,8 +276,10 @@ export async function chooseSeriesSide(index: 0 | 1): Promise<string[]> {
     st.toast('⚠️ Stockage plein : ce choix A/B n’a pas pu être appris sur l’appareil.', 'error');
   }
   rt.champion = winner;
+  sessionRounds++;
   rt.state = recordRound(rt.state, {
     championWon,
+    axis: rt.currentAxis ?? undefined,
     challengerReveal: revealSide(battle.sides[1 - rt.championSide]),
     championReveal: revealSide(battle.sides[rt.championSide]),
   });
@@ -220,12 +289,17 @@ export async function chooseSeriesSide(index: 0 | 1): Promise<string[]> {
   engine.stopPreview();
 
   if (!rt.state.finished) {
+    const fatigue = fatigueVerdict(sessionRounds);
     const lines = [
       `Round ${rt.state.played}/${rt.state.totalRounds} tranché et appris. Score de la lignée : ${rt.state.championWins} — ${rt.state.challengerWins}. Identités toujours secrètes.`,
       ...(fed ? [`Ta signature a été nourrie par la gagnante : ${describeSignature(fed)}`] : []),
+      ...(!fatigue.ok || sessionRounds >= 9 ? [fatigue.message] : []),
     ];
     st.pushLog({ agent: 'critic', kind: 'info', text: lines[0] });
-    await prepareRound();
+    const prepared = await prepareRound();
+    if (!prepared) {
+      return [...lines, 'Le challenger suivant n’a pas pu être fabriqué : série close ici, championne installée (voir message d’erreur).'];
+    }
     return lines;
   }
 
@@ -233,7 +307,7 @@ export async function chooseSeriesSide(index: 0 | 1): Promise<string[]> {
   const lines = [
     ...(rt.state.finishReason ? [rt.state.finishReason] : []),
     ...summary.lines,
-    ...extensionLines(rt.state),
+    ...extensionLines(rt.state, loadAxisHistory()),
     ...(fed ? [`Ta signature a été nourrie par la championne : ${describeSignature(fed)}`] : []),
   ];
   if (rt.champion.id !== st.project.id || rt.champion.updatedAt !== st.project.updatedAt) {
@@ -241,11 +315,37 @@ export async function chooseSeriesSide(index: 0 | 1): Promise<string[]> {
   }
   st.pushLog({ agent: 'critic', kind: 'done', text: lines[1] ?? lines[0]!, detail: lines.join('\n') });
   st.toast(`Série A/B terminée : championne installée, ${rt.state.played} choix appris par les agents.`);
+  // Série serrée : la prolongation proposée dans le bilan a un vrai
+  // bouton (extendBlindSeries) — championne et état conservés.
+  saveAxisHistory(rt.state);
+  finishedRuntime = adaptiveExtension(rt.state).addRounds > 0
+    ? { state: rt.state, champion: rt.champion } : null;
   runtime = null;
   return lines;
 }
 
+/**
+ * Prolonge une série serrée terminée (+2 rounds bornés) : reprend la
+ * championne installée, les rounds déjà tranchés restent appris.
+ */
+export async function extendBlindSeries(): Promise<string[]> {
+  if (!finishedRuntime || runtime) return [];
+  const ext = adaptiveExtension(finishedRuntime.state);
+  if (ext.addRounds <= 0) { finishedRuntime = null; return [ext.reason]; }
+  runtime = {
+    state: extendSeries(finishedRuntime.state, ext.addRounds),
+    champion: finishedRuntime.champion, battle: null, championSide: 0, currentAxis: null,
+    audio: [null, null], playing: null, preparing: false,
+  };
+  finishedRuntime = null;
+  const ok = await prepareRound();
+  return ok
+    ? [`Série prolongée de ${ext.addRounds} round(s) : à toi de trancher, identités toujours secrètes.`]
+    : ['Prolongation impossible : le challenger n’a pas pu être fabriqué, la championne reste installée.'];
+}
+
 export function cancelBlindSeries(): string[] {
+  finishedRuntime = null;
   if (!runtime) return [];
   const played = runtime.state.played;
   runtime = null;

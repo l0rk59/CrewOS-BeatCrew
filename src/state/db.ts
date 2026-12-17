@@ -19,6 +19,7 @@ import {
   appendCollabDoc, collabDocFromStore, collabEntityId, exportCollabBundle,
   type CollabDoc,
 } from '../collab/collab';
+import { isRecord } from '../core/util';
 
 const DB_NAME = 'beatcrew';
 // 2: SoundFont banks (their bytes apart from their description, so listing them stays light)
@@ -372,9 +373,6 @@ function projectChecksum(text: string): string {
   return (h2 >>> 0).toString(16).padStart(8, '0') + (h1 >>> 0).toString(16).padStart(8, '0');
 }
 
-function isRecord(x: unknown): x is Record<string, unknown> {
-  return typeof x === 'object' && x !== null && !Array.isArray(x);
-}
 
 function slotOf(project: Project, revision: number, savedAt: number, writerId?: string): ProjectSlot {
   return {
@@ -663,6 +661,34 @@ async function readStoredProject(id: string): Promise<StoredProject> {
   return parseStoredProject(raw);
 }
 
+/**
+ * Matérialise les samples stockés en versions adressées par contenu
+ * (même sample sur les deux appareils = même version, dédupliqué) :
+ * le destinataire d'un bundle reçoit l'audio référencé, pas une
+ * référence pendante. `richMeta` ajoute bpm/tonalité (bundle synchro
+ * complet) ; le bundle de partage d'un projet garde la meta minimale.
+ */
+async function materializeSampleVersions(store: MemoryVersionStore, richMeta: boolean): Promise<void> {
+  const sampleRecs = await one('samples', 'readonly', (s) => s.getAll() as IDBRequest<StoredSample[]>);
+  for (const rec of sampleRecs ?? []) {
+    if (!rec?.meta?.id || !rec.channels?.[0]?.length) continue;
+    const payload = bytesToBase64(encodeWav(
+      { sampleRate: rec.sampleRate, channels: rec.channels }, 24,
+    ));
+    const existing = store.byEntity(`sample:${rec.meta.id}`);
+    if (existing.some((v) => v.payloadHash === sha256Hex(payload))) continue;
+    appendLocal(store, {
+      entityId: `sample:${rec.meta.id}`, kind: 'sample', deviceId: deviceId(),
+      payload, createdAt: rec.meta.createdAt || Date.now(),
+      meta: {
+        name: rec.meta.name, source: rec.meta.source,
+        ...(richMeta && rec.meta.bpm !== undefined ? { bpm: rec.meta.bpm } : {}),
+        ...(richMeta && rec.meta.key ? { key: rec.meta.key } : {}),
+      },
+    });
+  }
+}
+
 export const db = {
   available(): boolean {
     return typeof indexedDB !== 'undefined';
@@ -835,24 +861,7 @@ export const db = {
   async exportSyncBundle(): Promise<string> {
     const store = new MemoryVersionStore();
     for (const v of await db.listAllVersions()) store.put(v);
-    const sampleRecs = await one('samples', 'readonly', (s) => s.getAll() as IDBRequest<StoredSample[]>);
-    for (const rec of sampleRecs ?? []) {
-      if (!rec?.meta?.id || !rec.channels?.[0]?.length) continue;
-      const payload = bytesToBase64(encodeWav(
-        { sampleRate: rec.sampleRate, channels: rec.channels }, 24,
-      ));
-      const existing = store.byEntity(`sample:${rec.meta.id}`);
-      if (existing.some((v) => v.payloadHash === sha256Hex(payload))) continue;
-      appendLocal(store, {
-        entityId: `sample:${rec.meta.id}`, kind: 'sample', deviceId: deviceId(),
-        payload, createdAt: rec.meta.createdAt || Date.now(),
-        meta: {
-          name: rec.meta.name, source: rec.meta.source,
-          ...(rec.meta.bpm !== undefined ? { bpm: rec.meta.bpm } : {}),
-          ...(rec.meta.key ? { key: rec.meta.key } : {}),
-        },
-      });
-    }
+    await materializeSampleVersions(store, true);
     return exportSyncBundle(store, deviceId());
   },
   /**
@@ -964,22 +973,7 @@ export const db = {
   async exportCollabBundle(projectId: string): Promise<string> {
     const store = new MemoryVersionStore();
     for (const v of await db.listAllVersions()) store.put(v);
-    // Samples matérialisés en versions adressées par contenu (comme
-    // exportSyncBundle) : le destinataire reçoit l'audio référencé.
-    const sampleRecs = await one('samples', 'readonly', (s) => s.getAll() as IDBRequest<StoredSample[]>);
-    for (const rec of sampleRecs ?? []) {
-      if (!rec?.meta?.id || !rec.channels?.[0]?.length) continue;
-      const payload = bytesToBase64(encodeWav(
-        { sampleRate: rec.sampleRate, channels: rec.channels }, 24,
-      ));
-      const existing = store.byEntity(`sample:${rec.meta.id}`);
-      if (existing.some((v) => v.payloadHash === sha256Hex(payload))) continue;
-      appendLocal(store, {
-        entityId: `sample:${rec.meta.id}`, kind: 'sample', deviceId: deviceId(),
-        payload, createdAt: rec.meta.createdAt || Date.now(),
-        meta: { name: rec.meta.name, source: rec.meta.source },
-      });
-    }
+    await materializeSampleVersions(store, false);
     const project = await db.loadProject(projectId).catch(() => undefined);
     return exportCollabBundle(store, projectId, deviceId(), project?.library ?? []);
   },

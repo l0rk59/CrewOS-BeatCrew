@@ -3,6 +3,7 @@
 import { strFromU8, strToU8, unzipSync, zipSync } from 'fflate';
 import type { AudioData, Project, SampleMeta } from '../core/types';
 import { normalizeProject } from '../core/project';
+import { safeFileName as safeName } from '../core/util';
 import type { PlayMode } from '../core/timeline';
 import { decodeWav, encodeWav, type WavInfo } from '../audio/dsp/wav';
 import { projectToMidi } from '../audio/midi';
@@ -79,9 +80,7 @@ export function assertImportSize(file: { name: string; size: number }, maxBytes:
 /** Sample ids become zip entry names on export: no path separators, ever. */
 const SAFE_SAMPLE_ID = /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/;
 
-export function safeName(s: string): string {
-  return s.replace(/[\\/:*?"<>|]+/g, '').replace(/\s+/g, ' ').trim().slice(0, 60) || 'beat';
-}
+export { safeFileName as safeName } from '../core/util';
 
 export function baseName(p: Project): string {
   return safeName(`${p.name} - ${Math.round(p.bpm)}bpm - ${keyShort(p.key)}`);

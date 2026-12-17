@@ -6,6 +6,7 @@
 // sous une clé de quarantaine bornée (nombre + taille) avant tout reset,
 // et la clé d'origine n'est pas effacée par la quarantaine elle-même.
 
+import { defaultLocalStorage as defaultStorage } from '../core/util';
 export const QUARANTINE_PREFIX = 'beatcrew.quarantine.';
 const MAX_ENTRIES = 5;
 const MAX_CHARS = 256 * 1024;
@@ -18,13 +19,6 @@ export interface QuarantineStorage {
   readonly length: number;
 }
 
-function defaultStorage(): QuarantineStorage | null {
-  try {
-    return typeof localStorage !== 'undefined' ? localStorage : null;
-  } catch {
-    return null;
-  }
-}
 
 function quarantineKeys(storage: QuarantineStorage): string[] {
   const keys: string[] = [];
