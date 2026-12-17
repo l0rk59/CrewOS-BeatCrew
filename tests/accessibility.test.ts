@@ -18,6 +18,7 @@ import {
   setSelectionBound,
   type RollBounds,
 } from '../src/ui/a11y';
+import { shortPreview } from '../src/ui/views/CrewPresence';
 
 const BOUNDS: RollBounds = { length: 64, low: 24, high: 96, snap: 1 };
 const chromatic = (pitch: number, dir: 1 | -1) => Math.max(24, Math.min(96, pitch + dir));
@@ -148,6 +149,88 @@ describe('contraste WCAG (X1)', () => {
     const crewColors = [...types.matchAll(/color: '(#[0-9a-f]{6})'/gi)].map((m) => m[1]);
     expect(crewColors).toHaveLength(12);
     pairs('initiale avatar agent', ['#0b0d12'], crewColors);
+  });
+});
+
+describe('CI #16 : button-name, label-in-name, landmarks, contraste mesurable', () => {
+  const read = (rel: string) => readFileSync(new URL(rel, import.meta.url), 'utf8');
+
+  it('transport desktop : Annuler/Rétablir ont un nom même libellé masqué (821–1349 px)', () => {
+    const chrome = read('../src/unified/MobileChrome.tsx');
+    expect(chrome).toContain('aria-label="Annuler"');
+    expect(chrome).toContain('aria-label="Rétablir"');
+    // le masquage CSS qui rendait le nom vide existe toujours (densité PC)
+    expect(read('../src/unified/unified.css')).toContain('.unified-transport-btn-label{display:none}');
+  });
+
+  it('séquenceur : le texte visible « ×N » du roll (et ↗) est dans le nom accessible', () => {
+    const seq = read('../src/ui/views/SequencerView.tsx');
+    expect(seq).toContain('roll ×${list.length}');
+    expect(seq).toContain('glissé ↗');
+  });
+
+  it('un seul landmark main : la coquille unifiée, surfaces embarquées en div/section', () => {
+    expect(read('../src/unified/UnifiedApp.tsx')).toContain('<main id="unified-main"');
+    expect(read('../src/unified/VoiceSampleLab.tsx')).not.toContain('<main');
+    expect(read('../src/ui/App.tsx')).toContain("const MainTag = embedded ? 'div' : 'main'");
+    expect(read('../src/crewos/App.tsx')).toContain('hideSidebar ? (');
+    expect(read('../src/crewos/App.tsx')).toContain('<div className="main">{crewMain}</div>');
+  });
+
+  it('Plugins internes : group de boutons, pas list sans listitem', () => {
+    const plugins = read('../src/unified/InternalPlugins.tsx');
+    expect(plugins).toContain('role="group" aria-label="Plugins"');
+    expect(plugins).not.toContain('role="list"');
+  });
+
+  it('agents+toast : rien qui rende le contraste non mesurable', () => {
+    const noComments = (css: string) => css.replace(/\/\*[\s\S]*?\*\//g, '');
+    const agentsCrew = noComments(read('../src/ui/views/agents-crew.css'));
+    // texte clippé (line-clamp), scroll asynchrone (smooth CSS) et snap
+    // horizontal rendaient la re-mesure axe « incomplete » (x63)
+    expect(agentsCrew).not.toContain('line-clamp');
+    expect(agentsCrew).not.toContain('scroll-behavior: smooth');
+    expect(agentsCrew).not.toContain('scroll-snap');
+    // colonne crew sticky bornée et scrollable : bas des cartes atteignable
+    expect(agentsCrew).toMatch(/\.cv-crew \{[^}]*max-height: calc\(100dvh - 170px\); overflow-y: auto/);
+    const styles = noComments(read('../src/ui/styles.css'));
+    expect(styles).not.toContain('scroll-snap');
+    // fonds pleins : ghost et toast (texte + fermeture), jamais transparent
+    expect(styles).toMatch(/\.btn\.ghost \{ background: var\(--panel2\)/);
+    expect(styles).toMatch(/\.toast \{ background: var\(--panel3\); color: var\(--text\)/);
+    expect(styles).toContain('.toast.error .toast-close { background: #2c151c; }');
+    // accueil : même borne sur la colonne crew sticky
+    expect(read('../src/unified/unified.css')).toMatch(/\.daw-crew\{[^}]*max-height:calc\(100dvh - 170px\);overflow-y:auto/);
+    // aperçu carte tronqué dans le DOM, pas clippé en CSS
+    expect(shortPreview('court')).toBe('court');
+    expect(shortPreview('x'.repeat(300))).toHaveLength(140);
+    expect(shortPreview('x'.repeat(300)).endsWith('…')).toBe(true);
+  });
+
+  it('ratios agents+toast ≥ 4,5:1 sur les fonds réels', () => {
+    const pairs: Array<[string, string, string]> = [
+      // toast info (panel3) et erreur (#2c151c) : texte et fermeture
+      ['toast texte', '#eef1f6', '#222839'], ['toast fermeture', '#aeb8cc', '#222839'],
+      ['toast erreur texte', '#eef1f6', '#2c151c'], ['toast erreur fermeture', '#aeb8cc', '#2c151c'],
+      // lecteur compact Agents : segments sur fond et sur remplissage
+      ['pb-seg', '#aeb8cc', '#0a0c11'], ['pb-seg rempli', '#aeb8cc', '#3a3170'],
+      ['pb-seg actif rempli', '#eef1f6', '#3a3170'], ['pb-eyebrow', '#2dd4bf', '#171233'],
+      // pipeline automatique
+      ['pipeline', '#c6cbe0', '#171b2e'], ['pipeline fait', '#b8f2a6', '#123324'],
+      ['pipeline en cours', '#ffd166', '#171b2e'],
+    ];
+    for (const [label, fg, bg] of pairs) {
+      expect(contrastRatio(fg, bg), `${label} : ${fg} sur ${bg}`).toBeGreaterThanOrEqual(4.5);
+    }
+    // noms d'agents colorés + badges d'état du fil, sur les 3 fonds de bulle
+    const roster = read('../src/crew-roster.ts');
+    const crewColors = [...roster.matchAll(/color: '(#[0-9a-f]{6})'/gi)].map((m) => m[1]);
+    expect(crewColors).toHaveLength(12);
+    for (const bg of ['#12151f', '#1a1f2d', '#2a141a']) {
+      for (const fg of [...crewColors, '#aeb8cc', '#8ee6b0', '#ffb347', '#ff9aab', '#2dd4bf']) {
+        expect(contrastRatio(fg, bg), `fil : ${fg} sur ${bg}`).toBeGreaterThanOrEqual(4.5);
+      }
+    }
   });
 });
 

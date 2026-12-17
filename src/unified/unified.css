@@ -161,7 +161,7 @@
   .unified-templates{margin:.6rem .6rem 0;padding:.9rem}
   .unified-templates h2{font-size:1.05rem}
   .unified-onboarding{margin:.6rem .6rem 0;padding:.8rem;gap:.6rem}
-  .unified-onboarding p{display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden}
+  .unified-onboarding p{overflow-wrap:anywhere}
   .unified-onboarding-actions{display:grid;grid-template-columns:1fr 1fr;width:100%}
   .unified-onboarding-actions button{min-height:48px}
   .unified-help,.unified-capture{margin:.6rem .6rem 0}
@@ -276,7 +276,7 @@
 .daw-recents button{width:100%;min-height:64px;display:flex;flex-direction:column;align-items:flex-start;gap:.2rem;
   padding:.65rem .8rem;border:1px solid #2b3247;border-radius:14px;background:#0e1119;text-align:left}
 .daw-recent-name{font-weight:700;overflow-wrap:anywhere}
-.daw-crew{position:sticky;top:1rem}
+.daw-crew{position:sticky;top:1rem;max-height:calc(100dvh - 170px);overflow-y:auto;overscroll-behavior:contain;scrollbar-width:thin}
 .daw-crew-status{margin:0 0 .7rem;color:#c7cedd;line-height:1.45}
 .daw-agents{list-style:none;margin:0;padding:0;display:flex;flex-direction:column;gap:.35rem}
 .daw-agent{width:100%;min-height:52px;display:flex;align-items:center;gap:.6rem;padding:.4rem .55rem;
@@ -334,7 +334,7 @@
   .daw-home{grid-template-columns:minmax(0,1fr);gap:.6rem;padding:.6rem}
   .daw-main{gap:.6rem}
   .daw-home section,.daw-crew{padding:.8rem;border-radius:14px}
-  .daw-crew{position:static;order:2}
+  .daw-crew{position:static;order:2;max-height:none;overflow:visible}
   .daw-meta{grid-template-columns:repeat(3,1fr);width:100%;gap:.45rem .7rem}
   .daw-project-actions{display:grid;grid-template-columns:1fr 1fr}
   .daw-project-actions .daw-cta{grid-column:1/-1;width:100%}

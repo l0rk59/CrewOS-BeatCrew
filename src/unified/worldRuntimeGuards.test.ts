@@ -86,9 +86,9 @@ describe('licences ressources / Spotify', () => {
     expect(parseSpotifyCallback('crewos://spotify?code=abc&state=', '').ok).toBe(false);
     expect(() => spotifyAuthUrl('cid', 'http://evil.example/cb', 'challenge', 'state1234state1234')).toThrow(/HTTPS/);
     const fetch401 = (async () => ({ ok: false, status: 401, headers: { get: () => null } })) as unknown as typeof fetch;
-    await expect(fetchSpotifyTasteMetadata('tok', fetch401)).rejects.toThrow(/401/);
+    await expect(fetchSpotifyTasteMetadata('tok', fetch401)).rejects.toThrow(/Token Spotify expiré ou révoqué/);
     const fetch429 = (async () => ({ ok: false, status: 429, headers: { get: () => '30' } })) as unknown as typeof fetch;
-    await expect(fetchSpotifyTasteMetadata('tok', fetch429)).rejects.toThrow(/retry-after 30s/);
+    await expect(fetchSpotifyTasteMetadata('tok', fetch429)).rejects.toThrow(/Quota Spotify atteint \(429\).*réessaie dans 30 s/);
   });
 });
 
