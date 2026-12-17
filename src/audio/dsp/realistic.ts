@@ -30,6 +30,10 @@ export interface PluckedStringOptions {
   damping?: number; // 0..1 étouffement
   body?: number; // 0..1 résonance du corps
   seed?: number;
+  /** raideur de corde 0..1 : dispersion (partiels aigus étirés) */
+  stiffness?: number;
+  /** articulation : mute/staccato étouffent, accent ouvre le spectre */
+  articulation?: Articulation;
 }
 
 /**
@@ -40,49 +44,97 @@ export interface PluckedStringOptions {
 export function renderPluckedString(midi: number, options: PluckedStringOptions = {}): Float32Array {
   const sr = clamp(Math.round(finite(options.sampleRate ?? 44100, 44100)), 8000, 192000);
   const seconds = clamp(finite(options.seconds ?? 2.5, 2.5), 0.05, 12);
-  const velocity = clamp(finite(options.velocity ?? 0.8, 0.8), 0.01, 1);
+  let velocity = clamp(finite(options.velocity ?? 0.8, 0.8), 0.01, 1);
   const brightness = clamp(finite(options.brightness ?? 0.55, 0.55), 0, 1);
-  const damping = clamp(finite(options.damping ?? 0.25, 0.25), 0, 1);
+  let damping = clamp(finite(options.damping ?? 0.25, 0.25), 0, 1);
   const body = clamp(finite(options.body ?? 0.5, 0.5), 0, 1);
+  const stiffness = clamp(finite(options.stiffness ?? 0.4, 0.4), 0, 1);
+  if (options.articulation === 'accent') velocity = clamp(velocity + 0.15, 0.01, 1);
+  if (options.articulation === 'mute') damping = clamp(damping + 0.55, 0, 1);
+  if (options.articulation === 'staccato') damping = clamp(damping + 0.35, 0, 1);
   const freq = midiToFreq(midi);
-  const period = sr / freq;
-  const delayLen = Math.max(2, Math.floor(period));
-  const frac = period - delayLen;
   const out = new Float32Array(Math.round(sr * seconds));
-  const rand = seededRandom(options.seed ?? (midi * 2654435761));
-  const line = new Float32Array(delayLen);
-  // Excitation : bruit façon médiator, plus doux à basse vélocité.
-  let lp = 0;
-  const lpCoef = 0.15 + 0.75 * brightness * (0.4 + 0.6 * velocity);
-  for (let i = 0; i < delayLen; i++) {
-    const noise = rand() * 2 - 1;
-    lp += lpCoef * (noise - lp);
-    line[i] = lp * velocity;
-  }
-  const loss = 0.996 - 0.05 * damping - 0.012 * (freq / 4000);
-  const stretch = 0.5 - 0.28 * brightness; // filtre de boucle
-  let idx = 0;
-  let apPrevIn = 0;
-  let apPrevOut = 0;
-  const apCoef = frac > 0.001 ? (1 - frac) / (1 + frac) : 0;
-  for (let n = 0; n < out.length; n++) {
-    const cur = line[idx];
-    const next = line[(idx + 1) % delayLen];
-    let filtered = loss * ((1 - stretch) * cur + stretch * next);
-    // Allpass fractionnaire pour l'accordage sous-échantillon.
-    const ap = apCoef * filtered + apPrevIn - apCoef * apPrevOut;
-    apPrevIn = filtered;
-    apPrevOut = ap;
-    filtered = ap;
-    line[idx] = filtered;
-    out[n] = cur;
-    idx = (idx + 1) % delayLen;
-  }
+  const seed = options.seed ?? (midi * 2654435761);
+  // t60 déduit de l'étouffement ; fort = corde qui tient plus longtemps
+  const t60 = clamp((3.6 * Math.pow(261.6 / freq, 0.3)) * (1 - damping * 0.82) * (0.85 + velocity * 0.35), 0.08, 9);
+
+  // Une polarisation : KS étendu (excitation triangulaire + onglet,
+  // perte de boucle selon matériau/vélocité, dispersion de raideur
+  // compensée dans l'accordage, fractionnaire exact).
+  const polarization = (f0: number, polT60: number, gain: number, polSeed: number) => {
+    const period = sr / f0;
+    const blend = clamp(0.5 - brightness * 0.16 - velocity * 0.08, 0.2, 0.5);
+    const aDisp = -0.3 * stiffness;
+    const dispDelay = stiffness > 0.01 ? (1 - aDisp) / (1 + aDisp) : 0;
+    const budget = period - blend - dispDelay;
+    const delayLen = Math.max(2, Math.floor(budget - 0.001));
+    const frac = clamp(budget - delayLen, 0.001, 0.999);
+    const apCoef = (1 - frac) / (1 + frac);
+    const g = Math.pow(10, -3 / (polT60 * f0));
+    const rand = seededRandom(polSeed);
+    const line = new Float32Array(delayLen);
+    const pickAt = clamp(0.24 - brightness * 0.14 - velocity * 0.04, 0.05, 0.4);
+    let lp = 0;
+    const lpCoef = 0.1 + 0.85 * brightness * (0.3 + 0.7 * velocity);
+    const noiseMix = (0.35 + velocity * 0.9) * velocity;
+    for (let i = 0; i < delayLen; i++) {
+      const x = i / delayLen;
+      const tri = x < pickAt ? x / pickAt : (1 - x) / (1 - pickAt);
+      lp += lpCoef * ((rand() * 2 - 1) - lp);
+      line[i] = (tri - 0.5) * 0.7 * velocity + lp * noiseMix;
+    }
+    let mean = 0;
+    for (let i = 0; i < delayLen; i++) mean += line[i];
+    mean /= delayLen;
+    for (let i = 0; i < delayLen; i++) line[i] -= mean;
+    let idx = 0;
+    let prev = 0;
+    let apPrevIn = 0;
+    let apPrevOut = 0;
+    let dx = 0;
+    let dy = 0;
+    for (let n = 0; n < out.length; n++) {
+      const cur = line[idx];
+      let v = g * ((1 - blend) * cur + blend * prev);
+      if (stiffness > 0.01) {
+        const d = aDisp * v + dx - aDisp * dy;
+        dx = v;
+        dy = d;
+        v = d;
+      }
+      const ap = apCoef * v + apPrevIn - apCoef * apPrevOut;
+      apPrevIn = v;
+      apPrevOut = ap;
+      line[idx] = ap;
+      prev = cur;
+      out[n] += cur * gain;
+      idx = idx + 1 >= delayLen ? 0 : idx + 1;
+    }
+  };
+
+  polarization(freq, t60, 1, seed);
+  // deuxième polarisation désaccordée de quelques cents, couplée au
+  // corps : battement + double décroissance (anti-clone, anti-orgue)
+  const polCents = 1.8 + (Math.abs(Math.floor(seed)) % 25) / 10;
+  polarization(freq * Math.pow(2, polCents / 1200), t60 * 0.55, 0.34, seed ^ 0x9e3779b9);
+
   if (body > 0.01) {
-    const resonated = modalBody(out, sr, [freq * 0.5, freq, freq * 2.76, 110, 220], body * 0.35);
-    for (let i = 0; i < out.length; i++) out[i] = out[i] * (1 - body * 0.4) + resonated[i] * body * 0.8;
+    const resonated = modalBody(out, sr, [98, 196, 392, 620], body * 0.5);
+    for (let i = 0; i < out.length; i++) out[i] += resonated[i] * body * 0.7;
   }
-  return normalizePeak(out, 0.89 * velocity + 0.05);
+  // bruit de médiator/onglet : racle aigu ∝ vélocité², seedé
+  const rand = seededRandom(seed ^ 0x51ab);
+  let hpPrev = 0;
+  let hpIn = 0;
+  const scrapeN = Math.min(out.length, Math.round(sr * (0.004 + velocity * 0.01)));
+  for (let i = 0; i < scrapeN; i++) {
+    const noise = rand() * 2 - 1;
+    const hp = 0.92 * (hpPrev + noise - hpIn);
+    hpPrev = hp;
+    hpIn = noise;
+    out[i] += hp * (0.008 + velocity * velocity * 0.07) * Math.exp((-4 * i) / scrapeN);
+  }
+  return normalizePeak(out, 0.35 + 0.54 * velocity);
 }
 
 export interface MembraneOptions {
@@ -138,8 +190,16 @@ export function modalBody(input: Float32Array, sampleRate: number, modesHz: numb
   const out = new Float32Array(input.length);
   const states = modesHz.slice(0, 12).map((hz) => {
     const f = clamp(hz, 30, sampleRate / 2 - 100);
-    const r = 0.995 - Math.min(0.02, f / sampleRate);
-    return { r, cos: Math.cos((2 * Math.PI * f) / sampleRate), y1: 0, y2: 0, gain: amount / Math.max(1, modesHz.length) };
+    // Q ~12 : le mode sonne quelques centaines de ms dans le grave.
+    // Gain normalisé pour un pic ≈ amount/modes à la résonance
+    // (avant : pic ×100+ dans le grave, le corps écrasait la note).
+    const q = 12;
+    const r = Math.exp((-Math.PI * f) / (q * sampleRate));
+    const w = (2 * Math.PI * f) / sampleRate;
+    return {
+      r, cos: Math.cos(w), y1: 0, y2: 0,
+      gain: (amount / Math.max(1, modesHz.length)) * 2 * (1 - r) * Math.sin(w),
+    };
   });
   for (let n = 0; n < input.length; n++) {
     let v = 0;
@@ -163,6 +223,240 @@ export function normalizePeak(channel: Float32Array, peak = 0.89): Float32Array 
   const out = new Float32Array(channel.length);
   for (let i = 0; i < channel.length; i++) out[i] = channel[i] * g;
   return out;
+}
+
+/* ------------------------------------------- corde frottée (stick-slip) */
+
+export interface BowedStringOptions {
+  sampleRate?: number;
+  seconds?: number;
+  velocity?: number; // 0..1 vitesse d'archet
+  bowPressure?: number; // 0..1 force d'appui
+  bowPosition?: number; // 0..1 distance au chevalet (0 = sul ponticello)
+  vibrato?: number; // 0..1 profondeur (entrée retardée)
+  body?: number; // 0..1 caisse (violon/violoncelle selon registre)
+  seed?: number;
+  articulation?: Articulation;
+}
+
+/**
+ * Corde frottée waveguide : deux lignes à retard (sillet/chevalet)
+ * séparées par le point d'archet, jonction de diffusion à friction
+ * stick-slip (la corde colle à l'archet puis glisse une fois par
+ * période — mouvement de Helmholtz), pertes au chevalet, bruit de
+ * colophane proportionnel au glissement, vibrato retardé par modulation
+ * des délais, caisse modale. Avant : aucun modèle frotté, seulement une
+ * wavetable statique « strings » sans archet.
+ */
+export function renderBowedString(midi: number, options: BowedStringOptions = {}): Float32Array {
+  const sr = clamp(Math.round(finite(options.sampleRate ?? 44100, 44100)), 8000, 192000);
+  const seconds = clamp(finite(options.seconds ?? 2.5, 2.5), 0.1, 12);
+  const velocity = clamp(finite(options.velocity ?? 0.75, 0.75), 0.01, 1);
+  const pressure = clamp(finite(options.bowPressure ?? 0.55, 0.55), 0.02, 1);
+  const beta = clamp(0.05 + finite(options.bowPosition ?? 0.35, 0.35) * 0.22, 0.04, 0.3);
+  const vibratoAmt = clamp(finite(options.vibrato ?? 0.7, 0.7), 0, 1);
+  const bodyAmt = clamp(finite(options.body ?? 0.6, 0.6), 0, 1);
+  const freq = midiToFreq(midi);
+  const period = sr / freq;
+  const out = new Float32Array(Math.round(sr * seconds));
+  const rand = seededRandom(options.seed ?? (midi * 40503 + 17));
+  const size = Math.ceil(period) + 8;
+  const nut = new Float32Array(size);
+  const bridge = new Float32Array(size);
+  for (let i = 0; i < size; i++) { nut[i] = (rand() * 2 - 1) * 0.002; bridge[i] = (rand() * 2 - 1) * 0.002; }
+  let write = 0;
+  const read = (line: Float32Array, delay: number) => {
+    const pos = write - delay;
+    const i0 = Math.floor(pos);
+    const fr = pos - i0;
+    const a = line[((i0 % size) + size) % size];
+    const b = line[(((i0 + 1) % size) + size) % size];
+    return a + (b - a) * fr;
+  };
+  const bowVelBase = 0.22 + velocity * 0.85;
+  const attack = options.articulation === 'staccato' ? 0.03 : 0.05 + (1 - velocity) * 0.09;
+  const releaseStart = Math.max(attack, seconds - (options.articulation === 'staccato' ? 0.35 : 0.18));
+  let bridgeLp = 0;
+  let outLp = 0;
+  let noiseLp = 0;
+  let noiseHp: number;
+  const vibPhase = rand() * Math.PI * 2;
+  for (let n = 0; n < out.length; n++) {
+    const t = n / sr;
+    // enveloppe d'archet : capture de Helmholtz progressive, relâchement
+    let env = Math.min(1, t / attack);
+    env = env * env * (3 - 2 * env);
+    if (t > releaseStart) env *= Math.exp(-(t - releaseStart) / 0.09);
+    const bowVel = bowVelBase * env;
+    // vibrato retardé : modulation des délais (hauteur), pas un LFO d'amp
+    const vibRamp = clamp((t - 0.32) / 0.45, 0, 1);
+    const cents = vibratoAmt * 24 * vibRamp * Math.sin(2 * Math.PI * 5.35 * t + vibPhase);
+    const scale = Math.pow(2, -cents / 1200);
+    const nutDelay = Math.max(2, period * (1 - beta) * scale);
+    const bridgeDelay = Math.max(1.5, period * beta * scale);
+    const nutOut = read(nut, nutDelay);
+    const bridgeOutRaw = read(bridge, bridgeDelay);
+    // pertes au chevalet : réflexion inversée + passe-bas (corps qui boit)
+    bridgeLp += 0.32 * (bridgeOutRaw - bridgeLp);
+    const bridgeOut = -0.985 * bridgeLp - 0.01 * bridgeOutRaw;
+    const nutRefl = -0.995 * nutOut;
+    // friction stick-slip : résolution implicite approchée (3 itérations)
+    // v_corde(point d'archet) = ondes entrantes + force de friction
+    const incoming = nutRefl + bridgeOut;
+    const fMax = (0.25 + pressure * 1.5) * Math.max(0.02, env);
+    let force = 0;
+    let dv = bowVel - incoming;
+    for (let it = 0; it < 3; it++) {
+      dv = bowVel - (incoming + force);
+      force = fMax * Math.tanh(dv / 0.07) * Math.exp(-0.45 * (dv / 0.4) ** 2);
+    }
+    const toNut = bridgeOut + force * 0.5;
+    const toBridge = nutRefl + force * 0.5;
+    nut[write % size] = clamp(toNut, -2.5, 2.5);
+    bridge[write % size] = clamp(toBridge, -2.5, 2.5);
+    write++;
+    // bruit de colophane : fort pendant le glissement et la capture
+    const slip = clamp(Math.abs(dv) * 1.6, 0, 1);
+    const scratch = t < attack * 1.6 ? 1.6 : 1;
+    const noise = rand() * 2 - 1;
+    noiseLp += 0.24 * (noise - noiseLp);
+    noiseHp = noise - noiseLp;
+    outLp += 0.55 * (bridgeOutRaw - outLp);
+    out[n] = outLp * 1.15 + noiseHp * (0.005 + pressure * 0.026) * slip * scratch * env;
+  }
+  if (bodyAmt > 0.01) {
+    // caisse : modes d'air/bois + bridge hill ~2,7 kHz
+    const cello = midi < 55;
+    const modes = cello ? [98, 175, 240, 420, 1500] : [275, 460, 530, 1000, 2700];
+    const resonated = modalBody(out, sr, modes, bodyAmt * 0.85);
+    for (let i = 0; i < out.length; i++) out[i] = out[i] * 0.82 + resonated[i] * bodyAmt * 0.85;
+  }
+  // fondu de fin propre
+  const fade = Math.min(out.length, Math.round(0.03 * sr));
+  for (let i = 0; i < fade; i++) out[out.length - 1 - i] *= i / fade;
+  return normalizePeak(out, 0.32 + 0.55 * velocity);
+}
+
+/* ------------------------------------------------------ vents (waveguide) */
+
+export type WindKind = 'clarinet' | 'sax' | 'flute' | 'brass';
+
+export interface WindOptions {
+  sampleRate?: number;
+  seconds?: number;
+  velocity?: number; // 0..1 pression de souffle
+  breath?: number; // 0..1 bruit de souffle
+  vibrato?: number; // 0..1
+  seed?: number;
+  articulation?: Articulation;
+}
+
+/**
+ * Vent waveguide : tuyau à retard fermé par réflexion passe-bas au
+ * pavillon, excitateur non linéaire par famille — anche auto-oscillante
+ * (clarinette : tuyau fermé-ouvert, harmoniques impaires ; sax : conique,
+ * toutes harmoniques), jet d'air (flûte : souffle dominant), lèvres
+ * (cuivres : enrichissement spectral quand on pousse). Souffle injecté
+ * dans le tuyau (filtré par lui), coup de langue à l'attaque, vibrato
+ * de pression retardé, hauteur qui se pose après l'attaque.
+ * Avant : wavetables statiques sans souffle ni anche.
+ */
+export function renderWind(midi: number, kind: WindKind, options: WindOptions = {}): Float32Array {
+  const sr = clamp(Math.round(finite(options.sampleRate ?? 44100, 44100)), 8000, 192000);
+  const seconds = clamp(finite(options.seconds ?? 2.5, 2.5), 0.1, 12);
+  const velocity = clamp(finite(options.velocity ?? 0.75, 0.75), 0.01, 1);
+  const breathAmt = clamp(finite(options.breath ?? (kind === 'flute' ? 0.65 : 0.35), 0.35), 0, 1);
+  const vibratoAmt = clamp(finite(options.vibrato ?? 0.6, 0.6), 0, 1);
+  const freq = midiToFreq(midi);
+  const period = sr / freq;
+  const out = new Float32Array(Math.round(sr * seconds));
+  const rand = seededRandom(options.seed ?? (midi * 65599 + kind.length * 131));
+  // longueur du tuyau : clarinette fermée-ouverte = demi-période inversée
+  const boreLen = kind === 'clarinet' ? period / 2 : period;
+  const size = Math.ceil(period) + 8;
+  const bore = new Float32Array(size);
+  let write = 0;
+  const read = (delay: number) => {
+    const pos = write - delay;
+    const i0 = Math.floor(pos);
+    const fr = pos - i0;
+    const a = bore[((i0 % size) + size) % size];
+    const b = bore[(((i0 + 1) % size) + size) % size];
+    return a + (b - a) * fr;
+  };
+  const attack = options.articulation === 'staccato' ? 0.025 : 0.04 + (1 - velocity) * 0.06;
+  const releaseStart = Math.max(attack, seconds - (options.articulation === 'staccato' ? 0.3 : 0.16));
+  let reflLp = 0;
+  let breathLp = 0;
+  let radLp = 0;
+  let phase = rand() * Math.PI * 2;
+  const vibPhase = rand() * Math.PI * 2;
+  // micro-jitter cycle à cycle (pression humaine, seedé)
+  let jitter = 1;
+  let jitterTarget = 1;
+  for (let n = 0; n < out.length; n++) {
+    const t = n / sr;
+    let env = Math.min(1, t / attack);
+    env = env * env * (3 - 2 * env);
+    // coup de langue : surpression brève à l'attaque
+    const tongue = 1 + 0.35 * Math.exp(-t / 0.035) * (options.articulation === 'legato' ? 0.3 : 1);
+    if (t > releaseStart) env *= Math.exp(-(t - releaseStart) / 0.07);
+    if (n % 256 === 0) jitterTarget = 1 + (rand() * 2 - 1) * 0.035;
+    jitter += 0.004 * (jitterTarget - jitter);
+    const vibRamp = clamp((t - 0.3) / 0.4, 0, 1);
+    const vib = 1 + vibratoAmt * 0.028 * vibRamp * Math.sin(2 * Math.PI * 5.1 * t + vibPhase);
+    const pressure = (0.3 + velocity * 0.85) * env * tongue * vib * jitter;
+    // hauteur qui se pose : quelques cents de dérive à l'attaque
+    const settleCents = 9 * Math.exp(-t / 0.06) + vibratoAmt * 13 * vibRamp * Math.sin(2 * Math.PI * 5.1 * t + vibPhase);
+    const delay = Math.max(2, boreLen * 0.972 * Math.pow(2, -settleCents / 1200));
+    const boreOut = read(delay);
+    // réflexion au pavillon : les aigus rayonnent (sortent), les graves reviennent
+    reflLp += (kind === 'brass' ? 0.42 : 0.3) * (boreOut - reflLp);
+    const reflected = -0.94 * reflLp;
+    // souffle : bruit injecté dans le tuyau, donc coloré par ses modes
+    const noise = rand() * 2 - 1;
+    breathLp += 0.18 * (noise - breathLp);
+    const breathNoise = (noise - breathLp) * breathAmt * (kind === 'flute' ? 0.16 : 0.055) * env;
+    // Excitateur forcé + tuyau résonant : l'auto-oscillation anche/jet
+    // pure saute de mode ou sature en DC aux extrêmes de vélocité en
+    // rendu déterministe (mesuré) ; ici la forme d'onde de l'excitateur
+    // (anche, jet, lèvres) nourrit le peigne modal du tuyau, qui impose
+    // ses résonances, et le souffle traverse le tuyau comme le vrai.
+    phase += (2 * Math.PI * freq * Math.pow(2, settleCents / 1200)) / sr;
+    const sin = Math.sin(phase);
+    let exciter: number;
+    if (kind === 'clarinet') {
+      // anche sur tuyau fermé : quasi-carré doux, paires en fort
+      const k = 1.1 + velocity * 2.4 * env;
+      const off = 0.1 * velocity;
+      exciter = (Math.tanh(k * (sin + off)) - Math.tanh(k * off)) / Math.tanh(k);
+    } else if (kind === 'sax') {
+      // anche conique : dent de scie adoucie, buzz d'anche
+      const frac = (phase / (2 * Math.PI)) % 1;
+      exciter = Math.tanh(1.6 * (2 * frac - 1)) * 0.8 + 0.25 * sin;
+    } else if (kind === 'flute') {
+      // jet : fondamental dominant, octave qui monte avec le souffle
+      exciter = sin + (0.14 + velocity * 0.34) * Math.sin(2 * phase + 0.4)
+        + velocity * 0.08 * Math.sin(3 * phase);
+    } else {
+      // lèvres : impulsion qui se resserre quand on pousse (brassiness)
+      const threshold = clamp(0.02 + velocity * 0.68, 0.02, 0.75); // doux : lèvres ouvertes (sinus) ; fort : fermeture nette (impulsion)
+      const lip = Math.max(0, sin - threshold) / Math.max(0.08, 1 - threshold);
+      exciter = Math.tanh((lip - 0.3) * (1.2 + velocity * 2.2)) * 1.1;
+    }
+    const feedback = kind === 'clarinet' ? reflected * 0.7 : -reflected * (kind === 'brass' ? 0.86 - velocity * 0.3 : 0.84);
+    const boreIn = feedback + exciter * pressure * 0.55 + breathNoise;
+    bore[write % size] = clamp(boreIn, -2.5, 2.5);
+    write++;
+    // rayonnement : ce qui sort au pavillon (passe-bas de pavillon :
+    // l'onde dans le tuyau est plus carrée que le son rayonné)
+    const radCoef = kind === 'clarinet' ? 0.16 : kind === 'sax' ? 0.42 : kind === 'brass' ? 0.3 + velocity * 0.45 : 0.52;
+    radLp += radCoef * (boreOut - radLp);
+    out[n] = radLp * 1.05 - reflected * 0.18 + breathNoise * 0.5;
+  }
+  const fade = Math.min(out.length, Math.round(0.03 * sr));
+  for (let i = 0; i < fade; i++) out[out.length - 1 - i] *= i / fade;
+  return normalizePeak(out, 0.3 + 0.56 * velocity);
 }
 
 /* ---------------------------------------------------------- convolution IR */

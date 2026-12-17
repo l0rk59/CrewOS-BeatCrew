@@ -83,6 +83,23 @@ function analyseFrames(mono: Float32Array, sr: number, withChroma = true): Frame
     }
     chroma.push(ch);
   }
+  // séparation harmonique/percussive légère : une hauteur tenue survit
+  // au min temporel (±2 frames ≈ ±93 ms), le pic tonal bref d'un kick
+  // ou d'une membrane non — sans elle, les harmoniques du kick
+  // faisaient entendre Fm sur un accord de F
+  if (withChroma && chroma.length > 4) {
+    const src = chroma.map((c) => Float32Array.from(c));
+    for (let f = 0; f < chroma.length; f++) {
+      for (let i = 0; i < 12; i++) {
+        let m = Infinity;
+        for (let d = -2; d <= 2; d++) {
+          const g = Math.max(0, Math.min(chroma.length - 1, f + d));
+          if (src[g][i] < m) m = src[g][i];
+        }
+        chroma[f][i] = m;
+      }
+    }
+  }
   for (let k = 0; k < bins; k++) power[k] /= Math.max(1, n);
   return { fps: sr / hop, energy, chroma, power, binHz };
 }
@@ -441,7 +458,13 @@ export function listen(audio: AudioData, hint: ListenHint = {}): ProductionProfi
     const c = new Float64Array(12);
     const a = Math.max(0, Math.floor((x + from) * toSpecFrame));
     const z = Math.min(fr.chroma.length, Math.floor((x + to) * toSpecFrame));
-    for (let f = a; f < z; f++) for (let i = 0; i < 12; i++) c[i] += fr.chroma[f][i];
+    for (let f = a; f < z; f++) {
+      // chroma harmonique : chaque frame pèse pareil, une hauteur tenue
+      // toute la mesure bat les pics tonaux brefs d'une membrane de snare
+      const fr8 = fr.chroma[f];
+      const sum = fr8.reduce((x, y) => x + y, 0);
+      if (sum > 0) for (let i = 0; i < 12; i++) c[i] += fr8[i] / sum;
+    }
     return c;
   };
   const cosine = (a: Float64Array, b: Float64Array) => {
@@ -521,7 +544,10 @@ export function listen(audio: AudioData, hint: ListenHint = {}): ProductionProfi
   // each band hears a little of the others: the body of a snare in the kick band,
   // the click of a kick in the snare band, the snare's noise in the hat band
   const K = minus(K0, S0, 0.5);
-  const S = minus(S0, K0, 0.6);
+  // le « chick » grave-médium d'un vrai hat fuit dans la bande snare
+  // (1,5-5 kHz) : on le retire comme les autres fuites croisées, sinon
+  // chaque hat seul devient un fantôme de snare
+  const S = minus(minus(S0, K0, 0.6), H0, 0.3);
   const H = minus(H0, S0, 0.5);
   const hitsOf = (x: { v: number[][] }, rel: number) => {
     const flat = x.v.flat();
@@ -599,7 +625,8 @@ export function listen(audio: AudioData, hint: ListenHint = {}): ProductionProfi
     for (let f = a; f < z; f++) {
       e += fr.energy[f];
       const c = fr.chroma[f];
-      for (let i = 0; i < 12; i++) ch[i] += c[i];
+      const sum = c.reduce((x, y) => x + y, 0);
+      if (sum > 0) for (let i = 0; i < 12; i++) ch[i] += c[i] / sum;
     }
     barEnergy.push(10 * Math.log10(e / Math.max(1, z - a) + 1e-12));
     if (z <= a) barChroma.push(new Float64Array(12));
