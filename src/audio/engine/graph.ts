@@ -87,6 +87,20 @@ export function tapeDryGain(amount: number): number {
   return 1 - 0.72 * tapeBlend(amount);
 }
 
+/**
+ * Attaque de la glue selon sa quantité (v9, mesuré v8) : à 30 ms
+ * fixes, les transitoires shekere/kick afro-amapiano (glue
+ * 0,50-0,54) passaient entières et mangeaient le budget limiteur
+ * (punch 14-16 dB, loudness -16/-18 LUFS pour -12 visés). Glue
+ * forte = attaque plus franche (plancher 12 ms, palette club
+ * 15-16 ms documentée mais jamais appliquée) ; glue ≤0,45
+ * (rap 0,35, flamenco 0,43, maqâm/raga ≤0,27) inchangée à 30 ms.
+ */
+export function glueAttackSec(glue: number): number {
+  const g = Math.max(0, Math.min(1, glue));
+  return g <= 0.45 ? 0.03 : Math.max(0.012, 0.03 - (g - 0.45) * 0.12);
+}
+
 /** Échantillon master complet (sec compensé + copie saturée), hors LP 6,5 kHz. */
 export function parallelTapeSample(x: number, amount: number): number {
   return tapeDryGain(amount) * x + tapeBlend(amount) * tapeSample(x, amount);
@@ -1225,6 +1239,7 @@ export class MasterBus {
     const c = this.ctx;
     setSmooth(this.glue.threshold, -m.glue * 22, c, immediate);
     setSmooth(this.glue.ratio, 1 + m.glue * 2.5, c, immediate);
+    setSmooth(this.glue.attack, glueAttackSec(m.glue), c, immediate);
     setSmooth(this.glueMakeup.gain, dbToGain(m.glue * 6.5), c, immediate);
     setSmooth(this.low.gain, m.eqLow, c, immediate);
     setSmooth(this.lowMid.gain, m.eqLowMid ?? 0, c, immediate);
