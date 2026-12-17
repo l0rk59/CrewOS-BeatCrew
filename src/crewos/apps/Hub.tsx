@@ -217,7 +217,7 @@ export default function Hub() {
           <button type="button" className="btn small" onClick={() => navigate('modellab')}>Intelligence locale</button>
         </div>
         <h3>Stockage intelligence Xiaomi 1 To</h3>
-        <p>Budgets configurables par défaut : chaud {DEFAULT_STORAGE_BUDGET.hotGb} Go, tiède {DEFAULT_STORAGE_BUDGET.warmGb} Go, froid {DEFAULT_STORAGE_BUDGET.coldGb} Go, garde libre {DEFAULT_STORAGE_BUDGET.safetyFreeGb} Go. {storage.note}</p>
+        <p>Budgets configurables par défaut : chaud {DEFAULT_STORAGE_BUDGET.hotGb} Go, tiède {DEFAULT_STORAGE_BUDGET.warmGb} Go, froid {DEFAULT_STORAGE_BUDGET.coldGb} Go, garde libre {DEFAULT_STORAGE_BUDGET.safetyFreeGb} Go. Volumes ci-dessous estimés depuis les fiches locales (pas une mesure disque de l’appareil). {storage.note}</p>
         <ul>{storage.tiers.map((tier) => <li key={tier.tier}>{tier.tier} : {tier.usedGb.toFixed(3)} / {tier.budgetGb} Go ({tier.percent.toFixed(1)}%, {tier.alert}) — {tier.categories.join(', ')} — synchro : {tier.sync}</li>)}</ul>
         <p>{storage.safetyAlert}. Nettoyage : {cleanup.suggestions.join(' · ')}</p>
         <p>Synchro sélective PC ↔ Xiaomi : {syncPlan.tiers.join(', ')} · estimation {syncPlan.estimatedGb.toFixed(3)} Go · froid seulement Wi-Fi + charge + demande explicite.</p>
