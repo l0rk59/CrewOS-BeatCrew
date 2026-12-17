@@ -247,17 +247,30 @@ export function promoWebmSupported(): boolean {
  * sur un appareil sans captureStream/MediaRecorder, erreur franche et le
  * GIF reste la sortie promo.
  */
+export type PromoWebmFormat = 'square' | 'vertical' | 'wide';
+
+/** Dimensions réelles du WebM selon le format choisi (côté court = size). */
+export function promoWebmDims(format: PromoWebmFormat, size = 720): { width: number; height: number } {
+  const short = Math.max(64, Math.round(size));
+  const long = Math.round(short * 16 / 9);
+  return format === 'vertical' ? { width: short, height: long }
+    : format === 'wide' ? { width: long, height: short }
+    : { width: short, height: short };
+}
+
 export async function recordPromoWebm(opts: {
   audio: AudioData; meta: CoverMeta; audioStream: MediaStream; durationSec?: number; size?: number;
+  format?: PromoWebmFormat;
 }): Promise<Blob> {
   if (!promoWebmSupported()) {
     throw new Error('WebM promo non supporté sur cet appareil (captureStream/MediaRecorder absent) : utilise le GIF promo du bundle.');
   }
   const size = opts.size ?? 720;
+  const { width, height } = promoWebmDims(opts.format ?? 'square', size);
   const durationSec = Math.max(1, Math.min(60, opts.durationSec ?? 15));
   const canvas = document.createElement('canvas');
-  canvas.width = size;
-  canvas.height = size;
+  canvas.width = width;
+  canvas.height = height;
   const ctx2d = canvas.getContext('2d');
   if (!ctx2d) throw new Error('WebM promo impossible : canvas 2D indisponible.');
   const base = renderCoverPixels(opts.audio, opts.meta, size);
@@ -275,6 +288,9 @@ export async function recordPromoWebm(opts: {
     recorder.onstop = () => resolve(new Blob(chunks, { type: recorder.mimeType || 'video/webm' }));
     recorder.onerror = () => reject(new Error('Enregistrement WebM promo interrompu par le navigateur.'));
   });
+  const off = document.createElement('canvas');
+  off.width = size; off.height = size;
+  const offCtx = off.getContext('2d');
   const started = performance.now();
   const draw = () => {
     const t = Math.min(1, (performance.now() - started) / (durationSec * 1000));
@@ -286,7 +302,11 @@ export async function recordPromoWebm(opts: {
       image.data[i * 4 + 2] = frame[i * 3 + 2]!;
       image.data[i * 4 + 3] = 255;
     }
-    ctx2d.putImageData(image, 0, 0);
+    // pochette carrée centrée dans le format choisi, fond sombre autour
+    ctx2d.fillStyle = '#14101f';
+    ctx2d.fillRect(0, 0, width, height);
+    offCtx?.putImageData(image, 0, 0);
+    ctx2d.drawImage(off, Math.round((width - size) / 2), Math.round((height - size) / 2));
     if (t < 1 && recorder.state === 'recording') requestAnimationFrame(draw);
   };
   recorder.start(250);

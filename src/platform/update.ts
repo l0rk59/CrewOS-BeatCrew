@@ -29,9 +29,56 @@ export interface UpdateManifest {
   artifacts: Partial<Record<UpdatePlatform, UpdateArtifact>>;
 }
 
-/** Manifeste de la dernière release GitHub du dépôt de Lorenzo. */
+/** Dernière release GitHub du dépôt de Lorenzo, via l'API GitHub.
+ *  CI #18 : l'URL …/releases/latest/download/latest.json ne sert aucun
+ *  en-tête CORS — le fetch navigateur échouait en erreur console
+ *  (net::ERR_FAILED) à chaque démarrage, bloquant l'e2e. api.github.com
+ *  sert Access-Control-Allow-Origin: * et expose pour chaque asset sa
+ *  taille et son digest SHA-256 : le manifeste est reconstruit depuis
+ *  l'API, sans fetch cross-origin voué à échouer. Un manifeste
+ *  latest.json direct reste accepté (URL personnalisée avec CORS). */
 export const DEFAULT_UPDATE_MANIFEST_URL =
-  'https://github.com/l0rk59/CrewOS-BeatCrew/releases/latest/download/latest.json';
+  'https://api.github.com/repos/l0rk59/CrewOS-BeatCrew/releases/latest';
+
+const ASSET_PLATFORM: [RegExp, UpdatePlatform][] = [
+  [/\.apk$/i, 'android'],
+  [/\.exe$/i, 'windows'],
+  [/\.(AppImage|deb)$/i, 'linux'],
+  [/\.dmg$/i, 'mac'],
+];
+
+/** Manifeste reconstruit depuis la réponse API « latest release ».
+ *  SHA-256 = digest officiel de l'asset ; sans digest, l'asset est
+ *  ignoré (jamais d'installation non vérifiable). */
+export function manifestFromGitHubRelease(text: string): UpdateManifest {
+  let doc: unknown;
+  try { doc = JSON.parse(text); } catch { throw new Error('Réponse GitHub illisible (JSON corrompu).'); }
+  const rel = doc as { tag_name?: unknown; body?: unknown; published_at?: unknown; assets?: unknown };
+  const version = typeof rel?.tag_name === 'string' ? rel.tag_name.replace(/^v/, '') : '';
+  if (!/^\d+\.\d+\.\d+/.test(version) || !Array.isArray(rel.assets)) {
+    throw new Error('Release GitHub non reconnue (tag ou assets absents).');
+  }
+  const artifacts: UpdateManifest['artifacts'] = {};
+  for (const raw of rel.assets) {
+    const a = raw as { name?: unknown; size?: unknown; digest?: unknown; browser_download_url?: unknown };
+    if (typeof a?.name !== 'string' || typeof a.size !== 'number' || a.size <= 0
+      || typeof a.browser_download_url !== 'string' || !/^https:\/\//.test(a.browser_download_url)) continue;
+    const sha = typeof a.digest === 'string' ? a.digest.replace(/^sha256:/, '') : '';
+    if (!/^[0-9a-f]{64}$/.test(sha)) continue;
+    const platform = ASSET_PLATFORM.find(([re]) => re.test(a.name as string))?.[1];
+    if (platform && !artifacts[platform]) {
+      artifacts[platform] = {
+        url: a.browser_download_url, sha256: sha, size: a.size, fileName: a.name,
+      };
+    }
+  }
+  return {
+    format: 'crewos-update', version,
+    releasedAt: typeof rel.published_at === 'string' ? rel.published_at : '',
+    notes: typeof rel.body === 'string' ? rel.body.slice(0, 4000) : '',
+    artifacts,
+  };
+}
 
 const UPDATE_URL_KEY = 'crewos-update-manifest-url';
 const LAST_CHECK_KEY = 'crewos-update-last-check';
@@ -118,17 +165,27 @@ export async function checkForUpdate(opts: {
   const platform = opts.platform ?? detectUpdatePlatform();
   const url = opts.manifestUrl ?? updateManifestUrl();
   const fetchFn = opts.fetchFn ?? ((...args: Parameters<typeof fetch>) => fetch(...args));
+  // Toute vérification terminée compte pour le rythme quotidien, échec
+  // compris : sinon chaque démarrage re-fetchait (et re-loguait) en boucle.
+  const markChecked = () => {
+    try { localStorage.setItem(LAST_CHECK_KEY, String(Date.now())); } catch { /* stockage indisponible */ }
+  };
   try {
     const res = await fetchFn(url, { headers: { accept: 'application/json' } });
     if (res.status === 404) {
+      markChecked();
       return {
         status: 'no-release', currentVersion: opts.currentVersion,
         message: 'Aucune release publiée avec manifeste pour l’instant : rien à mettre à jour (la publication signée reste à faire, voir docs/PUBLICATION.md).',
       };
     }
     if (!res.ok) throw new Error(`HTTP ${res.status}`);
-    const manifest = parseUpdateManifest(await res.text());
-    try { localStorage.setItem(LAST_CHECK_KEY, String(Date.now())); } catch { /* idem */ }
+    const text = await res.text();
+    // Manifeste latest.json direct, sinon réponse API GitHub (défaut).
+    let manifest: UpdateManifest;
+    try { manifest = parseUpdateManifest(text); }
+    catch { manifest = manifestFromGitHubRelease(text); }
+    markChecked();
     if (compareVersions(manifest.version, opts.currentVersion) <= 0) {
       return {
         status: 'up-to-date', currentVersion: opts.currentVersion, manifest,
@@ -147,6 +204,7 @@ export async function checkForUpdate(opts: {
       message: `Mise à jour ${manifest.version} disponible (${Math.round(artifact.size / 1024 / 1024)} Mo, SHA-256 vérifié avant installation).`,
     };
   } catch (e) {
+    markChecked();
     return {
       status: 'error', currentVersion: opts.currentVersion,
       message: `Vérification de mise à jour impossible (${e instanceof Error ? e.message : String(e)}) : l’app continue normalement.`,

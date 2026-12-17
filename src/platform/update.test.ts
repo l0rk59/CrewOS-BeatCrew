@@ -1,7 +1,8 @@
 import { describe, expect, it } from 'vitest';
 import { sha256Hex } from '../sync/engine';
 import {
-  checkForUpdate, compareVersions, parseUpdateManifest, verifyArtifact,
+  checkForUpdate, compareVersions, DEFAULT_UPDATE_MANIFEST_URL,
+  manifestFromGitHubRelease, parseUpdateManifest, verifyArtifact,
 } from './update';
 
 // eslint-disable-next-line @typescript-eslint/no-require-imports
@@ -74,6 +75,42 @@ describe('mises à jour : vérification', () => {
       fetchFn: (async () => { throw new Error('hors ligne'); }) as unknown as typeof fetch,
     });
     expect(err.status).toBe('error');
+  });
+});
+
+describe('mises à jour : API GitHub (CI #18, CORS)', () => {
+  const release = {
+    tag_name: 'v1.1.0', body: 'Nouveautés', published_at: '2027-01-01T00:00:00Z',
+    assets: [
+      { name: 'CrewOS-BeatCrew-Setup-1.1.0.exe', size: 42424242,
+        digest: `sha256:${'a'.repeat(64)}`,
+        browser_download_url: 'https://github.com/l0rk59/CrewOS-BeatCrew/releases/download/v1.1.0/CrewOS-BeatCrew-Setup-1.1.0.exe' },
+      { name: 'app-release.apk', size: 12345678, digest: null,
+        browser_download_url: 'https://github.com/l0rk59/CrewOS-BeatCrew/releases/download/v1.1.0/app-release.apk' },
+      { name: 'latest.json', size: 999, digest: `sha256:${'b'.repeat(64)}`,
+        browser_download_url: 'https://github.com/l0rk59/CrewOS-BeatCrew/releases/download/v1.1.0/latest.json' },
+    ],
+  };
+
+  it('URL par défaut = API GitHub (CORS), jamais le download sans CORS', () => {
+    expect(DEFAULT_UPDATE_MANIFEST_URL).toContain('api.github.com');
+    expect(DEFAULT_UPDATE_MANIFEST_URL).not.toContain('/download/');
+  });
+
+  it('manifeste reconstruit : digest officiel, asset sans digest ignoré', () => {
+    const m = manifestFromGitHubRelease(JSON.stringify(release));
+    expect(m.version).toBe('1.1.0');
+    expect(m.artifacts.windows?.sha256).toBe('a'.repeat(64));
+    expect(m.artifacts.android).toBeUndefined();
+  });
+
+  it('vérification complète via la réponse API', async () => {
+    const check = await checkForUpdate({
+      currentVersion: '1.0.0', platform: 'windows',
+      fetchFn: fetchOf(200, JSON.stringify(release)),
+    });
+    expect(check.status).toBe('update-available');
+    expect(check.artifact?.fileName).toContain('Setup');
   });
 });
 
