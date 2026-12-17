@@ -1,11 +1,11 @@
 // Discussion avec la crew : historique local, état des modèles
 // visible, routage honnête (voir integration/crew-chat.ts).
-// Créer/changer = vraie action agents ; avis/discussion = Qwen
+// Créer/changer = vraie action agents ; avis/discussion = modèle
 // local quand il est là, repli règles locales étiqueté sinon.
 import { useEffect, useRef, useState } from 'react';
 import { useStore } from '../../state/store';
 import {
-  crewChatIntent, fallbackCrewReply, projectSummary, type CrewChatMessage,
+  crewChatIntent, fallbackCrewReply, isDegenerateText, projectSummary, sanitizeCrewReply, type CrewChatMessage,
 } from '../../integration/crew-chat';
 import { autoDownloadState, subscribeAutoDownloads } from '../../packs/auto-state';
 import { Icon } from '../Icon';
@@ -18,12 +18,15 @@ function loadHistory(): CrewChatMessage[] {
     const raw = localStorage.getItem(HISTORY_KEY);
     if (!raw) return [];
     const parsed = JSON.parse(raw) as unknown;
-    if (!Array.isArray(parsed)) return [];
-    return parsed
-      .filter((m): m is CrewChatMessage =>
-        !!m && typeof m === 'object'
-        && ((m as CrewChatMessage).role === 'user' || (m as CrewChatMessage).role === 'crew')
-        && typeof (m as CrewChatMessage).text === 'string')
+    return (Array.isArray(parsed) ? parsed : [])
+      .filter((m): m is CrewChatMessage => {
+        const msg = m as CrewChatMessage;
+        return !!msg && typeof msg === 'object' && typeof msg.text === 'string'
+          && (msg.role === 'user' || msg.role === 'crew');
+      })
+      // Une boucle Qwen déjà stockée (bug 2026-12-17) ne se
+      // réaffiche pas et ne rentre plus dans le contexte du modèle.
+      .filter((m) => m.source !== 'qwen-local' || !isDegenerateText(m.text))
       .slice(-MAX_HISTORY);
   } catch {
     return [];
@@ -33,14 +36,12 @@ function loadHistory(): CrewChatMessage[] {
 function saveHistory(messages: CrewChatMessage[]): void {
   try {
     localStorage.setItem(HISTORY_KEY, JSON.stringify(messages.slice(-MAX_HISTORY)));
-  } catch {
-    /* historique de session seulement si le stockage refuse */
-  }
+  } catch { /* historique de session seulement si le stockage refuse */ }
 }
 
 const SOURCE_LABEL: Record<NonNullable<CrewChatMessage['source']>, string> = {
   agents: 'agents (action réelle)',
-  'qwen-local': 'Qwen local, sur ton appareil',
+  'qwen-local': 'modèle local, sur ton appareil',
   'regles-locales': 'règles locales — pas le modèle',
 };
 
@@ -49,37 +50,26 @@ export function CrewChat() {
   const [messages, setMessages] = useState<CrewChatMessage[]>(loadHistory);
   const [draft, setDraft] = useState('');
   const [sending, setSending] = useState(false);
-  const [modelLabel, setModelLabel] = useState('état des modèles : vérification…');
+  const [modelLabel, setModelLabel] = useState('modèles…');
   const listRef = useRef<HTMLDivElement>(null);
+  const locked = busy || sending;
 
   const refreshModelLabel = async () => {
     try {
-      const { probeAllModelStates } = await import('../../localai/runtime');
-      const states = await probeAllModelStates();
-      const label = (id: string, name: string) => {
-        const st = states.find((x) => x.modelId === id);
-        if (!st) return `${name} : inconnu`;
-        if (st.status === 'ready') return `${name} ✅ sur l’appareil, actif`;
-        if (st.status === 'downloading') return `${name} ⬇️ téléchargement en cours`;
-        if (st.status === 'error') return `${name} ⚠️ ${st.reason}`;
-        return `${name} ⏳ pas encore là (téléchargement automatique à l’ouverture, Wi-Fi)`;
-      };
+      const { localTierLabel } = await import('../../localai/runtime');
       const auto = autoDownloadState();
       const autoNote = auto.phase === 'running' && auto.current
         ? ` · en cours : ${auto.current}`
-        : auto.phase === 'waiting-network'
-          ? ' · en attente de Wi-Fi (données mobiles détectées)'
-          : '';
-      setModelLabel(`${label('e5-small', 'e5 (compréhension)') } · ${label('qwen25-05b', 'Qwen (discussion)')}${autoNote}`);
+        : auto.phase === 'waiting-network' ? ' · en attente de Wi-Fi' : '';
+      setModelLabel(`${await localTierLabel()}${autoNote}`);
     } catch {
-      setModelLabel('état des modèles illisible ici ; les agents déterministes restent actifs');
+      setModelLabel('modèles illisibles ; agents actifs');
     }
   };
 
   useEffect(() => {
     void refreshModelLabel();
-    const unsub = subscribeAutoDownloads(() => void refreshModelLabel());
-    return unsub;
+    return subscribeAutoDownloads(() => void refreshModelLabel());
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
@@ -91,6 +81,8 @@ export function CrewChat() {
 
   const push = (message: CrewChatMessage) =>
     setMessages((prev) => [...prev, message].slice(-MAX_HISTORY));
+  const pushCrew = (source: NonNullable<CrewChatMessage['source']>, text: string) =>
+    push({ role: 'crew', source, at: Date.now(), text });
 
   const send = async (preset?: string) => {
     const text = (preset ?? draft).trim();
@@ -105,15 +97,10 @@ export function CrewChat() {
         // Vraie action des agents, pas une réponse qui fait semblant.
         const { askCrew } = await import('../../state/session');
         await askCrew(text);
-        const project = useStore.getState().project;
-        push({
-          role: 'crew',
-          source: 'agents',
-          at: Date.now(),
-          text: intent === 'create'
-            ? `C’est fait par les agents : ${projectSummary(project)}. Écoute depuis le lecteur, garde, retouche ou jette.`
-            : `Changement appliqué par les agents. Projet : ${projectSummary(project)}.`,
-        });
+        const summary = projectSummary(useStore.getState().project);
+        pushCrew('agents', intent === 'create'
+          ? `Fait par les agents : ${summary}. Écoute, garde, retouche ou jette.`
+          : `Changement appliqué. Projet : ${summary}.`);
       } else {
         const project = useStore.getState().project;
         try {
@@ -122,25 +109,19 @@ export function CrewChat() {
             [...messages, userMessage].map((m) => ({ role: m.role, text: m.text })),
             projectSummary(project),
           );
-          push({ role: 'crew', source: 'qwen-local', at: Date.now(), text: reply.text });
-        } catch {
-          // Modèle absent/en erreur : repli factuel étiqueté, jamais simulé.
+          pushCrew('qwen-local', sanitizeCrewReply(reply.text));
+        } catch (e) {
+          // Modèle absent/en erreur, ou sortie bouclée écartée par la
+          // garde : repli factuel étiqueté « règles locales — pas le
+          // modèle », jamais la boucle, même partielle.
+          const degraded = e instanceof Error && /boucl/.test(e.message);
           await refreshModelLabel();
-          push({
-            role: 'crew',
-            source: 'regles-locales',
-            at: Date.now(),
-            text: fallbackCrewReply(intent, project, modelLabel),
-          });
+          pushCrew('regles-locales', fallbackCrewReply(intent, project, modelLabel, degraded));
         }
       }
     } catch (e) {
-      push({
-        role: 'crew',
-        source: 'regles-locales',
-        at: Date.now(),
-        text: `Action impossible cette fois : ${e instanceof Error ? e.message : 'erreur inconnue'}. Rien n’a été modifié en silence ; réessaie ou demande autrement.`,
-      });
+      pushCrew('regles-locales',
+        `Action impossible : ${e instanceof Error ? e.message : 'erreur inconnue'}. Rien modifié en silence ; réessaie autrement.`);
     } finally {
       setSending(false);
       void refreshModelLabel();
@@ -148,17 +129,20 @@ export function CrewChat() {
   };
 
   return (
-    <section className="field" id="panneau-discussion" tabIndex={-1} aria-label="Discussion avec la crew">
+    <section className="field" id="panneau-discussion" tabIndex={-1} aria-label="Discussion crew">
       <label htmlFor="cv-chat">Discuter avec la crew</label>
-      <p className="small muted" role="status">{modelLabel}</p>
+      <details className="cv-model-state">
+        <summary>État des modèles locaux</summary>
+        <p className="small muted" role="status">{modelLabel}</p>
+      </details>
       {messages.length === 0 && (
         <div>
           <p className="small muted" style={{ margin: '0 0 8px' }}>
-            Aucune discussion pour l’instant.
+            Aucune discussion.
           </p>
           <div className="row wrap">
             {['Crée un afrobeat joyeux', 'Que penses-tu du morceau ?'].map((example) => (
-              <button key={example} type="button" className="chip" disabled={busy || sending}
+              <button key={example} className="chip" disabled={locked}
                 onClick={() => void send(example)}>
                 {example}
               </button>
@@ -172,21 +156,11 @@ export function CrewChat() {
           className="cv-chat-history"
           role="log"
           aria-live="polite"
-          aria-label="Historique de discussion avec la crew"
-          style={{ maxHeight: 280, overflowY: 'auto', display: 'flex', flexDirection: 'column', gap: 8, marginBottom: 8 }}
+          aria-label="Historique crew"
         >
           {messages.map((m, i) => (
-            <div
-              key={`${m.at}-${i}`}
-              style={{
-                alignSelf: m.role === 'user' ? 'flex-end' : 'flex-start',
-                maxWidth: '88%', padding: '8px 10px', borderRadius: 12,
-                background: m.role === 'user' ? 'var(--accent, #2dd4bf)' : 'var(--surface, #171a21)',
-                color: m.role === 'user' ? '#06251f' : 'inherit',
-                border: '1px solid var(--border, #2c313c)',
-              }}
-            >
-              <div>{m.text}</div>
+            <div key={`${m.at}-${i}`} className={m.role === 'user' ? 'cv-msg cv-msg-user' : 'cv-msg'}>
+              <div>{m.role === 'crew' ? sanitizeCrewReply(m.text) : m.text}</div>
               {m.role === 'crew' && m.source && (
                 <div className="small muted">{SOURCE_LABEL[m.source]}</div>
               )}
@@ -197,7 +171,7 @@ export function CrewChat() {
       <div className="cv-chatbar">
         <textarea
           id="cv-chat"
-          placeholder="« Crée un afrobeat joyeux », « plus sombre », « que penses-tu du morceau ? »…"
+          placeholder="« Crée un afrobeat joyeux », « plus sombre », « ton avis ? »…"
           value={draft}
           onChange={(e) => setDraft(e.target.value)}
           onKeyDown={(e) => {
@@ -209,22 +183,19 @@ export function CrewChat() {
           rows={1}
         />
         <button
-          type="button"
           className="btn primary"
-          disabled={busy || sending || !draft.trim()}
+          disabled={locked || !draft.trim()}
           onClick={() => void send()}
         >
           <Icon name="send" /> {sending ? 'La crew répond…' : 'Envoyer'}
         </button>
       </div>
       {messages.length > 0 && (
-        <button
-          type="button"
-          className="btn small ghost"
-          onClick={() => setMessages([])}
-        >
-          Effacer l’historique local
-        </button>
+        <div style={{ textAlign: 'right' }}>
+          <button className="link" onClick={() => setMessages([])}>
+            Effacer l’historique local
+          </button>
+        </div>
       )}
     </section>
   );
