@@ -9,7 +9,7 @@ import { DEFAULT_FX, DEFAULT_MASTER, SYNTH_PRESETS } from '../core/presets';
 import { makeSamplerTrack, newSection } from '../core/project';
 import { NOTE_NAMES, NOTE_NAMES_FR, chordName, clamp, keyLabel, mod, transposeInterval } from '../core/theory';
 import { GENRES, genreById, type GenreId, type GenreProfile } from './genres';
-import { buildKit, makeBass, makeInstrument, recordedInstrument, recordedKit, tuneKit, type InstrumentTrack } from './music/sounds';
+import { buildKit, makeBass, makeInstrument, recordedBass, recordedInstrument, recordedKit, tuneKit, type InstrumentTrack } from './music/sounds';
 import { chordPart, chordRhythmFor, chooseKey, contrastProgression, generateProgression, isMinorish, padPart, tileProgression, withTurnaround } from './music/harmony';
 import { generateDrums } from './music/drums';
 import { generateBass } from './music/bass';
@@ -20,6 +20,7 @@ import { digRecord, flipBreak, flipRecord, type DigResult } from './music/digger
 import { feelOf, formFor, lanesOf, planDirection, type Direction, type PartPlan } from './music/direction';
 import { composeSong } from './music/compose';
 import { applyPerformance } from './music/performance';
+import { applyRegisterCap, melodicCapFor } from './music/register';
 import { critiqueVeto, reviewProject } from './music/critic';
 import { scoreProject } from './music/scoring';
 import { runTournament } from './music/tournament';
@@ -216,7 +217,7 @@ export async function mixMasterMeasured(
   }
   const lockedOf = (track: Track): ReadonlySet<string> => {
     const locked = new Set<string>(track.mixer.lockedFxParams ?? []);
-    for (const param of ['volume', 'lowCut', 'eqHigh']) {
+    for (const param of ['volume', 'lowCut', 'eqLow', 'eqHigh', 'highCut', 'pan', 'width']) {
       if (isParamLocked(rack, track, param, p)) locked.add(param);
     }
     return locked;
@@ -225,7 +226,7 @@ export async function mixMasterMeasured(
   p = mixed.project;
   await yieldAndCheckAborted(ctx.signal);
   ctx.log('master', 'start', 'Mastering…');
-  const mastered = await autoMaster(p, genre, ctx, opts.reference);
+  const mastered = await autoMaster(p, genre, ctx, opts.reference, lockedOf);
   return {
     project: mastered.project,
     mixLines: ['EQ, panoramique, envois et sidechain réglés pour le style.', ...mixed.lines],
@@ -350,13 +351,15 @@ export async function produceBeat(rawBrief: Brief, ctx: AgentContext): Promise<P
   // a second instrument doubles the hook an octave away (bells over a piano, a piano under bells)
   // the production layers draw from their own dice, so adding them changes nothing else in the beat
   const layers = new Rng((seed ^ 0x9e3779b9) >>> 0);
-  const doubleInst = melodyInst && melodyInst.track.kind === 'synth' && DOUBLE_STYLES.has(genre.id) && layers.chance(0.6) ? makeDouble(melodyInst, mood, layers, ctx) : undefined;
+  // doublure 25 % (avant 60 %) : un lift occasionnel, pas un réflexe cartoon
+  const doubleInst = melodyInst && melodyInst.track.kind === 'synth' && DOUBLE_STYLES.has(genre.id) && layers.chance(0.25) ? makeDouble(melodyInst, mood, layers, ctx, genre.id) : undefined;
   // a quiet atmosphere pad under the beat (when the chords are not already a pad)
   const ambienceInst = chordsInst && !['pad', 'darkpad', 'glasspad', 'strings', 'choir', 'choiroo'].includes(dir.palette.chords ?? '') && layers.chance(0.55) ? makeAmbience(mood, layers, ctx) : undefined;
   if (counterInst) counterInst.track.name = `Contre-chant (${counterInst.track.name.toLowerCase()})`;
   // recorded instruments and kits from the user's banks, where a recording beats synthesis
   const kitName = recordedKit(kit, genre.id, ctx.banks);
   const recorded = [
+    recordedBass(bass, ctx.banks, rng),
     recordedInstrument(chordsInst, dir.palette.chords, ctx.banks, rng),
     recordedInstrument(melodyInst, dir.palette.melody, ctx.banks, rng),
     recordedInstrument(counterInst, dir.palette.counter, ctx.banks, rng),
@@ -603,6 +606,19 @@ export async function produceBeat(rawBrief: Brief, ctx: AgentContext): Promise<P
         let p = harmonie < 50 ? 12 : Math.max(0, 85 - harmonie) * 0.12;
         if ((review.scores.arrangement ?? 100) < 35) p += 8;
         if ((review.scores.groove ?? 100) < 35) p += 6;
+        // Pénalité jouet renforcée (audit v3) : un arpège/doublure en
+        // cloches/célesta/boîte à musique au-dessus du plafond mélodique
+        // coûte cher au tournoi — il ne doit plus gagner une prise.
+        const cap = melodicCapFor(genre.id, mood);
+        if (cap) {
+          for (const t of value.tracks) {
+            if (!['arp', 'melody', 'counter'].includes(t.role)) continue;
+            const toy = ['bells', 'celesta', 'musicbox', 'glockenspiel', 'xylophone'].includes(t.synth?.preset ?? '');
+            const notes = value.patterns.flatMap((pt) => pt.notes[t.id] ?? []);
+            const over = notes.filter((n) => n.pitch > cap[1]).length;
+            if (over > 0) p += Math.min(10, over * (toy ? 0.6 : 0.25));
+          }
+        }
         return p;
       },
       maxCandidates: brief.tournament?.maxCandidates ?? 3,
@@ -659,6 +675,13 @@ export async function produceBeat(rawBrief: Brief, ctx: AgentContext): Promise<P
     const perf = applyPerformance(project, rng.fork(), { energy });
     project = perf.project;
     log('melody', 'done', perf.lines[0]);
+    // Cap registre en aval de tout (tournoi, doublure, arpège monde) :
+    // dernier filet avant le mix, repli par octave.
+    const capped = applyRegisterCap(project, genre.id, mood);
+    project = capped.project;
+    if (capped.folded > 0) {
+      log('melody', 'info', `Registre mélodique borné en aval : ${capped.folded} note(s) repliée(s) d’une octave sous le plafond du style.`);
+    }
   }
 
   // 4. mix and master : rack auto AVANT mix/master mesurés (vague 2)
@@ -699,6 +722,7 @@ export async function produceBeat(rawBrief: Brief, ctx: AgentContext): Promise<P
         retry = redoBass(redoMelody(redoHarmony(redoDrums(project, genre, retryRng, {}), genre, retryRng), genre, retryRng, {}), genre, retryRng, {});
       }
       retry = applyPerformance(retry, new Rng((seed ^ 0x77c1) >>> 0), { energy }).project;
+      retry = applyRegisterCap(retry, genre.id, mood).project;
       const retryFinished = await mixMasterMeasured(retry, genre, ctx, {
         patternId: retry.patterns[0].id,
         reference: brief.reference,
@@ -805,9 +829,17 @@ export async function produceBeat(rawBrief: Brief, ctx: AgentContext): Promise<P
 const DOUBLE_STYLES = new Set<GenreId>(['trap', 'drill', 'rnb', 'afrobeats', 'amapiano', 'afrotrap', 'reggaeton', 'house', 'ukg', 'dnb', 'rage', 'jerseyclub']);
 
 /** The doubling layer: a bright bell over a low lead, a soft piano under a high one. */
-function makeDouble(melody: InstrumentTrack, mood: string, rng: Rng, ctx: AgentContext): InstrumentTrack {
-  // the double mostly sparkles an octave above the line: bright, light instruments with room up high
-  const preset = rng.pick(['bells', 'celesta', 'bells', 'pluck', 'glasspad']);
+function makeDouble(melody: InstrumentTrack, mood: string, rng: Rng, ctx: AgentContext, genreId?: GenreId): InstrumentTrack {
+  // en ambiance sombre, pas de cloches/célesta en doublure (comptine) :
+  // piano/pluck/nappe de verre, une octave en dessous ou au niveau.
+  // Afro/amapiano/trap-family non plus (arpège cloches aigu mesuré en
+  // v3) : la matière y est piano/pluck/marimba, pas boîte à musique.
+  const dark = ['sombre', 'mélancolique', 'agressif'].includes(mood);
+  const noToy = dark || (genreId !== undefined
+    && ['afrobeats', 'amapiano', 'trap', 'drill', 'phonk', 'rage', 'afrotrap'].includes(genreId));
+  const preset = noToy
+    ? rng.pick(['piano', 'pluck', 'glasspad', 'nylon'])
+    : rng.pick(['bells', 'celesta', 'pluck', 'glasspad']);
   void melody;
   const inst = makeInstrument('arp', preset, mood, rng, ctx.samples);
   inst.track.name = `Doublure (${inst.track.name.toLowerCase()})`;
@@ -949,7 +981,12 @@ export function redoBass(p: Project, genre: GenreProfile, rng: Rng, opts: { glid
 export function redoMelody(p: Project, genre: GenreProfile, rng: Rng, opts: { density?: number }): Project {
   const mel = trackByRole(p, 'melody');
   if (!mel || !genre.melody) return p;
-  const [low, high] = rangeOf(mel, [62, 88]);
+  // Registre borné comme dans composeSong : avant, le tournoi relisait
+  // le registre brut du preset (flûte 72-89, kalimba 67-92 mesurés v3).
+  const cap = melodicCapFor(genre.id, p.mood ?? '');
+  const [rawLow, rawHigh] = rangeOf(mel, [62, 88]);
+  const high = cap ? Math.min(rawHigh, cap[1]) : rawHigh;
+  const low = cap ? Math.min(Math.max(rawLow, cap[0]), high - 14) : rawLow;
   const hookPt = hookPattern(p);
   const hookChords = p.chords[hookPt.id] ?? p.chords[p.patterns[0].id];
   if (!hookChords) return p;
@@ -974,8 +1011,9 @@ export function redoMelody(p: Project, genre: GenreProfile, rng: Rng, opts: { de
     }
     out[mel.id] = notes;
     if (counter && (pt.notes[counter.id]?.length ?? 0) > 0) {
-      const [cl, ch] = counterRange(notes, rangeOf(counter, [55, 79]));
-      out[counter.id] = generateCounter(p.key, chords, notes, { bars: plan.bars, low: cl, high: ch }, rng.fork());
+      const [cl, ch0] = counterRange(notes, rangeOf(counter, [55, 79]));
+      const ch = cap ? Math.min(ch0, cap[1]) : ch0;
+      out[counter.id] = generateCounter(p.key, chords, notes, { bars: plan.bars, low: Math.min(cl, ch - 7), high: ch }, rng.fork());
     }
     return out;
   });
@@ -1083,7 +1121,7 @@ export function transposeProject(p: Project, key: KeySignature): Project {
   const shift = transposeInterval(p.key.root, key.root);
   const pitched = new Set(p.tracks.filter((t) => t.kind === 'synth' || t.kind === 'bass' || (t.kind === 'sampler' && t.sampler?.mode === 'chromatic')).map((t) => t.id));
   const chopTracks = p.tracks.filter((t) => t.kind === 'sampler' && t.sampler?.mode === 'slices');
-  return {
+  const moved: Project = {
     ...p,
     key,
     tracks: p.tracks.map((t) => (chopTracks.includes(t) && t.sampler ? { ...t, sampler: { ...t.sampler, pitch: t.sampler.pitch + shift } } : t)),
@@ -1096,6 +1134,9 @@ export function transposeProject(p: Project, key: KeySignature): Project {
       return { ...c, tones, name: chordName(tones) };
     })])),
   };
+  // une transposition vers le haut ne doit pas renvoyer la mélodie
+  // dans le registre jouet : repli par octave sous le plafond du style
+  return applyRegisterCap(moved, p.genre ?? 'trap', p.mood ?? '').project;
 }
 
 export interface Revision {
