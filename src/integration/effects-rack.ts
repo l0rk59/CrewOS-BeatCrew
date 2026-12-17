@@ -434,7 +434,7 @@ function roleSuggestion(track: Track, project: Project): Array<Omit<EffectSugges
       ]);
     case 'melody':
       return withPalette([
-        { effect: 'reverb', params: { reverb: send(melancholic ? 0.27 : place.reverb) }, reason: `Premier plan ${source}${melancholic ? ', ambiance mélancolique' : ''} : motif devant, pièce derrière (pré-delay d'envoi long)` },
+        { effect: 'reverb', params: { reverb: send(melancholic ? 0.19 : place.reverb) }, reason: `Premier plan ${source}${melancholic ? ', ambiance mélancolique (envoi v7 borné : l’ancien 0,27×échelle noyait le motif à 0,30 mesuré, contre 0,16 visé devant)' : ''} : motif devant, pièce derrière (pré-delay d'envoi long)` },
         { effect: 'delay', params: { delay: echo(place.delay) }, reason: `Delay tempo-sync du ${source} pour répondre au motif` },
         { effect: 'chorus', params: { chorus: r3(chorusMix) }, reason: `Chorus du ${source}, vie stéréo sans flou` },
         { effect: 'width', params: { width: blueprint ? r3(widthMix) : place.width }, reason: `Largeur mélodie du ${source}, mono-safe` },
