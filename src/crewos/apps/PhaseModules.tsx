@@ -1,16 +1,14 @@
 /** Modules phases 2–4 : outils fonctionnels interconnectés, sans paroles. */
 import { Suspense, lazy, useEffect, useMemo, useRef, useState } from 'react';
-import { analyzeAudioFile, audioCtx, playDemo, playMidi } from '../core/audio';
+import { analyzeAudioFile, audioCtx, playMidi } from '../core/audio';
 import { getBlob, putBlob } from '../core/idb';
 import { moduleById, type ModuleDef } from '../core/modules';
 import {
-  battleWinner, computeAudioMetrics, duplicateKey,
-  encodeMidi, estimateSwing, humanize,
-  melodyVariation, referenceSections, snapshotDiff,
-  type MidiNote,
+  computeAudioMetrics, duplicateKey,
+  referenceSections, snapshotDiff,
 } from '../core/phase';
 import { useStore } from '../core/store';
-import type { AppId, DemoRecipe, ModuleRecord } from '../core/types';
+import type { AppId, ModuleRecord } from '../core/types';
 import { APP_LABELS } from '../core/types';
 import { newId, validateInternalWorkspaceState } from '../core/workspace';
 import { createEncryptedFullBackup, decryptBackupForRestore, restoreFullBackup } from '../core/persistence';
@@ -33,6 +31,7 @@ import { COMPLETENESS_MATRIX, HELP_FR, ONBOARDING_STEPS, offlinePlan, onboarding
 import { CrewProposalCard, CrossActions, EmptyState, RelationsList, SendToBeatCrew, TagList, downloadFile, formatDate } from './shared';
 import { crewProposalForModule } from '../core/crewDefaults';
 import { validateLanWebSocketUrl } from '../../integration/cluster-transport';
+import { requestUnifiedNavigate } from '../../unified/navigate-event';
 import { LocalAiPanel } from '../../localai/LocalAiPanel';
 // Panneaux exécuteurs en chunk paresseux : les moteurs agents partagés
 // avec la session ne sont embarqués qu'une fois (budget bundle).
@@ -45,11 +44,14 @@ const ChopPanel = lazy(() => import('./ExecutorPanels').then((m) => ({ default: 
 const Phase7Panel = lazy(() => import('./ExecutorPanels').then((m) => ({ default: m.Phase7Panel })));
 const ResourceHunterPanel = lazy(() => import('./ExecutorPanels').then((m) => ({ default: m.ResourceHunterPanel })));
 const EnginePanel = lazy(() => import('./ExecutorPanels').then((m) => ({ default: m.EnginePanel })));
+const LivePadPanel = lazy(() => import('./LiveModulePanels').then((m) => ({ default: m.LivePadPanel })));
+const JamRoomPanel = lazy(() => import('./LiveModulePanels').then((m) => ({ default: m.JamRoomPanel })));
+const PromoClipPanel = lazy(() => import('./LiveModulePanels').then((m) => ({ default: m.PromoClipPanel })));
+const VisualLabPanel = lazy(() => import('./LiveModulePanels').then((m) => ({ default: m.VisualLabPanel })));
 import { useStore as useBeatStore } from '../../state/store';
 import { crewosLabelFromLevel, levelFromCrewosLabel, readAutonomyFlags, writeAutonomyFlags } from '../../integration/autonomy-source';
 import { effectsModeFromFr, effectsModeToFr, loadProjectEffectsMode, saveProjectEffectsMode } from '../../integration/effects-rack';
 
-const RECIPES: DemoRecipe[] = ['kick','snare','hat','clap','bass','pad','arp','pluck'];
 /** Onboarding relu du stockage : JSON corrompu ou forme inattendue = repartir à zéro, jamais planter le render. */
 function loadOnboardingDone(): string[] {
   try {
@@ -155,10 +157,9 @@ export default function PhaseModule({appId}:{appId:AppId}){
 
 type CreateFn=(data?:Record<string,unknown>,title?:string,notes?:string)=>ModuleRecord;
 function ToolPanel({def,records,create,update:_update}:{def:ModuleDef;records:ModuleRecord[];create:CreateFn;update:(r:ModuleRecord,p:Partial<ModuleRecord>)=>void}){
-  const {state,dispatch,navigate,persistence}=useStore();const [msg,setMsg]=useState('');const [bpm,setBpm]=useState(120);
-  const [steps,setSteps]=useState<boolean[]>(Array.from({length:16},(_,i)=>i%4===0));
+  const {state,dispatch,navigate,persistence}=useStore();const [msg,setMsg]=useState('');
   const [pass,setPass]=useState('');const [query,setQuery]=useState('');
-  const canvasRef=useRef<HTMLCanvasElement|null>(null);const recRef=useRef<MediaRecorder|null>(null);const chunks=useRef<Blob[]>([]);
+  const recRef=useRef<MediaRecorder|null>(null);const chunks=useRef<Blob[]>([]);
   const latest=records[0];
   useEffect(()=>{
     if(def.id!=='tastebridge')return;
@@ -218,9 +219,6 @@ function ToolPanel({def,records,create,update:_update}:{def:ModuleDef;records:Mo
       };recRef.current=rec;rec.start();setMsg('Enregistrement… reclique pour arrêter.');
     }catch{setMsg('Micro inaccessible ou permission refusée.');}
   };
-  const playSteps=()=>{steps.forEach((on,i)=>{if(on)setTimeout(()=>playDemo(i%8===0?'kick':i%4===2?'snare':'hat'),i*(60000/bpm/4));});};
-  const midiNotes=():MidiNote[]=>steps.flatMap((on,i)=>on?[{note:i%8===0?36:i%4===2?38:42,start:i/4,duration:0.2,velocity:100,channel:9}]:[]);
-  const downloadMidi=(notes:MidiNote[],name:string)=>downloadFile(name,new Blob([encodeMidi(humanize(notes),bpm) as BlobPart],{type:'audio/midi'}),'audio/midi');
 
   let tool:React.ReactNode=null;
   switch(def.id){
@@ -251,19 +249,10 @@ function ToolPanel({def,records,create,update:_update}:{def:ModuleDef;records:Mo
       <label>Ou importer<input type="file" accept="audio/*" onChange={e=>e.target.files?.[0]&&void audioImport(e.target.files[0],'terrain')}/></label></>;break;
     case 'drumlab':
       tool=<GenerationPanel kind="drumlab" saveData={saveData}/>;break;
-    case 'livepad': case 'jamroom':
-      tool=<><div className="toolbar"><label>BPM<input type="number" value={bpm} onChange={e=>setBpm(Number(e.target.value)||120)}/></label>
-      <span>Swing estimé : {estimateSwing(steps)}% (expérimental)</span></div>
-      <div className="pad-grid" role="group" aria-label="Pads et grille">{Array.from({length:16},(_,i)=>
-        <button key={i} className={`pad${steps[i]?' on':''}`} aria-pressed={!!steps[i]}
-          onClick={()=>{setSteps(steps.map((v,j)=>j===i?!v:v));playDemo(RECIPES[i%RECIPES.length]!);}}>{i+1}<small>{RECIPES[i%RECIPES.length]}</small></button>)}</div>
-      <div className="card-actions"><button className="btn" onClick={playSteps}>▶ Lire la grille</button>
-      <button className="btn" onClick={()=>saveData({steps,bpm,swing:estimateSwing(steps),scene:'A',mapping:RECIPES},`${def.id} ${bpm} BPM`)}>Sauvegarder</button>
-      <button className="btn" onClick={()=>downloadMidi(midiNotes(),'crewos-pattern.mid')}>Exporter MIDI</button>
-      {def.id==='jamroom'&&<button className="btn" onClick={()=>{const resp=melodyVariation([57,60,64,67]);resp.forEach((n,i)=>playMidi(n,i*0.25,0.5));
-        dispatch({type:'idea/add',idea:{id:newId('idea'),title:'Session JamRoom',description:`Réponse agents notes ${resp.join(', ')}`,chords:'Am',bpm,musicalKey:'La mineur',mood:'jam',status:'brute',sampleIds:[],sourceApp:'jamroom',createdAt:Date.now(),updatedAt:Date.now()}});
-        saveData({steps,response:resp},'Session JamRoom');}}>Réponse agents + idée</button>}
-      </div><p className="muted">Contrôle distant BeatCrew : roadmap LAN, aucune connexion simulée.</p></>;break;
+    case 'livepad':
+      tool=<LivePadPanel saveData={saveData}/>;break;
+    case 'jamroom':
+      tool=<JamRoomPanel saveData={saveData}/>;break;
     case 'rightsledger':
       tool=<RightsPanel records={records} saveData={saveData}/>;break;
     case 'timecapsule': case 'backupmesh':
@@ -307,23 +296,20 @@ function ToolPanel({def,records,create,update:_update}:{def:ModuleDef;records:Mo
     case 'transitionlab':
       tool=<EnginePanel appId={def.id} records={records} saveData={saveData}/>;break;
     case 'promocliplab':
-      tool=<><canvas ref={canvasRef} width={540} height={960} className="promo-canvas" aria-label="Aperçu vertical"/>
-      <div className="card-actions"><button className="btn" onClick={()=>{const c=canvasRef.current;if(!c)return;const x=c.getContext('2d')!;
-        const g=x.createLinearGradient(0,0,0,960);g.addColorStop(0,'#2a1e4d');g.addColorStop(1,'#0c0a12');x.fillStyle=g;x.fillRect(0,0,540,960);
-        x.fillStyle='#ffb454';for(let i=0;i<48;i++){const h=60+Math.abs(Math.sin(i))*220;x.fillRect(30+i*10,480-h/2,6,h);}
-        x.fillStyle='#fff';x.font='bold 54px sans-serif';x.fillText(state.releases[0]?.title??'CrewOS',40,140);x.font='30px sans-serif';x.fillText('Nouveau beat',40,190);
-        saveData({format:'9:16',durationSec:30},'Clip promo 30s');}}>Générer visuel</button>
-      <button className="btn" onClick={()=>canvasRef.current?.toBlob(b=>b&&downloadFile('crewos-visuel.png',b,'image/png'))}>Exporter PNG</button>
-      <button className="btn" onClick={()=>{
-        const c=canvasRef.current as HTMLCanvasElement&{captureStream?:(fps:number)=>MediaStream};if(!c?.captureStream||typeof MediaRecorder==='undefined'){setMsg('WebM non supporté ici : export PNG disponible.');return;}
-        const rec=new MediaRecorder(c.captureStream(30),{mimeType:'video/webm'}),ch:Blob[]=[];rec.ondataavailable=e=>ch.push(e.data);
-        rec.onstop=()=>downloadFile('crewos-promo.webm',new Blob(ch,{type:'video/webm'}),'video/webm');rec.start();setTimeout(()=>rec.stop(),3000);setMsg('Capture WebM 3 s…');}}>Exporter WebM 3 s</button></div></>;break;
+      tool=<PromoClipPanel saveData={saveData}/>;break;
     case 'versionbattle':
-      tool=<div className="card-actions"><button className="btn" onClick={()=>playDemo('pad')}>Écouter A (aveugle)</button>
-      <button className="btn" onClick={()=>playDemo('arp')}>Écouter B (aveugle)</button>
-      {['A','B'].map(v=><button key={v} className="btn primary" onClick={()=>{saveData({winner:v,blind:true},`Battle gagnant ${v}`);
-        dispatch({type:'learning/feedback',targetKind:'suggestion',targetId:`battle-${v}`,useful:true,note:`Version ${v} préférée`});}}>Voter {v}</button>)}
-      <span>Résultat type : {battleWinner(3,2)}</span></div>;break;
+      // Le vrai A/B vit dans Versions & Live : duel aveugle sur extraits
+      // rendus du projet + série multi-rounds champion-challenger. Ici on
+      // ne rejoue plus des aperçus pad/arp qui n'apprenaient rien.
+      tool=<><p className="notice">A/B aveugle réel sur ton morceau ouvert : les agents fabriquent
+        la seconde version en secret, même extrait, même niveau, aucune étiquette.
+        En série multi-rounds, la gagnante affronte un nouveau challenger à chaque
+        round (batterie, mélodie, basse, harmonie…) et chaque choix apprend aux agents.</p>
+      <div className="card-actions">
+        <button type="button" className="btn primary" onClick={()=>requestUnifiedNavigate({beatView:'versions'})}>
+          ⚔️ Ouvrir l’A/B aveugle (duel + série)
+        </button>
+      </div></>;break;
     case 'hearingguard':
       tool=<HearingPanel records={records} saveData={saveData}/>;break;
     case 'smartsearch': {
@@ -442,8 +428,10 @@ function ToolPanel({def,records,create,update:_update}:{def:ModuleDef;records:Mo
       <p className="muted">Seules Openverse et Wikimedia Commons sont interrogées automatiquement (sans clé, CC0/CC-BY). Les autres sources restent manuelles : licence par item, provenance consignée, aucun bypass.</p>
       </details></>;break;
 
+    case 'visuallab':
+      tool=<VisualLabPanel saveData={saveData}/>;break;
     case 'signaturelab': case 'originalityguard': case 'xiaomicontrol': case 'careeros': case 'audiencelab':
-    case 'visuallab': case 'distributedrender': case 'aibandmates': case 'listeningworlds': case 'legacyvault':
+    case 'distributedrender': case 'aibandmates': case 'listeningworlds': case 'legacyvault':
     case 'controllerlab': case 'opencrew':
       tool=<Phase7Panel appId={def.id} records={records} saveData={saveData}/>;break;
     case 'groovedna': case 'midiforge': case 'patchvault': case 'texturelab':
