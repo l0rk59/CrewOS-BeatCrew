@@ -156,7 +156,7 @@ export function learnBlindChoice(taste: Taste, battle: BlindBattle, winnerIndex:
     blind[key] = clamp(Math.round(((blind[key] as number) + step) * 100) / 100, -6, 6);
     learned.push(`Ton oreille a choisi la version ${delta > 0 ? up : down} : les agents pencheront ${delta > 0 ? up : down} sur ce style.`);
   }
-  const duels = { ...(blind.duels ?? {}), [pairKey]: { winner: winnerKey, steps } };
+  const duels = { ...(blind.duels ?? {}), [pairKey]: { winner: winnerKey, steps, at: battle.createdAt } };
   const duelKeys = Object.keys(duels);
   for (const stale of duelKeys.slice(0, Math.max(0, duelKeys.length - 32))) delete duels[stale];
   return { taste: { ...taste, blind: { ...blind, duels } }, learned };
