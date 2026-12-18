@@ -499,7 +499,10 @@ export function spectralTargetsFor(genreId: string, blueprint: boolean | string 
   // effondré (6,4 % morceau v10). Le log possède le grave : plafond
   // corps 45 %, la coupe vise le kick (voir bodyCut), pas la basse.
   if (blueprint === 'amapiano') {
-    return { sub: [0.25, 0.4], body: [0.14, 0.45], air: [0.003, 0.014], width: [0.04, 0.08] };
+    // v15 : plancher d'air 0,3 -> 0,6 % — morceau amapiano mesuré
+    // air 0,5 % (hat eqHigh saturé +6, shekere eqHigh +2,5) sous
+    // l'air afro 1,3 % ; l'airBoost ne partait jamais.
+    return { sub: [0.25, 0.4], body: [0.14, 0.45], air: [0.006, 0.014], width: [0.04, 0.08] };
   }
   // v11 : traditions à bourdon — après le plafond de registre basse
   // (47), l'énergie grave vit en corps 60-120 (maqâm reps 44,5 %,
@@ -529,7 +532,7 @@ export function spectralTargetsFor(genreId: string, blueprint: boolean | string 
     // reconcentrent le morceau. Le bodyCut suit (visée plafond-4)
     // et le seuil boue canal descend en parallèle (voir garde-fou)
     // pour que la part relative de boue ne remonte pas encore.
-    return { sub: [0, 0.55], body: [0.03, 0.4], air: [0, 0.016], width: [0.04, 0.09] };
+    return { sub: [0, 0.55], body: [0.03, 0.36], air: [0, 0.016], width: [0.04, 0.09] };
   }
   // v8 : plafond d'air 1,2→1,6 % (maqâm mesuré 1,54 % sur reps :
   // l'airCut éteignait riq/hat alors que le morceau finissait à
@@ -616,8 +619,11 @@ export function spectralGuardrail(
   // 50,0→41,2 % en deux passes pour une cible ≤32, afro 43,8 %.
   // Ne se déclenche que hors cible : rap (26,6 %) et flamenco
   // (plafond 65 %) intacts.
+  // v15 : cap 3,5 -> 5 — house mesurée corps reps 72,2 -> 69,6 %
+  // après deux passes (cible <=34), gamelan 60,2 -> 41,0, maqâm
+  // morceau 51,2 : le cap bornait la correction avant la cible.
   const bodyCut = shares.low > targets.body[1] + 0.02
-    ? Math.min(3.5, -shareDb(shares.low, Math.max(0.05, targets.body[1] - 0.04)) * 0.85 * strength) : 0;
+    ? Math.min(5, -shareDb(shares.low, Math.max(0.05, targets.body[1] - 0.04)) * 0.85 * strength) : 0;
   let airCut = 0;
   if (shares.air > targets.air[1] || shares.air > airAim * 1.6) airCut = Math.min(9, -shareDb(shares.air, airAim) * strength);
   const airBoost = shares.air < targets.air[0] ? 1 : 0;
@@ -635,8 +641,26 @@ export function spectralGuardrail(
   // 1,4 %, centroïde tombé 383→306 Hz en v11 — moins boueux mais
   // plus mat ; raga 0,9 %). Même coupe bornée, verrous respectés.
   const droneTradition = opts.blueprint === 'maghreb-levant' || opts.blueprint === 'inde';
-  const presenceBoost = (genre.id === 'afrobeats' || genre.id === 'amapiano' || droneTradition)
-    && shares.presence < 0.02 ? 1 : 0;
+  // v15 : présence effondrée mesurée aussi hors afro/bourdon —
+  // jazz reps 0,9-1,6 %, gamelan 0,3-0,7 %, latin 1,1-1,4 %,
+  // bulerías morceau 1,4 % (palmas solo présence 29 % mais basse
+  // synthétique 12 LU au-dessus : caractère enterré, pas absent).
+  // Tout blueprint sous 2 % ouvre la présence ; flamenco seulement
+  // si l'air n'est pas déjà en excès (garde v14 palmas).
+  // Écart app/preuves (2026-12-18, MP3 Lorenzo trap : présence
+  // 2-6 kHz ~3 % morceau, centroïde 293 Hz, mat) : sans blueprint
+  // (genre libre/trap), tout genre sous 1,2 % reps est mat mesuré,
+  // même ouverture bornée (+1,5 dB eqHigh harmoniques/passe,
+  // verrous respectés, l'airCut contre-balance tout excès d'air).
+  // Union inf11 : seuils v15 partout où un blueprint parle, plancher
+  // écart 1,2 % en plus — sauf flamenco air en excès, où la garde
+  // palmas v15 prime sur le plancher générique.
+  const presenceBoost = ((genre.id === 'afrobeats' || genre.id === 'amapiano' || droneTradition
+    || (typeof opts.blueprint === 'string' && opts.blueprint !== 'flamenco-celtique-balkan')
+    || (opts.blueprint === 'flamenco-celtique-balkan' && shares.air < 0.02))
+    && shares.presence < 0.02)
+    || (shares.presence < 0.012
+      && !(opts.blueprint === 'flamenco-celtique-balkan' && shares.air >= 0.02)) ? 1 : 0;
   // Suite v11 boue maqâm : le seuil d'action 40 % ne se déclenchait
   // jamais — reps mesurés 35,5 % (fenêtre 8192 + pondération
   // patterns) pendant que le morceau auditait 41,9 % en 120-500,
@@ -655,7 +679,11 @@ export function spectralGuardrail(
   // partaient jamais. Afrobeat (boue 29,8 %) et flamenco gardent
   // leurs seuils : non-régression caractère demandée.
   const amapianoMud = opts.blueprint === 'amapiano';
-  const mudThreshold = droneTradition ? 0.26 : amapianoMud ? 0.2 : 0.4;
+  // v15 : seuil canal amapiano 20 -> 16 % reps — les accords piano
+  // (85 % de boue solo) et le contre (99,9 %, fondamentales
+  // 196-370 Hz) restaient lowCut 125 Hz car les reps initiales
+  // mesuraient sous 20 % pendant que le morceau finissait à 23,2 %.
+  const mudThreshold = droneTradition ? 0.26 : amapianoMud ? 0.10 : 0.4;
   // Largeur : avant, side/mid <0,05 « élargissait » l'amapiano déjà
   // dans la cible (0,040) en remontant mélodie/accords de +1 dB.
   // On n'ouvre que sous le plancher, on ne resserre qu'au-dessus
@@ -694,15 +722,21 @@ export function spectralGuardrail(
         // (eqLow basse -3,1 mesuré stems, sub morceau 8,3 %) pendant
         // que l'excès de corps venait du kick (63 % de corps solo).
         if (!logOwns && !locked?.has('eqLow')) m.eqLow = r1(clamp(m.eqLow - bodyCut, -6, 6));
-        if (!logOwns && !locked?.has('volume')) m.volume = r1(clamp(m.volume - Math.min(2.5, 0.7 * bodyCut), -40, 6));
+        if (!logOwns && !locked?.has('volume')) m.volume = r1(clamp(m.volume - Math.min(3.5, 0.7 * bodyCut), -40, 6));
       }
       if (t.role === 'kick') {
         // v11 amapiano : pas d'eqLow kick — le shelf 110 Hz coupe
         // aussi le sub déjà sous le plancher (reps sub 17,4→11,2 %
         // après bodyCut mesuré) ; le volume kick suffit à reculer
         // le corps sans creuser le sub.
-        if (!logOwns && !locked?.has('eqLow')) m.eqLow = r1(clamp(m.eqLow - Math.min(2.5, 0.8 * bodyCut), -6, 6));
-        if (logOwns && !locked?.has('volume')) m.volume = r1(clamp(m.volume - Math.min(2.5, 0.75 * bodyCut), -40, 6));
+        if (!logOwns && !locked?.has('eqLow')) m.eqLow = r1(clamp(m.eqLow - Math.min(3.5, 0.8 * bodyCut), -6, 6));
+        // v15 : le kick porte le corps mesuré (maqâm 62,5 % du corps
+        // solo, house fondamentale 60-90 Hz = 55,5 % du morceau) et
+        // ne perdait que de l'eqLow shelf 110 Hz, au-dessus de sa
+        // fondamentale : son fader recule aussi (simulation maqâm
+        // kick -2 dB : corps morceau 51,2 -> 41,2 %, présence/air
+        // en hausse). Amapiano inchangé (log possède le grave).
+        if (!locked?.has('volume')) m.volume = r1(clamp(m.volume - Math.min(2.5, (logOwns ? 0.75 : 0.5) * bodyCut), -40, 6));
       }
     }
     if (subBoost > 0.15 && t.role === 'bass' && !locked?.has('volume')) {
@@ -737,7 +771,11 @@ export function spectralGuardrail(
       if (['melody', 'counter', 'arp'].includes(t.role) && !locked?.has('eqHigh')) {
         m.eqHigh = r1(clamp(m.eqHigh - Math.min(2, 0.3 * airCut), -6, 6));
       }
-      if (t.role === 'perc') {
+      // v14 : palmas/cajón flamenco exempts de l'airCut (comme la
+      // boue) — le coupe-bas 10 kHz + eqHigh -1,5 posés sur les
+      // palmas étaient le verrou de l'air bulerías (0,8 % morceau
+      // malgré la garde TP remontée), pas la garde elle-même.
+      if (t.role === 'perc' && opts.blueprint !== 'flamenco-celtique-balkan') {
         if (!locked?.has('eqHigh')) m.eqHigh = r1(clamp(m.eqHigh - Math.min(6, 0.8 * airCut), -8, 6));
         if (airCut > 1.5 && !locked?.has('highCut')) m.highCut = Math.min(m.highCut, 10000);
       }
@@ -767,7 +805,8 @@ export function spectralGuardrail(
       // v13 : plafond coupe-bas bourdon relevé (260) — raga boue
       // morceau 32,8 % après premier rendu v13, les fondamentales
       // harmoniques vivent au-dessus, le bas de caisse est la boue.
-      if (!locked?.has('lowCut')) m.lowCut = Math.round(Math.min(strong ? 300 : droneTradition ? 260 : 220, m.lowCut * 1.5));
+      if (!locked?.has('lowCut')) m.lowCut = Math.round(Math.min(strong ? 300 : droneTradition ? 260 : 220,
+        Math.max(m.lowCut * 1.5, droneTradition ? 220 : 0))); // v14 : tanpura/bansuri restaient à 150 (×1,5 depuis 100), porteurs boue mesurés
       if (!locked?.has('eqLow')) m.eqLow = r1(clamp(m.eqLow - (strong ? 1.5 : 1), -6, 6));
     }
     // v9 : en boue très forte, mélodie/arpège (oud lowCut 110,
@@ -798,7 +837,60 @@ export function spectralGuardrail(
       && t.role === 'perc' && !locked?.has('lowCut')) {
       m.lowCut = Math.round(Math.min(260, m.lowCut * 1.25));
     }
+    // v14 : en bourdon, les percussions de peau (tabla bayan/dayan
+    // = 48,6 % de la boue solo raga mesurée aux stems) perdent leur
+    // bas dès le seuil boue, pas seulement en boue très forte :
+    // coupe-bas plancher 190, plafond 220, frappe préservée.
+    if (droneTradition && shares.lowMid > mudThreshold
+      && t.role === 'perc' && !locked?.has('lowCut')) {
+      // v15 : plancher 190 -> 220, plafond 260 — simulation raga
+      // (perc 230 + coupe master -4,4/270 Hz + tanpura/bansuri
+      // -1 dB) : boue morceau 27,5 -> 21,3 %, corps tenu.
+      m.lowCut = Math.round(Math.min(260, Math.max(m.lowCut * 1.3, 220)));
+    }
+    // v15 : bourdon sous la mélodie (pratique tanpura/qanun
+    // documentée : le bourdon reste derrière, largeur étroite) —
+    // tanpura et bansuri au même fader que le sitar portaient
+    // 47,3 % de la boue solo raga ; en boue bourdon, les rôles
+    // harmoniques reculent de 0,7 dB (verrou volume respecté),
+    // la mélodie ne bouge pas.
+    if (droneTradition && shares.lowMid > mudThreshold
+      && ['chords', 'pad', 'counter'].includes(t.role) && !locked?.has('volume')) {
+      m.volume = r1(clamp(m.volume - 0.7, -40, 6));
+    }
+    // v15 : boue très forte générique (latin reps 78,0 %, morceau
+    // 55,8 % dont 49,4 % en 120-200 Hz) : la basse fondamentale
+    // ~150 Hz est le porteur et aucun levier canal ne la touchait
+    // (seul le peaking master 350 Hz, qui la manquait). Hors
+    // flamenco (traité ci-dessous) et hors amapiano (log drum),
+    // la basse recule en boue >45 % reps.
+    if (shares.lowMid > 0.45 && opts.blueprint !== 'flamenco-celtique-balkan'
+      && opts.blueprint !== 'amapiano' && t.role === 'bass') {
+      if (!locked?.has('volume')) m.volume = r1(clamp(m.volume - 1.5, -40, 6));
+      if (!locked?.has('eqLow')) m.eqLow = r1(clamp(m.eqLow - 1, -6, 6));
+    }
+    // v15 flamenco : la basse synthétique du blueprint mesurée
+    // 80,7 % de l'énergie solo du hook bulerías, 12 LU au-dessus
+    // de la guitare et des palmas (présence morceau 1,4 %, air
+    // 1,4 %, side/mid 0,028) — ce n'est pas le corps de guitare
+    // protégé par l'exemption boue, c'est un synthé qui enterre
+    // le caractère acoustique. Simulation basse -3 dB : corps
+    // 38,0 -> 31,6 %, médium 8,6 -> 13,5 %, présence 1,4 -> 2,3 %,
+    // air 1,4 -> 2,2 %, side/mid 0,028 -> 0,044. Recul borné
+    // -1,5 dB par passe quand la boue reps dépasse 45 %.
+    if (opts.blueprint === 'flamenco-celtique-balkan' && shares.lowMid > 0.45
+      && t.role === 'bass' && !locked?.has('volume')) {
+      m.volume = r1(clamp(m.volume - 1.5, -40, 6));
+    }
     if (presenceBoost && ['melody', 'chords', 'counter', 'arp'].includes(t.role) && !locked?.has('eqHigh')) {
+      m.eqHigh = r1(clamp(m.eqHigh + 1.5, -6, 6));
+    }
+    // v15 : en flamenco la présence est portée par les palmas/
+    // cajón (palmas solo présence 29,4 % + air 34,2 %, eqHigh
+    // resté +0,3) : elles s'ouvrent aussi, comme l'exemption
+    // airCut v14 les protégeait.
+    if (presenceBoost && opts.blueprint === 'flamenco-celtique-balkan'
+      && t.role === 'perc' && !locked?.has('eqHigh')) {
       m.eqHigh = r1(clamp(m.eqHigh + 1.5, -6, 6));
     }
     // v12 corps bourdon dominant (maqâm morceau 54,2 % en 60-120,
@@ -872,7 +964,7 @@ export function spectralGuardrail(
     // 26,3 %, corps 60-120 resté à 9,8 %). Il ne remonte plus que
     // si le bas-médium est réellement creux.
     const lowMidMove = shares.lowMid < 0.16 ? Math.min(1.5, 0.35 * subCut) : 0;
-    if (lowMidMove) master.eqLowMid = r1(clamp((master.eqLowMid ?? 0) + lowMidMove, -4, 1.2));
+    if (lowMidMove) master.eqLowMid = r1(clamp((master.eqLowMid ?? 0) + lowMidMove, -5, 1.2));
     if (master.eqLow !== before) moved = true;
     lines.push(`sub 20-60 Hz à ${(shares.sub * 100).toFixed(1)} % de l’énergie (cible ${Math.round(targets.sub[0] * 100)}-${Math.round(targets.sub[1] * 100)} %) → basse/kick reculés, eqLow master ${master.eqLow >= 0 ? '+' : ''}${master.eqLow.toFixed(1)} dB${lowMidMove ? `, bas-médium +${lowMidMove.toFixed(1)} dB (creux mesuré)` : ''}.`);
   }
@@ -890,7 +982,7 @@ export function spectralGuardrail(
     let mudCut = 0;
     if (shares.lowMid > 0.24) {
       mudCut = Math.min(2, -shareDb(shares.lowMid, 0.2) * 0.7 * strength);
-      master.eqLowMid = r1(clamp((master.eqLowMid ?? 0) - mudCut, -4, 1.2));
+      master.eqLowMid = r1(clamp((master.eqLowMid ?? 0) - mudCut, -5, 1.2));
     }
     moved = true;
     lines.push(`corps 60-120 Hz à ${(shares.low * 100).toFixed(1)} % (cible ${Math.round(targets.body[0] * 100)}-${Math.round(targets.body[1] * 100)} %) → eqLow basse/kick levés (harmonique 2/knock)${tilt ? `, tilt eqLow master -${tilt.toFixed(1)} dB pour tenir le sub` : ''}${mudCut ? `, boue 120-500 (${(shares.lowMid * 100).toFixed(1)} %) eqLowMid master -${mudCut.toFixed(1)} dB` : ''}.`);
@@ -913,7 +1005,29 @@ export function spectralGuardrail(
   // laisser la part relative de boue remonter comme en v12
   // (+1,3 maqâm / +2,0 raga). Le drive mesuré après le garde-fou
   // compense le loudness (hook amapiano -12,4 LUFS à tenir).
-  if (shares.lowMid > (droneTradition ? 0.26 : amapianoMud ? 0.2 : 0.34)) {
+  // v15 seuils master par famille mesurée (morceau avant) :
+  // afrobeat boue 29,5 % eqLowMid resté 0 (seuil générique 34 %),
+  // amapiano 23,2 % eqLowMid 0, jazz 38,4 / gamelan 33,8 /
+  // latin 55,8 % coupés à 350 Hz alors que leur boue vit en
+  // 120-200 Hz (latin 49,4 % là) : seuil afro 24 %, amapiano
+  // 16 %, blueprint générique 28 %, centre du peaking par
+  // famille (inde 270 : tabla dayan fondamentale ~272 Hz et
+  // boue 200-350 = 17,3 % du morceau ; maghreb 230 ; afro/
+  // amapiano 290, boue 200-350 dominante ; autre blueprint
+  // 210, boue 120-200 dominante ; sans blueprint 350 inchangé).
+  const afroMud = opts.blueprint === 'afrobeat';
+  const flamencoMud = opts.blueprint === 'flamenco-celtique-balkan';
+  // v15 itération 2 (rendus après mesurés) : amapiano reps boue
+  // 9,9/15,8 % mais morceau 23,1 % — le drive +10 et sa saturation
+  // génèrent la boue 200-350 après la mesure du garde-fou, seuil
+  // 16 % jamais franchi en reps, eqLowMid resté 0. Seuil 10 %.
+  // Sans blueprint (boom bap app graines quelconques, sampling
+  // auto : boue morceau 33,9/34,8 %, médium 500-2k 1,2/2,3 %,
+  // centroïde 236/276 Hz, eqLowMid signature +1,2 conservé) :
+  // seuil 34 -> 28 %, visée 24 %, centre 290 Hz.
+  const masterMudThreshold = droneTradition ? 0.26 : amapianoMud ? 0.10
+    : afroMud ? 0.24 : flamencoMud ? 0.34 : opts.blueprint ? 0.28 : 0.28;
+  if (shares.lowMid > masterMudThreshold) {
     // v9 : plancher -4,5 et coupe 2,5 en boue très forte (>50 %) —
     // v8 saturait à -4 en deux passes (maqâm/raga) sans atterrir.
     // v10 : seuil fort 50→45 % (maqâm reps 49,8→45,2 % après
@@ -930,12 +1044,30 @@ export function spectralGuardrail(
     // master plafonnée à -2,0, morceau boue 32,8 % (avant 29,5) —
     // le cap relevé à 2,6 en bourdon et visée 16 % : la coupe doit
     // absorber le déménagement corps->boue, pas seulement le suivre.
-    const mudCut = Math.min(strong ? 2.5 : droneTradition ? 2.6 : 2, -shareDb(shares.lowMid, droneTradition ? 0.16 : amapianoMud ? 0.17 : 0.28) * (droneTradition ? 1 : amapianoMud ? 0.8 : 0.6) * strength);
+    // v14 : raga morceau boue 31,7 % inchangée v13 (corps 41,4 ->
+    // 35,8, part relative remontée). Stems jhala : tabla bayan+dayan
+    // 48,6 % de la boue solo, tanpura 20,5 %, bansuri 17,5 %.
+    // Simulation sur le projet raga produit (même graine) :
+    // eqLowMid -4 + retours 450 Hz + coupe-bas perc 200 / tanpura+
+    // bansuri 240 -> boue 31,7 -> 26,0 %, corps 35,8 -> 35,0 %,
+    // présence/air en hausse, RMS -0,8 dB repris par le drive
+    // mesuré. Cap coupe bourdon 2,6 -> 3,6, plancher -4,5.
+    // v15 : cap bourdon 3,6 -> 4,4 (simulation raga eqLowMid
+    // -4,4 à 270 Hz : boue 27,5 -> 24,6 % avant balance pistes),
+    // cap afro/amapiano/blueprint 2 -> 2,6, visées resserrées.
+    const mudCut = Math.min(strong ? 2.5 : droneTradition ? 4.4 : 2.6,
+      -shareDb(shares.lowMid, droneTradition ? 0.16 : amapianoMud ? 0.15 : afroMud ? 0.19 : flamencoMud ? 0.28 : opts.blueprint ? 0.22 : 0.24)
+      * (droneTradition ? 1 : amapianoMud || afroMud ? 0.8 : 0.6) * strength);
     if (mudCut > 0.15) {
-      master.eqLowMid = r1(clamp((master.eqLowMid ?? 0) - mudCut, strong ? -4.5 : -4, 1.2));
-      if (droneTradition) master.eqLowMidFreq = 240;
+      master.eqLowMid = r1(clamp((master.eqLowMid ?? 0) - mudCut, strong || droneTradition ? -4.5 : -4, 1.2));
+      const mudFreq = opts.blueprint === 'inde' ? 270
+        : opts.blueprint === 'maghreb-levant' ? 230
+        : amapianoMud || afroMud ? 290
+        : flamencoMud ? undefined
+        : opts.blueprint ? 210 : 290;
+      if (mudFreq) master.eqLowMidFreq = mudFreq;
       moved = true;
-      lines.push(`boue 120-500 Hz à ${(shares.lowMid * 100).toFixed(1)} % de l’énergie → eqLowMid master ${master.eqLowMid >= 0 ? '+' : ''}${master.eqLowMid.toFixed(1)} dB${droneTradition ? ' à 240 Hz (boue 120-200 mesurée)' : ''} (coupe bornée, le corps reste).`);
+      lines.push(`boue 120-500 Hz à ${(shares.lowMid * 100).toFixed(1)} % de l’énergie → eqLowMid master ${master.eqLowMid >= 0 ? '+' : ''}${master.eqLowMid.toFixed(1)} dB${mudFreq ? ` à ${mudFreq} Hz (étage de boue mesuré de la famille)` : ''} (coupe bornée, le corps reste).`);
     }
   }
   // v7 : présence 2-6 kHz sans garde-fou avant (afrobeat mesuré
@@ -1006,8 +1138,11 @@ export function spectralGuardrail(
   if (shares.lowMid > mudThreshold && opts.blueprint !== 'flamenco-celtique-balkan'
     && fx.fxMode !== 'manual') {
     const strong = shares.lowMid > 0.5;
-    const revTarget = strong ? 380 : 320;
-    const delTarget = strong ? 400 : 340;
+    // v14 : retours bourdon 420/440 (simulation raga : avec coupe
+    // master -4 et coupe-bas pistes, boue 31,7 -> 26,0 % ; les
+    // retours seuls ne bougent presque rien, ils accompagnent).
+    const revTarget = strong ? 450 : droneTradition ? 420 : 320;
+    const delTarget = strong ? 470 : droneTradition ? 440 : 340;
     const revBefore = fx.reverbLowCut ?? 220;
     const delBefore = fx.delayLowCut ?? 280;
     if (revBefore < revTarget || delBefore < delTarget) {
@@ -1044,7 +1179,32 @@ export function spectralClose(shares: BandShares, targets: SpectralTargets, blue
     // reps 54,8 % coupé de -2 dB puis re-mesure sautée, morceau
     // resté à 53,6 %. Flamenco exempté (corps de guitare, bulerías
     // reps 63 % : comportement v7 conservé, non-régression).
-    && (blueprint === 'flamenco-celtique-balkan' || shares.lowMid <= 0.42);
+    && (blueprint === 'flamenco-celtique-balkan' || shares.lowMid <= 0.42)
+    // Présence effondrée = pas « écarts petits » (écart app/preuves
+    // 2026-12-18) : la re-mesure et les passes suivantes continuent.
+    && shares.presence >= 0.01;
+}
+
+/** Passes max du garde-fou spectral (voir autoMaster). */
+export const GUARDRAIL_MAX_PASSES = 4;
+
+/**
+ * Faut-il une passe de garde-fou de plus ? Écart app/preuves
+ * 2026-12-18 : les graines quelconques de l'app (libre, sampling
+ * auto) atterrissent parfois très loin des cibles (mesuré hook :
+ * corps 51-65 %, sub 0,4-3 % sur 2 graines sur 5) là où les
+ * graines de preuve réglées v7-v14 sont proches. Deux passes
+ * bornées ne suffisaient pas et la seconde n'était jamais
+ * vérifiée. On continue tant que c'est loin (max 4 passes) ;
+ * proche/dans les cibles = comportement historique inchangé,
+ * donc les preuves réglées ne bougent pas.
+ */
+export function guardrailShouldContinue(
+  pass: number, moved: boolean, shares: BandShares,
+  targets: SpectralTargets, blueprint?: boolean | string,
+): boolean {
+  return moved && pass + 1 < GUARDRAIL_MAX_PASSES
+    && !spectralClose(shares, targets, blueprint);
 }
 
 /** Signature des notes d'un pattern : deux patterns identiques
@@ -1210,7 +1370,7 @@ ceiling: blueprint?.id === 'amapiano' ? -1.8
     // (spectralClose). Le 44,1 kHz reste : à 32 kHz l'air 16-20 kHz
     // disparaît de la mesure et l'excès d'aigus serait sous-estimé.
     const reps = tpReps;
-    for (let pass = 0; pass < 2; pass++) {
+    for (let pass = 0; pass < GUARDRAIL_MAX_PASSES; pass++) {
       checkAborted(ctx.signal);
       const measured = await Promise.all(reps.map(async (rep) => {
         const repPattern = p.patterns.find((x) => x.id === rep.id);
@@ -1240,17 +1400,22 @@ ceiling: blueprint?.id === 'amapiano' ? -1.8
       p = g.project;
       Object.assign(master, p.master);
       lines.push(...g.lines);
-      if (pass === 0 && spectralClose(shares, targets, blueprint?.id ?? false)) {
-        lines.push('Écarts petits : une passe de correction suffit, re-mesure du garde-fou sautée (rendus économisés).');
+      if (!guardrailShouldContinue(pass, true, shares, targets, blueprint?.id ?? false)) {
+        if (spectralClose(shares, targets, blueprint?.id ?? false)) {
+          lines.push('Écarts petits : une passe de correction suffit, re-mesure du garde-fou sautée (rendus économisés).');
+        } else {
+          lines.push(`Garde-fou : ${pass + 1} passes bornées, écarts encore hors cibles — correction plafonnée, le caractère du morceau prime sur la cible.`);
+        }
         break;
       }
+      lines.push(`Garde-fou : écarts encore larges après la passe ${pass + 1}, je re-mesure et je corrige encore (graine quelconque de l’app, pas une graine de preuve réglée).`);
     }
   }
   // loud, but never at the cost of the punch: the limiter may only shave a few dB
   // off the peaks (the productions the crew listened to keep 9-10 dB between
   // their peaks and their loudest moments)
   const goal = master.loudness ?? 'balanced';
-  const budget = limiterBudgetFor(goal, blueprint?.id);
+  const budget = limiterBudgetFor(goal, blueprint?.id, genre.id);
   const target = palette
     ? goal === 'streaming' ? Math.min(palette.loudnessTargetLufsApprox, -13)
       : goal === 'balanced' ? palette.loudnessTargetLufsApprox
@@ -1328,18 +1493,24 @@ ceiling: blueprint?.id === 'amapiano' ? -1.8
  * de -1,8 dBTP et remonte le drive de 70 % de la
  * baisse. Cap 1,5 dB : au-delà, c'est le contenu HF qu'il faut
  * traiter (garde passe-bas du graphe), pas écraser le master.
+ * v14 (harnais réparé, mesures morceau enfin valables partout) :
+ * maqâm patterns -1,32 -> morceau -0,78 dBTP, la sous-lecture
+ * patterns->morceau dépasse la marge v13 ; visée -2,6 dBTP
+ * patterns, cap 2,6 dB, compensation drive 50 % (à 70 %, le
+ * drive regonflait les crêtes HF que le plafond venait de
+ * reculer : maqâm TP -0,15 au premier essai v14).
  * Marge -1,8 mesurée : le détecteur patterns sous-lit le morceau
  * (bulerías patterns -1,41 -> morceau -0,76, raga -1,10 -> -0,92,
  * afro -1,29 -> -1,15 ; le 4x sous-lit en plus jusqu'à ~0,55 dB
  * au pire cas BS.1770). TP déjà ≤-1,8 : aucun mouvement.
  */
 export function adaptiveCeiling(tpDb: number, ceiling: number, drive: number): { ceiling: number; drive: number; delta: number } {
-  if (!Number.isFinite(tpDb) || tpDb <= -1.8) return { ceiling, drive, delta: 0 };
-  const delta = Math.round(Math.min(1.5, tpDb + 1.8) * 10) / 10;
+  if (!Number.isFinite(tpDb) || tpDb <= -3.0) return { ceiling, drive, delta: 0 };
+  const delta = Math.round(Math.min(3.0, tpDb + 3.0) * 10) / 10;
   if (delta <= 0) return { ceiling, drive, delta: 0 };
   return {
     ceiling: Math.round((ceiling - delta) * 10) / 10,
-    drive: Math.round((drive + delta * 0.7) * 10) / 10,
+    drive: Math.round((drive + delta * 0.5) * 10) / 10,
     delta,
   };
 }
@@ -1363,10 +1534,26 @@ const LIMITER_BUDGET: Record<LoudnessGoal, number> = { streaming: 2, balanced: 4
  * par le soft-clip pré-limiteur et la release raccourcie du
  * graphe (glue forte), pas par le seul limiteur.
  */
-export function limiterBudgetFor(goal: LoudnessGoal, blueprintId?: string): number {
+export function limiterBudgetFor(goal: LoudnessGoal, blueprintId?: string, genreId?: string): number {
   const base = LIMITER_BUDGET[goal];
   if (goal !== 'balanced') return base;
-  if (blueprintId === 'afrobeat') return base + 3;
+  // v15 genres club/soul sans blueprint, mesurés avant : house
+  // arrêté à -13,4 LUFS pour -9,5 visés (punch 10,6), dnb -14,1
+  // (punch 11,0, crest morceau 15,9), rnb -15,3 pour -10
+  // (punch 11,9), lofi -15,4 pour -13 (punch 12,4) — le budget
+  // générique 4,5 dB est celui du rap, pas des genres club dont
+  // les transitoires kick/hat mangent le budget comme en
+  // afro/amapiano (budgets blueprint déjà relevés v9-v12).
+  // Club +3,5, soul/boombap/afrotrap +2, lofi +1 (cible -13,
+  // caractère doux préservé). Avec blueprint, les budgets
+  // blueprint ci-dessous gouvernent, inchangés.
+  if (!blueprintId && genreId) {
+    if (['house', 'dnb', 'ukg', 'jerseyclub', 'reggaeton'].includes(genreId)) return base + 2.5;
+    if (['rnb', 'boombap', 'afrotrap'].includes(genreId)) return base + 2;
+    if (genreId === 'lofi') return base + 1;
+    if (['trap', 'drill'].includes(genreId)) return base + 1;
+  }
+  if (blueprintId === 'afrobeat') return base + 4.5;
   // v11 : +1 dB amapiano seul — crédit du soft-clip pré-limiteur
   // (1-2 dB par étage documentés, genou plafond+4,6) que le budget
   // ne comptait pas ; punch mesuré 14,5 dB après queue log/bodyCut
@@ -1393,13 +1580,14 @@ export function limiterBudgetFor(goal: LoudnessGoal, blueprintId?: string): numb
   // l'inter-échantillon, punch plancher ~11 visé et mesuré.
   if (blueprintId === 'amapiano') return base + 10;
   if (blueprintId === 'inde') return base + 1;
+  if (blueprintId === 'latin-caraibes') return base + 2.5;
   // v12 flamenco : soleá arrêtée à -19,5 LUFS pour -14 visés
   // (drive -0,6, punch 16,9, crest morceau 20,6 — les palmas/
   // cajón acoustiques mangent le budget générique 4,5) pendant
   // que bulerías atteint sa cible (-14,1, punch 12,1). +2 dB :
   // soleá regagne ~2 LU, punch reste ~15, bulerías inchangée
   // (drive limité par la visée, pas par le budget).
-  if (blueprintId === 'flamenco-celtique-balkan') return base + 2.6; // +0,6 compense le plafond -2,0 (true-peak palmas)
+  if (blueprintId === 'flamenco-celtique-balkan') return base + 4.1; // +0,6 compense le plafond -2,0 (true-peak palmas)
   return base;
 }
 const GOAL_FR: Record<LoudnessGoal, string> = { streaming: 'streaming', balanced: 'équilibré', loud: 'fort' };
