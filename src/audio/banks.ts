@@ -152,6 +152,14 @@ class BankLibrary {
   private again: Project | null = null;
   /** banks kept for this session only (the device refused to store them) */
   private memoryOnly = new Set<string>();
+  /** génération par banque : invalide les décodages en vol après
+   *  réinstallation/retrait (lot inst5, cache audio périmé) */
+  private generations = new Map<string, number>();
+
+  private purgeDecoded(id: string): void {
+    this.generations.set(id, (this.generations.get(id) ?? 0) + 1);
+    for (const k of this.audio.keys()) if (k.startsWith(`${id}|`)) this.audio.delete(k);
+  }
 
   /** Reads the list of banks once (the files themselves stay in the database until needed). */
   init(): Promise<void> {
@@ -196,6 +204,10 @@ class BankLibrary {
     const info = bankInfoOfManifest(manifest);
     this.manifests.set(info.id, manifest);
     this.loaded.delete(info.id);
+    // réinstallation : les samples décodés de l'ancienne version
+    // (mêmes index, contenu possiblement différent) ne doivent
+    // jamais rejouer (lot inst5)
+    this.purgeDecoded(info.id);
     this.infos = [...this.infos.filter((b) => b.id !== info.id), info]
       .sort((a, b) => a.importedAt - b.importedAt);
     this.emit();
@@ -279,7 +291,7 @@ class BankLibrary {
     this.memoryOnly.delete(id);
     this.loaded.delete(id);
     this.inUse.delete(id);
-    for (const k of this.audio.keys()) if (k.startsWith(`${id}|`)) this.audio.delete(k);
+    this.purgeDecoded(id);
     this.infos = this.infos.filter((b) => b.id !== id);
     this.emit();
   }
@@ -359,6 +371,7 @@ class BankLibrary {
   private async decode(id: string, index: number): Promise<void> {
     const key = `${id}|${index}`;
     if (this.audio.has(key)) return;
+    const generation = this.generations.get(id) ?? 0;
     const bank = await this.load(id);
     if (!bank) return;
     try {
@@ -369,14 +382,18 @@ class BankLibrary {
         const bytes = await store.read(path);
         if (!bytes) return;
         const copy = bytes.slice().buffer as ArrayBuffer;
-        this.audio.set(key, await decodeFileBytes(copy));
+        const decoded = await decodeFileBytes(copy);
+        // réinstallé pendant le décodage : ce sample est périmé
+        if ((this.generations.get(id) ?? 0) === generation) this.audio.set(key, decoded);
       } else {
         const sf = bank.sf;
         const mono = await sampleAudio(sf, index, async (ogg) => {
           const decoded = await decodeFileBytes(ogg, sf.samples[index]?.sampleRate ?? 44100);
           return { data: decoded.channels[0], sampleRate: decoded.sampleRate };
         });
-        this.audio.set(key, { channels: [mono.data], sampleRate: mono.sampleRate });
+        if ((this.generations.get(id) ?? 0) === generation) {
+          this.audio.set(key, { channels: [mono.data], sampleRate: mono.sampleRate });
+        }
       }
     } catch {
       /* a broken sample stays silent; the rest of the bank plays */
@@ -489,7 +506,17 @@ class BankLibrary {
         label: `Enregistré — ${ref.name} (chargement, synthèse en attendant)`,
       };
     }
-    return { kind: 'enregistre', label: `Enregistré — ${ref.name}` };
+    // confiance du mapping automatique du preset, quand elle est
+    // connue et pas évidente (lot inst3) : un preset deviné à 40 %
+    // ne doit pas s'afficher comme un enregistré certain
+    const meta = ref.preset
+      ? this.manifests.get(ref.id)?.presets.find((x) => x.path === ref.preset)
+      : undefined;
+    const conf = meta?.confidence;
+    const suffix = conf !== undefined && conf < 0.9
+      ? ` (reconnu à ${Math.round(conf * 100)} %)`
+      : '';
+    return { kind: 'enregistre', label: `Enregistré — ${ref.name}${suffix}` };
   }
 
   /** The crew's view of what is installed. */
@@ -512,10 +539,38 @@ class BankLibrary {
       if (!presetPath) return null;
       return manifests.get(b.id)?.presets.find((x) => x.path === presetPath) ?? null;
     };
-    const scoreOf = (b: BankInfo, p: { preset?: string; program?: number; bank?: number; name?: string }): number => {
+    // familles rivales au même programme GM (lot inst-suite) : un
+    // balafon ne doit jamais répondre à une piste marimba (12), ni
+    // une mbira à une kalimba (108), même mieux échantillonné
+    const RIVALS: Record<string, string[]> = {
+      marimba: ['balafon'], balafon: ['marimba'],
+      kalimba: ['mbira', 'nyunga'], mbira: ['kalimba'], nyunga: ['kalimba'],
+      xylophone: ['balafon', 'marimba'],
+      // lot inst4 : familles au programme GM approché — un steelpan
+      // ne répond pas à un handpan (114), ni des tubular bells à un
+      // saron/gender/gong, ni une kalimba à une kora (108)
+      handpan: ['steelpan', 'steel drum', 'steeldrum'],
+      steelpan: ['handpan', 'hang'],
+      saron: ['tubular', 'glockenspiel'], gender: ['tubular', 'glockenspiel'],
+      gong: ['tubular', 'glockenspiel'],
+      kora: ['kalimba', 'mbira'], ngoni: ['koto', 'qanun'],
+      oud: ['banjo'], qanun: ['koto'], guzheng: ['koto'],
+      tanpura: ['sitar'], sitar: ['tanpura'],
+    };
+    const scoreOf = (
+      b: BankInfo,
+      p: { preset?: string; program?: number; bank?: number; name?: string },
+      prefer?: string[],
+    ): number => {
       const meta = metaOf(b, p.preset);
-      if (!meta) return 50;
-      let score = meta.articulation + (1 - (meta.confidence ?? 0.5)) * 40;
+      const label0 = `${p.name ?? ''} ${p.preset ?? ''}`.toLowerCase();
+      let nameScore = 0;
+      if (prefer?.length) {
+        if (prefer.some((t) => label0.includes(t))) nameScore -= 60;
+        else if (prefer.some((t) => (RIVALS[t] ?? []).some((r) => label0.includes(r)))) nameScore += 80;
+      }
+      if (!meta) return 50 + nameScore;
+      let score = meta.articulation + (1 - (meta.confidence ?? 0.5)) * 40 + nameScore;
       // à articulation/confiance égales, l'instrument le plus échantillonné
       // (zones = notes x vélocités x round-robin) sonne le moins faux
       score -= Math.min(12, Math.log2(Math.max(1, meta.zones)) * 1.5);
@@ -541,13 +596,14 @@ class BankLibrary {
     };
     const bestOf = (
       candidates: Array<{ b: BankInfo; p: BankInfo['presets'][number] }>,
+      prefer?: string[],
     ): BankRef | null => {
       if (!candidates.length) return null;
-      const sorted = [...candidates].sort((x, y) => scoreOf(x.b, x.p) - scoreOf(y.b, y.p));
+      const sorted = [...candidates].sort((x, y) => scoreOf(x.b, x.p, prefer) - scoreOf(y.b, y.p, prefer));
       return ref(sorted[0].b, sorted[0].p);
     };
     return {
-      program: (program) => {
+      program: (program, prefer) => {
         for (const bankWanted of [1, 0]) {
           const candidates: Array<{ b: BankInfo; p: BankInfo['presets'][number] }> = [];
           const uncertain: Array<{ b: BankInfo; p: BankInfo['presets'][number] }> = [];
@@ -559,26 +615,26 @@ class BankLibrary {
               else candidates.push({ b, p });
             }
           }
-          const best = bestOf(candidates);
+          const best = bestOf(candidates, prefer);
           if (best) return best;
           // aucun candidat sûr à cette banque : on essaie la suivante
           // (SF3) avant de se rabattre sur l'incertain SFZ
           if (bankWanted === 0) {
-            const fallback = bestOf(uncertain);
+            const fallback = bestOf(uncertain, prefer);
             if (fallback) return fallback;
           } else {
             // mémorise l'incertain pour après le tour SF3
             const sf3 = ordered.flatMap((b) =>
               b.presets.filter((p) => p.bank === 0 && p.program === program).map((p) => ({ b, p })));
             if (!sf3.length) {
-              const fallback = bestOf(uncertain);
+              const fallback = bestOf(uncertain, prefer);
               if (fallback) return fallback;
             }
           }
         }
         const any = ordered.flatMap((b) =>
           b.presets.filter((p) => p.program === program && p.bank < 120).map((p) => ({ b, p })));
-        return bestOf(any);
+        return bestOf(any, prefer);
       },
       kit: (programs) => {
         for (const program of programs) {

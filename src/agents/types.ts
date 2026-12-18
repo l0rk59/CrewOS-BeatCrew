@@ -42,8 +42,14 @@ export type RenderFn = (project: Project, opts: RenderOptions) => Promise<AudioD
 /** What an agent needs from the app while it works. */
 /** The SoundFont banks imported on the device, as the crew sees them. */
 export interface BankFinder {
-  /** an installed preset for a General MIDI program (melodic banks first) */
-  program(program: number): BankRef | null;
+  /**
+   * an installed preset for a General MIDI program (melodic banks
+   * first). `prefer` = mots du nom de la famille demandée : plusieurs
+   * familles partagent un programme GM (marimba/balafon = 12,
+   * kalimba/mbira = 108) et le finder ne doit pas servir l'une pour
+   * l'autre (lot inst-suite).
+   */
+  program(program: number, prefer?: string[]): BankRef | null;
   /** an installed drum kit, in order of preference (General MIDI kit programs), else any kit */
   kit(programs: number[]): BankRef | null;
   /** a preset by name, or "bank:program" */

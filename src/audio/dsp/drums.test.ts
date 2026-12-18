@@ -151,17 +151,21 @@ describe('drums — déterminisme et santé du rendu', () => {
     }
   });
 
-  it('tous les types × machines rendent un son fini, borné, non vide', () => {
-    const types: DrumType[] = [
-      'kick', 'kick808', 'snare', 'clap', 'snap', 'rim', 'hat', 'openhat', 'ride', 'crash',
-      'tom', 'conga', 'perc', 'cowbell', 'shaker', 'woodblock', 'bongo', 'tambourine', 'clave',
-      'triangle', 'riser', 'impact', 'darbuka-dum', 'darbuka-tek', 'darbuka-ka', 'tabla-dayan',
-      'tabla-bayan', 'djembe-bass', 'djembe-tone', 'djembe-slap', 'cajon-bass', 'cajon-slap',
-      'palmas', 'timbale', 'agogo', 'guiro', 'shekere', 'riq', 'conga-slap', 'conga-muted',
-    ];
-    const models: Array<DrumModel | undefined> = [undefined, 'analog', 'digital', 'acoustic', 'dusty', 'hard'];
-    for (const t of types) {
-      for (const m of models) {
+  // Lot fiab2 : éclaté par machine — un seul test de 240 rendus
+  // dépassait le timeout par défaut (30 s) sous charge parallèle
+  // (31,9 s murales, aucune assertion en échec). Même couverture,
+  // mêmes assertions, travail réparti entre workers.
+  const types: DrumType[] = [
+    'kick', 'kick808', 'snare', 'clap', 'snap', 'rim', 'hat', 'openhat', 'ride', 'crash',
+    'tom', 'conga', 'perc', 'cowbell', 'shaker', 'woodblock', 'bongo', 'tambourine', 'clave',
+    'triangle', 'riser', 'impact', 'darbuka-dum', 'darbuka-tek', 'darbuka-ka', 'tabla-dayan',
+    'tabla-bayan', 'djembe-bass', 'djembe-tone', 'djembe-slap', 'cajon-bass', 'cajon-slap',
+    'palmas', 'timbale', 'agogo', 'guiro', 'shekere', 'riq', 'conga-slap', 'conga-muted',
+  ];
+  const models: Array<DrumModel | undefined> = [undefined, 'analog', 'digital', 'acoustic', 'dusty', 'hard'];
+  for (const m of models) {
+    it(`tous les types × machine ${m ?? 'classic'} : fini, borné, non vide`, () => {
+      for (const t of types) {
         const x = renderDrum(base(t, m), SR);
         expect(x.length, `${t}/${m}`).toBeGreaterThan(200);
         let peak = 0;
@@ -174,8 +178,8 @@ describe('drums — déterminisme et santé du rendu', () => {
         expect(peak, `${t}/${m}`).toBeGreaterThan(0.05);
         expect(peak, `${t}/${m}`).toBeLessThanOrEqual(0.96);
       }
-    }
-  });
+    });
+  }
 
   it('les percussions du monde changent de couleur selon la machine', () => {
     // avant : analog/digital/hard retombaient sur le rendu classic identique
