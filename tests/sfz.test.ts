@@ -121,7 +121,7 @@ describe('parseur SFZ', () => {
     // Essentiel = SF3 seul ; Monde = cœur de beat (~2,7 Go avec
     // violoncelle/sax/guitare électrique vérifiés lot inst2, pas VCSL) ;
     // Complet = Monde + VCSL seul (pas VSCO2 + VCSL) + kits restants
-    expect(tierBytes('essentiel')).toBeLessThan(520e6); // SF3 + nylon + e-pianos + steelpan + lames VCSL 1+2 ~386 Mo (lot inst4), toujours < 0,5 Go
+    expect(tierBytes('essentiel')).toBeLessThan(560e6); // + accordéon/piano droit FreePats (lot inst7), ~527 Mo mesurés
     expect(tierBytes('monde')).toBeGreaterThan(2.4e9);
     expect(tierBytes('monde')).toBeLessThan(3.3e9);
     expect(tierBytes('complet')).toBeGreaterThan(13.5e9);

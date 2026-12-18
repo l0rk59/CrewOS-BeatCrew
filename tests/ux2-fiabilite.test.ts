@@ -96,7 +96,7 @@ describe('bannières et débordements', () => {
     expect(css).toMatch(/\.unified-bottom-nav button\{[^}]*min-height:56px/);
   });
   it('pilule « crew au travail » bornée au viewport', () => {
-    expect(read('src/ui/styles.css')).toMatch(/\.busy \{[^}]*max-width: calc\(100vw - 24px\)/);
+    expect(read('src/ui/studio.css')).toMatch(/\.busy \{[^}]*max-width: calc\(100vw - 24px\)/);
   });
   it('résultats de recherche : libellés longs contenus dans la liste', () => {
     expect(css).toMatch(/\.unified-hits button\{[^}]*overflow-wrap:anywhere/);
