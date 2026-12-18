@@ -81,8 +81,41 @@ const worldVector = (b: WorldBlueprint) => vec(
     / Math.max(1, b.rhythm.cycleSteps / 16),
 );
 
+/**
+ * Score goût-caractéristiques (libre3) : proximité noyau aux
+ * exemplaires gardés moins jetés quand ils existent — un goût
+ * bimodal/milieu, invisible pour le centroïde (mesuré : plans
+ * inchangés, centroïde au milieu rejeté), penche enfin vers ses
+ * pôles. σ = 0,7 sur l'espace rewardVector ; force bornée par le
+ * poids de récence total (1 verdict penche à peine, 6+ à pleine
+ * dose). Sans exemplaires : centroïde historique en repli.
+ */
+function tasteScore(v: number[], t: NonNullable<FreeSteer['taste']>): number {
+  const ex = t.exemplars;
+  if (ex && (ex.liked.length || ex.disliked.length)) {
+    const kernel = (pts: Array<{ x: number[]; w: number }>) => {
+      const totalW = pts.reduce((a, p) => a + p.w, 0);
+      if (!totalW) return 0;
+      let sum = 0;
+      for (const p of pts) {
+        let d2 = 0;
+        for (let i = 0; i < 5; i++) d2 += (v[i] - (p.x[i] ?? 0)) ** 2;
+        sum += p.w * Math.exp(-d2 / 0.98);
+      }
+      return (sum / totalW) * Math.min(1, totalW / 6);
+    };
+    return clamp((kernel(ex.liked) - kernel(ex.disliked)) * 1.9, -0.95, 0.95);
+  }
+  let dot = 0;
+  for (let i = 0; i < 6; i++) dot += v[i] * ((t.liked?.[i] ?? 0) - (t.disliked?.[i] ?? 0));
+  return clamp(dot * 0.65, -0.9, 0.9);
+}
+
 /** Poids borné : humeur pilotée, goût-caractéristiques, exploration, rotation. */
-function weight(id: string, v: number[], moods: string[], energy01: number, steer: FreeSteer): number {
+function weight(
+  kind: FreeSource['kind'], id: string, v: number[], moods: string[],
+  energy01: number, steer: FreeSteer,
+): number {
   let w = 1;
   if (steer.mood) {
     w *= moods.includes(steer.mood) ? 2.2
@@ -92,13 +125,29 @@ function weight(id: string, v: number[], moods: string[], energy01: number, stee
   }
   const t = steer.taste;
   if (t) {
-    let dot = 0;
-    for (let i = 0; i < 6; i++) dot += v[i] * ((t.liked?.[i] ?? 0) - (t.disliked?.[i] ?? 0));
-    w *= Math.exp(clamp(dot * 0.5, -0.7, 0.7)
-      + clamp((t.labels?.[id] ?? 0) * 0.35, -1.1, 1.1))
-      * (1 + Math.min(10, t.affinities?.[id] ?? 0) * 0.04)
-      * (1 + 0.35 / Math.sqrt(1 + (t.seen?.[id] ?? 0)))
-      * (t.avoid?.includes(id) ? 0.1 : 1);
+    // Lookup namespacé par type (libre3 : amapiano genre ≠ monde),
+    // repli id nu pour les anciens verdicts/affinités/étiquettes.
+    const key = `${kind}:${id}`;
+    const look = (rec?: Record<string, number>) => rec?.[key] ?? rec?.[id] ?? 0;
+    const listed = (xs?: string[]) => !!xs && (xs.includes(key) || xs.includes(id));
+    // Caractéristiques devant, étiquette secondaire (libre2 : avant,
+    // l'étiquette ±1,1 écrasait le centroïde ±0,7 — l'inverse du cap
+    // « ce sont les caractéristiques qui pèsent »).
+    // Humeur apprise (ent-fiab) : les sources qui PEUVENT porter une
+    // humeur gardée montent, celles limitées aux humeurs jetées
+    // descendent — moyenne softmax des scores, bornée. Avant, le
+    // goût d'humeur ne pesait que sur le tirage final de l'humeur,
+    // jamais sur le choix des sources. Sans humeur déclarée (monde),
+    // neutre : on n'invente pas.
+    if (moods.length && t.moods) {
+      w *= moods.reduce((acc, m) => acc
+        + Math.exp(clamp((t.moods?.[m] ?? 0) * 0.3, -1.2, 1.2)), 0) / moods.length;
+    }
+    w *= Math.exp(tasteScore(v, t)
+      + clamp(look(t.labels) * 0.22, -0.65, 0.65))
+      * (1 + Math.min(10, look(t.affinities)) * 0.04)
+      * (1 + 0.35 / Math.sqrt(1 + look(t.seen)))
+      * (listed(t.avoid) ? 0.08 : listed(t.recent) ? 0.55 : 1);
   }
   return Math.max(0.02, w);
 }
@@ -108,13 +157,24 @@ export function planFree(seed: number, steer: FreeSteer): FreePlan {
   const pick = <T,>(items: T[], w: (x: T) => number) =>
     rng.weighted(items.map((x) => [x, w(x)] as const));
   const genreW = (g: GenreProfile) =>
-    weight(g.id, genreVector(g), g.moods, clamp(mid(g.bpm) / 180), steer);
-  const pickGenre = (exclude?: GenreId) =>
+    weight('genre', g.id, genreVector(g), g.moods, clamp(mid(g.bpm) / 180), steer);
+  // Cohérence du mélange (libre2) : diversité de famille conservée,
+  // mais un partenaire à 90 BPM / swing opposé de l'ancre produit un
+  // profil effectif incohérent (mesuré avant : 12,5 % des fusions à
+  // écart BPM > 60, p90 = 61). Pénalité douce bornée : les fusions
+  // lointaines restent possibles, juste moins probables.
+  const coherence = (aBpm: number, aSwing: number, g: GenreProfile) => Math.max(0.18,
+    Math.exp(-(((mid(g.bpm) - aBpm) / 55) ** 2) * 0.9
+      - (((mid(g.swing) - aSwing) / 14) ** 2) * 0.5));
+  const pickGenre = (exclude?: GenreId, near?: { bpm: number; swing: number }) =>
     pick(GENRES.filter((g) => g.id !== exclude), (g) => genreW(g)
-      * (exclude ? familyOfGenre(g.id) !== familyOfGenre(exclude) ? 1.5 : 0.7 : 1));
+      * (exclude ? familyOfGenre(g.id) !== familyOfGenre(exclude) ? 1.5 : 0.7 : 1)
+      * (exclude
+        ? coherence(mid(genreById(exclude).bpm), mid(genreById(exclude).swing), g)
+        : near ? coherence(near.bpm, near.swing, g) : 1));
   const pickSub = (ofGenre?: GenreId) =>
     pick(SUBGENRES.filter((s) => !ofGenre || s.genre === ofGenre), (s) =>
-      weight(s.id, subVector(s), [s.mood], clamp(mid(genreById(s.genre).bpm) / 180), steer));
+      weight('subgenre', s.id, subVector(s), [s.mood], clamp(mid(genreById(s.genre).bpm) / 180), steer));
 
   // Modes : 0 fusion genre×genre, 1 monde×genre, 2 sous-genre, 3 pur.
   const mode = rng.weighted([[0, 0.42], [1, 0.26], [2, 0.2], [3, 0.12]] as const);
@@ -150,8 +210,9 @@ export function planFree(seed: number, steer: FreeSteer): FreePlan {
     add('genre', anchor.id, 0.3);
   } else if (mode === 1) {
     blueprint = pick(WORLD_BLUEPRINTS_DEEP, (b) =>
-      weight(b.id, worldVector(b), [], mid(b.energy), steer));
-    anchor = pickGenre();
+      weight('world', b.id, worldVector(b), [], mid(b.energy), steer));
+    anchor = pickGenre(undefined,
+      { bpm: mid(blueprint.bpm), swing: blueprint.rhythm.swing * 100 });
     overlay(0.35);
     const mix = r2(rng.float(0.45, 0.85));
     fusion = { worldBlueprintId: blueprint.id, mix };
@@ -176,20 +237,29 @@ export function planFree(seed: number, steer: FreeSteer): FreePlan {
     (m) => Math.exp(clamp((steer.taste?.moods?.[m] ?? 0) * 0.45, -1.4, 1.4)),
   );
   const moodShift = CALM.has(mood) ? -1 : mood === 'neutre' ? 0 : 1;
-  const energy = clamp(steer.energy + rng.float(-0.13, 0.13) + moodShift * 0.08, 0.25, 0.9);
-  const complexity = clamp(steer.complexity + rng.float(-0.13, 0.13), 0.25, 0.9);
+  // Jitter élargi (libre2) : la complexité des plans avait un écart-
+  // type de 0,076 seulement — diversité d'étiquettes, pas de matière.
+  const energy = clamp(steer.energy + rng.float(-0.16, 0.16) + moodShift * 0.08, 0.22, 0.92);
+  const complexity = clamp(steer.complexity + rng.float(-0.18, 0.18), 0.22, 0.92);
   const tempoBias = clamp(
     (steer.tempo === 'lent' ? -0.85 : steer.tempo === 'rapide' ? 0.85 : rng.float(-0.45, 0.45))
     + moodShift * 0.15, -1, 1);
   const bpmFeel = blueprint ? mid(blueprint.bpm) : mid(profile.bpm) * (1 + tempoBias * 0.12);
   const tempoWord = ['lent', 'posé', 'vif', 'rapide'][bpmFeel < 85 ? 0 : bpmFeel < 112 ? 1 : bpmFeel < 140 ? 2 : 3];
+  // Parts affichées/stockées = 100 % exactement (arrondis r2 par
+  // source : somme mesurée jusqu'à 1,01 — un chiffre faux de plus).
+  const residual = r2(1 - sources.reduce((a, s) => a + s.share, 0));
+  if (residual && sources.length) {
+    const biggest = sources.reduce((a, s) => (s.share > a.share ? s : a), sources[0]);
+    biggest.share = r2(biggest.share + residual);
+  }
   return {
     sources, anchorGenre: anchor.id,
     subgenre: sub?.id, subgenreIntensity: sub ? intensity : undefined,
     fusion, worldBlueprintId: blueprint?.id,
     mood, energy: r2(energy), complexity: r2(complexity), tempoBias: r2(tempoBias),
     label: `libre — ${mood}, ${tempoWord}`,
-    detail: `Mélange interne : ${sources.map((s) => `${s.id} ${Math.round(s.share * 100)} %`).join(' · ')}`
+    detail: `Mélange interne : ${sources.map((s) => `${s.id}${s.kind === 'world' ? ' (monde)' : ''} ${Math.round(s.share * 100)} %`).join(' · ')}`
       + `${steer.mood || steer.tempo ? ` — piloté (${[steer.mood, steer.tempo].filter(Boolean).join(', ')})` : ' — aucun genre imposé'}.`,
     profile,
   };

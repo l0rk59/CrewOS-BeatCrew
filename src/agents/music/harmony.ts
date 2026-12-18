@@ -12,6 +12,10 @@ import { moodScales } from '../genres';
 export function chooseKey(
   genre: GenreProfile, mood: string, rng: Rng, override?: Partial<KeySignature>,
   scaleFamily?: 'minor' | 'major' | 'balanced',
+  // Goût de gamme libre (ent-fiab) : scores signés garder/jeter +
+  // gammes entendues. Borné, jamais contre une tonalité imposée
+  // (override) ni la famille du sous-genre réglé.
+  tasteScales?: { scores?: Record<string, number>; seen?: Record<string, number> },
 ): KeySignature {
   const weights = new Map<ScaleName, number>();
   for (const [s, w] of genre.scales) weights.set(s, (weights.get(s) ?? 0) + w * 2);
@@ -37,6 +41,15 @@ export function chooseKey(
   } else if (scaleFamily === 'balanced') {
     if (![...weights.keys()].some((s) => !isMinorish(s))) weights.set('major', 3);
     for (const [s, w] of weights) if (!isMinorish(s)) weights.set(s, Math.max(w, 2.5));
+  }
+  if (tasteScales && !override?.scale) {
+    for (const [s, w] of weights) {
+      const score = tasteScales.scores?.[s] ?? 0;
+      const seen = tasteScales.seen?.[s] ?? 0;
+      // penchant borné ±~2,5× + exploration des gammes peu entendues
+      weights.set(s, w * Math.exp(Math.max(-0.9, Math.min(0.9, score * 0.22)))
+        * (1 + 0.3 / Math.sqrt(1 + seen)));
+    }
   }
   const scale = override?.scale ?? rng.weighted([...weights.entries()]);
   const root = override?.root ?? rng.int(0, 11);
