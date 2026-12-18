@@ -77,3 +77,11 @@ d'AcousticRoom, pas de ChallengeRoom, pas de Marketplace CrewOS.
 
 ## THE Brain v3 — routage local/cluster/cloud
 THE Brain v3 choisit entre local intégré, modèle local CrewModel Runtime, CrewMesh PC+Android, cloud gratuit configuré et import manuel selon qualité, coût, latence, licence, confidentialité, batterie et thermique. Les données personnelles ne partent pas au cloud. Les effets en mode auto/assisté/manuel gardent leurs verrous : aucun routage ni agent ne peut écraser un paramètre verrouillé par Lorenzo. Voir `docs/REALISTIC_CLOUD_RUNTIME_CLUSTER.md` et `docs/COMPLETENESS_AUDIT.md`.
+
+## Lot cerveau 2026-12-17 — délibération, mémoire épisodique, anticipation
+
+Délibération multi-hypothèses + débat des rôles avant chaque production,
+mémoire épisodique décision → verdict avec calibration Brier/ECE, profil
+explicite corrigeable, anticipation idle bornée et harnais « QI musical »
+honnête (avant/après mêmes graines, mutants, erreurs plantées) :
+voir `docs/CERVEAU-QI-MUSICAL.md`. Aucun QI humain revendiqué.

@@ -7,8 +7,8 @@
 | Élément | Licence | Conséquence |
 |---|---|---|
 | Code de BeatCrew | MIT (`package.json`) | À confirmer si l'app devient commerciale : une licence propriétaire est possible pour les versions payantes |
-| React, React DOM, scheduler, Zustand, Immer, fflate, zod, standardwebhooks, @stablelib/base64 | MIT | Copyrights et textes de licence dans les notices |
-| SDK Anthropic (`@anthropic-ai/sdk`), `@opentelemetry/api` | **Apache-2.0** | Texte de la licence fourni avec l'app ; pas de fichier NOTICE dans ces paquets |
+| React, React DOM, scheduler, Zustand, Immer, fflate, @stablelib/base64 | MIT | Copyrights et textes de licence dans les notices |
+| Client API Anthropic | Code interne (`src/agents/claude/client.ts`, lot E marge bundle : le SDK `@anthropic-ai/sdk` n'est plus embarqué) | Aucune licence tierce ; l'usage de l'API reste soumis aux conditions d'Anthropic et à la clé de l'utilisateur |
 | Capacitor (core, filesystem, share) | MIT ; `@capacitor/synapse` : ISC | idem |
 | `fast-sha256` | Unlicense (domaine public) | Rien d'obligatoire, cité par courtoisie |
 | Encodeur MP3 LAME (`@breezystack/lamejs` 1.2.7) | **LGPL-3.0** | Utilisé sans modification et chargé comme un fichier séparé (`assets/lamejs-*.js`), remplaçable par une autre version, comme le recommande l'équipe de LAME. Les notices citent LAME (lame.sourceforge.io), donnent le lien vers son code source et contiennent les textes complets de la GNU LGPL 3.0 et de la GNU GPL 3.0 (dossier `licenses/`). Le reste de l'app garde sa propre licence |
