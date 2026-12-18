@@ -12,7 +12,7 @@
  * contexte et provenance, pas des presets décoratifs.
  */
 
-import { clamp, round2 as r2 } from '../../core/util';
+import { clamp, hash32, round2 as r2 } from '../../core/util';
 export interface ScaleSystem {
   name: string;
   /** Degrés en cents depuis la tonique (1200 = octave). Microtons inclus. */
@@ -108,22 +108,47 @@ const S = (name: string, bars: number, tension: number, density: number, element
 const I = (role: string, articulation: string, register: [number, number], pan: number): InstrumentSpec =>
   ({ role, articulation, register, pan, licenceNote: 'synthèse/modélisation interne ou multisample licencié vérifié' });
 
+// Fabriques positionnelles des sous-systèmes de blueprint (marge bundle,
+// lot E vague infinité) : les mêmes clés répétées 16 fois coûtaient
+// ~9 Ko de bundle. Ordre des paramètres = ordre des champs des
+// interfaces ci-dessus ; un objet final optionnel porte les champs
+// rares (ascending/descending, rootCents). Valeurs inchangées,
+// équivalence vérifiée par snapshot JSON avant/après.
+const SC = (name: string, cents: number[], droneDegrees: number[], intonation: string, extra?: Partial<ScaleSystem>): ScaleSystem =>
+  ({ name, cents, droneDegrees, intonation, ...extra });
+const RH = (name: string, cycleSteps: number, stepsPerBar: number, accents: number[], swing: number, humanizeMs: number, layers: RhythmLayer[]): RhythmCycle =>
+  ({ name, cycleSteps, stepsPerBar, accents, swing, humanizeMs, layers });
+const VO = (spacing: HarmonySystem['voicing']['spacing'], maxLeapSemitones: number, register: [number, number]): HarmonySystem['voicing'] =>
+  ({ spacing, maxLeapSemitones, register });
+const HA = (progression: number[], qualities: string[], extensions: number[][], voicing: HarmonySystem['voicing'], pedal: boolean, cadence: string, extra?: Partial<HarmonySystem>): HarmonySystem =>
+  ({ progression, qualities, extensions, voicing, pedal, cadence, ...extra });
+const ME = (motifContour: number[], phraseBars: number, callResponse: boolean, density: number, register: [number, number], ornaments: string[], ornamentProbability: number, leapProbability: number): MelodySystem =>
+  ({ motifContour, phraseBars, callResponse, density, register, ornaments, ornamentProbability, leapProbability });
+const BA = (patternSteps: number[], octave: number, glideProbability: number, fifthProbability: number, articulation: string, monoBelowHz: number): BassSystem =>
+  ({ patternSteps, octave, glideProbability, fifthProbability, articulation, monoBelowHz });
+const CO = (thresholdDb: number, ratio: number, attackMs: number, releaseBeats: number): MixPalette['compression'] =>
+  ({ thresholdDb, ratio, attackMs, releaseBeats });
+const MX = (reverbMix: number, reverbDecaySec: number, preDelayMs: number, delayDivision: number, delayFeedback: number, delayMix: number, chorusMix: number, saturationDrive: number, compression: MixPalette['compression'], width: number, monoBelowHz: number, lowCutHz: number, presenceDb: number, airDb: number, sidechainDb: number, loudnessTargetLufsApprox: number, ceilingDbtpApprox: number): MixPalette =>
+  ({ reverbMix, reverbDecaySec, preDelayMs, delayDivision, delayFeedback, delayMix, chorusMix, saturationDrive, compression, width, monoBelowHz, lowCutHz, presenceDb, airDb, sidechainDb, loudnessTargetLufsApprox, ceilingDbtpApprox });
+const QC = (maxPeakDbtpApprox: number, minCrestDb: number, maxDcOffset: number, correlationMin: number): WorldBlueprint['qc'] =>
+  ({ maxPeakDbtpApprox, minCrestDb, maxDcOffset, correlationMin });
+
 export const WORLD_BLUEPRINTS_DEEP: WorldBlueprint[] = [
   {
     id: 'piano-nuit', name: 'Piano de nuit mélancolique', culture: 'Rap FR mélancolique (traits abstraits, aucune copie)',
     context: 'Ballade urbaine nocturne, espace pour une voix au centre.',
     bpm: [72, 86], energy: [0.3, 0.55],
-    scale: { name: 'mineur naturel / dorien doux', cents: [0, 200, 300, 500, 700, 900, 1000], droneDegrees: [0, 4], intonation: '12-TET, sixte dorienne occasionnelle' },
-    rhythm: { name: 'half-time espacé', cycleSteps: 32, stepsPerBar: 16, accents: [0, 8, 16, 24], swing: 0.56, humanizeMs: 9, layers: [
+    scale: SC('mineur naturel / dorien doux', [0, 200, 300, 500, 700, 900, 1000], [0, 4], '12-TET, sixte dorienne occasionnelle'),
+    rhythm: RH('half-time espacé', 32, 16, [0, 8, 16, 24], 0.56, 9, [
       L('kick', [0, 10, 16, 26], [96, 118], 0.96, 'rond, attaque douce'), L('snare', [8, 24], [92, 108], 0.98, 'sec, layer clap léger'),
-      L('hat', [0, 4, 8, 12, 16, 20, 24, 28, 30], [34, 58], 0.9, 'fermé, ghost entre temps'), L('perc', [6, 22], [30, 46], 0.55, 'shaker feutré')] },
-    harmony: { progression: [0, 5, 2, 6], qualities: ['m9', 'maj7', 'maj7', '6'], extensions: [[14], [11], [11], [9]], voicing: { spacing: 'open', maxLeapSemitones: 4, register: [48, 72] }, pedal: true, cadence: 'VI–VII–i suspendue' },
-    melody: { motifContour: [0, 2, 1, -1, 0], phraseBars: 4, callResponse: true, density: 0.34, register: [62, 79], ornaments: ['appoggiature', 'retard'], ornamentProbability: 0.18, leapProbability: 0.12 },
-    bass: { patternSteps: [0, 10, 16, 26], octave: 1, glideProbability: 0.22, fifthProbability: 0.16, articulation: '808 ronde longue, decay 1.8 s', monoBelowHz: 120 },
+      L('hat', [0, 4, 8, 12, 16, 20, 24, 28, 30], [34, 58], 0.9, 'fermé, ghost entre temps'), L('perc', [6, 22], [30, 46], 0.55, 'shaker feutré')]),
+    harmony: HA([0, 5, 2, 6], ['m9', 'maj7', 'maj7', '6'], [[14], [11], [11], [9]], VO('open', 4, [48, 72]), true, 'VI–VII–i suspendue'),
+    melody: ME([0, 2, 1, -1, 0], 4, true, 0.34, [62, 79], ['appoggiature', 'retard'], 0.18, 0.12),
+    bass: BA([0, 10, 16, 26], 1, 0.22, 0.16, '808 ronde longue, decay 1.8 s', 120),
     instruments: [I('piano feutré', 'velours, pédale partielle', [45, 84], -0.08), I('cordes lointaines', 'legato lent', [55, 84], 0.25), I('texture pluie/vinyle', 'bruit filtré bas niveau', [0, 0], 0)],
     arrangement: [S('intro piano', 4, 0.25, 0.25, ['piano', 'texture'], 'entrée douce'), S('couplet', 8, 0.45, 0.5, ['drums', '808', 'piano'], 'kick filtré'), S('montée', 4, 0.68, 0.7, ['cordes', 'hats ouverts'], 'riser cordes'), S('drop sobre', 8, 0.8, 0.85, ['plein', 'contre-mélodie'], 'silence 1/2 temps'), S('pont', 4, 0.35, 0.3, ['piano fragmenté'], 'coupure drums'), S('outro', 4, 0.2, 0.22, ['piano', 'queue reverb'], 'fondu')],
-    mix: { reverbMix: 0.3, reverbDecaySec: 3.1, preDelayMs: 38, delayDivision: 0.75, delayFeedback: 0.36, delayMix: 0.18, chorusMix: 0.12, saturationDrive: 0.18, compression: { thresholdDb: -15, ratio: 2.2, attackMs: 22, releaseBeats: 0.5 }, width: 0.88, monoBelowHz: 130, lowCutHz: 26, presenceDb: 0.7, airDb: 1.1, sidechainDb: -4, loudnessTargetLufsApprox: -14, ceilingDbtpApprox: -1 },
-    qc: { maxPeakDbtpApprox: -1, minCrestDb: 8, maxDcOffset: 0.01, correlationMin: 0.3 },
+    mix: MX(0.3, 3.1, 38, 0.75, 0.36, 0.18, 0.12, 0.18, CO(-15, 2.2, 22, 0.5), 0.88, 130, 26, 0.7, 1.1, -4, -14, -1),
+    qc: QC(-1, 8, 0.01, 0.3),
     avoid: ['copie de mélodie connue', '808 qui masque le kick', 'reverb qui noie la voix'],
     sources: ['système tonal occidental mineur, pratique beatmaking contemporaine'],
   },
@@ -131,17 +156,17 @@ export const WORLD_BLUEPRINTS_DEEP: WorldBlueprint[] = [
     id: 'guitare-cloud', name: 'Guitare cloud introspective', culture: 'Cloud rap / pop mélodique mondiale',
     context: 'Arpèges aérés, émotion suspendue, hook mélodique.',
     bpm: [80, 96], energy: [0.35, 0.6],
-    scale: { name: 'mineur avec sixte majeure', cents: [0, 200, 300, 500, 700, 900, 1000], droneDegrees: [0], intonation: '12-TET' },
-    rhythm: { name: 'arpège 16e + batterie aérée', cycleSteps: 32, stepsPerBar: 16, accents: [0, 8, 16, 24], swing: 0.53, humanizeMs: 12, layers: [
+    scale: SC('mineur avec sixte majeure', [0, 200, 300, 500, 700, 900, 1000], [0], '12-TET'),
+    rhythm: RH('arpège 16e + batterie aérée', 32, 16, [0, 8, 16, 24], 0.53, 12, [
       L('kick', [0, 8, 16, 24, 27], [88, 110], 0.94, 'souple'), L('snare', [8, 24], [84, 100], 0.97, 'layer rimshot'),
-      L('hat', [2, 6, 10, 14, 18, 22, 26, 30], [30, 52], 0.88, 'ouvert léger'), L('shaker', [0, 4, 8, 12, 16, 20, 24, 28], [26, 44], 0.8, 'organique')] },
-    harmony: { progression: [0, 6, 5, 6], qualities: ['m9', 'maj9', 'maj7', 'maj9'], extensions: [[14], [14], [11], [14]], voicing: { spacing: 'open', maxLeapSemitones: 3, register: [50, 74] }, pedal: false, cadence: 'VII–i douce' },
-    melody: { motifContour: [0, 1, 2, 1, 0, -1], phraseBars: 2, callResponse: true, density: 0.46, register: [64, 81], ornaments: ['slide guitare', 'harmonique'], ornamentProbability: 0.22, leapProbability: 0.18 },
-    bass: { patternSteps: [0, 8, 16, 24], octave: 1, glideProbability: 0.3, fifthProbability: 0.28, articulation: 'sub douce mélodique', monoBelowHz: 110 },
+      L('hat', [2, 6, 10, 14, 18, 22, 26, 30], [30, 52], 0.88, 'ouvert léger'), L('shaker', [0, 4, 8, 12, 16, 20, 24, 28], [26, 44], 0.8, 'organique')]),
+    harmony: HA([0, 6, 5, 6], ['m9', 'maj9', 'maj7', 'maj9'], [[14], [14], [11], [14]], VO('open', 3, [50, 74]), false, 'VII–i douce'),
+    melody: ME([0, 1, 2, 1, 0, -1], 2, true, 0.46, [64, 81], ['slide guitare', 'harmonique'], 0.22, 0.18),
+    bass: BA([0, 8, 16, 24], 1, 0.3, 0.28, 'sub douce mélodique', 110),
     instruments: [I('guitare nylon/clean', 'arpège doigté, slides', [45, 79], -0.15), I('pad brumeux', 'attaque lente', [55, 84], 0.2), I('shaker', 'main', [0, 0], 0.3)],
     arrangement: [S('arpège intro', 4, 0.3, 0.35, ['guitare', 'pad'], 'fade-in'), S('batterie progressive', 8, 0.55, 0.6, ['drums', 'basse'], 'hats d’abord'), S('refrain élargi', 8, 0.82, 0.85, ['plein', 'harmonies'], 'ouverture filtre'), S('break guitare', 4, 0.4, 0.35, ['guitare seule'], 'coupure'), S('final', 8, 0.85, 0.9, ['plein', 'contre-chant'], 'riser doux')],
-    mix: { reverbMix: 0.34, reverbDecaySec: 3.6, preDelayMs: 44, delayDivision: 0.75, delayFeedback: 0.44, delayMix: 0.24, chorusMix: 0.24, saturationDrive: 0.14, compression: { thresholdDb: -16, ratio: 2, attackMs: 26, releaseBeats: 0.75 }, width: 0.95, monoBelowHz: 120, lowCutHz: 24, presenceDb: 0.5, airDb: 1.6, sidechainDb: -3, loudnessTargetLufsApprox: -14, ceilingDbtpApprox: -1 },
-    qc: { maxPeakDbtpApprox: -1, minCrestDb: 9, maxDcOffset: 0.01, correlationMin: 0.25 },
+    mix: MX(0.34, 3.6, 44, 0.75, 0.44, 0.24, 0.24, 0.14, CO(-16, 2, 26, 0.75), 0.95, 120, 24, 0.5, 1.6, -3, -14, -1),
+    qc: QC(-1, 9, 0.01, 0.25),
     avoid: ['arpège trop quantifié', 'delay sur les temps forts', 'stéréo excessive basse'],
     sources: ['pratique cloud/pop contemporaine'],
   },
@@ -149,17 +174,17 @@ export const WORLD_BLUEPRINTS_DEEP: WorldBlueprint[] = [
     id: 'drill-sombre', name: 'Drill sombre cinématique', culture: 'Drill UK/NY et rap FR sombre (traits abstraits)',
     context: 'Tension, silences dramatiques, 808 glissante accordée.',
     bpm: [138, 146], energy: [0.7, 0.92],
-    scale: { name: 'mineur phrygien occasionnel', cents: [0, 100, 300, 500, 700, 800, 1000], droneDegrees: [0], intonation: '12-TET, seconde mineure de tension' },
-    rhythm: { name: 'drill syncopé', cycleSteps: 32, stepsPerBar: 16, accents: [0, 12, 16, 28], swing: 0.51, humanizeMs: 5, layers: [
+    scale: SC('mineur phrygien occasionnel', [0, 100, 300, 500, 700, 800, 1000], [0], '12-TET, seconde mineure de tension'),
+    rhythm: RH('drill syncopé', 32, 16, [0, 12, 16, 28], 0.51, 5, [
       L('kick', [0, 7, 10, 16, 22, 26], [104, 127], 0.97, 'sec, syncopé'), L('snare', [12, 28], [100, 120], 0.99, 'claquant décalé'),
-      L('hat', [0, 2, 4, 6, 8, 10, 12, 14, 16, 18, 20, 22, 24, 26, 28, 30, 31], [36, 72], 0.94, 'rolls ternaires occasionnels'), L('perc', [5, 21], [34, 52], 0.6, 'rim sec')] },
-    harmony: { progression: [0, 0, 5, 0], qualities: ['m', 'm', 'maj', 'm'], extensions: [[], [], [11], []], voicing: { spacing: 'close', maxLeapSemitones: 5, register: [52, 76] }, pedal: true, cadence: 'pédale tonique tendue' },
-    melody: { motifContour: [0, -1, 0, 2, 1], phraseBars: 2, callResponse: false, density: 0.4, register: [66, 84], ornaments: ['staccato cordes', 'cloche'], ornamentProbability: 0.15, leapProbability: 0.24 },
-    bass: { patternSteps: [0, 6, 10, 14, 16, 22, 26, 30], octave: 1, glideProbability: 0.68, fifthProbability: 0.2, articulation: '808 glissante, portamento 60-120 ms', monoBelowHz: 140 },
+      L('hat', [0, 2, 4, 6, 8, 10, 12, 14, 16, 18, 20, 22, 24, 26, 28, 30, 31], [36, 72], 0.94, 'rolls ternaires occasionnels'), L('perc', [5, 21], [34, 52], 0.6, 'rim sec')]),
+    harmony: HA([0, 0, 5, 0], ['m', 'm', 'maj', 'm'], [[], [], [11], []], VO('close', 5, [52, 76]), true, 'pédale tonique tendue'),
+    melody: ME([0, -1, 0, 2, 1], 2, false, 0.4, [66, 84], ['staccato cordes', 'cloche'], 0.15, 0.24),
+    bass: BA([0, 6, 10, 14, 16, 22, 26, 30], 1, 0.68, 0.2, '808 glissante, portamento 60-120 ms', 140),
     instruments: [I('cordes staccato', 'spiccato', [55, 88], -0.2), I('cloche sombre', 'attaque dure decay long', [60, 84], 0.2), I('drums secs', 'transitoires nets', [0, 0], 0)],
     arrangement: [S('tension intro', 4, 0.55, 0.4, ['cordes', 'cloche'], 'montée filtre'), S('drop', 8, 0.95, 0.95, ['plein'], 'silence avant drop'), S('couplet', 8, 0.8, 0.8, ['drums', '808'], 'variation hats'), S('coupure', 2, 0.3, 0.2, ['cloche seule'], 'stop net'), S('drop varié', 8, 0.97, 1, ['plein', 'rolls'], 'impact'), S('outro', 4, 0.4, 0.35, ['cordes'], 'fondu')],
-    mix: { reverbMix: 0.16, reverbDecaySec: 1.6, preDelayMs: 24, delayDivision: 0.5, delayFeedback: 0.28, delayMix: 0.12, chorusMix: 0.05, saturationDrive: 0.34, compression: { thresholdDb: -13, ratio: 3, attackMs: 12, releaseBeats: 0.35 }, width: 0.82, monoBelowHz: 150, lowCutHz: 28, presenceDb: 1.4, airDb: 0.7, sidechainDb: -6, loudnessTargetLufsApprox: -11, ceilingDbtpApprox: -1 },
-    qc: { maxPeakDbtpApprox: -1, minCrestDb: 6, maxDcOffset: 0.01, correlationMin: 0.35 },
+    mix: MX(0.16, 1.6, 24, 0.5, 0.28, 0.12, 0.05, 0.34, CO(-13, 3, 12, 0.35), 0.82, 150, 28, 1.4, 0.7, -6, -11, -1),
+    qc: QC(-1, 6, 0.01, 0.35),
     avoid: ['808 hors tonalité', 'hats fatigants aigus', 'densité sans respiration'],
     sources: ['pratique drill contemporaine'],
   },
@@ -167,18 +192,18 @@ export const WORLD_BLUEPRINTS_DEEP: WorldBlueprint[] = [
     id: 'afrobeat', name: 'Afrobeat / amapiano', culture: 'Afrique de l’Ouest et Afrique du Sud',
     context: 'Groove collectif, polyrhythmie, réponses cuivres/guitares, log drum.',
     bpm: [102, 116], energy: [0.62, 0.88],
-    scale: { name: 'majeur / mixolydien', cents: [0, 200, 400, 500, 700, 900, 1000], droneDegrees: [0, 4], intonation: '12-TET, septième mineure funk' },
-    rhythm: { name: 'polyrhythmie 3+2 sur 16 pas', cycleSteps: 32, stepsPerBar: 16, accents: [0, 6, 12, 16, 22, 28], swing: 0.54, humanizeMs: 10, layers: [
+    scale: SC('majeur / mixolydien', [0, 200, 400, 500, 700, 900, 1000], [0, 4], '12-TET, septième mineure funk'),
+    rhythm: RH('polyrhythmie 3+2 sur 16 pas', 32, 16, [0, 6, 12, 16, 22, 28], 0.54, 10, [
       L('kick', [0, 8, 16, 24], [92, 114], 0.95, 'souple rond'), L('snare', [8, 24], [80, 100], 0.9, 'rim/clap'),
       L('shaker', [0, 2, 4, 6, 8, 10, 12, 14, 16, 18, 20, 22, 24, 26, 28, 30], [30, 54], 0.96, 'continu accentué 3+2'),
-      L('perc', [3, 6, 11, 14, 19, 22, 27, 30], [42, 70], 0.92, 'congas/shekeré interlocking'), L('hat', [4, 12, 20, 28], [34, 56], 0.85, 'ouvert sur contretemps')] },
-    harmony: { progression: [0, 3, 4, 3], qualities: ['maj9', 'maj9', '7', 'maj9'], extensions: [[14], [14], [10], [14]], voicing: { spacing: 'open', maxLeapSemitones: 4, register: [50, 74] }, pedal: false, cadence: 'boucle I–IV–V' },
-    melody: { motifContour: [0, 2, 4, 2, 1, 0], phraseBars: 2, callResponse: true, density: 0.52, register: [62, 82], ornaments: ['réponse cuivres', 'riff guitare'], ornamentProbability: 0.25, leapProbability: 0.2 },
-    bass: { patternSteps: [0, 6, 8, 14, 16, 22, 24, 30], octave: 1, glideProbability: 0.35, fifthProbability: 0.34, articulation: 'log drum / basse ronde syncopée', monoBelowHz: 120 },
+      L('perc', [3, 6, 11, 14, 19, 22, 27, 30], [42, 70], 0.92, 'congas/shekeré interlocking'), L('hat', [4, 12, 20, 28], [34, 56], 0.85, 'ouvert sur contretemps')]),
+    harmony: HA([0, 3, 4, 3], ['maj9', 'maj9', '7', 'maj9'], [[14], [14], [10], [14]], VO('open', 4, [50, 74]), false, 'boucle I–IV–V'),
+    melody: ME([0, 2, 4, 2, 1, 0], 2, true, 0.52, [62, 82], ['réponse cuivres', 'riff guitare'], 0.25, 0.2),
+    bass: BA([0, 6, 8, 14, 16, 22, 24, 30], 1, 0.35, 0.34, 'log drum / basse ronde syncopée', 120),
     instruments: [I('guitares rythmiques', 'muted interlocking', [50, 79], -0.35), I('cuivres', 'stabs courts réponses', [58, 84], 0.3), I('percussions', 'congas, shekeré', [0, 0], 0.15)],
     arrangement: [S('groove rythmique', 8, 0.55, 0.65, ['percussions', 'guitares', 'basse'], 'shaker seul'), S('cuivres réponse', 8, 0.78, 0.85, ['cuivres', 'chant tag'], 'appel'), S('break percussions', 4, 0.6, 0.55, ['percussions', 'log drum'], 'drop harmonie'), S('final collectif', 8, 0.9, 0.95, ['plein'], 'montée cuivres')],
-    mix: { reverbMix: 0.2, reverbDecaySec: 1.9, preDelayMs: 28, delayDivision: 0.75, delayFeedback: 0.3, delayMix: 0.14, chorusMix: 0.08, saturationDrive: 0.2, compression: { thresholdDb: -14, ratio: 2.5, attackMs: 16, releaseBeats: 0.45 }, width: 0.94, monoBelowHz: 125, lowCutHz: 26, presenceDb: 1, airDb: 1, sidechainDb: -3.5, loudnessTargetLufsApprox: -12, ceilingDbtpApprox: -1 },
-    qc: { maxPeakDbtpApprox: -1, minCrestDb: 7, maxDcOffset: 0.01, correlationMin: 0.3 },
+    mix: MX(0.2, 1.9, 28, 0.75, 0.3, 0.14, 0.08, 0.2, CO(-14, 2.5, 16, 0.45), 0.94, 125, 26, 1, 1, -3.5, -12, -1),
+    qc: QC(-1, 7, 0.01, 0.3),
     avoid: ['clichés “tribaux”', 'samples sacrés sans contexte', 'polyrhythmie quantifiée raide'],
     sources: ['traditions afrobeat/afropop et amapiano, paramètres de groove génériques'],
   },
@@ -186,17 +211,17 @@ export const WORLD_BLUEPRINTS_DEEP: WorldBlueprint[] = [
     id: 'maghreb-levant', name: 'Maghreb / Levant (maqâm)', culture: 'Maghreb, Levant, musique arabe savante et populaire',
     context: 'Mélodie modale microtonale, bourdon, modulations de maqâm, iqa’at.',
     bpm: [80, 120], energy: [0.35, 0.75],
-    scale: { name: 'maqâm bayati (quart de ton)', cents: [0, 150, 300, 500, 700, 800, 1000], droneDegrees: [0, 4], intonation: 'seconde demi-bémol ~150 cents, ne pas quantifier en 12-TET' },
-    rhythm: { name: 'iqa maqsum 4/4 (D T T D T)', cycleSteps: 16, stepsPerBar: 16, accents: [0, 4, 8, 12], swing: 0.5, humanizeMs: 8, layers: [
+    scale: SC('maqâm bayati (quart de ton)', [0, 150, 300, 500, 700, 800, 1000], [0, 4], 'seconde demi-bémol ~150 cents, ne pas quantifier en 12-TET'),
+    rhythm: RH('iqa maqsum 4/4 (D T T D T)', 16, 16, [0, 4, 8, 12], 0.5, 8, [
       L('perc', [0, 4, 6, 8, 12], [70, 104], 0.97, 'darbuka dum/tek'), L('shaker', [0, 2, 4, 6, 8, 10, 12, 14], [24, 42], 0.82, 'riq jingles'),
-      L('kick', [0, 8], [70, 92], 0.7, 'discret si fusion'), L('hat', [4, 12], [28, 44], 0.6, 'léger')] },
-    harmony: { progression: [0, 0, 3, 0], qualities: ['drone', 'drone', 'maj', 'drone'], extensions: [[], [], [11], []], voicing: { spacing: 'drone', maxLeapSemitones: 3, register: [48, 72] }, pedal: true, cadence: 'retour au qarar (tonique)' },
-    melody: { motifContour: [0, 1, 2, 1, 0, -1, 0], phraseBars: 4, callResponse: true, density: 0.44, register: [62, 84], ornaments: ['mordent', 'glissando oud', 'vibrato tardif'], ornamentProbability: 0.34, leapProbability: 0.14 },
-    bass: { patternSteps: [0, 8], octave: 1, glideProbability: 0.12, fifthProbability: 0.4, articulation: 'bourdon tonique/quinte', monoBelowHz: 110 },
+      L('kick', [0, 8], [70, 92], 0.7, 'discret si fusion'), L('hat', [4, 12], [28, 44], 0.6, 'léger')]),
+    harmony: HA([0, 0, 3, 0], ['drone', 'drone', 'maj', 'drone'], [[], [], [11], []], VO('drone', 3, [48, 72]), true, 'retour au qarar (tonique)'),
+    melody: ME([0, 1, 2, 1, 0, -1, 0], 4, true, 0.44, [62, 84], ['mordent', 'glissando oud', 'vibrato tardif'], 0.34, 0.14),
+    bass: BA([0, 8], 1, 0.12, 0.4, 'bourdon tonique/quinte', 110),
     instruments: [I('oud', 'pincé, glissandi microtonaux', [45, 79], -0.12), I('qanun', 'tremolo, mandals', [55, 88], 0.18), I('ney', 'souffle, vibrato', [60, 88], 0.05), I('darbuka/riq', 'dum tek ka', [0, 0], 0)],
     arrangement: [S('taqsim inspiré', 4, 0.35, 0.3, ['oud libre', 'bourdon'], 'rubato'), S('thème maqsum', 8, 0.62, 0.65, ['ensemble', 'iqa'], 'entrée darbuka'), S('modulation', 8, 0.78, 0.75, ['qanun', 'cordes'], 'jins supérieur'), S('final', 8, 0.85, 0.85, ['plein', 'réponses'], 'retour qarar')],
-    mix: { reverbMix: 0.26, reverbDecaySec: 2.6, preDelayMs: 36, delayDivision: 1, delayFeedback: 0.26, delayMix: 0.1, chorusMix: 0.04, saturationDrive: 0.1, compression: { thresholdDb: -17, ratio: 1.8, attackMs: 30, releaseBeats: 0.8 }, width: 0.8, monoBelowHz: 110, lowCutHz: 24, presenceDb: 0.6, airDb: 0.8, sidechainDb: -2, loudnessTargetLufsApprox: -15, ceilingDbtpApprox: -1 },
-    qc: { maxPeakDbtpApprox: -1, minCrestDb: 10, maxDcOffset: 0.01, correlationMin: 0.35 },
+    mix: MX(0.26, 2.6, 36, 1, 0.26, 0.1, 0.04, 0.1, CO(-17, 1.8, 30, 0.8), 0.8, 110, 24, 0.6, 0.8, -2, -15, -1),
+    qc: QC(-1, 10, 0.01, 0.35),
     avoid: ['appropriation sacrée', 'exotisme décoratif', 'quantification 12-TET forcée'],
     sources: ['théorie des maqâmât et iqa’at, paramètres génériques documentés'],
   },
@@ -204,16 +229,16 @@ export const WORLD_BLUEPRINTS_DEEP: WorldBlueprint[] = [
     id: 'inde', name: 'Inde (raga/tala)', culture: 'Musique classique hindoustanie',
     context: 'Raga mélodique sur bourdon, cycle tala, développement graduel.',
     bpm: [70, 130], energy: [0.3, 0.8],
-    scale: { name: 'raga type bhairavi (aroha/avaroha)', cents: [0, 100, 300, 500, 700, 800, 1000], ascending: [0, 1, 2, 3, 4, 5, 6], descending: [6, 5, 4, 3, 2, 1, 0], droneDegrees: [0, 4], intonation: 'shruti, gamaka (glissements) essentiels' },
-    rhythm: { name: 'teental 16 matra (4+4+4+4)', cycleSteps: 16, stepsPerBar: 16, accents: [0, 4, 8, 12], swing: 0.5, humanizeMs: 7, layers: [
-      L('perc', [0, 2, 4, 6, 8, 10, 12, 14], [52, 88], 0.94, 'tabla theka, sam accentué'), L('shaker', [0, 8], [20, 34], 0.6, 'manjira discret')] },
-    harmony: { progression: [0, 0, 0, 0], qualities: ['drone', 'drone', 'drone', 'drone'], extensions: [[], [], [], []], voicing: { spacing: 'drone', maxLeapSemitones: 2, register: [45, 65] }, pedal: true, cadence: 'résolution sur sam' },
-    melody: { motifContour: [0, 1, 2, 3, 2, 1, 0], phraseBars: 4, callResponse: true, density: 0.42, register: [60, 86], ornaments: ['meend (glissé)', 'gamak', 'kan'], ornamentProbability: 0.42, leapProbability: 0.1 },
-    bass: { patternSteps: [0], octave: 1, glideProbability: 0.05, fifthProbability: 0.5, articulation: 'tanpura Sa-Pa-Sa continu', monoBelowHz: 100 },
+    scale: SC('raga type bhairavi (aroha/avaroha)', [0, 100, 300, 500, 700, 800, 1000], [0, 4], 'shruti, gamaka (glissements) essentiels', { ascending: [0, 1, 2, 3, 4, 5, 6], descending: [6, 5, 4, 3, 2, 1, 0] }),
+    rhythm: RH('teental 16 matra (4+4+4+4)', 16, 16, [0, 4, 8, 12], 0.5, 7, [
+      L('perc', [0, 2, 4, 6, 8, 10, 12, 14], [52, 88], 0.94, 'tabla theka, sam accentué'), L('shaker', [0, 8], [20, 34], 0.6, 'manjira discret')]),
+    harmony: HA([0, 0, 0, 0], ['drone', 'drone', 'drone', 'drone'], [[], [], [], []], VO('drone', 2, [45, 65]), true, 'résolution sur sam'),
+    melody: ME([0, 1, 2, 3, 2, 1, 0], 4, true, 0.42, [60, 86], ['meend (glissé)', 'gamak', 'kan'], 0.42, 0.1),
+    bass: BA([0], 1, 0.05, 0.5, 'tanpura Sa-Pa-Sa continu', 100),
     instruments: [I('sitar/sarod', 'meend, chikari', [48, 84], -0.1), I('bansuri', 'souffle, gamaka', [62, 91], 0.12), I('tabla', 'theka, bols', [0, 0], 0.05), I('tanpura', 'bourdon cyclique', [40, 64], 0)],
     arrangement: [S('alap', 4, 0.25, 0.22, ['mélodie libre', 'tanpura'], 'sans pulse'), S('jor', 4, 0.45, 0.4, ['pulse régulier'], 'entrée pulse'), S('gat teental', 8, 0.7, 0.7, ['tabla', 'thème'], 'sam'), S('jhala', 8, 0.9, 0.92, ['rapide', 'chikari'], 'accélération')],
-    mix: { reverbMix: 0.24, reverbDecaySec: 2.8, preDelayMs: 40, delayDivision: 1, delayFeedback: 0.22, delayMix: 0.08, chorusMix: 0.03, saturationDrive: 0.08, compression: { thresholdDb: -18, ratio: 1.6, attackMs: 34, releaseBeats: 1 }, width: 0.76, monoBelowHz: 100, lowCutHz: 22, presenceDb: 0.4, airDb: 0.6, sidechainDb: -1.5, loudnessTargetLufsApprox: -14.5, ceilingDbtpApprox: -1 },
-    qc: { maxPeakDbtpApprox: -1, minCrestDb: 11, maxDcOffset: 0.01, correlationMin: 0.4 },
+    mix: MX(0.24, 2.8, 40, 1, 0.22, 0.08, 0.03, 0.08, CO(-18, 1.6, 34, 1), 0.76, 100, 22, 0.4, 0.6, -1.5, -14.5, -1),
+    qc: QC(-1, 11, 0.01, 0.4),
     avoid: ['raga réduit à une gamme exotique', 'bourdon instable', 'ornements supprimés'],
     sources: ['théorie raga/tala, paramètres génériques'],
   },
@@ -221,17 +246,17 @@ export const WORLD_BLUEPRINTS_DEEP: WorldBlueprint[] = [
     id: 'asie-est', name: 'Asie de l’Est / gamelan', culture: 'Chine, Japon, Indonésie (traditions distinctes)',
     context: 'Hétérophonie, silences, cycles colotomiques gamelan en variante.',
     bpm: [70, 110], energy: [0.28, 0.65],
-    scale: { name: 'pentatonique / pelog approché', cents: [0, 165, 335, 520, 670, 785, 1015], droneDegrees: [0, 3], intonation: 'pelog non-tempéré selon ensemble ; valeurs indicatives, accorder à l’ensemble réel' },
-    rhythm: { name: 'colotomie cycle 16, gong final', cycleSteps: 16, stepsPerBar: 16, accents: [0, 15], swing: 0.5, humanizeMs: 9, layers: [
+    scale: SC('pentatonique / pelog approché', [0, 165, 335, 520, 670, 785, 1015], [0, 3], 'pelog non-tempéré selon ensemble ; valeurs indicatives, accorder à l’ensemble réel'),
+    rhythm: RH('colotomie cycle 16, gong final', 16, 16, [0, 15], 0.5, 9, [
       L('perc', [0, 4, 8, 12, 15], [46, 84], 0.92, 'kenong/kempul, gong sur 15'), L('shaker', [2, 6, 10, 14], [22, 38], 0.7, 'subdivision douce'),
-      L('hat', [0, 8], [24, 40], 0.55, 'discret si fusion')] },
-    harmony: { progression: [0, 3, 0, 4], qualities: ['drone', 'maj', 'drone', 'maj'], extensions: [[], [11], [], [11]], voicing: { spacing: 'quartal', maxLeapSemitones: 5, register: [52, 76] }, pedal: true, cadence: 'gong de fin de cycle' },
-    melody: { motifContour: [0, 2, 1, 3, 2, 0], phraseBars: 4, callResponse: true, density: 0.36, register: [62, 86], ornaments: ['hétérophonie', 'silence expressif', 'tremolo koto'], ornamentProbability: 0.28, leapProbability: 0.16 },
-    bass: { patternSteps: [0, 15], octave: 1, glideProbability: 0.08, fifthProbability: 0.3, articulation: 'gong grave de cycle', monoBelowHz: 100 },
+      L('hat', [0, 8], [24, 40], 0.55, 'discret si fusion')]),
+    harmony: HA([0, 3, 0, 4], ['drone', 'maj', 'drone', 'maj'], [[], [11], [], [11]], VO('quartal', 5, [52, 76]), true, 'gong de fin de cycle'),
+    melody: ME([0, 2, 1, 3, 2, 0], 4, true, 0.36, [62, 86], ['hétérophonie', 'silence expressif', 'tremolo koto'], 0.28, 0.16),
+    bass: BA([0, 15], 1, 0.08, 0.3, 'gong grave de cycle', 100),
     instruments: [I('koto/guzheng', 'pincé, glissandi', [50, 86], -0.18), I('shakuhachi/erhu', 'souffle/archet expressif', [58, 88], 0.14), I('métallophones', 'amortissement main', [55, 88], 0.05)],
     arrangement: [S('espace', 4, 0.28, 0.25, ['motif seul', 'silences'], 'entrée lente'), S('cycle', 8, 0.52, 0.55, ['colotomie', 'hétérophonie'], 'gong'), S('variation', 8, 0.7, 0.72, ['subdivisions'], 'densification'), S('retour', 4, 0.35, 0.32, ['motif', 'gong final'], 'raréfaction')],
-    mix: { reverbMix: 0.28, reverbDecaySec: 3.2, preDelayMs: 42, delayDivision: 1, delayFeedback: 0.24, delayMix: 0.09, chorusMix: 0.05, saturationDrive: 0.07, compression: { thresholdDb: -18, ratio: 1.7, attackMs: 32, releaseBeats: 0.9 }, width: 0.84, monoBelowHz: 105, lowCutHz: 22, presenceDb: 0.5, airDb: 0.9, sidechainDb: -1.5, loudnessTargetLufsApprox: -16, ceilingDbtpApprox: -1 },
-    qc: { maxPeakDbtpApprox: -1, minCrestDb: 11, maxDcOffset: 0.01, correlationMin: 0.35 },
+    mix: MX(0.28, 3.2, 42, 1, 0.24, 0.09, 0.05, 0.07, CO(-18, 1.7, 32, 0.9), 0.84, 105, 22, 0.5, 0.9, -1.5, -16, -1),
+    qc: QC(-1, 11, 0.01, 0.35),
     avoid: ['cliché pentatonique générique', 'confondre traditions distinctes'],
     sources: ['colotomie gamelan et modes d’Asie de l’Est, paramètres génériques'],
   },
@@ -239,18 +264,18 @@ export const WORLD_BLUEPRINTS_DEEP: WorldBlueprint[] = [
     id: 'latin-caraibes', name: 'Latin / Caraïbes', culture: 'Cuba, Porto Rico, Caraïbes, Amérique latine',
     context: 'Clave structurante, montuno, cuivres en réponses, basse syncopée.',
     bpm: [84, 110], energy: [0.6, 0.9],
-    scale: { name: 'majeur / mineur dansant', cents: [0, 200, 400, 500, 700, 900, 1100], droneDegrees: [0, 4], intonation: '12-TET' },
-    rhythm: { name: 'son clave 3-2 (2 mesures)', cycleSteps: 32, stepsPerBar: 16, accents: [0, 6, 12, 20, 24], swing: 0.52, humanizeMs: 8, layers: [
+    scale: SC('majeur / mineur dansant', [0, 200, 400, 500, 700, 900, 1100], [0, 4], '12-TET'),
+    rhythm: RH('son clave 3-2 (2 mesures)', 32, 16, [0, 6, 12, 20, 24], 0.52, 8, [
       L('clave', [0, 6, 12, 20, 24], [76, 98], 0.99, 'clave 3-2 structurante'), L('perc', [0, 4, 8, 12, 16, 20, 24, 28], [48, 78], 0.94, 'congas tumbao'),
       L('shaker', [0, 2, 4, 6, 8, 10, 12, 14, 16, 18, 20, 22, 24, 26, 28, 30], [28, 50], 0.95, 'maracas/güiro'),
-      L('kick', [0, 10, 16, 26], [86, 108], 0.88, 'complémentaire basse'), L('snare', [4, 12, 20, 28], [62, 86], 0.8, 'cascara timbales')] },
-    harmony: { progression: [1, 4, 0, 5], qualities: ['m7', '7', 'maj9', 'maj7'], extensions: [[10], [10], [14], [11]], voicing: { spacing: 'open', maxLeapSemitones: 4, register: [52, 76] }, pedal: false, cadence: 'ii–V–I' },
-    melody: { motifContour: [0, 2, 4, 3, 2, 1], phraseBars: 2, callResponse: true, density: 0.55, register: [62, 84], ornaments: ['montuno piano', 'cuivres mambo'], ornamentProbability: 0.3, leapProbability: 0.22 },
-    bass: { patternSteps: [6, 14, 22, 30], octave: 1, glideProbability: 0.15, fifthProbability: 0.36, articulation: 'tumbao anticipé, jamais sur le 1', monoBelowHz: 125 },
+      L('kick', [0, 10, 16, 26], [86, 108], 0.88, 'complémentaire basse'), L('snare', [4, 12, 20, 28], [62, 86], 0.8, 'cascara timbales')]),
+    harmony: HA([1, 4, 0, 5], ['m7', '7', 'maj9', 'maj7'], [[10], [10], [14], [11]], VO('open', 4, [52, 76]), false, 'ii–V–I'),
+    melody: ME([0, 2, 4, 3, 2, 1], 2, true, 0.55, [62, 84], ['montuno piano', 'cuivres mambo'], 0.3, 0.22),
+    bass: BA([6, 14, 22, 30], 1, 0.15, 0.36, 'tumbao anticipé, jamais sur le 1', 125),
     instruments: [I('piano montuno', 'guajeo syncopé', [52, 84], -0.12), I('cuivres', 'mambo stabs', [58, 86], 0.28), I('congas', 'tumbao', [0, 0], 0.1)],
     arrangement: [S('intro clave', 4, 0.45, 0.5, ['clave', 'percussions'], 'clave seule'), S('montuno', 8, 0.7, 0.75, ['piano', 'basse tumbao'], 'entrée montuno'), S('mambo', 8, 0.9, 0.95, ['cuivres', 'plein'], 'appel cuivres'), S('break', 4, 0.55, 0.5, ['percussions'], 'drop harmonie'), S('final', 8, 0.92, 0.98, ['plein'], 'montée')],
-    mix: { reverbMix: 0.18, reverbDecaySec: 1.8, preDelayMs: 26, delayDivision: 0.5, delayFeedback: 0.26, delayMix: 0.11, chorusMix: 0.06, saturationDrive: 0.18, compression: { thresholdDb: -14, ratio: 2.6, attackMs: 15, releaseBeats: 0.4 }, width: 0.9, monoBelowHz: 130, lowCutHz: 26, presenceDb: 1.1, airDb: 0.9, sidechainDb: -3, loudnessTargetLufsApprox: -12, ceilingDbtpApprox: -1 },
-    qc: { maxPeakDbtpApprox: -1, minCrestDb: 7, maxDcOffset: 0.01, correlationMin: 0.32 },
+    mix: MX(0.18, 1.8, 26, 0.5, 0.26, 0.11, 0.06, 0.18, CO(-14, 2.6, 15, 0.4), 0.9, 130, 26, 1.1, 0.9, -3, -12, -1),
+    qc: QC(-1, 7, 0.01, 0.32),
     avoid: ['mélanger les claves au hasard', 'basse sur le temps 1 en tumbao'],
     sources: ['clave son et tumbao, paramètres génériques'],
   },
@@ -262,22 +287,22 @@ export const WORLD_BLUEPRINTS_DEEP: WorldBlueprint[] = [
     id: 'flamenco-celtique-balkan', name: 'Flamenco (compás 12 temps)', culture: 'Andalousie (gitans calé, cante/toque/baile)',
     context: 'Palos en 12 temps (soleá lente et grave, bulerías rapide de fiesta) : compás accents 3-6-8-10-12, mode flamenco, cadence andalouse, guitare rasgueado/picado, palmas et cajón. Un pas moteur = double-croche : un temps du compás = 2 pas, donc bpm moteur 52 ≈ 104 temps/min (soleá), 105 ≈ 210 (bulerías).',
     bpm: [50, 110], energy: [0.45, 0.95],
-    scale: { name: 'mode flamenco (phrygien, tierce majeure sur la tonique)', cents: [0, 100, 400, 500, 700, 800, 1000], droneDegrees: [0], intonation: '12-TET, 1 b2 (b3/3) 4 5 b6 b7 — la tierce mineure vit hors accord de tonique' },
-    rhythm: { name: 'compás flamenco 12 temps (accents 3-6-8-10-12)', cycleSteps: 24, stepsPerBar: 12, accents: [4, 10, 14, 18, 22], swing: 0.5, humanizeMs: 7, layers: [
+    scale: SC('mode flamenco (phrygien, tierce majeure sur la tonique)', [0, 100, 400, 500, 700, 800, 1000], [0], '12-TET, 1 b2 (b3/3) 4 5 b6 b7 — la tierce mineure vit hors accord de tonique'),
+    rhythm: RH('compás flamenco 12 temps (accents 3-6-8-10-12)', 24, 12, [4, 10, 14, 18, 22], 0.5, 7, [
       // Toutes les couches portent le compás : palmas sur les accents,
       // cajón grave sur 3/8/12, cajón claqué sur 6/10, palmas sordas
       // feutrées sur les temps. Aucune couche ne marque 1/4/7 (l'ancien
       // kick 1-7 + snare 4-10 imposait un backbeat contre le compás).
       L('perc', [4, 10, 14, 18, 22], [84, 112], 0.98, 'palmas claras accents compás'),
       L('shaker', [0, 2, 6, 8, 12, 16, 20], [16, 30], 0.8, 'palmas sordas temps faibles'),
-      L('kick', [4, 14, 22], [70, 92], 0.85, 'cajón grave 3-8-12'), L('snare', [10, 18], [62, 84], 0.85, 'cajón claqué 6-10')] },
-    harmony: { progression: [3, 2, 1, 0], rootCents: [500, 300, 100, 0], qualities: ['m', 'maj', 'maj', 'maj'], extensions: [[], [], [], []], voicing: { spacing: 'close', maxLeapSemitones: 4, register: [43, 69] }, pedal: false, cadence: 'andalouse iv–III–bII–I (Am–G–F–E por arriba), remate bII–I sur le temps 10' },
-    melody: { motifContour: [0, -1, 0, 1, 0, -1, 0], phraseBars: 2, callResponse: true, density: 0.62, register: [55, 79], ornaments: ['picado', 'ligado', 'mordente flamenco', 'rasgueado'], ornamentProbability: 0.3, leapProbability: 0.14 },
-    bass: { patternSteps: [4, 14, 22], octave: 0, glideProbability: 0, fifthProbability: 0.22, articulation: 'basses de guitare sur les accents 3-8-12, fondamentale de la cadence', monoBelowHz: 115 },
+      L('kick', [4, 14, 22], [70, 92], 0.85, 'cajón grave 3-8-12'), L('snare', [10, 18], [62, 84], 0.85, 'cajón claqué 6-10')]),
+    harmony: HA([3, 2, 1, 0], ['m', 'maj', 'maj', 'maj'], [[], [], [], []], VO('close', 4, [43, 69]), false, 'andalouse iv–III–bII–I (Am–G–F–E por arriba), remate bII–I sur le temps 10', { rootCents: [500, 300, 100, 0] }),
+    melody: ME([0, -1, 0, 1, 0, -1, 0], 2, true, 0.62, [55, 79], ['picado', 'ligado', 'mordente flamenco', 'rasgueado'], 0.3, 0.14),
+    bass: BA([4, 14, 22], 0, 0, 0.22, 'basses de guitare sur les accents 3-8-12, fondamentale de la cadence', 115),
     instruments: [I('guitare flamenca', 'rasgueado, picado, golpe', [40, 76], -0.1), I('guitare flamenca réponse', 'falseta, alzapúa, ligado', [43, 74], 0.16), I('palmas/cajón', 'compás', [0, 0], 0)],
     arrangement: [S('llamada', 4, 0.5, 0.55, ['guitare', 'palmas'], 'llamada'), S('falseta', 8, 0.75, 0.8, ['picado', 'réponses'], 'falseta'), S('silence', 2, 0.4, 0.35, ['palmas seules'], 'silence compás'), S('cierre', 8, 0.9, 0.95, ['plein', 'remate'], 'cierre')],
-    mix: { reverbMix: 0.16, reverbDecaySec: 1.6, preDelayMs: 24, delayDivision: 0.5, delayFeedback: 0.14, delayMix: 0.04, chorusMix: 0, saturationDrive: 0.1, compression: { thresholdDb: -15, ratio: 2.2, attackMs: 18, releaseBeats: 0.5 }, width: 0.8, monoBelowHz: 115, lowCutHz: 24, presenceDb: 1.1, airDb: 0.6, sidechainDb: -1.5, loudnessTargetLufsApprox: -14, ceilingDbtpApprox: -1 },
-    qc: { maxPeakDbtpApprox: -1, minCrestDb: 9, maxDcOffset: 0.01, correlationMin: 0.34 },
+    mix: MX(0.16, 1.6, 24, 0.5, 0.14, 0.04, 0, 0.1, CO(-15, 2.2, 18, 0.5), 0.8, 115, 24, 1.1, 0.6, -1.5, -14, -1),
+    qc: QC(-1, 9, 0.01, 0.34),
     avoid: ['réduire une tradition à un preset', 'accents compás faux', 'backbeat 4/4 sous un compás', 'accord III sur la tierce majeure de l’échelle'],
     sources: ['compás 12 temps accents 3-6-8-10-12 (3+3+2+2+2), mode flamenco 1 b2 (b3/3) 4 5 b6 b7, cadence andalouse Am–G–F–E, remate sur le 10, soleá lente / bulerías rapide — grammaire générique documentée'],
   },
@@ -285,17 +310,17 @@ export const WORLD_BLUEPRINTS_DEEP: WorldBlueprint[] = [
     id: 'jazz-classique', name: 'Jazz / classique / cinématique', culture: 'Jazz, musique savante occidentale, film',
     context: 'Harmonie fonctionnelle, voicings, contrepoint, dynamique large.',
     bpm: [60, 180], energy: [0.3, 0.9],
-    scale: { name: 'modes / harmonie fonctionnelle', cents: [0, 200, 400, 500, 700, 900, 1100], droneDegrees: [0], intonation: '12-TET, tempérament selon contexte' },
-    rhythm: { name: 'swing ride / rubato', cycleSteps: 32, stepsPerBar: 16, accents: [0, 8, 16, 24], swing: 0.64, humanizeMs: 11, layers: [
+    scale: SC('modes / harmonie fonctionnelle', [0, 200, 400, 500, 700, 900, 1100], [0], '12-TET, tempérament selon contexte'),
+    rhythm: RH('swing ride / rubato', 32, 16, [0, 8, 16, 24], 0.64, 11, [
       L('hat', [0, 6, 8, 14, 16, 22, 24, 30], [34, 58], 0.92, 'ride swing ding-ding-da'), L('snare', [8, 24], [54, 80], 0.85, 'comping balais'),
-      L('kick', [0, 16], [58, 84], 0.8, 'feathering'), L('perc', [4, 12, 20, 28], [26, 44], 0.6, 'charleston pied')] },
-    harmony: { progression: [1, 4, 0, 5], qualities: ['m9', '13', 'maj9', 'maj7'], extensions: [[14], [21], [14], [11]], voicing: { spacing: 'drop2', maxLeapSemitones: 3, register: [50, 76] }, pedal: false, cadence: 'ii–V–I avec substitutions' },
-    melody: { motifContour: [0, 2, 3, 2, 4, 3, 2, 0], phraseBars: 4, callResponse: true, density: 0.5, register: [60, 86], ornaments: ['appoggiatures', 'enclosures', 'contrepoint'], ornamentProbability: 0.3, leapProbability: 0.26 },
-    bass: { patternSteps: [0, 4, 8, 12, 16, 20, 24, 28], octave: 1, glideProbability: 0.08, fifthProbability: 0.42, articulation: 'walking bass chromatique', monoBelowHz: 120 },
+      L('kick', [0, 16], [58, 84], 0.8, 'feathering'), L('perc', [4, 12, 20, 28], [26, 44], 0.6, 'charleston pied')]),
+    harmony: HA([1, 4, 0, 5], ['m9', '13', 'maj9', 'maj7'], [[14], [21], [14], [11]], VO('drop2', 3, [50, 76]), false, 'ii–V–I avec substitutions'),
+    melody: ME([0, 2, 3, 2, 4, 3, 2, 0], 4, true, 0.5, [60, 86], ['appoggiatures', 'enclosures', 'contrepoint'], 0.3, 0.26),
+    bass: BA([0, 4, 8, 12, 16, 20, 24, 28], 1, 0.08, 0.42, 'walking bass chromatique', 120),
     instruments: [I('piano', 'voicings drop2, comping', [45, 88], -0.15), I('contrebasse', 'pizz walking', [36, 64], 0), I('cordes/bois/cuivres', 'legato orchestral', [50, 91], 0.15)],
     arrangement: [S('thème', 8, 0.5, 0.6, ['head', 'rythmique'], 'pickup'), S('développement', 16, 0.75, 0.8, ['solos', 'comping'], 'chorus'), S('climax', 8, 0.92, 0.95, ['plein orchestre'], 'montée harmonique'), S('coda', 4, 0.35, 0.4, ['thème fragmenté'], 'ritardando')],
-    mix: { reverbMix: 0.22, reverbDecaySec: 2.4, preDelayMs: 34, delayDivision: 1, delayFeedback: 0.2, delayMix: 0.07, chorusMix: 0.04, saturationDrive: 0.1, compression: { thresholdDb: -17, ratio: 1.9, attackMs: 28, releaseBeats: 0.8 }, width: 0.86, monoBelowHz: 115, lowCutHz: 22, presenceDb: 0.6, airDb: 0.7, sidechainDb: -2, loudnessTargetLufsApprox: -16, ceilingDbtpApprox: -1 },
-    qc: { maxPeakDbtpApprox: -1, minCrestDb: 10, maxDcOffset: 0.01, correlationMin: 0.36 },
+    mix: MX(0.22, 2.4, 34, 1, 0.2, 0.07, 0.04, 0.1, CO(-17, 1.9, 28, 0.8), 0.86, 115, 22, 0.6, 0.7, -2, -16, -1),
+    qc: QC(-1, 10, 0.01, 0.36),
     avoid: ['compression qui écrase la dynamique', 'voicings boueux graves'],
     sources: ['harmonie jazz/classique, paramètres génériques'],
   },
@@ -303,17 +328,17 @@ export const WORLD_BLUEPRINTS_DEEP: WorldBlueprint[] = [
     id: 'electro-rock-pop', name: 'Électronique, rock, pop, R&B mondial', culture: 'Pop mondiale contemporaine',
     context: 'Hook mémorable, structure radio, groove club ou half-time.',
     bpm: [90, 140], energy: [0.55, 0.95],
-    scale: { name: 'majeur / mineur hook', cents: [0, 200, 400, 500, 700, 900, 1100], droneDegrees: [0], intonation: '12-TET' },
-    rhythm: { name: 'four-on-floor / half-time', cycleSteps: 32, stepsPerBar: 16, accents: [0, 8, 16, 24], swing: 0.51, humanizeMs: 4, layers: [
+    scale: SC('majeur / mineur hook', [0, 200, 400, 500, 700, 900, 1100], [0], '12-TET'),
+    rhythm: RH('four-on-floor / half-time', 32, 16, [0, 8, 16, 24], 0.51, 4, [
       L('kick', [0, 4, 8, 12, 16, 20, 24, 28], [104, 127], 0.99, 'four-on-floor'), L('snare', [8, 24], [96, 118], 0.98, 'clap layer'),
-      L('hat', [2, 6, 10, 14, 18, 22, 26, 30], [40, 66], 0.95, 'offbeat ouvert'), L('perc', [7, 15, 23, 31], [34, 54], 0.7, 'shaker lift')] },
-    harmony: { progression: [0, 4, 5, 3], qualities: ['maj', 'maj', 'm', 'maj'], extensions: [[11], [], [10], [11]], voicing: { spacing: 'open', maxLeapSemitones: 4, register: [52, 76] }, pedal: false, cadence: 'I–V–vi–IV et variantes' },
-    melody: { motifContour: [0, 2, 4, 2, 0, 2], phraseBars: 2, callResponse: true, density: 0.5, register: [64, 84], ornaments: ['hook répété', 'harmonies tierces'], ornamentProbability: 0.16, leapProbability: 0.2 },
-    bass: { patternSteps: [2, 6, 10, 14, 18, 22, 26, 30], octave: 1, glideProbability: 0.18, fifthProbability: 0.25, articulation: 'offbeat sidechainé', monoBelowHz: 135 },
+      L('hat', [2, 6, 10, 14, 18, 22, 26, 30], [40, 66], 0.95, 'offbeat ouvert'), L('perc', [7, 15, 23, 31], [34, 54], 0.7, 'shaker lift')]),
+    harmony: HA([0, 4, 5, 3], ['maj', 'maj', 'm', 'maj'], [[11], [], [10], [11]], VO('open', 4, [52, 76]), false, 'I–V–vi–IV et variantes'),
+    melody: ME([0, 2, 4, 2, 0, 2], 2, true, 0.5, [64, 84], ['hook répété', 'harmonies tierces'], 0.16, 0.2),
+    bass: BA([2, 6, 10, 14, 18, 22, 26, 30], 1, 0.18, 0.25, 'offbeat sidechainé', 135),
     instruments: [I('synthés', 'supersaw/pluck', [52, 88], 0.1), I('guitares', 'rythmique muted', [48, 79], -0.3), I('batterie', 'punch moderne', [0, 0], 0)],
     arrangement: [S('intro', 4, 0.4, 0.45, ['hook filtré'], 'fade'), S('couplet', 8, 0.58, 0.62, ['groove', 'voix tag'], 'drop léger'), S('pré-refrain', 4, 0.75, 0.78, ['montée'], 'riser'), S('refrain', 8, 0.95, 0.98, ['plein', 'hook'], 'impact'), S('pont', 4, 0.5, 0.5, ['harmonie seule'], 'coupure'), S('final', 8, 0.97, 1, ['plein + harmonies'], 'montée')],
-    mix: { reverbMix: 0.2, reverbDecaySec: 2, preDelayMs: 28, delayDivision: 0.75, delayFeedback: 0.34, delayMix: 0.15, chorusMix: 0.14, saturationDrive: 0.24, compression: { thresholdDb: -13, ratio: 3, attackMs: 14, releaseBeats: 0.4 }, width: 0.92, monoBelowHz: 140, lowCutHz: 28, presenceDb: 1.3, airDb: 1.2, sidechainDb: -5, loudnessTargetLufsApprox: -11, ceilingDbtpApprox: -1 },
-    qc: { maxPeakDbtpApprox: -1, minCrestDb: 6, maxDcOffset: 0.01, correlationMin: 0.32 },
+    mix: MX(0.2, 2, 28, 0.75, 0.34, 0.15, 0.14, 0.24, CO(-13, 3, 14, 0.4), 0.92, 140, 28, 1.3, 1.2, -5, -11, -1),
+    qc: QC(-1, 6, 0.01, 0.32),
     avoid: ['copie de production identifiable', 'sidechain qui pompe la voix'],
     sources: ['pratique pop/électro contemporaine'],
   },
@@ -322,18 +347,18 @@ export const WORLD_BLUEPRINTS_DEEP: WorldBlueprint[] = [
     id: 'amapiano', name: 'Amapiano', culture: 'Afrique du Sud (townships, house/deep house locale)',
     context: 'Log drum mélodique, percussions shaker, accords jazzy en boucle, montée patiente.',
     bpm: [108, 116], energy: [0.55, 0.85],
-    scale: { name: 'mineur / dorien jazzy', cents: [0, 200, 300, 500, 700, 900, 1000], droneDegrees: [0], intonation: '12-TET' },
-    rhythm: { name: 'amapiano 4/4 shaker + log drum', cycleSteps: 32, stepsPerBar: 16, accents: [0, 8, 16, 24], swing: 0.53, humanizeMs: 8, layers: [
+    scale: SC('mineur / dorien jazzy', [0, 200, 300, 500, 700, 900, 1000], [0], '12-TET'),
+    rhythm: RH('amapiano 4/4 shaker + log drum', 32, 16, [0, 8, 16, 24], 0.53, 8, [
       L('kick', [0, 8, 16, 24], [92, 112], 0.95, 'doux rond'), L('shaker', [0, 2, 4, 6, 8, 10, 12, 14, 16, 18, 20, 22, 24, 26, 28, 30], [28, 50], 0.96, 'continu accentué'),
       L('perc', [6, 14, 22, 30], [40, 64], 0.9, 'percussions interlocking'), L('hat', [4, 12, 20, 28], [32, 52], 0.85, 'ouvert contretemps'),
-      L('snare', [8, 24], [60, 84], 0.7, 'rim discret')] },
-    harmony: { progression: [0, 3, 5, 6], qualities: ['m9', 'm9', 'maj9', '7'], extensions: [[14], [14], [14], [10]], voicing: { spacing: 'open', maxLeapSemitones: 3, register: [50, 74] }, pedal: false, cadence: 'boucle jazzy sans résolution forcée' },
-    melody: { motifContour: [0, 2, 1, 0, -1, 0], phraseBars: 2, callResponse: true, density: 0.42, register: [62, 82], ornaments: ['riff piano', 'réponse percussions'], ornamentProbability: 0.2, leapProbability: 0.16 },
-    bass: { patternSteps: [0, 6, 10, 16, 22, 26], octave: 1, glideProbability: 0.55, fifthProbability: 0.3, articulation: 'log drum mélodique, pitch bend descendant', monoBelowHz: 125 },
+      L('snare', [8, 24], [60, 84], 0.7, 'rim discret')]),
+    harmony: HA([0, 3, 5, 6], ['m9', 'm9', 'maj9', '7'], [[14], [14], [14], [10]], VO('open', 3, [50, 74]), false, 'boucle jazzy sans résolution forcée'),
+    melody: ME([0, 2, 1, 0, -1, 0], 2, true, 0.42, [62, 82], ['riff piano', 'réponse percussions'], 0.2, 0.16),
+    bass: BA([0, 6, 10, 16, 22, 26], 1, 0.55, 0.3, 'log drum mélodique, pitch bend descendant', 125),
     instruments: [I('log drum', 'sine pitch-enveloppée', [36, 60], 0), I('piano jazzy', 'accords 9e feutrés', [50, 79], -0.15), I('shaker/percussions', 'main, interlocking', [0, 0], 0.2)],
     arrangement: [S('intro accords', 8, 0.4, 0.45, ['piano', 'shaker'], 'fade'), S('log drum entre', 8, 0.68, 0.7, ['log drum', 'percussions'], 'drop doux'), S('montée', 8, 0.85, 0.88, ['plein', 'riffs'], 'densification'), S('respiration', 4, 0.5, 0.5, ['accords seuls'], 'retrait log drum'), S('final', 8, 0.9, 0.95, ['plein'], 'retour log drum')],
-    mix: { reverbMix: 0.18, reverbDecaySec: 1.8, preDelayMs: 26, delayDivision: 0.75, delayFeedback: 0.3, delayMix: 0.12, chorusMix: 0.1, saturationDrive: 0.16, compression: { thresholdDb: -14, ratio: 2.4, attackMs: 18, releaseBeats: 0.5 }, width: 0.9, monoBelowHz: 125, lowCutHz: 26, presenceDb: 0.8, airDb: 1, sidechainDb: -3, loudnessTargetLufsApprox: -12, ceilingDbtpApprox: -1 },
-    qc: { maxPeakDbtpApprox: -1, minCrestDb: 7, maxDcOffset: 0.01, correlationMin: 0.3 },
+    mix: MX(0.18, 1.8, 26, 0.75, 0.3, 0.12, 0.1, 0.16, CO(-14, 2.4, 18, 0.5), 0.9, 125, 26, 0.8, 1, -3, -12, -1),
+    qc: QC(-1, 7, 0.01, 0.3),
     avoid: ['confondre amapiano et afrobeat', 'log drum hors tonalité', 'samples de voix non licenciés'],
     sources: ['pratique amapiano sud-africaine contemporaine, paramètres génériques'],
   },
@@ -342,17 +367,17 @@ export const WORLD_BLUEPRINTS_DEEP: WorldBlueprint[] = [
     id: 'gamelan', name: 'Gamelan (Java/Bali)', culture: 'Indonésie — ensembles gamelan javanais et balinais (distincts)',
     context: 'Cycles colotomiques ponctués par les gongs, hétérophonie, accord propre à chaque ensemble.',
     bpm: [60, 120], energy: [0.3, 0.75],
-    scale: { name: 'pelog/slendro approchés', cents: [0, 165, 335, 520, 670, 785, 1015], droneDegrees: [0, 3], intonation: 'accord non-tempéré propre à l’ensemble réel ; valeurs indicatives, jamais « la » gamme gamelan' },
-    rhythm: { name: 'colotomie cycle 16, gong ageng final', cycleSteps: 16, stepsPerBar: 16, accents: [0, 15], swing: 0.5, humanizeMs: 6, layers: [
+    scale: SC('pelog/slendro approchés', [0, 165, 335, 520, 670, 785, 1015], [0, 3], 'accord non-tempéré propre à l’ensemble réel ; valeurs indicatives, jamais « la » gamme gamelan'),
+    rhythm: RH('colotomie cycle 16, gong ageng final', 16, 16, [0, 15], 0.5, 6, [
       L('perc', [0, 4, 8, 12, 15], [48, 86], 0.94, 'kenong/kempul, gong sur 15'), L('shaker', [2, 6, 10, 14], [22, 38], 0.7, 'subdivision douce'),
-      L('hat', [0, 8], [24, 40], 0.5, 'discret si fusion')] },
-    harmony: { progression: [0, 3, 0, 4], qualities: ['drone', 'maj', 'drone', 'maj'], extensions: [[], [11], [], [11]], voicing: { spacing: 'quartal', maxLeapSemitones: 5, register: [52, 76] }, pedal: true, cadence: 'gong de fin de cycle (seleh)' },
-    melody: { motifContour: [0, 2, 1, 3, 2, 0], phraseBars: 4, callResponse: true, density: 0.38, register: [62, 86], ornaments: ['hétérophonie', 'décoration saron', 'silence'], ornamentProbability: 0.3, leapProbability: 0.14 },
-    bass: { patternSteps: [0, 15], octave: 1, glideProbability: 0.05, fifthProbability: 0.3, articulation: 'gong grave de cycle', monoBelowHz: 100 },
+      L('hat', [0, 8], [24, 40], 0.5, 'discret si fusion')]),
+    harmony: HA([0, 3, 0, 4], ['drone', 'maj', 'drone', 'maj'], [[], [11], [], [11]], VO('quartal', 5, [52, 76]), true, 'gong de fin de cycle (seleh)'),
+    melody: ME([0, 2, 1, 3, 2, 0], 4, true, 0.38, [62, 86], ['hétérophonie', 'décoration saron', 'silence'], 0.3, 0.14),
+    bass: BA([0, 15], 1, 0.05, 0.3, 'gong grave de cycle', 100),
     instruments: [I('métallophones (saron/gender)', 'amortissement main, paires ombak', [55, 88], 0.05), I('kenong/kempul', 'ponctuation colotomique', [50, 76], -0.15), I('gong ageng', 'cycle final', [36, 55], 0)],
     arrangement: [S('buka (ouverture)', 2, 0.35, 0.35, ['motif seul'], 'entrée lente'), S('cycle colotomique', 8, 0.55, 0.6, ['métallophones', 'gongs'], 'gong'), S('densification (irama)', 8, 0.75, 0.8, ['subdivisions'], 'accélération des strates'), S('retour', 4, 0.4, 0.4, ['motif', 'gong final'], 'raréfaction')],
-    mix: { reverbMix: 0.26, reverbDecaySec: 3, preDelayMs: 40, delayDivision: 1, delayFeedback: 0.22, delayMix: 0.08, chorusMix: 0.04, saturationDrive: 0.06, compression: { thresholdDb: -18, ratio: 1.7, attackMs: 32, releaseBeats: 0.9 }, width: 0.84, monoBelowHz: 105, lowCutHz: 22, presenceDb: 0.5, airDb: 0.9, sidechainDb: -1.5, loudnessTargetLufsApprox: -16, ceilingDbtpApprox: -1 },
-    qc: { maxPeakDbtpApprox: -1, minCrestDb: 11, maxDcOffset: 0.01, correlationMin: 0.35 },
+    mix: MX(0.26, 3, 40, 1, 0.22, 0.08, 0.04, 0.06, CO(-18, 1.7, 32, 0.9), 0.84, 105, 22, 0.5, 0.9, -1.5, -16, -1),
+    qc: QC(-1, 11, 0.01, 0.35),
     avoid: ['présenter pelog/slendro comme des gammes universelles', 'répertoire cérémoniel/sacré sans contexte ni autorisation', 'quantifier l’ombak (battement des paires)'],
     sources: ['colotomie et systèmes pelog/slendro, paramètres génériques documentés'],
   },
@@ -360,17 +385,17 @@ export const WORLD_BLUEPRINTS_DEEP: WorldBlueprint[] = [
     id: 'celtique', name: 'Celtique (reel/jig)', culture: 'Irlande, Écosse, Bretagne (traditions distinctes)',
     context: 'Reel 4/4 ou jig 6/8, bourdon, ornementation fiddle/flûte, danse.',
     bpm: [100, 140], energy: [0.6, 0.9],
-    scale: { name: 'dorien / mixolydien', cents: [0, 200, 300, 500, 700, 900, 1000], droneDegrees: [0, 4], intonation: '12-TET, justesse de bourdon' },
-    rhythm: { name: 'reel 16 pas, accents danse', cycleSteps: 16, stepsPerBar: 16, accents: [0, 4, 8, 12], swing: 0.52, humanizeMs: 7, layers: [
+    scale: SC('dorien / mixolydien', [0, 200, 300, 500, 700, 900, 1000], [0, 4], '12-TET, justesse de bourdon'),
+    rhythm: RH('reel 16 pas, accents danse', 16, 16, [0, 4, 8, 12], 0.52, 7, [
       L('perc', [0, 4, 8, 12], [58, 88], 0.92, 'bodhrán'), L('shaker', [0, 2, 4, 6, 8, 10, 12, 14], [26, 46], 0.88, 'subdivision danse'),
-      L('kick', [0, 8], [64, 88], 0.65, 'discret si fusion')] },
-    harmony: { progression: [0, 6, 3, 0], qualities: ['m', 'maj', 'maj', 'm'], extensions: [[], [11], [11], []], voicing: { spacing: 'open', maxLeapSemitones: 4, register: [50, 74] }, pedal: true, cadence: 'VII–i dorienne' },
-    melody: { motifContour: [0, 2, 4, 2, 1, 2, 0], phraseBars: 2, callResponse: true, density: 0.62, register: [62, 88], ornaments: ['rolls', 'cuts', 'crans'], ornamentProbability: 0.36, leapProbability: 0.22 },
-    bass: { patternSteps: [0, 8], octave: 1, glideProbability: 0.06, fifthProbability: 0.45, articulation: 'bourdon tonique/quinte', monoBelowHz: 110 },
+      L('kick', [0, 8], [64, 88], 0.65, 'discret si fusion')]),
+    harmony: HA([0, 6, 3, 0], ['m', 'maj', 'maj', 'm'], [[], [11], [11], []], VO('open', 4, [50, 74]), true, 'VII–i dorienne'),
+    melody: ME([0, 2, 4, 2, 1, 2, 0], 2, true, 0.62, [62, 88], ['rolls', 'cuts', 'crans'], 0.36, 0.22),
+    bass: BA([0, 8], 1, 0.06, 0.45, 'bourdon tonique/quinte', 110),
     instruments: [I('fiddle', 'rolls, coups d’archet danse', [55, 88], -0.15), I('flûte/tin whistle', 'ornements doigts', [62, 91], 0.15), I('bodhrán/bouzouki', 'accompagnement rythmique', [45, 72], 0)],
     arrangement: [S('thème A', 8, 0.65, 0.7, ['fiddle', 'bourdon'], 'pickup'), S('thème B', 8, 0.8, 0.85, ['plein'], 'variation'), S('break', 4, 0.5, 0.5, ['flûte seule'], 'retrait'), S('final danse', 8, 0.92, 0.95, ['plein', 'ornements'], 'accélération légère')],
-    mix: { reverbMix: 0.18, reverbDecaySec: 1.8, preDelayMs: 26, delayDivision: 0.5, delayFeedback: 0.2, delayMix: 0.07, chorusMix: 0.05, saturationDrive: 0.1, compression: { thresholdDb: -15, ratio: 2.2, attackMs: 20, releaseBeats: 0.5 }, width: 0.82, monoBelowHz: 115, lowCutHz: 24, presenceDb: 0.8, airDb: 0.8, sidechainDb: -2, loudnessTargetLufsApprox: -13, ceilingDbtpApprox: -1 },
-    qc: { maxPeakDbtpApprox: -1, minCrestDb: 8, maxDcOffset: 0.01, correlationMin: 0.34 },
+    mix: MX(0.18, 1.8, 26, 0.5, 0.2, 0.07, 0.05, 0.1, CO(-15, 2.2, 20, 0.5), 0.82, 115, 24, 0.8, 0.8, -2, -13, -1),
+    qc: QC(-1, 8, 0.01, 0.34),
     avoid: ['mélanger jig et reel sans le dire', 'réduire à un cliché « pub »'],
     sources: ['pratique reel/jig et modes doriens, paramètres génériques'],
   },
@@ -378,17 +403,17 @@ export const WORLD_BLUEPRINTS_DEEP: WorldBlueprint[] = [
     id: 'balkan-aksak', name: 'Balkan aksak', culture: 'Balkans (Bulgarie, Macédoine, Serbie, Roumanie — répertoires distincts)',
     context: 'Mesures asymétriques 7/8, 9/8, 11/8 (aksak), cuivres/accordéon, danse.',
     bpm: [110, 160], energy: [0.65, 0.95],
-    scale: { name: 'mineur harmonique / hijaz balkan', cents: [0, 100, 400, 500, 700, 800, 1100], droneDegrees: [0], intonation: '12-TET, seconde augmentée caractéristique' },
-    rhythm: { name: 'aksak 7/8 (2+2+3) sur 14 pas', cycleSteps: 14, stepsPerBar: 14, accents: [0, 4, 8], swing: 0.5, humanizeMs: 6, layers: [
+    scale: SC('mineur harmonique / hijaz balkan', [0, 100, 400, 500, 700, 800, 1100], [0], '12-TET, seconde augmentée caractéristique'),
+    rhythm: RH('aksak 7/8 (2+2+3) sur 14 pas', 14, 14, [0, 4, 8], 0.5, 6, [
       L('perc', [0, 4, 8], [72, 104], 0.97, 'accents 2+2+3'), L('shaker', [0, 2, 4, 6, 8, 10, 12], [30, 52], 0.9, 'croches aksak'),
-      L('kick', [0, 8], [80, 104], 0.8, 'appuis longs'), L('snare', [4, 12], [64, 90], 0.8, 'réponses')] },
-    harmony: { progression: [0, 0, 5, 0], qualities: ['m', 'm', 'maj', 'm'], extensions: [[], [], [11], []], voicing: { spacing: 'close', maxLeapSemitones: 4, register: [50, 76] }, pedal: true, cadence: 'pédale tonique, cadence hijaz' },
-    melody: { motifContour: [0, 1, 2, 1, 0, -1, 0], phraseBars: 2, callResponse: true, density: 0.6, register: [62, 88], ornaments: ['trilles', 'accents aksak', 'glissandi cuivres'], ornamentProbability: 0.32, leapProbability: 0.24 },
-    bass: { patternSteps: [0, 8], octave: 1, glideProbability: 0.1, fifthProbability: 0.35, articulation: 'bourdon/appuis aksak', monoBelowHz: 115 },
+      L('kick', [0, 8], [80, 104], 0.8, 'appuis longs'), L('snare', [4, 12], [64, 90], 0.8, 'réponses')]),
+    harmony: HA([0, 0, 5, 0], ['m', 'm', 'maj', 'm'], [[], [], [11], []], VO('close', 4, [50, 76]), true, 'pédale tonique, cadence hijaz'),
+    melody: ME([0, 1, 2, 1, 0, -1, 0], 2, true, 0.6, [62, 88], ['trilles', 'accents aksak', 'glissandi cuivres'], 0.32, 0.24),
+    bass: BA([0, 8], 1, 0.1, 0.35, 'bourdon/appuis aksak', 115),
     instruments: [I('cuivres', 'stabs et lignes virtuoses', [55, 88], 0.2), I('accordéon', 'soufflet accentué', [50, 84], -0.15), I('tapan/percussions', 'accents 2+2+3', [0, 0], 0)],
     arrangement: [S('thème aksak', 8, 0.7, 0.75, ['cuivres', 'percussions'], 'appel'), S('variation', 8, 0.85, 0.9, ['plein'], 'ornements'), S('break danse', 4, 0.55, 0.55, ['percussions seules'], 'retrait'), S('final', 8, 0.95, 0.98, ['plein'], 'montée')],
-    mix: { reverbMix: 0.16, reverbDecaySec: 1.6, preDelayMs: 24, delayDivision: 0.5, delayFeedback: 0.22, delayMix: 0.08, chorusMix: 0.04, saturationDrive: 0.14, compression: { thresholdDb: -14, ratio: 2.6, attackMs: 15, releaseBeats: 0.4 }, width: 0.86, monoBelowHz: 120, lowCutHz: 25, presenceDb: 1, airDb: 0.8, sidechainDb: -2.5, loudnessTargetLufsApprox: -12, ceilingDbtpApprox: -1 },
-    qc: { maxPeakDbtpApprox: -1, minCrestDb: 7, maxDcOffset: 0.01, correlationMin: 0.33 },
+    mix: MX(0.16, 1.6, 24, 0.5, 0.22, 0.08, 0.04, 0.14, CO(-14, 2.6, 15, 0.4), 0.86, 120, 25, 1, 0.8, -2.5, -12, -1),
+    qc: QC(-1, 7, 0.01, 0.33),
     avoid: ['quantifier l’aksak en 4/4', 'confondre les répertoires nationaux'],
     sources: ['métrique aksak et pratique fanfare balkan, paramètres génériques'],
   },
@@ -396,17 +421,17 @@ export const WORLD_BLUEPRINTS_DEEP: WorldBlueprint[] = [
     id: 'cinematique', name: 'Cinématique / orchestral moderne', culture: 'Musique de film contemporaine (hybride orchestral/électronique)',
     context: 'Ostinato, tension harmonique, dynamique large, synchronisation image.',
     bpm: [60, 120], energy: [0.3, 0.95],
-    scale: { name: 'mineur / modes de tension', cents: [0, 200, 300, 500, 700, 800, 1000], droneDegrees: [0], intonation: '12-TET' },
-    rhythm: { name: 'ostinato cordes + impacts', cycleSteps: 32, stepsPerBar: 16, accents: [0, 16], swing: 0.5, humanizeMs: 5, layers: [
+    scale: SC('mineur / modes de tension', [0, 200, 300, 500, 700, 800, 1000], [0], '12-TET'),
+    rhythm: RH('ostinato cordes + impacts', 32, 16, [0, 16], 0.5, 5, [
       L('perc', [0, 16], [76, 110], 0.9, 'impacts graves'), L('hat', [0, 4, 8, 12, 16, 20, 24, 28], [26, 48], 0.75, 'ostinato feutré'),
-      L('kick', [0, 10, 16, 26], [70, 100], 0.8, 'pulsation tension')] },
-    harmony: { progression: [0, 5, 2, 6], qualities: ['m', 'maj', 'maj', 'maj'], extensions: [[11], [11], [11], []], voicing: { spacing: 'open', maxLeapSemitones: 3, register: [45, 76] }, pedal: true, cadence: 'suspendue, résolution retardée' },
-    melody: { motifContour: [0, 0, 2, 1, 0, -1], phraseBars: 4, callResponse: false, density: 0.36, register: [60, 86], ornaments: ['swells', 'harmoniques cordes'], ornamentProbability: 0.18, leapProbability: 0.2 },
-    bass: { patternSteps: [0, 16], octave: 1, glideProbability: 0.15, fifthProbability: 0.3, articulation: 'sub + contrebasses', monoBelowHz: 110 },
+      L('kick', [0, 10, 16, 26], [70, 100], 0.8, 'pulsation tension')]),
+    harmony: HA([0, 5, 2, 6], ['m', 'maj', 'maj', 'maj'], [[11], [11], [11], []], VO('open', 3, [45, 76]), true, 'suspendue, résolution retardée'),
+    melody: ME([0, 0, 2, 1, 0, -1], 4, false, 0.36, [60, 86], ['swells', 'harmoniques cordes'], 0.18, 0.2),
+    bass: BA([0, 16], 1, 0.15, 0.3, 'sub + contrebasses', 110),
     instruments: [I('cordes', 'ostinato, swells', [45, 88], -0.1), I('cuivres graves', 'appels de tension', [41, 72], 0.15), I('piano/percussions', 'impacts synchrones', [36, 84], 0)],
     arrangement: [S('établissement', 8, 0.35, 0.4, ['cordes', 'bourdon'], 'fade'), S('montée', 8, 0.65, 0.65, ['ostinato', 'cuivres'], 'densification'), S('climax', 8, 0.95, 0.95, ['plein orchestre'], 'impact'), S('résolution', 8, 0.4, 0.45, ['thème fragmenté'], 'retrait')],
-    mix: { reverbMix: 0.3, reverbDecaySec: 3.4, preDelayMs: 46, delayDivision: 1, delayFeedback: 0.26, delayMix: 0.1, chorusMix: 0.05, saturationDrive: 0.12, compression: { thresholdDb: -17, ratio: 1.9, attackMs: 30, releaseBeats: 0.9 }, width: 0.9, monoBelowHz: 110, lowCutHz: 22, presenceDb: 0.5, airDb: 0.7, sidechainDb: -2, loudnessTargetLufsApprox: -16, ceilingDbtpApprox: -1 },
-    qc: { maxPeakDbtpApprox: -1, minCrestDb: 11, maxDcOffset: 0.01, correlationMin: 0.36 },
+    mix: MX(0.3, 3.4, 46, 1, 0.26, 0.1, 0.05, 0.12, CO(-17, 1.9, 30, 0.9), 0.9, 110, 22, 0.5, 0.7, -2, -16, -1),
+    qc: QC(-1, 11, 0.01, 0.36),
     avoid: ['copier un thème de film identifiable', 'compression qui écrase la dynamique'],
     sources: ['pratique orchestrale hybride contemporaine, paramètres génériques'],
   },
@@ -439,8 +464,7 @@ export function blueprintForBrief(text: string): WorldBlueprint {
 
 /* ---------------- Génération déterministe ---------------- */
 export function seededRng(seed: string): () => number {
-  let h = 2166136261;
-  for (let i = 0; i < seed.length; i++) { h ^= seed.charCodeAt(i); h = Math.imul(h, 16777619); }
+  let h = hash32(seed) | 0;
   return () => { h = Math.imul(h ^ (h >>> 15), 2246822507); h ^= h >>> 13; return ((h >>> 0) / 4294967296); };
 }
 
