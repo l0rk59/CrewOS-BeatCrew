@@ -177,6 +177,47 @@ export function stepSeconds(bpm: number): number {
   return 60 / bpm / 4;
 }
 
+/**
+ * Identité stable d'une piste pour les graines de rendu (variante par
+ * note, round-robin, dérive de boucle) — v12, déterminisme mesuré :
+ * ces graines hashent `track.id`, un uid aléatoire (crypto.randomUUID)
+ * recréé à chaque génération. Même graine de brief, mêmes notes
+ * (tournoi identique, 159-481 ms pour un budget de 3000 : pas le
+ * budget), mais micro-désaccord/gain/attaque par note, prises
+ * round-robin et humanisation de boucle différents à chaque tirage :
+ * le mix/master mesurés variaient (drive amapiano 7,5/6,8/7,3 dB sur
+ * 3 tirages mêmes graines, ~0,7 dB de loudness). La clé ne contient
+ * que l'identité musicale (rôle, type, instrument) + le rang parmi
+ * les pistes identiques : renommer une piste ne change pas son jeu,
+ * deux pistes jumelles restent différenciées, et un projet régénéré
+ * à graine égale rend à l'identique. Un projet existant voit ses
+ * variantes re-tirées une fois (même distribution, qualité inchangée).
+ */
+export function stableTrackKey(project: Project, track: Track): string {
+  const instrument = track.synth?.model ?? track.synth?.preset ?? track.synth?.timbre
+    ?? track.bass?.type ?? track.drum?.type ?? track.kind;
+  const base = `${track.role}|${track.kind}|${instrument}`;
+  let occurrence = 0;
+  for (const t of project.tracks) {
+    if (t.id === track.id) break;
+    const other = t.synth?.model ?? t.synth?.preset ?? t.synth?.timbre
+      ?? t.bass?.type ?? t.drum?.type ?? t.kind;
+    if (`${t.role}|${t.kind}|${other}` === base) occurrence++;
+  }
+  return `${base}#${occurrence}`;
+}
+
+/** Même principe pour un pattern (dérive de boucle seedée par id). */
+export function stablePatternKey(project: Project, pattern: Pattern): string {
+  const base = `${pattern.part ?? ''}|${pattern.name}|${pattern.length}`;
+  let occurrence = 0;
+  for (const p of project.patterns) {
+    if (p.id === pattern.id) break;
+    if (`${p.part ?? ''}|${p.name}|${p.length}` === base) occurrence++;
+  }
+  return `${base}#${occurrence}`;
+}
+
 export function sectionSteps(section: Section, pattern?: Pattern): number {
   if (section.cycles && pattern?.cycle) return section.cycles * pattern.cycle.cycleSteps;
   return section.bars * 16;
@@ -207,7 +248,7 @@ export function stepPositionSeconds(project: Project, step: number): number {
 
 /** Format horloge m:ss (arrondi à la seconde, jamais négatif). */
 export function formatClock(seconds: number): string {
-  const s = Math.max(0, Math.round(seconds));
+  const s = Number.isFinite(seconds) ? Math.max(0, Math.round(seconds)) : 0;
   return `${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')}`;
 }
 
@@ -524,6 +565,7 @@ function cleanMaster(x: unknown): MasterSettings {
     lofi: num(r.lofi, d.lofi, 0, 1),
     eqLow: num(r.eqLow, d.eqLow, -12, 12),
     ...(r.eqLowMid !== undefined ? { eqLowMid: num(r.eqLowMid, 0, -8, 8) } : {}),
+    ...(r.eqLowMidFreq !== undefined ? { eqLowMidFreq: num(r.eqLowMidFreq, 350, 160, 500) } : {}),
     ...(r.eqPresence !== undefined ? { eqPresence: num(r.eqPresence, 0, -8, 8) } : {}),
     eqHigh: num(r.eqHigh, d.eqHigh, -12, 12),
     ceiling: num(r.ceiling, d.ceiling, -6, 0),
@@ -544,6 +586,8 @@ function cleanFx(x: unknown): FxReturns {
     ...(r.reverbPredelayMs !== undefined ? { reverbPredelayMs: num(r.reverbPredelayMs, 0, 0, 250) } : {}),
     ...(typeof r.delayPingPong === 'boolean' ? { delayPingPong: r.delayPingPong } : {}),
     ...(r.delayDucking !== undefined ? { delayDucking: num(r.delayDucking, 0, 0, 1) } : {}),
+    ...(r.reverbLowCut !== undefined ? { reverbLowCut: num(r.reverbLowCut, 220, 40, 1200) } : {}),
+    ...(r.delayLowCut !== undefined ? { delayLowCut: num(r.delayLowCut, 280, 40, 2000) } : {}),
     ...(r.fxMode === 'auto' || r.fxMode === 'assisted' || r.fxMode === 'manual' ? { fxMode: r.fxMode } : {}),
   };
 }
