@@ -136,7 +136,7 @@ export function Transport() {
       </div>
       <span className="pos hidden-mobile">{fmtPos(pos)}</span>
       <span className="badge hidden-mobile" title="Tonalité">{keyShort(key)}</span>
-      <span className="badge hidden-mobile" title="Swing">swing {swing}</span>
+      <span className="badge hidden-mobile" title="Swing">swing {Math.round(swing)} %</span>
       <span className="title hidden-mobile" title={name}>{name}</span>
       <div className="spacer" />
       <button className={`btn icon small ${metronome ? 'on' : ''}`} aria-pressed={metronome} onClick={() => useStore.getState().setSettings({ metronome: !metronome })} title="Métronome" aria-label="Métronome">

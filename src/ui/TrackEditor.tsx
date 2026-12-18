@@ -11,18 +11,9 @@ import { GM_DRUMS, GM_DRUM_NAMES } from '../audio/midi';
 import { confirmAction } from '../platform';
 import { Icon } from './Icon';
 import { AutomationEditor } from './AutomationEditor';
-import { Chip, Tgl } from './Chip';
+import { Chip, Slider, Tgl, pctLabel as pct, signedDbLabel } from './Chip';
 
-export function Slider(props: { label: string; value: number; min: number; max: number; step?: number; fmt?: (v: number) => string; onChange: (v: number) => void }) {
-  const { label, value, min, max, step = 0.01, fmt, onChange } = props;
-  return (
-    <label className="slider">
-      <span>{label}</span>
-      <input type="range" min={min} max={max} step={step} value={value} onChange={(e) => onChange(+e.target.value)} />
-      <span className="val">{fmt ? fmt(value) : Number.isInteger(step) ? value : value.toFixed(2)}</span>
-    </label>
-  );
-}
+export { Slider };
 
 function edit(trackId: string, key: string, fn: (t: Track) => void): void {
   useStore.getState().update((p) => {
@@ -90,7 +81,6 @@ export function TrackEditor({ track }: { track: Track }) {
   const source = banks.soundSource(project, track.id);
   const id = track.id;
   const m = track.mixer;
-  const pct = (v: number) => `${Math.round(v * 100)} %`;
 
   const remove = () => {
     if (!confirmAction(`Supprimer la piste « ${track.name} » ?`)) return;
@@ -350,7 +340,7 @@ export function TrackEditor({ track }: { track: Track }) {
         </Section>
 
         <Section title="Mixage">
-          <Slider label="Volume" value={m.volume} min={-40} max={6} step={0.5} fmt={(v) => `${v > 0 ? '+' : ''}${v.toFixed(1)} dB`} onChange={(v) => edit(id, 'vol', (t) => { t.mixer.volume = v; })} />
+          <Slider label="Volume" value={m.volume} min={-40} max={6} step={0.5} fmt={signedDbLabel} onChange={(v) => edit(id, 'vol', (t) => { t.mixer.volume = v; })} />
           <Slider label="Panoramique" value={m.pan} min={-1} max={1} fmt={(v) => (Math.abs(v) < 0.02 ? 'C' : v < 0 ? `G${Math.round(-v * 100)}` : `D${Math.round(v * 100)}`)} onChange={(v) => edit(id, 'pan', (t) => { t.mixer.pan = v; })} />
           <Slider label="Largeur" value={m.width ?? 0} min={0} max={1} fmt={pct} onChange={(v) => edit(id, 'wid', (t) => { t.mixer.width = v; })} />
           <Slider label="Reverb" value={m.reverb} min={0} max={1} fmt={pct} onChange={(v) => edit(id, 'rvb', (t) => { t.mixer.reverb = v; })} />

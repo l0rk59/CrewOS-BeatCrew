@@ -25,26 +25,12 @@ import { useStore } from '../state/store';
 import { pickFile, saveFile } from '../platform';
 import { encodeWav } from '../audio/dsp/wav';
 import { Icon } from './Icon';
-import { Chip } from './Chip';
+import { Chip, Slider as Range, pctLabel as pct, signedDbLabel } from './Chip';
+import { barsLabel } from './format';
 
 const stepSecOf = (bpm: number) => 60 / Math.max(20, bpm) / 4;
-const bars = (steps: number) => `${(steps / 16).toFixed(steps % 16 === 0 ? 0 : 2)} mes.`;
+const bars = barsLabel;
 const nowMs = () => Date.now();
-
-function Range(props: {
-  label: string; value: number; min: number; max: number; step?: number;
-  fmt?: (v: number) => string; onChange: (v: number) => void;
-}) {
-  const { label, value, min, max, step = 0.01, fmt, onChange } = props;
-  return (
-    <label className="slider">
-      <span>{label}</span>
-      <input type="range" min={min} max={max} step={step} value={value}
-        onChange={(e) => onChange(+e.target.value)} aria-label={label} />
-      <span className="val">{fmt ? fmt(value) : value.toFixed(2)}</span>
-    </label>
-  );
-}
 
 function editTrack(id: string, key: string, fn: (t: Track) => void): void {
   useStore.getState().update((p) => {
@@ -455,23 +441,23 @@ export function AudioVoicePanel() {
           <details>
             <summary>Réglages voix (déjà automatiques, touchables)</summary>
             <div className="col" style={{ gap: 6, marginTop: 8 }}>
-              <Range label="Denoise" value={settings.denoise} min={0} max={1} fmt={(v) => `${Math.round(v * 100)} %`}
+              <Range label="Denoise" value={settings.denoise} min={0} max={1} fmt={pct}
                 onChange={(v) => editSettings(track.id, 'denoise', (s) => ({ ...s, denoise: v }))} />
-              <Range label="De-esser" value={settings.deesser} min={0} max={1} fmt={(v) => `${Math.round(v * 100)} %`}
+              <Range label="De-esser" value={settings.deesser} min={0} max={1} fmt={pct}
                 onChange={(v) => editSettings(track.id, 'deesser', (s) => ({ ...s, deesser: v }))} />
-              <Range label="Correction gamme" value={settings.pitchCorrect.strength} min={0} max={1} fmt={(v) => `${Math.round(v * 100)} %`}
+              <Range label="Correction gamme" value={settings.pitchCorrect.strength} min={0} max={1} fmt={pct}
                 onChange={(v) => editSettings(track.id, 'pitch', (s) => ({ ...s, pitchCorrect: { ...s.pitchCorrect, enabled: v > 0, strength: v } }))} />
               <Range label="Vitesse correction" value={settings.pitchCorrect.retuneMs} min={10} max={400} step={5} fmt={(v) => `${Math.round(v)} ms`}
                 onChange={(v) => editSettings(track.id, 'retune', (s) => ({ ...s, pitchCorrect: { ...s.pitchCorrect, retuneMs: v } }))} />
-              <Range label="Harmonie tierce" value={settings.harmonies.third} min={0} max={0.8} fmt={(v) => `${Math.round(v * 100)} %`}
+              <Range label="Harmonie tierce" value={settings.harmonies.third} min={0} max={0.8} fmt={pct}
                 onChange={(v) => editSettings(track.id, 'h3', (s) => ({ ...s, harmonies: { ...s.harmonies, third: v } }))} />
-              <Range label="Harmonie quinte" value={settings.harmonies.fifth} min={0} max={0.8} fmt={(v) => `${Math.round(v * 100)} %`}
+              <Range label="Harmonie quinte" value={settings.harmonies.fifth} min={0} max={0.8} fmt={pct}
                 onChange={(v) => editSettings(track.id, 'h5', (s) => ({ ...s, harmonies: { ...s.harmonies, fifth: v } }))} />
-              <Range label="Harmonie octave" value={settings.harmonies.octave} min={0} max={0.8} fmt={(v) => `${Math.round(v * 100)} %`}
+              <Range label="Harmonie octave" value={settings.harmonies.octave} min={0} max={0.8} fmt={pct}
                 onChange={(v) => editSettings(track.id, 'h8', (s) => ({ ...s, harmonies: { ...s.harmonies, octave: v } }))} />
-              <Range label="Vocoder maison" value={settings.vocoder.mix} min={0} max={1} fmt={(v) => `${Math.round(v * 100)} %`}
+              <Range label="Vocoder maison" value={settings.vocoder.mix} min={0} max={1} fmt={pct}
                 onChange={(v) => editSettings(track.id, 'voc', (s) => ({ ...s, vocoder: { ...s.vocoder, enabled: v > 0, mix: v } }))} />
-              <Range label="Gain entrée" value={settings.inputGainDb} min={-24} max={24} step={0.5} fmt={(v) => `${v > 0 ? '+' : ''}${v.toFixed(1)} dB`}
+              <Range label="Gain entrée" value={settings.inputGainDb} min={-24} max={24} step={0.5} fmt={signedDbLabel}
                 onChange={(v) => editSettings(track.id, 'gain', (s) => ({ ...s, inputGainDb: v }))} />
               <div className="row wrap">
                 <Chip on={settings.autoLevel}
@@ -503,7 +489,7 @@ export function AudioVoicePanel() {
                 <button className="btn small" onClick={() => editSettings(track.id, 'clipdup', (s) => ({ ...s, clips: [...s.clips, makeClip(clip.sampleId, clip.startStep + clip.lenSteps, clip.lenSteps, { ...clip, id: uid('clip') })] }))}>Dupliquer</button>
                 <button className="btn small danger" onClick={() => editSettings(track.id, 'clipdel', (s) => ({ ...s, clips: s.clips.filter((c) => c.id !== clip.id) }))}>Jeter</button>
               </div>
-              <Range label="Gain clip" value={clip.gainDb} min={-24} max={12} step={0.5} fmt={(v) => `${v > 0 ? '+' : ''}${v.toFixed(1)} dB`}
+              <Range label="Gain clip" value={clip.gainDb} min={-24} max={12} step={0.5} fmt={signedDbLabel}
                 onChange={(v) => editSettings(track.id, 'clipgain', (s) => ({ ...s, clips: s.clips.map((c) => c.id === clip.id ? { ...c, gainDb: v } : c) }))} />
               <Range label="Crossfade / fondus" value={clip.crossfadeSteps ?? 0} min={0} max={8} step={0.25} fmt={(v) => `${v} pas`}
                 onChange={(v) => editSettings(track.id, 'clipfade', (s) => ({ ...s, clips: s.clips.map((c) => c.id === clip.id ? { ...c, crossfadeSteps: v, fadeInSteps: Math.max(c.fadeInSteps, v), fadeOutSteps: Math.max(c.fadeOutSteps, v) } : c) }))} />
@@ -666,7 +652,7 @@ export function SongMapsPanel() {
           </label>
           <span className="small">mes.</span>
           <Range label={AUTO_PARAMS[param].label} value={point.value} min={0} max={1}
-            fmt={(v) => `${Math.round(v * 100)} %`}
+            fmt={pct}
             onChange={(v) => writeLane(points.map((x, k) => k === i ? { ...x, value: v } : x))} />
           <button className="btn small danger" onClick={() => writeLane(points.filter((_, k) => k !== i))}>Enlever</button>
         </div>
@@ -797,7 +783,7 @@ export function RoutingPanel() {
             <button className="btn small danger" onClick={() => deleteBus(bus.id)}>Supprimer</button>
           </div>
           <Range label={`Volume ${bus.name}`} value={bus.mixer.volume} min={-40} max={6} step={0.5}
-            fmt={(v) => `${v > 0 ? '+' : ''}${v.toFixed(1)} dB`}
+            fmt={signedDbLabel}
             onChange={(v) => editBus(bus.id, 'vol', (b) => { b.mixer.volume = v; })} />
           <Range label={`Pan ${bus.name}`} value={bus.mixer.pan} min={-1} max={1}
             fmt={(v) => (Math.abs(v) < 0.03 ? 'centre' : `${v < 0 ? 'G' : 'D'} ${Math.round(Math.abs(v) * 100)} %`)}
@@ -831,7 +817,7 @@ export function RoutingPanel() {
           </div>
           {track.routing?.sidechainSourceId && (
             <Range label="Profondeur sidechain" value={track.routing.sidechainAmount ?? 0.5} min={0} max={1}
-              fmt={(v) => `${Math.round(v * 100)} %`}
+              fmt={pct}
               onChange={(v) => editTrack(track.id, 'scamt', (t) => { t.routing = { ...t.routing, sidechainAmount: v }; })} />
           )}
           {buses.length > 0 && <h3 className="h3">Envois</h3>}
@@ -850,7 +836,7 @@ export function RoutingPanel() {
                 {send && (
                   <>
                     <Range label={`Niveau envoi ${bus.name}`} value={send.level} min={0} max={1.5}
-                      fmt={(v) => `${Math.round(v * 100)} %`}
+                      fmt={pct}
                       onChange={(v) => editTrack(track.id, 'sendlevel', (t) => {
                         t.routing = { ...t.routing, sends: (t.routing?.sends ?? []).map((s) => s.busId === bus.id ? { ...s, level: v } : s) };
                       })} />
