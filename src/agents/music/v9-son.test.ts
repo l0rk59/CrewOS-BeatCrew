@@ -54,11 +54,11 @@ const notesOf = (p: Project, role: string) => {
 
 describe('v9 loudness : budget limiteur et attaque glue scopés', () => {
   it('club +3 dB (v10, pré-clip), raga +1 dB en équilibré ; rap/flamenco/autres inchangés', () => {
-    expect(limiterBudgetFor('balanced', 'afrobeat')).toBe(7.5);
+    expect(limiterBudgetFor('balanced', 'afrobeat')).toBe(9); // v15 it.2 recul loudness afro -1,08 dB
     expect(limiterBudgetFor('balanced', 'amapiano')).toBe(14.5); // v12 (10,5 suite v11) : punch ~13,5 mesuré à graines déterministes, afrobeat 7,5 inchangé
     expect(limiterBudgetFor('balanced', 'inde')).toBe(5.5);
     expect(limiterBudgetFor('balanced', 'maghreb-levant')).toBe(4.5);
-    expect(limiterBudgetFor('balanced', 'flamenco-celtique-balkan')).toBe(7.1); // v12 soleá -19,5 LUFS punch 16,9, plafond -2,0
+    expect(limiterBudgetFor('balanced', 'flamenco-celtique-balkan')).toBe(8.6); // v15 it.2 soleá recul RMS, v12 soleá -19,5 LUFS punch 16,9, plafond -2,0
     expect(limiterBudgetFor('balanced')).toBe(4.5); // rap sans blueprint
     expect(limiterBudgetFor('streaming', 'amapiano')).toBe(2);
     expect(limiterBudgetFor('loud', 'afrobeat')).toBe(7);
@@ -79,7 +79,7 @@ describe('v9 boue forte : garde-fou renforcé, verrous et flamenco intacts', () 
     const g = spectralGuardrail(projectWith(), genreById('trap'),
       shares({ sub: 0, low: 0.24, lowMid: 0.61, presence: 0.013, air: 0.0025, sideMid: 0.049 }),
       { blueprint: 'inde' });
-    expect(byRole(g.project, 'chords').mixer.lowCut).toBe(165); // 110 × 1,5
+    expect(byRole(g.project, 'chords').mixer.lowCut).toBe(220); // plancher harmoniques bourdon v14 (110 × 1,5 = 165 avant)
     expect(byRole(g.project, 'chords').mixer.eqLow).toBe(-1.5);
     expect(byRole(g.project, 'melody').mixer.lowCut).toBe(143); // 110 × 1,3
     expect(byRole(g.project, 'arp').mixer.lowCut).toBe(143);
