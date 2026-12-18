@@ -50,7 +50,7 @@ const JamRoomPanel = lazy(() => import('./LiveModulePanels').then((m) => ({ defa
 const PromoClipPanel = lazy(() => import('./LiveModulePanels').then((m) => ({ default: m.PromoClipPanel })));
 const VisualLabPanel = lazy(() => import('./LiveModulePanels').then((m) => ({ default: m.VisualLabPanel })));
 import { useStore as useBeatStore } from '../../state/store';
-import { crewosLabelFromLevel, levelFromCrewosLabel, readAutonomyFlags, writeAutonomyFlags } from '../../integration/autonomy-source';
+import { KILL_SWITCH_MESSAGE, crewosLabelFromLevel, levelFromCrewosLabel, readAutonomyFlags, writeAutonomyFlags } from '../../integration/autonomy-source';
 import { effectsModeFromFr, effectsModeToFr, loadProjectEffectsMode, saveProjectEffectsMode } from '../../integration/effects-rack';
 
 /** Onboarding relu du stockage : JSON corrompu ou forme inattendue = repartir à zéro, jamais planter le render. */
@@ -449,7 +449,7 @@ function AutonomousPanel(){
   const [kill,setKillState]=useState(()=>readAutonomyFlags().killSwitch);
   const setKill=(v:boolean)=>{setKillState(v);writeAutonomyFlags({killSwitch:v,paused:v?true:undefined});
     if(v){useBeatStore.getState().setSettings({autoCrew:false});
-      useBeatStore.getState().setAutoCrew({status:'off',message:'Kill switch actif : toute autonomie est arrêtée, y compris la crew à l’ouverture.'});}};
+      useBeatStore.getState().setAutoCrew({status:'off',message:KILL_SWITCH_MESSAGE});}};
   const [msg,setMsg]=useState('');
   const plan=planAutonomousStudio(state,{level,goal,online:navigator.onLine,killSwitch:kill,quality:'équilibré'});
   return <section className="panel"><h3>Autonomous Studio Mode</h3>
