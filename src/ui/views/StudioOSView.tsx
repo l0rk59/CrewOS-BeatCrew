@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
+import { errorFr } from '../../core/util';
 import { samples } from '../../audio/samples';
 import { UxHead } from '../StudioHero';
 import { renderProject } from '../../audio/engine/render';
@@ -202,7 +203,7 @@ export function StudioOSView() {
       .catch((e: unknown) => {
         if (!cancelled) setRuntimeProbe({
           status: 'error', simulated: false, adapters: [], loadedModels: [],
-          reason: `Sonde du pont natif en échec : ${e instanceof Error ? e.message : 'erreur inconnue'}. Aucun modèle natif chargé.`,
+          reason: `Sonde du pont natif en échec : ${errorFr(e)}. Aucun modèle natif chargé.`,
         });
       });
     void discoverCrewMeshPeers()
@@ -210,7 +211,7 @@ export function StudioOSView() {
       .catch((e: unknown) => {
         if (!cancelled) setMdnsResult({
           status: 'error', simulated: false, serviceType: '_crewmesh._tcp', peers: [],
-          reason: `Découverte mDNS en échec : ${e instanceof Error ? e.message : 'erreur inconnue'}.`,
+          reason: `Découverte mDNS en échec : ${errorFr(e)}.`,
         });
       });
     return () => { cancelled = true; meshClientRef.current?.disconnect(); meshClientRef.current = null; };
@@ -456,7 +457,7 @@ export function StudioOSView() {
       setQc(result);
       toast(`QC audio : ${result.score}/100, true-peak approx. ${result.truePeakDbApprox.toFixed(2)} dBTP.`);
     } catch (e) {
-      toast(e instanceof Error ? e.message : String(e), 'error');
+      toast(errorFr(e), 'error');
     } finally {
       setBusy('');
     }
@@ -490,7 +491,7 @@ export function StudioOSView() {
       const redirect = await startSpotifyOAuth(settings.spotifyClientId, settings.spotifyRedirectUri);
       toast(`Spotify OAuth PKCE ouvert (scopes minimaux top/récents). Redirect à déclarer : ${redirect}. Au retour, import automatique dans CrewOS → TasteBridge.`);
     } catch (e) {
-      toast(`Spotify non démarré : ${e instanceof Error ? e.message : String(e)}`, 'error');
+      toast(`Spotify non démarré : ${errorFr(e)}`, 'error');
     }
   };
 
@@ -505,7 +506,7 @@ export function StudioOSView() {
       setSpotifyProfile(spotifyTasteProfile(tracks));
       toast(`${tracks.length} titre(s) Spotify importés en métadonnées seulement.`);
     } catch (e) {
-      toast(e instanceof Error ? e.message : String(e), 'error');
+      toast(errorFr(e), 'error');
     }
   };
 
@@ -684,7 +685,7 @@ export function StudioOSView() {
       client.connect();
       toast(verdict.warning ?? 'Connexion LAN lancée : appairage seulement après message signé du pair.');
     } catch (error) {
-      toast(error instanceof Error ? error.message : String(error));
+      toast(errorFr(error));
     }
   };
   const disconnectTransport = () => {
