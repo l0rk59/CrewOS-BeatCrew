@@ -7,6 +7,7 @@ import { automationSegments, effectiveParamValue, INSTRUMENT_PLUGIN_FAMILIES } f
 import { TIMBRES, timbrePerformance, timbreWaveform } from '../dsp/timbres';
 import { zoneRate, type SfZone } from '../soundfont';
 import { dbToGain, midiToFreq } from '../../core/theory';
+import { hash32 } from '../../core/util';
 import { driveCurve, holdAt } from './graph';
 import { disconnectNodes, disconnectWhenEnded } from './disconnect';
 
@@ -51,6 +52,22 @@ function timbreWave(
  * sous 60 Hz ; tau resserré 0,25-0,36 s. */
 export const BASS_808 = { gritHighpassHz: 150, tauMin: 0.25, tauMax: 0.36, fund: 0.8, harm2: 0.36, harm3: 0.18 } as const;
 export const LOG_DRUM = { dropSemitones: 4, dropTau: 0.035, knockHz: 580, knockGain: 0.45, bodyHz: 250 } as const;
+
+/**
+ * Couche sub-octave du log drum (suite v11, stems base 078c164) :
+ * le log FM seul mesurait 0,1 % d'énergie en 20-60 Hz et 96 % en
+ * corps 60-120 — sa fondamentale (65-104 Hz sur le hook) ne peut
+ * pas porter le sub visé (25-40 %), seul le kick le portait et le
+ * bodyCut le reculait. Le log réel empile une queue sub 30-60 Hz
+ * de 400-600 ms sous la note (pratique documentée, voir README
+ * preuves) : sinus à f/2, gain plein quand f/2 tombe en 45-60 Hz,
+ * éteint quand la fondamentale est déjà grave (f/2 < 30 Hz =
+ * infra inaudible qui mange le headroom sans porter le sub).
+ */
+export function logSubGain(freq: number): number {
+  const t = Math.max(0, Math.min(1, (freq - 55) / 35));
+  return Math.round(0.55 * t * 1000) / 1000;
+}
 
 /**
  * Brillance continue selon la vélocité (v4) : un instrument réel
@@ -103,9 +120,7 @@ export interface NotePlay {
 
 /** Variante déterministe d'une note : hash piste/pas/hauteur. */
 export function noteVariant(trackId: string, step: number, pitch: number): NonNullable<NotePlay['variant']> {
-  let h = 2166136261;
-  const key = `${trackId}|${Math.round(step * 4)}|${pitch}`;
-  for (let i = 0; i < key.length; i++) { h ^= key.charCodeAt(i); h = Math.imul(h, 16777619); }
+  const h = hash32(`${trackId}|${Math.round(step * 4)}|${pitch}`) | 0;
   const u = (salt: number) => {
     let x = (h ^ Math.imul(salt, 2654435761)) >>> 0;
     x ^= x >> 13; x = Math.imul(x, 1274126177); x ^= x >> 16;
@@ -516,7 +531,10 @@ export function playModel(
  * (le mix/ear a été calibré sur l'ancien niveau).
  */
 export const SUSTAINED_GAIN: Partial<Record<Timbre, number>> = {
-  strings: 1.9, cello: 1.75, flute: 0.95, sax: 0.9, clarinet: 0.95, brass: 0.85, horn: 0.9,
+  // lot inst2 : rayonnement archet 2 pôles = RMS cordes +~2 dB mesuré
+  // (même crête normalisée), gain compensé 1,9 -> 1,55 ; violoncelle
+  // RMS inchangé mesuré, vents inchangés (souffle seul retouché)
+  strings: 1.55, cello: 1.75, flute: 0.95, sax: 0.9, clarinet: 0.95, brass: 0.85, horn: 0.9,
 };
 
 export interface SustainedPart {
@@ -962,6 +980,7 @@ export function playBass(ctx: BaseAudioContext, dest: AudioNode, patch: BassPatc
       // 8 ms = laser de jeu vidéo), knock bois 580 Hz gain 0,45, corps
       // résonant 250 Hz — un tronc creux frappé, pas un bip
       const o = addOsc('sine', 1, 1);
+      addOsc('sine', 0.5, logSubGain(f));
       addOsc('triangle', 2, 0.22);
       addOsc('sine', 3.01, 0.08);
       gesture('bandpass', LOG_DRUM.knockHz, LOG_DRUM.knockGain * n.vel, 0.014, 20, mix, 1.8);
@@ -1142,6 +1161,7 @@ export function playBass(ctx: BaseAudioContext, dest: AudioNode, patch: BassPatc
     case 'logfm': {
       // log drum FM : modulateur inharmonique qui tombe, bois qui chante
       const carrier = addOsc('sine', 1, 1);
+      addOsc('sine', 0.5, logSubGain(f));
       const mod = ctx.createOscillator();
       mod.type = 'sine';
       mod.frequency.value = f * 3.97;
