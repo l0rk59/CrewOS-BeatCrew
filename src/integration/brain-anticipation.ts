@@ -19,6 +19,19 @@ export const ANTICIPATION_IDLE_DELAY_MS = 8000;
 
 export type AnticipationKind = 'prochain' | 'suite-album' | 'variante';
 
+/** Prise forte mesurée (review moyenne ≥ 88, aucun critère sous 70) :
+ * déclencheur de la variante anticipée. Seuil strict : les reviews
+ * typiques tournent à 81-83, une variante ne se prépare pas à chaque
+ * génération. Le proxy review n'est pas l'oreille de Lorenzo — la
+ * variante reste une proposition à écouter/garder/jeter. */
+export function isStrongTake(reviewScores: Record<string, number> | undefined): boolean {
+  const scores = Object.values(reviewScores ?? {})
+    .filter((v) => typeof v === 'number' && Number.isFinite(v));
+  if (scores.length < 3) return false;
+  const mean = scores.reduce((a, v) => a + v, 0) / scores.length;
+  return mean >= 88 && Math.min(...scores) >= 70;
+}
+
 export interface AnticipationContext {
   enabled: boolean;
   autonomyLevel: number;
@@ -35,6 +48,12 @@ export interface AnticipationContext {
   /** événement déclencheur réel (verdict, album incomplet, prise forte) */
   trigger: 'kept' | 'discarded' | 'album-open' | 'strong-take' | 'boot';
   currentProject: Project | null;
+  /** projet du déclencheur, capturé à la programmation (cerveau6) :
+   * si Lorenzo a changé de projet pendant le délai idle, préparer la
+   * « suite » du nouveau projet (ou contraster sur ses traits) serait
+   * une anticipation sur le mauvais morceau — on reporte, son prochain
+   * verdict redéclenchera sur le bon. Absent = ancien appelant, inchangé. */
+  triggerProjectId?: string;
 }
 
 export type AnticipationDecision =
@@ -63,6 +82,17 @@ export function decideAnticipation(ctx: AnticipationContext): AnticipationDecisi
   if (lastSane && ctx.now - lastSane < ANTICIPATION_MIN_INTERVAL_MS) {
     return skip('Anticipation déjà faite dans les dernières 6 h : budget ressources respecté.');
   }
+  if (ctx.triggerProjectId && ctx.currentProject
+    && ctx.currentProject.id !== ctx.triggerProjectId
+    && (ctx.trigger === 'album-open' || ctx.trigger === 'strong-take')) {
+    // Suite d'album/variante héritent de l'univers du projet ouvert :
+    // sur un autre projet, ce serait la suite du mauvais morceau.
+    return skip('Tu as changé de projet depuis le déclencheur : anticipation reportée plutôt que préparée sur le mauvais morceau.');
+  }
+  // kept/discarded sur un autre projet que l'ouvert (verdict sur un
+  // titre sauvegardé, ou changement pendant le délai) : le prochain
+  // libre reste préparé, mais SANS contraste sur les traits du projet
+  // ouvert (l'appelant passe current=null au brief dans ce cas).
   const album = ctx.currentProject?.crew?.album;
   if (ctx.trigger === 'album-open' && album && album.index < album.total) {
     return {
