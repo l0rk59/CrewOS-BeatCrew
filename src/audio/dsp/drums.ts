@@ -24,6 +24,7 @@
 
 import type { DrumModel, DrumSound, DrumType } from '../../core/types';
 import { Rng } from '../../core/random';
+import { hash32 } from '../../core/util';
 import { Biquad, saturate } from './filters';
 
 const TWO_PI = Math.PI * 2;
@@ -602,13 +603,7 @@ export function drumVariant(p: DrumSound, variant: number, vel: number): DrumSou
 
 /** Round-robin index of a hit: the same for live playback and offline renders. */
 export function hitVariant(trackId: string, step: number): number {
-  let h = 2166136261;
-  const key = `${trackId}:${Math.round(step * 4)}`;
-  for (let i = 0; i < key.length; i++) {
-    h ^= key.charCodeAt(i);
-    h = Math.imul(h, 16777619);
-  }
-  return (h >>> 0) % 4;
+  return hash32(`${trackId}:${Math.round(step * 4)}`) % 4;
 }
 
 export function drumKey(p: DrumSound): string {
