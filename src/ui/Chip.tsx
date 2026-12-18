@@ -1,12 +1,15 @@
 import type { ButtonHTMLAttributes } from 'react';
 
 /** Bouton toggle factorisé (budget bundle) : classe `on` + aria-pressed
- *  dérivés de `on`, le reste passe tel quel (title, disabled, style…). */
+ *  dérivés de `on`, le reste passe tel quel (title, disabled, style…).
+ *  type=button par défaut (lot fiab3) : dans un formulaire, un toggle
+ *  sans type soumettait le formulaire au lieu de basculer. */
 export function Tgl({ on, cls, className, ...p }:
   ButtonHTMLAttributes<HTMLButtonElement> & { on?: unknown; cls?: string }) {
   return (
     <button
       {...p}
+      type={p.type ?? 'button'}
       aria-pressed={p['aria-pressed'] ?? !!on}
       className={`${cls ? `${cls} ` : ''}${on ? 'on' : ''}${className ? ` ${className}` : ''}`}
     />
@@ -17,3 +20,32 @@ export function Chip(p: ButtonHTMLAttributes<HTMLButtonElement> & { on?: unknown
   return <Tgl cls="chip" {...p} />;
 }
 
+/** dB en décimale FR partagé des curseurs (lot fiab3). */
+export const dbLabel = (v: number): string => `${v.toFixed(1).replace('.', ',')} dB`;
+export const signedDbLabel = (v: number): string => `${v > 0 ? '+' : ''}${dbLabel(v)}`;
+
+/** Pourcentage FR partagé des curseurs (13 copies avant, lot fiab3). */
+export const pctLabel = (v: number): string => `${Math.round(v * 100)} %`;
+
+/**
+ * Curseur étiqueté factorisé (lot fiab3, budget bundle) : remplace les
+ * copies Slider (TrackEditor) et Range (Vague6Panel). Valeur affichée
+ * en décimale FR, jamais NaN (un projet restauré corrompu affichait
+ * « NaN » et le range partait en vrille), aria-label toujours posé.
+ */
+export function Slider(props: {
+  label: string; value: number; min: number; max: number; step?: number;
+  fmt?: (v: number) => string; onChange: (v: number) => void;
+}) {
+  const { label, min, max, step = 0.01, fmt, onChange } = props;
+  const value = Number.isFinite(props.value) ? props.value : min;
+  return (
+    <label className="slider">
+      <span>{label}</span>
+      <input type="range" min={min} max={max} step={step} value={value}
+        aria-label={label}
+        onChange={(e) => onChange(+e.target.value)} />
+      <span className="val">{fmt ? fmt(value) : Number.isInteger(step) ? value : value.toFixed(2).replace('.', ',')}</span>
+    </label>
+  );
+}

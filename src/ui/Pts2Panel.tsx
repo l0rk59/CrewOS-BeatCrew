@@ -17,7 +17,7 @@ import { pickFile } from '../platform';
 import { generateAlbum, generateBeat, openStoredProject, rateStoredProject, stopCrew } from '../state/session';
 import { useStore } from '../state/store';
 import { ALL_MUSIC_BLUEPRINTS } from '../unified/musicBlueprints';
-import { formatClock } from './format';
+import { formatClock } from '../core/project';
 import './pts2.css';
 import { Chip } from './Chip';
 

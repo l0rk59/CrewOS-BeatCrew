@@ -229,10 +229,6 @@ export function currentPattern(s: AppState) {
   return s.project.patterns.find((p) => p.id === s.patternId) ?? s.project.patterns[0];
 }
 
-export function selectedTrack(s: AppState) {
-  return s.project.tracks.find((t) => t.id === s.selectedTrackId) ?? null;
-}
-
 // Invalidation croisée (vague 5A) : effacer une clé free-provider
 // (Réglages ou CrewOS) efface aussi le repli « clé AI Gateway » du même
 // fournisseur, sinon makeResolveKeyRef la ressuscite. setSettings
