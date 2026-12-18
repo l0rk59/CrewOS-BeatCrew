@@ -7,7 +7,8 @@
 // on refuse proprement plutôt que de charger 135-490 Mo en RAM ou
 // de simuler un stockage : limite dite dans l'UI, pas contournée.
 import type { LocalModel } from './manifest';
-import { asQuotaError, OPFS_UNAVAILABLE, warnIfQuotaLow } from '../packs/store';
+import { asQuotaError, OPFS_UNAVAILABLE, parseContentRange, warnIfQuotaLow } from '../packs/store';
+import { fetchWithHeaderTimeout, isAbortError, responseChunksWithStall, sleepAbortable } from '../packs/net';
 
 const STATE_KEY = 'crewos-beatcrew:localai-state';
 
@@ -72,11 +73,168 @@ export async function downloadModel(
   }
 }
 
+export interface DownloadModelOptions {
+  /** pause coopérative entre chunks (bannière téléchargement auto) */
+  waitIfPaused?: () => Promise<void>;
+  /** délai sans octet avant coupure dite (tests) */
+  stallMs?: number;
+  /** base du backoff entre tentatives (tests) */
+  retryBaseMs?: number;
+  /** injectable pour les tests */
+  fetchFn?: typeof fetch;
+}
+
+type ModelWritable = {
+  write: (c: Uint8Array) => Promise<void>;
+  seek?: (position: number) => Promise<void>;
+  truncate?: (size: number) => Promise<void>;
+  close: () => Promise<void>;
+  abort?: () => Promise<void>;
+};
+
+/**
+ * Téléchargement d'un fichier de modèle avec reprise réelle
+ * (lot dlfix). Avant : un seul fetch, createWritable() sans
+ * keepExistingData tronquait le .part à chaque tentative, aucun
+ * Range, aucun retry, pause de la bannière ignorée — une coupure
+ * à 90 % d'un fichier de ~483 Mo repartait de zéro, puis
+ * l'élément était sauté en silence par la file automatique.
+ * Maintenant : partiel conservé et prolongé en Range prouvé par
+ * Content-Range (416/206 mensonger = repart proprement), tentatives
+ * bornées avec backoff, connexion figée détectée, progression qui
+ * ne recule jamais. La file automatique retente encore par-dessus.
+ */
+async function downloadModelFile(
+  model: LocalModel,
+  file: LocalModel['files'][number],
+  dir: FileSystemDirectoryHandle,
+  baseReceived: number,
+  onProgress: (p: DownloadProgress) => void,
+  signal: AbortSignal | undefined,
+  opts: DownloadModelOptions,
+): Promise<void> {
+  const fetchFn = opts.fetchFn ?? fetch;
+  const name = safeName(file.path);
+  const handle = await dir.getFileHandle(`${name}.part`, { create: true });
+  const openWritable = (keepExistingData: boolean) => (handle as unknown as {
+    createWritable: (o?: { keepExistingData?: boolean }) => Promise<ModelWritable>;
+  }).createWritable({ keepExistingData });
+  const partSize = async (): Promise<number> => {
+    try {
+      return (await handle.getFile()).size;
+    } catch {
+      return 0;
+    }
+  };
+  // seek OPFS absent = prolonger le partiel écraserait sa tête :
+  // on le sait AVANT de demander un Range, repli honnête à zéro.
+  let canSeek = true;
+  {
+    const probe = await openWritable(true);
+    canSeek = typeof probe.seek === 'function';
+    await probe.close().catch(() => undefined);
+  }
+  let lastError: unknown = null;
+  for (let attempt = 0; attempt < 3; attempt++) {
+    if (signal?.aborted) throw new DOMException('Téléchargement annulé', 'AbortError');
+    await opts.waitIfPaused?.();
+    try {
+      let offset = canSeek ? await partSize() : 0;
+      if (offset > file.sizeBytes) offset = 0;
+      if (offset > 0) {
+        // progression conservée affichée dès la reprise, pas de 0 %
+        onProgress({ file: file.path, received: baseReceived + offset, total: model.totalBytes });
+      }
+      let res: Response | null = null;
+      for (let restart = 0; restart < 2 && !res; restart++) {
+        const r = await fetchWithHeaderTimeout(fetchFn, file.url, {
+          ...(offset > 0 ? { headers: { Range: `bytes=${offset}-` } } : {}),
+        }, { signal, headerMs: opts.stallMs });
+        if (offset > 0 && r.status === 416) {
+          await r.body?.cancel().catch(() => undefined);
+          offset = 0;
+          continue;
+        }
+        if (!r.ok) {
+          await r.body?.cancel().catch(() => undefined);
+          throw new Error(`${file.path} refusé (HTTP ${r.status}), rien marqué prêt, octets déjà reçus gardés.`);
+        }
+        if (offset > 0 && r.status === 206) {
+          const range = parseContentRange(r.headers.get('content-range'));
+          if (!range || range.start !== offset
+            || (range.total !== null && range.total !== file.sizeBytes)
+            || range.end < range.start || range.end >= file.sizeBytes) {
+            await r.body?.cancel().catch(() => undefined);
+            offset = 0;
+            continue;
+          }
+        } else if (offset > 0) {
+          offset = 0; // Range ignoré (200) : tout arrive, on repart proprement
+        }
+        res = r;
+      }
+      if (!res) throw new Error(`${file.path} : reprise Range refusée par le serveur, rien marqué prêt.`);
+      const writable = await openWritable(offset > 0);
+      let received = offset;
+      try {
+        if (offset > 0) {
+          await writable.truncate?.(offset);
+          await writable.seek!(offset);
+        }
+        for await (const chunk of responseChunksWithStall(res, opts.stallMs)) {
+          await opts.waitIfPaused?.();
+          if (signal?.aborted) throw new DOMException('Téléchargement annulé', 'AbortError');
+          await writable.write(chunk);
+          received += chunk.byteLength;
+          onProgress({ file: file.path, received: baseReceived + received, total: model.totalBytes });
+        }
+      } finally {
+        // close() committe le partiel reçu (abort() le jetterait) :
+        // la reprise repart exactement de là.
+        await writable.close().catch(() => undefined);
+      }
+      if (received !== file.sizeBytes) {
+        throw new Error(
+          `${file.path} incomplet : ${received}/${file.sizeBytes} octets, partiel gardé, reprise automatique de là, modèle non prêt.`,
+        );
+      }
+      // Renommage .part → final quand l'API le permet (move), sinon
+      // le .part complet fait foi et readModelFile le reconnaît à
+      // sa taille exacte.
+      try {
+        const movable = handle as unknown as { move?: (name: string) => Promise<void> };
+        if (movable.move) await movable.move(name);
+      } catch {
+        /* .part complet accepté */
+      }
+      return;
+    } catch (e) {
+      if (isAbortError(e) || signal?.aborted) {
+        throw new DOMException('Téléchargement annulé', 'AbortError');
+      }
+      if (asQuotaError(e, model.name)) throw e;
+      // HTTP 4xx (hors 408/429) : retenter tout de suite ne sert à
+      // rien, la file automatique décidera de l'horizon.
+      if (e instanceof Error && /HTTP 4\d\d/.test(e.message)
+        && !/HTTP (408|429)/.test(e.message)) throw e;
+      lastError = e;
+      if (attempt < 2) {
+        await sleepAbortable((opts.retryBaseMs ?? 800) * (attempt + 1), signal);
+      }
+    }
+  }
+  throw new Error(
+    `${file.path} impossible à télécharger (${lastError instanceof Error ? lastError.message : String(lastError)}). `
+    + 'Octets déjà reçus gardés : reprise automatique de là, sans repartir de zéro.',
+  );
+}
+
 async function downloadModelInner(
   model: LocalModel,
   onProgress: (p: DownloadProgress) => void,
   signal?: AbortSignal,
   onWarning?: (message: string) => void,
+  opts: DownloadModelOptions = {},
 ): Promise<{ bytes: number }> {
   const dir = await opfsDir(model.id, true);
   if (!dir) {
@@ -95,45 +253,8 @@ async function downloadModelInner(
       onProgress({ file: file.path, received: totalReceived, total: model.totalBytes });
       continue;
     }
-    const name = safeName(file.path);
-    const res = await fetch(file.url, { signal });
-    if (!res.ok || !res.body) {
-      throw new Error(`${file.path} refusé (HTTP ${res.status}), rien marqué prêt.`);
-    }
-    const handle = await dir.getFileHandle(`${name}.part`, { create: true });
-    const writable = await (handle as unknown as {
-      createWritable: () => Promise<{ write: (c: Uint8Array) => Promise<void>; close: () => Promise<void> }>;
-    }).createWritable();
-    const reader = res.body.getReader();
-    let received = 0;
-    try {
-      for (;;) {
-        const { done, value } = await reader.read();
-        if (done) break;
-        if (value) {
-          await writable.write(value);
-          received += value.byteLength;
-          onProgress({ file: file.path, received: totalReceived + received, total: model.totalBytes });
-        }
-      }
-    } finally {
-      await writable.close().catch(() => undefined);
-    }
-    if (received !== file.sizeBytes) {
-      throw new Error(
-        `${file.path} incomplet : ${received}/${file.sizeBytes} octets, .part gardé, modèle non prêt.`,
-      );
-    }
-    // Renommage .part → final quand l'API le permet (move), sinon
-    // le .part complet fait foi et readModelFile le reconnaît à
-    // sa taille exacte.
-    try {
-      const movable = handle as unknown as { move?: (name: string) => Promise<void> };
-      if (movable.move) await movable.move(name);
-    } catch {
-      /* .part complet accepté */
-    }
-    totalReceived += received;
+    await downloadModelFile(model, file, dir, totalReceived, onProgress, signal, opts);
+    totalReceived += file.sizeBytes;
   }
   const check = await verifyModel(model);
   if (!check.ok) {

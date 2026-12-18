@@ -11,6 +11,7 @@
 // et dit la latence ou l'erreur. THE Brain intégré (symbolique)
 // reste actif dans tous les cas.
 import { useCallback, useEffect, useRef, useState } from 'react';
+import { errorFr } from '../core/util';
 import { LOCAL_MODELS, NATIVE_LLM_MODEL, probeLocalAi, type LocalAiCaps, type LocalModel } from './manifest';
 import { formatBytesFr } from '../ui/format';
 import type { DownloadProgress } from './store';
@@ -170,7 +171,7 @@ export function LocalAiPanel() {
       setMsg(`${model.name} téléchargé (${fmt(r.bytes)}), prêt hors ligne — Tester pour le prouver.`);
     } catch (e) {
       const aborted = e instanceof DOMException && e.name === 'AbortError';
-      setMsg(aborted ? 'Téléchargement annulé. Modèle non prêt.' : e instanceof Error ? e.message : String(e));
+      setMsg(aborted ? 'Téléchargement annulé. Modèle non prêt.' : errorFr(e));
     } finally {
       setBusyId(null);
       abortRef.current = null;

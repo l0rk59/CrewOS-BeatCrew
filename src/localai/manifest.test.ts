@@ -90,8 +90,10 @@ describe('manifest paliers modèles locaux', () => {
       e5Runnable: true,
       extraModels: ['e5-large', 'qwen35-4b', 'qwen35-4b-gguf'],
     });
+    // inst7 : piano droit KW + accordéon HN (Essentiel) avant les modèles
     expect(plan.map((i) => i.id)).toEqual(
-      ['e5-small', 'qwen25-05b', 'e5-large', 'qwen35-4b', 'qwen35-4b-gguf']);
+      ['freepats-button-accordion-hn', 'freepats-upright-piano-kw',
+        'e5-small', 'qwen25-05b', 'e5-large', 'qwen35-4b', 'qwen35-4b-gguf']);
     const done = planAutoDownloads({
       tier: 'complet', installedPackIds: new Set(), qwenRunnable: true, e5Runnable: true,
       readyModelIds: new Set(['e5-small', 'qwen25-05b', 'e5-large']),
