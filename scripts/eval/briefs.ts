@@ -7,6 +7,10 @@
 // de suite (EVAL_SUITE_VERSION), sinon les deltas appariés ne veulent
 // plus rien dire.
 //
+// Couverture v5 (libre2, entraînement libre) : groupe « libre » —
+// 12 graines sans genre imposé (le chemin par défaut de Lorenzo
+// n'était traversé par aucun brief de la suite !), mutants étendus
+// au libre + basse/contre transposées et dynamique inversée.
 // Couverture v4 (lot D, réalisme instrumental) : mutants « faux
 // instrument » — mitraillette, polyphonie impossible, registre
 // injouable, vents sans respiration — ciblant melody/sound.
@@ -33,9 +37,9 @@ import type { Brief } from '../../src/agents/types';
 import { WORLD_BLUEPRINTS_DEEP } from '../../src/crewos/core/worldMusic';
 import { SUBGENRES } from '../../src/agents/subgenres';
 
-export const EVAL_SUITE_VERSION = 'eval-notes-v4';
+export const EVAL_SUITE_VERSION = 'eval-notes-v5';
 
-export type EvalGroup = 'genre' | 'world' | 'subgenre' | 'fusion' | 'taste' | 'edge';
+export type EvalGroup = 'genre' | 'world' | 'subgenre' | 'fusion' | 'taste' | 'edge' | 'libre';
 
 export interface EvalBrief {
   id: string;
@@ -252,9 +256,31 @@ function tasteBriefs(): EvalBrief[] {
   }));
 }
 
+/**
+ * Libre par défaut (v5) : aucun genre imposé, les agents mélangent
+ * leurs grammaires par graine — mêmes graines que scripts/eval/libre.ts
+ * pour croiser les rapports. Morceau complet (les mutants de sections
+ * ont quelque chose à casser), profils énergie/complexité en rotation.
+ */
+function libreBriefs(): EvalBrief[] {
+  return Array.from({ length: 12 }, (_, i) => {
+    const seed = 1000 + i * 7919;
+    const profile = PROFILES[i % PROFILES.length]!;
+    return {
+      id: `libre:${seed}`,
+      group: 'libre' as const,
+      label: `Libre graine ${seed}`,
+      brief: {
+        genre: '', mood: '', structure: 'song', sampling: 'off',
+        energy: profile.energy, complexity: profile.complexity, seed, free: true,
+      },
+    };
+  });
+}
+
 /** La suite complète, dans un ordre stable. */
 export function evalBriefs(): EvalBrief[] {
-  return [...genreBriefs(), ...worldBriefs(), ...subgenreBriefs(), ...fusionBriefs(), ...tasteBriefs(), ...edgeBriefs()];
+  return [...genreBriefs(), ...worldBriefs(), ...subgenreBriefs(), ...fusionBriefs(), ...tasteBriefs(), ...edgeBriefs(), ...libreBriefs()];
 }
 
 // ------------------------------------------------------------------ mutants
@@ -265,7 +291,8 @@ export type MutantId =
   | 'velocites-aplaties' | 'sections-aplaties' | 'bpm-decoupe'
   | 'break-vide' | 'surcharge-couches' | 'melodie-monotone'
   | 'mitraillette-melodie' | 'polyphonie-impossible' | 'registre-injouable'
-  | 'sans-respiration';
+  | 'sans-respiration' | 'basse-transposee' | 'contre-transposee'
+  | 'dynamique-inversee';
 
 export interface MutantSpec {
   id: MutantId;
@@ -277,30 +304,37 @@ export interface MutantSpec {
 }
 
 export const MUTANTS: MutantSpec[] = [
-  { id: 'melodie-melangee', label: 'Hauteurs de mélodie mélangées (rythme conservé)', targetRole: 'melody', groups: ['genre', 'world'] },
-  { id: 'basse-retiree', label: 'Basse retirée', targetRole: 'bass', groups: ['genre', 'world'] },
-  { id: 'cycle-casse', label: 'Cycle monde décalé d’un pas (batterie + basse)', targetRole: 'drums', groups: ['world'] },
-  { id: 'densite-effondree', label: 'Densité effondrée (1 note sur 10 gardée)', targetRole: 'arranger', groups: ['genre', 'world'] },
+  { id: 'melodie-melangee', label: 'Hauteurs de mélodie mélangées (rythme conservé)', targetRole: 'melody', groups: ['genre', 'world', 'libre'] },
+  { id: 'basse-retiree', label: 'Basse retirée', targetRole: 'bass', groups: ['genre', 'world', 'libre'] },
+  { id: 'cycle-casse', label: 'Cycle monde décalé d’un pas (batterie + basse)', targetRole: 'drums', groups: ['world', 'libre'] },
+  { id: 'densite-effondree', label: 'Densité effondrée (1 note sur 10 gardée)', targetRole: 'arranger', groups: ['genre', 'world', 'libre'] },
   // inf3 : angles morts mesurés par sonde (accords retirés AMÉLIORAIT
   // harmony, mélodie quantifiée au temps ne coûtait rien) + rôles
   // faibles du rapport v1 (director, arranger) enfin visés directement.
-  { id: 'accords-retires', label: 'Accords/pad/arp retirés (grille conservée)', targetRole: 'harmony', groups: ['genre', 'subgenre', 'fusion'] },
-  { id: 'melodie-quantifiee', label: 'Mélodie quantifiée au temps (respiration retirée)', targetRole: 'melody', groups: ['genre', 'subgenre', 'fusion', 'taste'] },
-  { id: 'harmonie-transposee', label: 'Accords transposés d’un triton', targetRole: 'harmony', groups: ['genre', 'subgenre'] },
-  { id: 'velocites-aplaties', label: 'Vélocités aplaties (tout à 0,8)', targetRole: 'drums', groups: ['genre', 'world'] },
-  { id: 'sections-aplaties', label: 'Sections aplaties (même pattern partout)', targetRole: 'arranger', groups: ['genre', 'world'] },
-  { id: 'bpm-decoupe', label: 'Tempo découpé (+45 % hors plage du style)', targetRole: 'director', groups: ['genre', 'subgenre', 'fusion'] },
+  { id: 'accords-retires', label: 'Accords/pad/arp retirés (grille conservée)', targetRole: 'harmony', groups: ['genre', 'subgenre', 'fusion', 'libre'] },
+  { id: 'melodie-quantifiee', label: 'Mélodie quantifiée au temps (respiration retirée)', targetRole: 'melody', groups: ['genre', 'subgenre', 'fusion', 'taste', 'libre'] },
+  { id: 'harmonie-transposee', label: 'Accords transposés d’un triton', targetRole: 'harmony', groups: ['genre', 'subgenre', 'libre'] },
+  { id: 'velocites-aplaties', label: 'Vélocités aplaties (tout à 0,8)', targetRole: 'drums', groups: ['genre', 'world', 'libre'] },
+  { id: 'sections-aplaties', label: 'Sections aplaties (même pattern partout)', targetRole: 'arranger', groups: ['genre', 'world', 'libre'] },
+  { id: 'bpm-decoupe', label: 'Tempo découpé (+45 % hors plage du style)', targetRole: 'director', groups: ['genre', 'subgenre', 'fusion', 'libre'] },
   // inf4 : zones faibles v2 — break club vide (arranger), fusion
   // monde surchargée (producer/matière), mélodie sans contour.
-  { id: 'break-vide', label: 'Break/pont vidé (batterie + basse retirées des sections calmes)', targetRole: 'arranger', groups: ['genre', 'subgenre', 'fusion'] },
-  { id: 'surcharge-couches', label: 'Couches doublées décalées d’un pas (flam permanent batterie+basse)', targetRole: 'drums', groups: ['fusion', 'world'] },
-  { id: 'melodie-monotone', label: 'Mélodie monotone (une seule hauteur)', targetRole: 'melody', groups: ['genre', 'subgenre', 'fusion'] },
+  { id: 'break-vide', label: 'Break/pont vidé (batterie + basse retirées des sections calmes)', targetRole: 'arranger', groups: ['genre', 'subgenre', 'fusion', 'libre'] },
+  { id: 'surcharge-couches', label: 'Couches doublées décalées d’un pas (flam permanent batterie+basse)', targetRole: 'drums', groups: ['fusion', 'world', 'libre'] },
+  { id: 'melodie-monotone', label: 'Mélodie monotone (une seule hauteur)', targetRole: 'melody', groups: ['genre', 'subgenre', 'fusion', 'libre'] },
   // lot D : « trop faux instruments » (verdict 2026-12-17) — le scoring
   // doit voir ce qu'un musicien ne pourrait pas jouer.
-  { id: 'mitraillette-melodie', label: 'Mitraillette (même note, même vélocité, tous les 2 pas)', targetRole: 'melody', groups: ['genre', 'world', 'fusion'] },
-  { id: 'polyphonie-impossible', label: 'Polyphonie impossible (clusters simultanés sur pistes pitchées)', targetRole: 'sound', groups: ['genre', 'world', 'fusion'] },
-  { id: 'registre-injouable', label: 'Registre injouable (mélodie/contre +24 demi-tons)', targetRole: 'sound', groups: ['genre', 'world', 'fusion'] },
-  { id: 'sans-respiration', label: 'Sans respiration (notes pitchées tenues bout à bout, vélocités plates)', targetRole: 'sound', groups: ['genre', 'world', 'fusion'] },
+  { id: 'mitraillette-melodie', label: 'Mitraillette (même note, même vélocité, tous les 2 pas)', targetRole: 'melody', groups: ['genre', 'world', 'fusion', 'libre'] },
+  { id: 'polyphonie-impossible', label: 'Polyphonie impossible (clusters simultanés sur pistes pitchées)', targetRole: 'sound', groups: ['genre', 'world', 'fusion', 'libre'] },
+  { id: 'registre-injouable', label: 'Registre injouable (mélodie/contre +24 demi-tons)', targetRole: 'sound', groups: ['genre', 'world', 'fusion', 'libre'] },
+  { id: 'sans-respiration', label: 'Sans respiration (notes pitchées tenues bout à bout, vélocités plates)', targetRole: 'sound', groups: ['genre', 'world', 'fusion', 'libre'] },
+  // libre2 : angles morts plausibles du scorer/tournoi — la basse ou
+  // la contre-mélodie hors tonalité (l'harmonie des accords seule
+  // était testée) et les accents inversés (vélocités miroir : le
+  // groove « à l'envers » que l'aplatissement ne simule pas).
+  { id: 'basse-transposee', label: 'Basse transposée d’un triton (hors grille)', targetRole: 'harmony', groups: ['genre', 'fusion', 'libre'] },
+  { id: 'contre-transposee', label: 'Contre-mélodie transposée d’un triton', targetRole: 'harmony', groups: ['genre', 'fusion', 'libre'] },
+  { id: 'dynamique-inversee', label: 'Dynamique inversée (accents batterie en miroir)', targetRole: 'drums', groups: ['genre', 'world', 'libre'] },
 ];
 
 /** RNG déterministe des mutants (jamais Math.random). */
@@ -449,6 +483,21 @@ export function applyMutant(project: Project, mutant: MutantId): Project {
           n.len = Math.max(n.len, (next ? next.step : pattern.length) - n.step);
         });
         pattern.notes[track.id] = notes;
+      }
+    }
+  } else if (mutant === 'basse-transposee' || mutant === 'contre-transposee') {
+    const role = mutant === 'basse-transposee' ? 'bass' : 'counter';
+    for (const pattern of p.patterns) {
+      for (const track of p.tracks.filter((t) => t.role === role)) {
+        for (const n of pattern.notes[track.id] ?? []) n.pitch += 6;
+      }
+    }
+  } else if (mutant === 'dynamique-inversee') {
+    for (const pattern of p.patterns) {
+      for (const track of p.tracks.filter((t) => t.kind === 'drum')) {
+        for (const n of pattern.notes[track.id] ?? []) {
+          n.vel = Math.round((1.1 - n.vel) * 1000) / 1000;
+        }
       }
     }
   }

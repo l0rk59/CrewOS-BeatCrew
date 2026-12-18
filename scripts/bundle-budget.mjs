@@ -176,6 +176,30 @@ const INITIAL_MAX = 485_000, INITIAL_GZIP_MAX = 148_000;
 // inchangé (463 Ko / gzip 139 Ko), entrée inchangée : le premier écran
 // ne paie rien. BLOQUANT à valider avant push : ce relèvement est le
 // prix de la vague, pas un blanc-seing — ratchet ensuite.
+// Lot E vague infinité (2026-12-17) : marge RECONSTITUÉE sans relever
+// les plafonds — factorisations réelles des tables homogènes (fabriques
+// positionnelles documentées : presets/genres/subgenres/direction/
+// worldMusic/connectivity/templates/freeProviders/crewos/completeness/
+// integratedIntel/studio-os/local-intelligence, valeurs prouvées
+// identiques par snapshot JSON avant/après) + treeshake renforcé
+// (propertyReadSideEffects/unknownGlobalSideEffects false). Mesuré :
+// total 4 134 399 -> 4 101 556 o (-32 843), gzip 1 339 041 ->
+// 1 337 273 o (-1 768), entrée 402 829 -> 397 443 o (-5 386),
+// graphe initial 463 -> 458 Ko. Marges : total 10 601 -> 43 444 o,
+// gzip 5 959 -> 7 727 o, entrée 2 171 -> 7 557 o. Plafonds inchangés ; ratchet ensuite :
+// la marge regagnée est pour les vagues suivantes, pas un blanc-seing.
+// Lot E marge bundle (2026-12-18) : marge RECONSTITUÉE sans relever les
+// plafonds — client API Anthropic interne (src/agents/claude/client.ts,
+// même surface/comportement que le SDK pour beta.messages.stream +
+// models.retrieve, prouvé par tests/claude-client.test.ts) remplace
+// @anthropic-ai/sdk (~390 Ko attribués : tool runners, environnements,
+// tracing, credentials tirés par le constructeur, intreeshakables) ;
+// dépendance retirée de package.json/package-lock. Mesuré : total
+// 4 123 481 -> 3 721 325 o (-402 156), gzip 1 341 659 -> 1 256 327 o
+// (-85 332), 103 -> 101 fichiers, entrée 397 269 -> 397 261 o et graphe
+// initial inchangés. Marges : total 21 519 -> 423 675 o, gzip 3 341 ->
+// 88 673 o. Plafonds inchangés ; ratchet ensuite : la marge regagnée est
+// pour les vagues suivantes, pas un blanc-seing.
 const TOTAL_MAX = 4_145_000, TOTAL_GZIP_MAX = 1_345_000;
 // WASM ONNX assumé et affiché : +~27 Mo dans l'APK/installateur
 // (ort-wasm-simd-threaded.asyncify.wasm 26,86 Mo + factory .mjs
