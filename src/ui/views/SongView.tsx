@@ -10,6 +10,7 @@ import { StudioHero } from '../StudioHero';
 import { PlayerB } from './PlayerB';
 import { AudioVoicePanel, SongMapsPanel } from '../Vague6Panel';
 import { Chip } from '../Chip';
+import { frNum } from '../../core/util';
 
 
 const FX: Array<{ key: keyof SectionFx; label: string }> = [
@@ -38,6 +39,11 @@ export function SongView() {
     return `${sec.bars} mes.`;
   };
   const total = project.sections.reduce((a, s) => a + sectionSteps(s, project.patterns.find((p) => p.id === s.patternId)), 0);
+  // Valeur réelle toujours dans les options (lot fiab4) : une section
+  // de 3 mesures (générée/importée) affichait « 1 mesure » parce que
+  // 3 n'était pas dans la liste du select — chiffre faux à l'écran.
+  const barsOptions = [...new Set([1, 2, 4, 8, 12, 16, 24, 32, ...(sel && !selCycle ? [sel.bars] : [])])].sort((a, b) => a - b);
+  const cyclesOptions = [...new Set([1, 2, 3, 4, 6, 8, 12, 16, 24, 32, ...(sel?.cycles ? [sel.cycles] : [])])].sort((a, b) => a - b);
   const starts: number[] = [];
   project.sections.reduce((acc, s) => {
     starts.push(acc);
@@ -51,6 +57,10 @@ export function SongView() {
     }, coalesce ? { coalesce } : undefined);
 
   const add = () => {
+    if (!project.patterns[0]) {
+      useStore.getState().toast('Aucun pattern dans le projet : crée d’abord un pattern dans le Séquenceur.', 'error');
+      return;
+    }
     const s = newSection(`Section ${project.sections.length + 1}`, project.patterns[0].id, 8);
     useStore.getState().update((p) => {
       p.sections.push(s);
@@ -91,14 +101,19 @@ export function SongView() {
       <PlayerB />
       <StudioHero eyebrow="Morceau · Structure du morceau" title="Morceau"
         guide="La frise est proportionnelle à la durée réelle. Touche une section pour régler son pattern, ses pistes et ses transitions." crew={['arranger', 'director']}>
-        <span className="sb-stats">{project.sections.length} sections · {hasCycles ? `${total} pas (cycles monde)` : `${total / 16} mesures`} · {formatClock(stepPositionSeconds(project, total))}</span>
+        <span className="sb-stats">{project.sections.length} section{project.sections.length > 1 ? 's' : ''} · {hasCycles ? `${total} pas (cycles monde)` : `${frNum(total / 16, 2).replace(/,?0+$/, '')} mesure${total > 16 ? 's' : ''}`} · {formatClock(stepPositionSeconds(project, total))}</span>
         <div className="sb-hero-actions">
           <button className="btn accent sb-cta" onClick={() => void quickAction('song')}><Icon name="wand" /> Structure auto</button>
-          <button className="btn sb-cta" onClick={() => playFrom(0)}><Icon name="play" /> Jouer le morceau</button>
+          <button className="btn sb-cta" disabled={project.sections.length === 0}
+            title={project.sections.length === 0 ? 'Aucune section à jouer pour l’instant' : undefined}
+            onClick={() => playFrom(0)}><Icon name="play" /> Jouer le morceau</button>
           <button className="btn sb-cta" onClick={add}><Icon name="plus" /> Section</button>
         </div>
       </StudioHero>
       <div className="sb-stage">
+      {project.sections.length === 0 && (
+        <p className="empty" role="status">Aucune section pour l’instant : ajoute une section ci-dessus, ou lance « Structure auto » et la crew construit la forme du morceau.</p>
+      )}
       <div className="timeline" tabIndex={0} role="region" aria-label="Frise du morceau (défile avec les flèches)">
         {project.sections.map((s, i) => {
           const pattern = project.patterns.find((p) => p.id === s.patternId);
@@ -121,17 +136,18 @@ export function SongView() {
           <div className="row wrap">
             <input className="input" value={sel.name} onChange={(e) => edit((s) => { s.name = e.target.value; }, `sname:${sel.id}`)} aria-label="Nom de la section" style={{ width: 160 }} />
             <select value={sel.patternId} onChange={(e) => edit((s) => { s.patternId = e.target.value; })} aria-label="Pattern">
+              {!selPattern && <option value={sel.patternId}>Pattern introuvable (choisis-en un)</option>}
               {project.patterns.map((p) => <option key={p.id} value={p.id}>{p.name}</option>)}
             </select>
             {selCycle ? (
               // Section en cycles monde : sectionSteps lit cycles, pas bars —
               // le sélecteur doit piloter cycles, sinon il est décoratif.
               <select value={sel.cycles} onChange={(e) => edit((s) => { s.cycles = +e.target.value; })} aria-label={`Cycles ${selCycle.name}`}>
-                {[1, 2, 3, 4, 6, 8, 12, 16, 24, 32].map((n) => <option key={n} value={n}>{n} cycle{n > 1 ? 's' : ''} ({n * selCycle.cycleSteps} pas)</option>)}
+                {cyclesOptions.map((n) => <option key={n} value={n}>{n} cycle{n > 1 ? 's' : ''} ({n * selCycle.cycleSteps} pas)</option>)}
               </select>
             ) : (
               <select value={sel.bars} onChange={(e) => edit((s) => { s.bars = +e.target.value; })} aria-label="Mesures">
-                {[1, 2, 4, 8, 12, 16, 24, 32].map((n) => <option key={n} value={n}>{n} mesure{n > 1 ? 's' : ''}</option>)}
+                {barsOptions.map((n) => <option key={n} value={n}>{n} mesure{n > 1 ? 's' : ''}</option>)}
               </select>
             )}
             <div className="spacer" />
