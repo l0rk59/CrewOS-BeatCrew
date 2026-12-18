@@ -1,4 +1,5 @@
 import type { ReactNode } from 'react';
+import { frNum } from '../core/util';
 import type { BankRef, DrumModel, DrumType, SamplerMode, Track } from '../core/types';
 import { BASS_PRESETS, DEFAULT_MACROS, DRUM_LABELS, MACRO_IDS, MACRO_LABELS, SYNTH_PRESETS, applyMacros, bassPreset, drumSound, synthPreset } from '../core/presets';
 import { DRUM_MODEL_LABELS } from '../audio/dsp/drums';
@@ -172,7 +173,7 @@ export function TrackEditor({ track }: { track: Track }) {
               </div>
             )}
             {track.drum.bank && !banksHave(bankList, track.drum.bank.id) && <p className="muted small">La banque « {track.drum.bank.name} » n’est pas sur cet appareil : le son synthétisé joue à sa place.</p>}
-            <Slider label="Accord" value={track.drum.tune} min={-12} max={12} step={0.1} fmt={(v) => `${v > 0 ? '+' : ''}${v.toFixed(1)} dt`} onChange={(v) => edit(id, 'tune', (t) => { t.drum!.tune = v; })} />
+            <Slider label="Accord" value={track.drum.tune} min={-12} max={12} step={0.1} fmt={(v) => `${v > 0 ? '+' : ''}${frNum(v, 1)} dt`} onChange={(v) => edit(id, 'tune', (t) => { t.drum!.tune = v; })} />
             <Slider label="Longueur" value={track.drum.decay} min={0.2} max={3} onChange={(v) => edit(id, 'decay', (t) => { t.drum!.decay = v; })} />
             <Slider label="Brillance" value={track.drum.tone} min={0} max={1} fmt={pct} onChange={(v) => edit(id, 'tone', (t) => { t.drum!.tone = v; })} />
             {!track.drum.bank && <Slider label="Attaque" value={track.drum.punch} min={0} max={1} fmt={pct} onChange={(v) => edit(id, 'punch', (t) => { t.drum!.punch = v; })} />}

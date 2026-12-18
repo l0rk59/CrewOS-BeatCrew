@@ -2,6 +2,7 @@
 // master et routage mix. Automatique par défaut (presets, comping auto,
 // groupes auto), tout reste touchable au bouton/clavier — aucun drag requis.
 import { useEffect, useRef, useState } from 'react';
+import { frNum } from '../core/util';
 import type {
   AudioData, AudioTrackSettings, AutoParam, MixBus, Project, Track, VoicePresetId,
 } from '../core/types';
@@ -282,7 +283,7 @@ export function AudioVoicePanel() {
       });
       useStore.getState().bumpSamples();
       setMessage(report.steps.length
-        ? `Voix retraitée depuis la prise brute (${report.steps.join(' · ')}). F0 médiane ${report.medianF0 ? `${Math.round(report.medianF0)} Hz` : 'non voisée'}, crête ${report.peakBeforeDb.toFixed(1)} → ${report.peakAfterDb.toFixed(1)} dB.${report.warnings.length ? ` ${report.warnings.join(' ; ')}.` : ''} Original conservé dans la prise.`
+        ? `Voix retraitée depuis la prise brute (${report.steps.join(' · ')}). F0 médiane ${report.medianF0 ? `${Math.round(report.medianF0)} Hz` : 'non voisée'}, crête ${frNum(report.peakBeforeDb, 1)} → ${frNum(report.peakAfterDb, 1)} dB.${report.warnings.length ? ` ${report.warnings.join(' ; ')}.` : ''} Original conservé dans la prise.`
         : 'Preset brute : aucun traitement appliqué, clip inchangé en substance.');
     } catch (e) {
       setMessage((e as Error).message);
@@ -473,7 +474,7 @@ export function AudioVoicePanel() {
             <div key={clip.id} className="col" style={{ gap: 4, borderTop: '1px solid var(--line)', paddingTop: 6 }}>
               <div className="row wrap">
                 <b className="small grow">{clip.name ?? samples.get(clip.sampleId)?.meta.name ?? 'Clip'}</b>
-                <span className="small muted">à {bars(clip.startStep)} · {bars(clip.lenSteps)}{clip.rate && clip.rate !== 1 ? ` · tempo ×${clip.rate.toFixed(2)}` : ''}</span>
+                <span className="small muted">à {bars(clip.startStep)} · {bars(clip.lenSteps)}{clip.rate && clip.rate !== 1 ? ` · tempo ×${frNum(clip.rate, 2)}` : ''}</span>
                 <Chip on={clip.muted}
                   onClick={() => editSettings(track.id, 'clipmute', (s) => ({ ...s, clips: s.clips.map((c) => c.id === clip.id ? { ...c, muted: !c.muted } : c) }))}>Muet</Chip>
               </div>

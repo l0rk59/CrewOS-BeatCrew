@@ -3,6 +3,7 @@
 // Automatique partout : un geste lance, les agents décident du reste ;
 // chaque réglage reste touchable. Mobile et PC : même grille responsive.
 import { useEffect, useRef, useState } from 'react';
+import { errorFr, frNum } from '../core/util';
 import { GENRES } from '../agents/genres';
 import type { Brief } from '../agents/types';
 import { engine } from '../audio/engine/engine';
@@ -89,7 +90,7 @@ export function Pts2Panel({ genre, mood, energy, complexity }: Props) {
         ? `Album « ${result.albumTitle} » exporté en ZIP complet (${result.where}) : ${result.trackCount} titres WAV 24 bits, pochette, tracklist, playlist, crédits et manifeste. Durée totale ${formatClock(result.totalDurationSec)}${result.albumGainDb ? `, gain d’album commun ${result.albumGainDb} dB` : ''}.${result.warnings.length ? ` Notes : ${result.warnings.join(' ')}` : ''}`
         : 'Export album annulé.');
     } catch (e) {
-      setMessage(`Export album impossible : ${e instanceof Error ? e.message : String(e)}`);
+      setMessage(`Export album impossible : ${errorFr(e)}`);
     } finally {
       setExporting('');
     }
@@ -119,7 +120,7 @@ export function Pts2Panel({ genre, mood, energy, complexity }: Props) {
       setMessage('Album non fabriqué (équipe déjà au travail ou arrêt) : les titres déjà sauvegardés restent dans Mes projets, relance quand l’équipe est libre.');
     }
     } catch (e) {
-      setMessage(`Album impossible : ${e instanceof Error ? e.message : String(e)} Les titres déjà sauvegardés restent dans Mes projets.`);
+      setMessage(`Album impossible : ${errorFr(e)} Les titres déjà sauvegardés restent dans Mes projets.`);
     }
   };
 
@@ -450,7 +451,7 @@ export function Pts2Panel({ genre, mood, energy, complexity }: Props) {
               aria-label="Simuler l’inclinaison gauche/droite"
               onChange={(e) => ensureSensor().simulateTilt(45 + (+e.target.value) / 2, +e.target.value)}
             />
-            <span className="val">{tilt ? `filtre ${Math.round(tilt.filter01 * 100)} % · pan ${tilt.pan.toFixed(2)}` : 'neutre'}</span>
+            <span className="val">{tilt ? `filtre ${Math.round(tilt.filter01 * 100)} % · pan ${frNum(tilt.pan, 2)}` : 'neutre'}</span>
           </div>
           <div className="row wrap">
             <Chip
