@@ -354,7 +354,10 @@ function gesture(seed: number, kind: string): Gesture {
       ? rng.float(5, 12) : rng.float(2.5, 8),
     polMix: rng.float(0.4, 0.78),
     polPhase: rng.float(-Math.PI, Math.PI),
-    fundPhase: rng.float(-1.9, 1.9),
+    // marimba (lot inst7) : ±2,6 rad — famille la plus clone restante
+    // à MIDI 60 (0,58) malgré le geste, le tube re-verrouille le corps
+    // de note ; 2,6 rad à 261 Hz ≈ 1,6 ms, dans le contact feutre seedé
+    fundPhase: rng.float(-1, 1) * (kind === 'marimba' ? 2.35 : kind === 'bell' ? 2.6 : 1.9),
     // lot inst4 : geste étendu aux familles restantes les plus clones
     // (musicbox 0,89, saron 0,86, steelpan 0,83, mbira/gender 0,79,
     // celesta 0,78, glockenspiel 0,76 mesurés avant, 8 prises)
@@ -507,22 +510,39 @@ function applyContactRamp(out: Float32Array, sr: number, contactMs: number): voi
  * de même note/couche est supprimée.
  */
 const RMS_TARGET: Record<string, [number, number, number]> = {
+  // piano (lot inst7) : médiane mesurée avant 0,058 à MIDI 60/0,66,
+  // cible abaissée ~1 dB — le fort butait sur le plafond crête 0,92
+  // et le ratio RMS entre prises restait 1,13-1,24 (aucune cible avant)
+  piano: [0.052, 3.9, 0.92],
   epiano: [0.050, 4.7, 0.80], wurli: [0.067, 4.5, 1.02],
   bell: [0.078, 3.3, 0.97], celesta: [0.076, 3.8, 0.98],
   musicbox: [0.088, 4.2, 0.97], kalimba: [0.055, 4.1, 0.97],
-  marimba: [0.052, 4.2, 0.93], vibraphone: [0.055, 5.0, 1.0],
+  // vibraphone (lot inst7) : cible 0,055→0,049, les prises à fort
+  // facteur de crête restaient sous la cible (ratio RMS 1,22 en fort)
+  marimba: [0.052, 4.2, 0.93], vibraphone: [0.049, 5.0, 1.0],
   steelpan: [0.051, 3.3, 0.97],
-  guitar: [0.052, 5.9, 0.86], nylon: [0.056, 2.6, 0.80],
+  // lot inst7 : cibles guitar/nylon/sitar/ngoni abaissées ~1 dB —
+  // l'excitation seedée a relevé le facteur de crête, le plafond
+  // 0,92 empêchait d'atteindre la cible dans le grave (ratios RMS
+  // entre prises 1,26-1,54 mesurés à MIDI 36/48)
+  guitar: [0.048, 5.9, 0.86], nylon: [0.051, 2.6, 0.80],
   eguitar: [0.068, 4.8, 0.90], harp: [0.049, 5.7, 1.29],
   koto: [0.042, 6.8, 0.76], harpsichord: [0.036, 6.2, 1.0],
   clav: [0.038, 5.1, 1.15], pizzicato: [0.049, 3.7, 0.93],
   oud: [0.053, 4.6, 0.82], qanun: [0.046, 3.6, 0.90],
-  sitar: [0.082, 5.3, 0.91], tanpura: [0.078, 3.8, 1.11],
-  kora: [0.059, 4.4, 0.86], ngoni: [0.090, 4.8, 0.76],
+  sitar: [0.074, 5.3, 0.91], tanpura: [0.078, 3.8, 1.11],
+  kora: [0.059, 4.4, 0.86], ngoni: [0.080, 4.8, 0.76],
   guzheng: [0.043, 4.4, 0.82],
   balafon: [0.060, 4.0, 0.98], mbira: [0.063, 5.5, 0.92],
-  saron: [0.066, 4.0, 0.81], gender: [0.078, 4.3, 1.05],
-  gong: [0.063, 6.0, 1.02], handpan: [0.078, 3.1, 1.05],
+  saron: [0.066, 4.0, 0.81],
+  // gender cible abaissée lot inst6 : le jeu ombak gestué a relevé le
+  // facteur de crête, le fort butait sur le plafond 0,92 et la
+  // dynamique doux→fort tombait à ~2,0-2,6 dB (mesuré) ; -1,2 dB de
+  // cible rend la dynamique, niveau moyen quasi inchangé en mix
+  gender: [0.068, 4.3, 1.05],
+  // handpan (lot inst7) : cible 0,078→0,064 comme gender lot inst6 —
+  // plafond crête atteint dès la couche 0,66, ratio RMS 1,32 en fort
+  gong: [0.063, 6.0, 1.02], handpan: [0.064, 3.1, 1.05],
   xylophone: [0.056, 3.1, 0.99], glockenspiel: [0.082, 4.8, 0.84],
   tubular: [0.058, 3.5, 0.82],
 };
@@ -683,9 +703,13 @@ function addBody(
   // tube résonateur accordé sur la note (marimba/vibraphone/celesta) :
   // il renforce le fondamental et allonge sa queue, comme le vrai tube.
   if (tubeHz > 40) {
+    // lot inst7 : tube désaccordé ±3 % et gain ×0,5-1,6 par prise —
+    // à ±1,5 % le tube marimba re-verrouillait la phase du
+    // fondamental à chaque coup (corrélation 0,60 à MIDI 60 malgré
+    // le geste, contre 0,29 à MIDI 48 loin des modes de caisse)
     modes.push({
-      f: tubeHz * (jr ? jr.float(0.985, 1.015) : 1), q: 16,
-      gain: 0.38 * amount * (jr ? jr.float(0.6, 1.4) : 1),
+      f: tubeHz * (jr ? jr.float(0.97, 1.03) : 1), q: 16,
+      gain: 0.38 * amount * (jr ? jr.float(0.5, 1.6) : 1),
     });
   }
   addResonantBody(out, sr, modes);
@@ -711,36 +735,65 @@ function piano(midi: number, bright: number, sr: number, v: Variation, art: Mode
   const B = pianoInharmonicityB(midi);
   const detune = midi < 40 ? [-0.7, 0.7] : [-1.1, 0.15, 1.2];
   const maxN = Math.max(1, Math.min(40, Math.floor((sr * 0.44) / f0), Math.floor(13000 / f0)));
+  // Geste seedé (lot inst7) : le piano était la famille la plus clone
+  // restante (corrélation moyenne 0,66 entre 8 prises à MIDI 60/0,66,
+  // 0,72 en doux, paires à 0,97) — aucun geste, seules les micro-
+  // variations communes. Un vrai coup varie par la dureté effective
+  // du feutre (contact ∝ force^-1/4, Hall/Askenfelt), le point exact
+  // du marteau (les partiels à nœud près du point de frappe bougent
+  // le plus), la balance des 2-3 cordes de l'unisson (le marteau ne
+  // les touche jamais à égalité) et leur désaccord relatif, qui
+  // règle le battement de la queue. Tout est seedé, déterministe.
+  const gest = gesture(v.seed, 'piano');
+  const srng = new Rng((v.seed ^ 0x7069) >>> 0);
   // feutre non linéaire : doux = contact long, spectre rond ; fort =
   // feutre qui se raidit, contact court, partiels aigus en force.
-  const rolloff = 1.8 - bright * 0.85;
-  const contactFc = 1600 + 9500 * bright * bright;
-  const strike = 1 / 7.6 + v.strikeJitter; // marteau vers 1/8 de la corde
+  const rolloff = (1.8 - bright * 0.85) * srng.float(0.92, 1.08);
+  const contactFc = (1600 + 9500 * bright * bright) * gest.hardnessMul;
+  const strike = 1 / 7.6 + v.strikeJitter + srng.float(-0.016, 0.016); // marteau vers 1/8 de la corde
   const base = clamp(5.5 * Math.pow(261.6 / f0, 0.55), 0.8, 12) * v.decayMul * (0.92 + bright * 0.16);
   const modes: Mode[] = [];
-  for (const cents of detune) {
-    const dt = Math.pow(2, (cents + v.detuneCents * 0.4) / 1200);
+  detune.forEach((cents, stringIdx) => {
+    // balance et désaccord de chaque corde de l'unisson, par prise :
+    // la corde dominante reste proche de f0 (hauteur perçue stable),
+    // les autres s'écartent — battement propre à chaque coup
+    const stringGain = srng.float(0.72, 1.28);
+    const stringCents = cents + srng.float(-0.9, 0.9) * (stringIdx === 0 ? 0.4 : 1);
+    const dt = Math.pow(2, (stringCents + v.detuneCents * 0.4) / 1200);
     for (let n = 1; n <= maxN; n++) {
       // coût rendu (lot inst3) : au-delà du 16e partiel, le battement
       // des 3 cordes désaccordées n'est plus audible (t60 court,
       // amplitude faible) mais coûtait 2/3 des modes aigus. Une seule
       // corde centrale y porte l'énergie totale (amplitude inchangée
       // en somme) : ~-30 % de modes, spectre mesuré inchangé.
-      if (n > 16 && cents !== detune[detune.length - 1]) continue;
+      if (n > 16 && stringIdx !== detune.length - 1) continue;
       const fn = n * f0 * Math.sqrt(1 + B * n * n) * dt;
+      // balance des partiels par prise (point de marteau + feutre) :
+      // fondamental presque stable, partiels supérieurs dispersés
+      const j = modeJitter(v.seed + stringIdx * 271, n);
       const a = ((Math.abs(Math.sin(Math.PI * n * strike)) + 0.08) / Math.pow(n, rolloff))
-        * contactGain(fn, contactFc) / (n > 16 ? 1 : detune.length);
-      const t60 = base / (1 + 0.045 * Math.pow(n, 1.6) * (1 + bright * 0.25));
+        * contactGain(fn, contactFc) * stringGain
+        * (n === 1 ? 1 + (j.amp - 1) * 0.3 : 1 + (j.amp - 1) * 0.85)
+        / (n > 16 ? 1 : detune.length);
+      const t60 = (base / (1 + 0.045 * Math.pow(n, 1.6) * (1 + bright * 0.25)))
+        * (n === 1 ? 1 : j.t60);
       // double décroissance (compound decay) : chute rapide couplée à la
       // table, puis queue lente des cordes désaccordées — le « chant »
       // du piano, absent d'une exponentielle unique. Surtout les graves
-      // partiels ; les aigus meurent d'un bloc.
+      // partiels ; les aigus meurent d'un bloc. Part lente seedée par
+      // prise (couplage corde/table selon l'angle du coup).
       modes.push({
-        f: fn, a, t60: t60 * 0.5,
-        t60Slow: t60 * 2.1, slowMix: clamp(0.42 / (1 + n * 0.22), 0.03, 0.42),
+        f: fn, a, t60: t60 * 0.5 * (n === 1 ? gest.promptMul ** 0.7 : 1),
+        t60Slow: t60 * 2.1,
+        slowMix: clamp((0.42 / (1 + n * 0.22)) * (0.6 + gest.slowMix), 0.03, 0.55),
+        // phase du fondamental seedée (lot inst7) : instant/point de
+        // contact du marteau, commune aux cordes de l'unisson à un
+        // cheveu près — sans elle le corps de note restait corrélé
+        // 0,64 malgré le geste (même leçon que fundPhase des lames)
+        ...(n === 1 ? { phase: gest.fundPhase * 0.75 + stringIdx * 0.12 } : {}),
       });
     }
-  }
+  });
   // modes longitudinaux (compression le long de la corde) : partiels
   // inharmoniques aigus, brefs, surtout quand on frappe fort
   modes.push(
@@ -754,18 +807,28 @@ function piano(midi: number, bright: number, sr: number, v: Variation, art: Mode
   // bruits de jeu : feutre (grave, suit la force), excitation de corde
   // (bande aiguë, quasi absente en doux), mécanique de touche discrète
   const nm = v.noiseMul * (art === 'legato' ? 0.45 : 1);
-  addClick(out, sr, 16 + bright * 8, 420 + bright * 500, (0.03 + bright * 0.055) * nm, v.seed * 7 + 11);
-  addClick(out, sr, 5 + bright * 4, 2600 + bright * 3800, (0.004 + bright * bright * 0.05) * nm, v.seed * 13 + 7, 1400);
-  addClick(out, sr, 26, 300, 0.012 * nm, v.seed * 17 + 3);
+  // bruits de jeu seedés en couleur (lot inst7) : thump de marteau et
+  // mécanique ne partagent ni coupure ni durée d'une prise à l'autre
+  const nrng = new Rng((v.seed ^ 0x6e70) >>> 0);
+  addClick(out, sr, (16 + bright * 8) * nrng.float(0.7, 1.4),
+    (420 + bright * 500) * nrng.float(0.65, 1.5),
+    (0.03 + bright * 0.055) * nm * nrng.float(0.7, 1.35), v.seed * 7 + 11);
+  addClick(out, sr, 5 + bright * 4, (2600 + bright * 3800) * gest.hardnessMul,
+    (0.004 + bright * bright * 0.05) * nm, v.seed * 13 + 7, 1400);
+  addClick(out, sr, nrng.float(18, 38), nrng.float(200, 460), 0.012 * nm, v.seed * 17 + 3);
   // table d'harmonie : résonateurs pilotés par la note (bas-médium),
-  // plus des sinus fixes en phase identiques pour toutes les notes
+  // jitterés par prise (lot inst7 : mêmes 4 fréquences fixes avant)
+  const brng = new Rng((v.seed ^ 0x626f) >>> 0);
   addResonantBody(out, sr, [
-    { f: 98, q: 7, gain: 0.32 * v.bodyMul },
-    { f: 185, q: 9, gain: 0.42 * v.bodyMul },
-    { f: 325, q: 11, gain: 0.3 * v.bodyMul },
-    { f: 540, q: 13, gain: 0.16 * v.bodyMul },
+    { f: 98 * brng.float(0.96, 1.04), q: 7, gain: 0.32 * v.bodyMul * brng.float(0.65, 1.4) },
+    { f: 185 * brng.float(0.96, 1.04), q: 9, gain: 0.42 * v.bodyMul * brng.float(0.65, 1.4) },
+    { f: 325 * brng.float(0.96, 1.04), q: 11, gain: 0.3 * v.bodyMul * brng.float(0.65, 1.4) },
+    { f: 540 * brng.float(0.96, 1.04), q: 13, gain: 0.16 * v.bodyMul * brng.float(0.65, 1.4) },
   ]);
-  return finish(out, sr, midi, { bright, articulation: art, seed: v.seed, dynDb: 1.5 });
+  return finish(out, sr, midi, {
+    bright, articulation: art, seed: v.seed, dynDb: 1.5,
+    rmsNorm: rmsNormFor('piano', midi, bright),
+  });
 }
 
 // ------------------------------------------------------------------ electric piano
@@ -1001,7 +1064,11 @@ function bars(midi: number, bright01: number, sr: number, kind: BarKind, v: Vari
     const j = modeJitter(v.seed, ratio);
     const strike = strikeFactor(ratio, gest.strikeX, bright01);
     const a = m.a * (1 + (j.amp - 1) * 0.55) * strike
-      * (ratio > 1.4 ? contactGain(m.f, contactFc) * (0.8 + 0.45 * bright01) : 1);
+      // celesta (lot inst7) : pente de brillance des modes supérieurs
+      // renforcée — centroïde doux→fort retombé à ×1,176 (seuil ×1,18)
+      * (ratio > 1.4
+        ? contactGain(m.f, contactFc) * (kind === 'celesta' ? 0.68 + 0.7 * bright01 : 0.8 + 0.45 * bright01)
+        : 1);
     // décroissances des modes supérieurs plus dispersées par prise
     const decaySpread = ratio > 1.4
       ? modeJitter(v.seed ^ 0x2f6e, ratio).t60 ** 2 : 1;
@@ -1012,12 +1079,18 @@ function bars(midi: number, bright01: number, sr: number, kind: BarKind, v: Vari
       const fund: Mode = { f: m.f, a, t60: t60 * 0.55, t60Slow: t60 * 1.5, slowMix: 0.32 };
       shaped.push(...polarizedFundamental(fund, gest));
     } else {
-      shaped.push({ f: m.f, a, t60 });
+      // mode supérieur désaccordé par prise (lot inst7) : les paires de
+      // prises lames restaient corrélées jusqu'à 0,98 — les modes aigus
+      // tombaient exactement aux mêmes fréquences à chaque coup, alors
+      // qu'une lame réelle les fend selon le point et l'angle de frappe.
+      // Fondamental intact (hauteur perçue), ±7 cents sur les modes.
+      const fMode = ratio > 1.4 ? m.f * Math.pow(2, ((j.amp - 1) * 16) / 1200) : m.f;
+      shaped.push({ f: fMode, a, t60 });
       // paire dédoublée (mode dégénéré fendu par les imperfections de la
       // lame) : battement lent, le « shimmer » des vraies lames/cloches
       if (ratio > 1.8 && a > 0.02) {
         const cents = 2.5 + (v.phaseSeed % 40) / 10;
-        shaped.push({ f: m.f * Math.pow(2, cents / 1200), a: a * 0.38, t60: t60 * 0.9 });
+        shaped.push({ f: fMode * Math.pow(2, cents / 1200), a: a * 0.38, t60: t60 * 0.9 });
       }
     }
   }
@@ -1095,6 +1168,16 @@ interface PluckOpts {
   stiffness?: number; // 0..1 dispersion
   blend?: number; // perte de boucle (0,5 = KS classique)
   bright?: number; // 0..1 vélocité : excitation + perte
+  /** part de bruit d'onglet/médiator dans l'excitation, seedée par prise */
+  exciteMul?: number;
+  /**
+   * Rotation de l'excitation initiale, en fraction de période
+   * (lot inst7) : le relâcher du doigt n'est jamais instantané ni
+   * synchrone — la phase du fondamental varie d'une prise à l'autre.
+   * Sans elle, le triangle de déplacement verrouillait la forme
+   * d'onde en doux (pizzicato 0,92 de corrélation malgré le geste).
+   */
+  phaseShift?: number;
 }
 
 /**
@@ -1124,8 +1207,12 @@ function pluck(out: Float32Array, sr: number, f0: number, t60: number, cutoff: n
   const smooth = new OnePole(cutoff, sr);
   const pick = clamp(pickAt, 0.03, 0.5);
   // déplacement triangulaire initial (doigt qui tire puis lâche) :
-  // doux = surtout le triangle (rond), fort = bruit d'onglet en plus
-  const noiseMix = 0.5 + bright * 0.85;
+  // doux = surtout le triangle (rond), fort = bruit d'onglet en plus.
+  // Lot inst7 : la part de bruit est seedée par prise (chair/onglet/
+  // médiator jamais amorcés pareil) — en doux, le triangle déterministe
+  // dominait et les répétitions pizzicato/nylon/ngoni restaient
+  // corrélées 0,73-0,92, les plus clones de tout le catalogue en doux.
+  const noiseMix = (0.5 + bright * 0.85) * (opts.exciteMul ?? 1);
   for (let i = 0; i < L; i++) {
     const x = i / L;
     const tri = x < pick ? x / pick : (1 - x) / (1 - pick);
@@ -1140,6 +1227,19 @@ function pluck(out: Float32Array, sr: number, f0: number, t60: number, cutoff: n
   for (let i = 0; i < L; i++) mean += ring[i];
   mean /= L;
   for (let i = 0; i < L; i++) ring[i] -= mean;
+  // rotation d'excitation (voir PluckOpts.phaseShift) : décalage
+  // circulaire fractionnaire par interpolation linéaire, borné à
+  // l'anneau — aucun coût sur la boucle, hauteur inchangée
+  const shift = (opts.phaseShift ?? 0) * L;
+  if (Math.abs(shift) > 0.01) {
+    const src = ring.slice();
+    for (let i = 0; i < L; i++) {
+      const pos = (((i - shift) % L) + L) % L;
+      const i0 = Math.floor(pos);
+      const frac2 = pos - i0;
+      ring[i] = src[i0] * (1 - frac2) + src[(i0 + 1) % L] * frac2;
+    }
+  }
   let idx = 0;
   let prev = 0;
   // coût rendu (lot inst4) : la corde sous -94 dBFS deux fenêtres de
@@ -1184,21 +1284,43 @@ function plucked(midi: number, bright: number, sr: number, kind: StringKind, v: 
   const reg = Math.pow(261.6 / f0, 0.35);
   const out = new Float32Array(Math.round(clamp(spec.dur * reg, 0.5, 5.5) * sr));
   const t60 = clamp(spec.t60 * Math.pow(261.6 / f0, 0.3), 0.3, 9) * v.decayMul * (0.92 + bright * 0.18);
-  const cutoff = spec.soft * Math.pow(spec.hard / spec.soft, bright);
+  // geste d'excitation seedé (lot inst7) : dureté chair/onglet/médiator
+  // (coupure ×0,72-1,35), part de bruit et point de pincement varient
+  // par prise, davantage en doux où le doigt « cherche » la corde —
+  // avant, seul ±0,012 de point de pincement séparait deux prises
+  // douces (pizzicato 0,92, nylon 0,73 de corrélation en doux).
+  const erng = new Rng((v.seed ^ 0x6578) >>> 0);
+  const cutoff = spec.soft * Math.pow(spec.hard / spec.soft, bright) * erng.float(0.72, 1.35);
   // fort = on pince plus près du chevalet (plus brillant), doux = plus rond
-  const pickAt = clamp(spec.pick * (1.12 - bright * 0.3) + v.strikeJitter, 0.04, 0.45);
-  const opts: PluckOpts = { stiffness: spec.stiffness, blend: spec.blend, bright };
+  const pickSpread = 0.02 + (1 - bright) * 0.035;
+  const pickAt = clamp(spec.pick * (1.12 - bright * 0.3) + v.strikeJitter
+    + erng.float(-pickSpread, pickSpread), 0.04, 0.45);
+  const opts: PluckOpts = {
+    stiffness: spec.stiffness * erng.float(0.85, 1.15),
+    blend: spec.blend, bright, exciteMul: erng.float(0.62, 1.45),
+    // pizzicato/nylon (doigt, pas de médiator) : relâcher plus
+    // dispersé — pizzicato doux restait à 0,81 de corrélation
+    phaseShift: erng.float(-1, 1)
+      * (kind === 'pizzicato' ? 0.17 : kind === 'nylon' || kind === 'harp' ? 0.13 : 0.09),
+  };
   pluck(out, sr, f0, t60, cutoff, pickAt, v.seed * 31 + kind.length, 1, opts);
   // deuxième polarisation : la corde vibre aussi dans l'autre plan,
   // légèrement désaccordé et couplé au corps (décroît plus vite) —
   // battement et double décroissance des vraies cordes pincées.
   // Lot inst4 : fente/part seedées plus larges (angle du médiator/
   // doigt) et point de pincement de la 2e polarisation décalé.
+  // Lot inst7 : fourchettes encore élargies (part 0,16-0,58, fente
+  // 1-7 cents) — l'angle d'attaque réel varie d'autant.
   const prng = new Rng((v.seed ^ 0x706c) >>> 0);
-  const polCents = prng.float(1.2, 5.2);
-  pluck(out, sr, f0 * Math.pow(2, polCents / 1200), t60 * prng.float(0.42, 0.68),
-    cutoff * 0.8, clamp(pickAt + prng.float(-0.025, 0.025), 0.04, 0.45),
-    v.seed * 43 + kind.length, prng.float(0.24, 0.46), opts);
+  const polCents = prng.float(1.0, 7.0);
+  pluck(out, sr, f0 * Math.pow(2, polCents / 1200), t60 * prng.float(0.34, 0.76),
+    cutoff * prng.float(0.6, 0.95), clamp(pickAt + prng.float(-0.04, 0.04), 0.04, 0.45),
+    v.seed * 43 + kind.length, prng.float(0.16, 0.58),
+    {
+      ...opts, exciteMul: (opts.exciteMul ?? 1) * prng.float(0.7, 1.3),
+      // la 2e polarisation part avec sa propre phase (angle d'attaque)
+      phaseShift: prng.float(-0.22, 0.22),
+    });
   // a harpsichord couples a second string an octave up (the 4' choir)
   if (kind === 'harpsichord') {
     pluck(out, sr, f0 * 2, t60 * 0.7, spec.hard, 0.09, v.seed * 37 + 3, 0.35, opts);
@@ -1215,10 +1337,12 @@ function plucked(midi: number, bright: number, sr: number, kind: StringKind, v: 
     }
   }
   if (spec.bodyModes) {
-    // corps jitteré par prise (fréquences ±3 %, gains ×0,7-1,3)
+    // corps jitteré par prise (fréquences ±4 %, gains ×0,6-1,45,
+    // lot inst7 — la caisse ne répond jamais deux fois à l'identique)
     const brng = new Rng((v.seed ^ 0x626f) >>> 0);
     addResonantBody(out, sr, spec.bodyModes.map(([f, q, gain]) => ({
-      f: f * brng.float(0.97, 1.03), q, gain: gain * v.bodyMul * brng.float(0.7, 1.3),
+      f: f * brng.float(0.96, 1.04), q: q * brng.float(0.85, 1.18),
+      gain: gain * v.bodyMul * brng.float(0.6, 1.45),
     })));
   }
   if (spec.body) {
@@ -1235,6 +1359,21 @@ function plucked(midi: number, bright: number, sr: number, kind: StringKind, v: 
   const nm = v.noiseMul * (art === 'legato' ? 0.4 : 1);
   addClick(out, sr, 4 + bright * 7, 3200 + bright * 4200, (0.006 + bright * bright * 0.04) * nm, v.seed * 47 + kind.length, 1600);
   addClick(out, sr, 22, 650, (0.03 - bright * 0.014) * nm, v.seed * 53 + kind.length);
+  // raclement chair/onglet le long de la corde avant le lâcher (lot
+  // inst7, comme les cordes du monde lot inst6) : bande seedée autour
+  // de la coupure d'excitation, présent même en doux où il fait une
+  // vraie part de l'attaque pincée réelle
+  {
+    const nrng = new Rng((v.seed ^ 0x6e6f) >>> 0);
+    const bp = new Biquad('bandpass', clamp(cutoff * nrng.float(0.7, 1.6), 800, 9000), 1.1, sr);
+    const n = Math.min(out.length, Math.round(nrng.float(0.01, 0.03) * sr));
+    const amp = (kind === 'pizzicato' || kind === 'nylon' ? 0.032 : 0.024)
+      * (0.4 + bright * 0.85) * nm;
+    const srng2 = new Rng(v.seed * 103 + kind.length);
+    for (let i = 0; i < n; i++) {
+      out[i] += bp.process(srng2.float(-1, 1)) * amp * Math.exp((-4 * i) / n);
+    }
+  }
   if (bright > 0.72 && (kind === 'guitar' || kind === 'eguitar')) {
     addClick(out, sr, 9, 5200, 0.016 * nm, v.seed * 59 + 1, 2600);
   }
@@ -1290,7 +1429,12 @@ const WORLD_STRINGS: Record<WorldStringKind, WorldStringSpec> = {
 
 function worldString(midi: number, bright: number, sr: number, kind: WorldStringKind, v: Variation, art: ModelArticulation): Float32Array {
   const spec = WORLD_STRINGS[kind];
-  const f0 = midiHz(midi) * Math.pow(2, v.detuneCents / 1200);
+  // ngoni aigu mesuré +6,0 cents à MIDI 72 (inf11 : membrane peau +
+  // buzz inst7 tirent le pic Goertzel, période KS courte) contre
+  // 0 à 60 et +1 à 48 : compensation -3 cents au-dessus de 60,
+  // progressive, rien dans le grave déjà juste/bas.
+  const tuneCents = kind === 'ngoni' ? -3 * clamp((midi - 60) / 12, 0, 1) : 0;
+  const f0 = midiHz(midi) * Math.pow(2, (v.detuneCents + tuneCents) / 1200);
   const reg = Math.pow(261.6 / f0, 0.3);
   const out = new Float32Array(Math.round(clamp(spec.dur * reg, 0.5, 6) * sr));
   const t60 = clamp(spec.t60 * reg, 0.3, 9) * v.decayMul * (0.92 + bright * 0.18);
@@ -1299,31 +1443,73 @@ function worldString(midi: number, bright: number, sr: number, kind: WorldString
   // cents et gains à chaque coup, seul le bruit d'excitation changeait)
   const crng = new Rng((v.seed ^ 0x636f) >>> 0);
   spec.courses.forEach((cents, i) => {
+    // excitation seedée plus large (lot inst6) : point de pincement
+    // ±0,045, brillance ×0,7..1,35, décroissance ±18 % par chœur —
+    // à ±0,02/±15 % les prises ngoni/sitar restaient corrélées
+    // 0,51-0,60 (une 2e polarisation KS essayée puis retirée :
+    // elle remontait la corrélation, battement commun entre prises)
     pluck(out, sr, f0 * Math.pow(2, (cents + crng.float(-1.8, 1.8)) / 1200),
-      t60 * crng.float(0.88, 1.12), cutoff * crng.float(0.85, 1.18),
+      t60 * crng.float(0.82, 1.18), cutoff * crng.float(0.7, 1.35),
       clamp(spec.pick * (1.1 - bright * 0.25) + v.strikeJitter
-        + crng.float(-0.02, 0.02), 0.04, 0.45),
+        + crng.float(-0.045, 0.045) * (1.25 - bright * 0.5), 0.04, 0.45),
       v.seed * 41 + i * 131 + kind.length,
-      ((i === 0 ? 1 : 0.72) * crng.float(0.85, 1.15)) / Math.sqrt(spec.courses.length),
-      { stiffness: 0.4, blend: 0.42, bright });
+      ((i === 0 ? 1 : 0.72) * crng.float(0.8, 1.2)) / Math.sqrt(spec.courses.length),
+      // part de bruit d'excitation seedée par chœur (lot inst7 : en
+      // doux ngoni/sitar/tanpura restaient corrélés 0,61-0,83)
+      {
+        stiffness: 0.4, blend: 0.42, bright, exciteMul: crng.float(0.6, 1.5),
+        phaseShift: crng.float(-0.09, 0.09),
+      });
   });
   // sympathiques : excitées par la note, elles montent en retard puis tiennent
   if (spec.sympathetic) {
     const srng = new Rng((v.seed ^ 0x7379) >>> 0);
     const modes: Mode[] = spec.sympathetic.map((r, i) => ({
-      f: f0 * r * Math.pow(2, srng.float(-3, 3) / 1200),
-      a: (0.16 / r) * srng.float(0.6, 1.45), t60: t60 * (0.75 - i * 0.08),
+      // lot inst7 : accordage et niveau des sympathiques plus dispersés
+      // (elles ne sont jamais accordées au cent près, ni excitées pareil)
+      f: f0 * r * Math.pow(2, srng.float(-6, 6) / 1200),
+      a: (0.16 / r) * srng.float(0.4, 1.7),
+      t60: t60 * (0.75 - i * 0.08) * srng.float(0.75, 1.3),
+      phase: srng.float(-Math.PI, Math.PI),
     }));
     const tail = new Float32Array(out.length);
     addModes(tail, sr, modes, v.phaseSeed);
-    const rise = Math.round((0.05 + srng.next() * 0.09) * sr);
+    const rise = Math.round((0.03 + srng.next() * 0.16) * sr);
     const lim = audibleLimit(tail, sr, 0);
     for (let i = 0; i < lim; i++) out[i] += tail[i] * Math.min(1, i / rise) * (0.7 + bright * 0.3);
   }
-  // jawari : le chevalet mange le fondamental, la corde le garde quand même
-  if (spec.buzz > 0.4) addModes(out, sr, [{ f: f0, a: 0.32, t60: t60 * 0.4, t60Slow: t60 * 0.95, slowMix: 0.35 }], v.phaseSeed);
-  // caisse : résonances fixes du corps
-  const body = spec.body.map(([f, q, g]) => new Biquad('peaking', f, q, sr, g));
+  // jawari : le chevalet mange le fondamental, la corde le garde quand
+  // même — part et décroissance seedées par prise (lot inst6 : sitar
+  // 0,52 / tanpura 0,47 de corrélation entre prises, le fondamental
+  // jawari identique à chaque coup tenait le corps de note)
+  const jrng = new Rng((v.seed ^ 0x6a77) >>> 0);
+  if (spec.buzz > 0.4) addModes(out, sr, [{
+    f: f0, a: 0.32 * jrng.float(0.5, 1.5),
+    t60: t60 * 0.4 * jrng.float(0.6, 1.45),
+    t60Slow: t60 * 0.95 * jrng.float(0.7, 1.35),
+    slowMix: jrng.float(0.12, 0.6),
+    // phase propre (lot inst7) : le fondamental jawari partait avec la
+    // même phase relative à la corde à chaque prise
+    phase: jrng.float(-Math.PI, Math.PI),
+  }], v.phaseSeed);
+  // membrane peau du ngoni (lot inst7) : résonateur grave piloté par
+  // la note, fréquence/gain seedés — la calebasse couverte de peau
+  // répond sous la corde, jamais deux fois à l'identique
+  if (kind === 'ngoni') {
+    const mrng = new Rng((v.seed ^ 0x6d65) >>> 0);
+    addResonantBody(out, sr, [
+      { f: mrng.float(165, 265), q: mrng.float(6, 12), gain: 0.4 * mrng.float(0.6, 1.45) },
+      { f: mrng.float(420, 680), q: mrng.float(8, 15), gain: 0.2 * mrng.float(0.6, 1.45) },
+    ]);
+  }
+  // caisse : résonances du corps jitterées par prise (lot inst6 :
+  // fréquences ±3,5 %, gains ±25 % — avant, les mêmes biquads fixes
+  // pour toutes les prises et toutes les notes, signature de synthèse)
+  const brng = new Rng((v.seed ^ 0x626f) >>> 0);
+  const body = spec.body.map(([f, q, g]) => new Biquad(
+    'peaking', f * brng.float(0.965, 1.035), q * brng.float(0.85, 1.18), sr,
+    g * brng.float(0.75, 1.25) * v.bodyMul,
+  ));
   const bodyLim = audibleLimit(out, sr, 0.3);
   for (let i = 0; i < bodyLim; i++) {
     let x = out[i];
@@ -1335,9 +1521,17 @@ function worldString(midi: number, bright: number, sr: number, kind: WorldString
     // asymétrique qui crée les harmoniques + grésillement proportionnel
     // à l'amplitude (le buzz suit la note, il ne la précède pas).
     const rng = new Rng(v.seed * 53 + kind.length);
-    const hp = new Biquad('highpass', 1800, 0.7, sr);
-    const drive = 1 + spec.buzz * 3.2;
+    // chevalet/anneau buzz jamais amorcé pareil (lot inst6 : ngoni
+    // 0,60 de corrélation, la plus clone des cordes du monde — drive,
+    // seuil et niveau de grésillement seedés par prise)
+    const hp = new Biquad('highpass', 1800 * jrng.float(0.65, 1.5), 0.7, sr);
+    const buzzMul = jrng.float(0.6, 1.45);
+    const drive = 1 + spec.buzz * 3.2 * buzzMul;
     const norm = Math.tanh(drive);
+    // seuil d'amorçage du chevalet/anneau seedé (lot inst7) : le buzz
+    // ne s'allume pas au même niveau d'enveloppe à chaque coup, et
+    // son grésillement meurt donc à un instant différent
+    const buzzThreshold = jrng.float(0.08, 0.34);
     // le grésillement du chevalet suit l'amplitude au carré : il meurt
     // avant la corde (mesuré lot inst2 : à ∝|x| il gardait le centroïde
     // collé en haut jusqu'à 400 ms, signature de bruit de synthèse)
@@ -1349,10 +1543,30 @@ function worldString(midi: number, bright: number, sr: number, kind: WorldString
       // coût (lot inst4) : buzz inaudible sous le plancher, on arrête
       if (env < 0.002 && i > sr * 0.1) break;
       const shaped = Math.tanh(x * drive + spec.buzz * 0.18 * x * x) / norm;
-      out[i] = shaped * 0.92 + hp.process(rng.float(-1, 1)) * Math.min(1, env) * Math.min(1, env * 2.4) * spec.buzz * 0.06 * (0.4 + bright * 0.6);
+      const lit = clamp((env - buzzThreshold) / Math.max(0.1, 1 - buzzThreshold), 0, 1);
+      out[i] = shaped * 0.92 + hp.process(rng.float(-1, 1)) * Math.min(1, env) * lit * Math.min(1, env * 2.4 * buzzMul) * spec.buzz * 0.06 * buzzMul * (0.4 + bright * 0.6);
     }
   }
   addClick(out, sr, 3 + bright * 5, cutoff, (0.015 + bright * bright * 0.05) * v.noiseMul, v.seed * 59 + 2, 1200);
+  // bruit de jeu structuré (lot inst6) : raclement du risha/onglet/
+  // doigt le long de la corde avant le lâcher + toc de caisse, seedés
+  // et proportionnels à la vélocité — les cordes du monde n'avaient
+  // qu'un click générique, identique en couleur à chaque prise.
+  {
+    const nrng = new Rng((v.seed ^ 0x6e6f) >>> 0);
+    const scrapeAmp = (kind === 'ngoni' ? 0.05 : kind === 'kora' || kind === 'tanpura' ? 0.02 : 0.035)
+      * (0.35 + bright * 0.9) * v.noiseMul;
+    const bp = new Biquad('bandpass', clamp(cutoff * nrng.float(0.7, 1.5), 900, 9000), 1.1, sr);
+    const n = Math.min(out.length, Math.round(nrng.float(0.012, 0.032) * sr));
+    const srng2 = new Rng(v.seed * 103 + 7);
+    for (let i = 0; i < n; i++) {
+      out[i] += bp.process(srng2.float(-1, 1)) * scrapeAmp * Math.exp((-4 * i) / n);
+    }
+    // toc grave de la caisse/calebasse sous la main ou le médiator
+    addClick(out, sr, nrng.float(22, 48), nrng.float(220, 700),
+      (kind === 'ngoni' || kind === 'kora' ? 0.04 : 0.026) * (0.6 + bright * 0.5) * v.noiseMul,
+      v.seed * 107 + 3);
+  }
   const levelDb = spec.buzz > 0.4 ? -5 : -2;
   // dynamique de couche mesurée (lot inst3) : qanun +11,3 dB, oud/tanpura/
   // guzheng ~+9 — avec le gain de lecture, le fort écrasait le mix
@@ -1389,8 +1603,9 @@ const MODALS: Record<ModalKind, ModalSpec> = {
   saron: { dur: 2.4, modes: [[1, 1, 1], [2.76, 0.42, 0.5], [5.4, 0.18, 0.22], [8.9, 0.06, 0.1]], ombakCents: 7, buzz: 0, click: [4, 6400, 0.05] },
   // gender : lame bronze mince sur tubes résonateurs, long et doux, ombak
   gender: { dur: 4.2, modes: [[1, 1, 1], [2.74, 0.3, 0.55], [5.43, 0.1, 0.25]], ombakCents: 5, buzz: 0, click: [5, 3600, 0.035] },
-  // gong : modes inharmoniques graves, montée après l'impact, ombak large
-  gong: { dur: 6.0, modes: [[1, 1, 1], [1.48, 0.7, 0.9], [2.09, 0.55, 0.8], [2.94, 0.4, 0.65], [4.2, 0.26, 0.5], [5.9, 0.14, 0.35]], ombakCents: 9, buzz: 0.12, click: [8, 1600, 0.06], swell: 0.55 },
+  // gong : modes inharmoniques graves, montée après l'impact, ombak
+  // 7 cents (à 9 le pic mesuré du gong grave atteignait 6,0 cents)
+  gong: { dur: 6.0, modes: [[1, 1, 1], [1.48, 0.7, 0.9], [2.09, 0.55, 0.8], [2.94, 0.4, 0.65], [4.2, 0.26, 0.5], [5.9, 0.14, 0.35]], ombakCents: 7, buzz: 0.12, click: [8, 1600, 0.06], swell: 0.55 },
   // handpan : coque acier, modes accordés 1:2:3 (fondamentale/octave/quinte)
   handpan: { dur: 3.6, modes: [[1, 1, 1], [2, 0.55, 0.8], [3.01, 0.3, 0.55], [4.16, 0.1, 0.3]], ombakCents: 0, buzz: 0, click: [5, 2800, 0.045] },
   // xylophone : lame bois dure, modes 1:3:6, très court et claquant
@@ -1414,12 +1629,23 @@ function modal(midi: number, bright01: number, sr: number, kind: ModalKind, v: V
   // lot lames). Jeu ombak : geste sur le jeu principal seul, le jeu
   // désaccordé garde son battement propre.
   const gest = gesture(v.seed, kind);
-  const contactFc = (1100 + 8000 * bright01 * bright01) * gest.hardnessMul;
-  const sets = spec.ombakCents > 0 ? [0, spec.ombakCents] : [0];
+  // lot inst6 : le jeu ombak reçoit son propre geste seedé (avant :
+  // geste sur le jeu principal seul, jeu désaccordé strictement
+  // identique à chaque prise — gender 0,63 / saron 0,50 de
+  // corrélation, les plus clones des familles sans pack enregistré).
+  // Fente ombak ±35 % et balance du jeu seedées : le battement
+  // change de vitesse et de profondeur à chaque coup, comme deux
+  // lames réelles frappées à des endroits légèrement différents.
+  const gestOmbak = gesture((v.seed ^ 0x6f6d) >>> 0, kind);
+  const orng = new Rng((v.seed ^ 0x6f62) >>> 0);
+  const sets = spec.ombakCents > 0
+    ? [0, spec.ombakCents * orng.float(0.65, 1.35)] : [0];
   sets.forEach((cents, setIdx) => {
+    const g = setIdx === 0 ? gest : gestOmbak;
+    const contactFc = (1100 + 8000 * bright01 * bright01) * g.hardnessMul;
     const dt = Math.pow(2, cents / 1200);
     // le jeu ombak désaccordé bat contre le principal, plus faible que lui
-    const setGain = setIdx === 0 ? 1 : 0.55;
+    const setGain = setIdx === 0 ? 1 : orng.float(0.42, 0.68);
     const shaped: Mode[] = [];
     for (const [r, a, t] of spec.modes) {
       // pente spectrale par ratio en plus du contact absolu : à f0 grave
@@ -1429,7 +1655,7 @@ function modal(midi: number, bright01: number, sr: number, kind: ModalKind, v: V
       // point de frappe seedé par prise (lot inst3 : corrélations
       // 0,87–0,95 entre répétitions avant)
       const j = modeJitter(v.seed + setIdx * 131, r);
-      const strike = strikeFactor(r, gest.strikeX, bright01);
+      const strike = strikeFactor(r, g.strikeX, bright01);
       const amp = a * (1 + (j.amp - 1) * 0.55) * strike
         * (r > 1.4 ? bright * contactGain(f0 * r, contactFc) * tilt * (0.8 + 0.45 * bright01) : 1)
         * setGain / (sets.length > 1 ? 1.55 : 1);
@@ -1437,13 +1663,18 @@ function modal(midi: number, bright01: number, sr: number, kind: ModalKind, v: V
       const t60 = Math.max(0.03, dur * 0.82 * t) * j.t60 * decaySpread * v.decayMul * (0.94 + bright01 * 0.12);
       if (r > 0.7 && r < 1.4) {
         const fund: Mode = { f: f0 * r * dt, a: amp, t60: t60 * 0.55, t60Slow: t60 * 1.45, slowMix: 0.3 };
-        if (setIdx === 0) shaped.push(...polarizedFundamental(fund, gest));
-        else shaped.push(fund);
+        // polarisations sur les deux jeux (lot inst6), chacune avec
+        // son geste : la dominante de chaque jeu reste sur sa f0
+        shaped.push(...polarizedFundamental(fund, g));
       } else {
-        shaped.push({ f: f0 * r * dt, a: amp, t60 });
+        // mode supérieur désaccordé par prise et par jeu (lot inst7,
+        // même raison que les lames : paires à 0,9+ malgré le geste)
+        const fMode = r > 1.4
+          ? f0 * r * dt * Math.pow(2, ((j.amp - 1) * 16) / 1200) : f0 * r * dt;
+        shaped.push({ f: fMode, a: amp, t60 });
         // paire dédoublée des modes aigus (battement), sauf ombak déjà double
         if (r > 1.8 && amp > 0.02 && sets.length === 1) {
-          shaped.push({ f: f0 * r * dt * Math.pow(2, (2.5 + (v.phaseSeed % 40) / 10) / 1200), a: amp * 0.36, t60: t60 * 0.9 });
+          shaped.push({ f: fMode * Math.pow(2, (2.5 + (v.phaseSeed % 40) / 10) / 1200), a: amp * 0.36, t60: t60 * 0.9 });
         }
       }
     }
