@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
+import { errorFr } from '../../core/util';
 import { CLAUDE_MODELS, DEFAULT_MAX_COST_PER_REQUEST_USD, MAX_COST_PER_REQUEST_USD_LIMIT, modelInfo, sanitizeMaxCostPerRequestUsd, type Effort } from '../../agents/claude/models';
 import { useStore } from '../../state/store';
 import { DEMO, confirmAction, openExternal, platform, secretStoreKind } from '../../platform';
@@ -94,7 +95,7 @@ function Banks() {
       const result = await importAnything(files, () => undefined);
       toast(summarizeImport(result), result.errors.length && !result.installed.length ? 'error' : undefined);
     } catch (e) {
-      toast(`Import impossible : ${e instanceof Error ? e.message : String(e)}`, 'error');
+      toast(`Import impossible : ${errorFr(e)}`, 'error');
     } finally {
       setBusy(false);
       if (input.current) input.current.value = '';
@@ -182,7 +183,7 @@ function AiGatewaySettings() {
           : `Attention : « ${s.aiModel} » n’apparaît pas dans la liste du fournisseur (${r.models.slice(0, 5).join(', ') || 'aucun modèle listé'}).`;
       useStore.getState().toast(`AI Gateway joignable (${r.provenance === 'local' ? 'local' : 'cloud'}) : ${r.models.length} modèle(s). ${modelNote}`);
     } catch (e) {
-      useStore.getState().toast(e instanceof Error ? e.message : String(e), 'error');
+      useStore.getState().toast(errorFr(e), 'error');
     } finally {
       setTesting(false);
     }
@@ -477,7 +478,7 @@ function FreeProvidersSettings() {
       });
     } catch (e) {
       setError({
-        message: e instanceof Error ? e.message : String(e),
+        message: errorFr(e),
         attempts: e instanceof FreeProviderError ? e.attempts : [],
       });
     } finally {
@@ -671,7 +672,7 @@ export function SettingsView() {
       const m = await client.models.retrieve(s.model);
       useStore.getState().toast(`Clé valide : ${m.display_name ?? m.id} est disponible.`);
     } catch (e) {
-      useStore.getState().toast(describeApiError ? describeApiError(e) : e instanceof Error ? e.message : String(e), 'error');
+      useStore.getState().toast(describeApiError ? describeApiError(e) : errorFr(e), 'error');
     } finally {
       setTesting(false);
     }
@@ -833,7 +834,8 @@ export function SettingsView() {
                 <p className="small muted">
                   Chaque verdict apprend aux agents : garder/jeter une proposition de la crew,
                   « J’aime » / « Pas pour moi », retouches demandées, verrous manuels.
-                  Tout reste sur cet appareil. {tasteTotal ? `${tasteTotal} avis enregistré${tasteTotal > 1 ? 's' : ''}.` : 'Aucun avis pour l’instant.'}
+                  Tout vit sur cet appareil et part dans la sauvegarde totale chiffrée
+                  (SyncBridge) pour changer d’appareil sans rien perdre. {tasteTotal ? `${tasteTotal} avis enregistré${tasteTotal > 1 ? 's' : ''}.` : 'Aucun avis pour l’instant.'}
                 </p>
                 <ul className="small" aria-label="Ce que les agents ont appris de toi">
                   {tasteRecap(taste).map((line, i) => <li key={`${i}-${line}`}>{line}</li>)}
@@ -843,10 +845,12 @@ export function SettingsView() {
                       (lot fiab3), désactivé quand il n'y a rien à effacer. */}
                   <button className="chip" disabled={tasteTotal === 0}
                     onClick={() => {
-                      if (!confirmAction(`Effacer tes ${tasteTotal} avis de goût ? Les agents repartiront de zéro, sans retour possible.`)) return;
-                      resetTaste();
+                      if (!confirmAction(`Effacer tes ${tasteTotal} avis de goût ? Les agents repartiront de zéro, sans retour possible (sauf sauvegarde totale exportée avant).`)) return;
+                      const erased = resetTaste();
                       setTasteRev((n) => n + 1);
-                      useStore.getState().toast('Goûts effacés. La mémoire du cerveau (épisodes, profil) est conservée : dis « oublie tout » dans la discussion pour l’effacer aussi.');
+                      useStore.getState().toast(erased
+                        ? 'Goûts effacés. La mémoire du cerveau (épisodes, profil) est conservée : dis « oublie tout » dans la discussion pour l’effacer aussi.'
+                        : 'Stockage plein : les goûts n’ont pas pu être effacés sur l’appareil.');
                     }}>Effacer mes goûts</button>
                 </div>
               </>
