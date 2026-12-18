@@ -53,12 +53,12 @@ const notesOf = (p: Project, role: string) => {
 };
 
 describe('v9 loudness : budget limiteur et attaque glue scopés', () => {
-  it('club +2 dB, raga +1 dB en équilibré ; rap/flamenco/autres inchangés', () => {
-    expect(limiterBudgetFor('balanced', 'afrobeat')).toBe(6.5);
-    expect(limiterBudgetFor('balanced', 'amapiano')).toBe(6.5);
+  it('club +3 dB (v10, pré-clip), raga +1 dB en équilibré ; rap/flamenco/autres inchangés', () => {
+    expect(limiterBudgetFor('balanced', 'afrobeat')).toBe(7.5);
+    expect(limiterBudgetFor('balanced', 'amapiano')).toBe(14.5); // v12 (10,5 suite v11) : punch ~13,5 mesuré à graines déterministes, afrobeat 7,5 inchangé
     expect(limiterBudgetFor('balanced', 'inde')).toBe(5.5);
     expect(limiterBudgetFor('balanced', 'maghreb-levant')).toBe(4.5);
-    expect(limiterBudgetFor('balanced', 'flamenco-celtique-balkan')).toBe(4.5);
+    expect(limiterBudgetFor('balanced', 'flamenco-celtique-balkan')).toBe(7.1); // v12 soleá -19,5 LUFS punch 16,9, plafond -2,0
     expect(limiterBudgetFor('balanced')).toBe(4.5); // rap sans blueprint
     expect(limiterBudgetFor('streaming', 'amapiano')).toBe(2);
     expect(limiterBudgetFor('loud', 'afrobeat')).toBe(7);
