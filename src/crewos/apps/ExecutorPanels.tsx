@@ -21,6 +21,7 @@ import { useStore } from '../core/store';
 import type { ModuleRecord } from '../core/types';
 import { newId } from '../core/workspace';
 import { SentNote, downloadFile } from './shared';
+import { PHASE_MODULES } from '../core/modules';
 import { hearingStatus, updateHearingSettings } from '../../audio/hearing-runtime';
 import { hearingToday } from '../../audio/hearing';
 import {
@@ -635,8 +636,7 @@ export function Phase7Panel({ appId, records, saveData }: {
         <p className="notice">OpenCrew : manifeste exportable des modules et de leur honnêteté réelle.
           Aucune contribution n’est envoyée automatiquement ; tes données privées restent locales.</p>
         <div className="card-actions">
-          <button className="btn primary" onClick={async () => {
-            const { PHASE_MODULES } = await import('../core/modules');
+          <button className="btn primary" onClick={() => {
             const manifest = PHASE_MODULES.map((m) => ({
               id: m.id, family: m.family, phase: m.phase, reality: m.reality, note: m.realityNote,
             }));
