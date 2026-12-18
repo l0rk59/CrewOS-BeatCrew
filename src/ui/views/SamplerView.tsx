@@ -17,7 +17,7 @@ import { importAudio } from '../../state/files';
 import { deleteSampleFromLibrary } from '../../state/session';
 import { pickFile, confirmAction } from '../../platform';
 import { useFrame, useSamples } from '../hooks';
-import { setSelectionBound } from '../a11y';
+import { setSelectionBound } from '../a11y-selection';
 import { Icon } from '../Icon';
 import { StudioHero } from '../StudioHero';
 
@@ -258,7 +258,7 @@ export function SamplerView() {
       const key = detectKey(entry.data);
       const loud = measureLoudness(entry.data);
       samples.setInfo(sel.id, { bpm: bpm.bpm, key: key.name });
-      setInfo(`${bpm.bpm} BPM (confiance ${Math.round(bpm.confidence * 100)} %) · tonalité ${key.name} · ${loud.lufs.toFixed(1)} LUFS · crête ${loud.peakDb.toFixed(1)} dBFS`);
+      setInfo(`${Math.round(bpm.bpm)} BPM (confiance ${Math.round(bpm.confidence * 100)} %) · tonalité ${key.name} · ${loud.lufs.toFixed(1).replace('.', ',')} LUFS · crête ${loud.peakDb.toFixed(1).replace('.', ',')} dBFS`);
     });
 
   const chop = (mode: 'transients' | 'equal' | 'beats') => {
