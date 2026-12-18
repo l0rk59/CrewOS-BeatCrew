@@ -875,7 +875,12 @@ export function playBass(ctx: BaseAudioContext, dest: AudioNode, patch: BassPatc
   lp.type = 'lowpass';
   lp.Q.value = 0.7;
   let chainIn: AudioNode = env;
-  if (patch.drive > 0.01) {
+  // 808 : pas de saturation série du sub (le grit parallèle suffit).
+  // Avant : shaper créé puis curve=null pour le neutraliser — identité
+  // en navigateur, mais les moteurs qui refusent curve=null gardent la
+  // courbe de drive en série. Ne pas créer le nœud dit la même chose
+  // partout, sans dépendre de la sémantique de curve=null.
+  if (patch.drive > 0.01 && patch.type !== '808' && patch.type !== '808par') {
     const sh = ctx.createWaveShaper();
     sh.curve = driveCurve(patch.drive);
     sh.oversample = '2x';
@@ -945,7 +950,6 @@ export function playBass(ctx: BaseAudioContext, dest: AudioNode, patch: BassPatc
       // dessous) + harmoniques 2/3 discrètes pour exister sur petit
       // haut-parleur sans gonfler le 20-60 Hz. Tau borné 0,28-0,40 s :
       // avant decay/3,2 tenait ~0,47 s et le sub écrasait la mesure.
-      if (chainIn !== env) (chainIn as WaveShaperNode).curve = null; // pas de saturation série du sub
       const o = addOsc('sine', 1, BASS_808.fund);
       addOsc('sine', 2, BASS_808.harm2);
       addOsc('sine', 3, BASS_808.harm3);
