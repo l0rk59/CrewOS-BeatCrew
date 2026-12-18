@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useState } from 'react';
+import { errorFr } from '../../core/util';
 import { UxHead } from '../StudioHero';
 import { samples, SampleStore } from '../../audio/samples';
 import { encodeWav } from '../../audio/dsp/wav';
@@ -166,7 +167,7 @@ export function CrewOSView() {
     try {
       await fn();
     } catch (e) {
-      toast(e instanceof Error ? e.message : String(e), 'error');
+      toast(errorFr(e), 'error');
     } finally {
       setBusy('');
     }
@@ -260,7 +261,7 @@ export function CrewOSView() {
           });
           imported++;
         } catch (e) {
-          refused.push(e instanceof Error ? e.message : sample.name);
+          refused.push(errorFr(e));
         }
       }
       setReport(
@@ -274,6 +275,11 @@ export function CrewOSView() {
   const applyTaste = () => {
     if (!bundle || tasteApplied) return;
     const applied = applyCrewTaste(bundle.taste, bundle.entities.feedback);
+    if (applied < 0) {
+      // Non marqué comme appliqué : réessayable après libération d'espace.
+      toast('Stockage plein : goût CrewOS non sauvegardé, bundle non marqué comme appliqué — réessaie après avoir libéré de l’espace.');
+      return;
+    }
     const identity = bundleIdentity(bundle);
     setAppliedTaste(identity);
     persistLocal(APPLIED_KEY, identity, 'le marqueur de goût CrewOS appliqué');
@@ -514,7 +520,7 @@ export function CrewOSView() {
           // Repli propre : règles locales, erreur dite, rien n'est parti.
           setAiResult({
             text: briefFallback(''),
-            provenance: `Règles locales — modèle embarqué en échec : ${e instanceof Error ? e.message : String(e)}`,
+            provenance: `Règles locales — modèle embarqué en échec : ${errorFr(e)}`,
           });
         }
         return;
