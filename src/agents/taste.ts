@@ -64,6 +64,9 @@ export interface TasteVerdict {
   freeSources?: string[];
   /** gamme réellement entendue au verdict (goût de gamme, libre) */
   scale?: string;
+  /** instant du verdict (fusion multi-appareils : le plus récent gagne
+   * à clé égale ; absent sur les anciens verdicts = inconnu, jamais inventé) */
+  at?: number;
 }
 
 /** Features mesurées d'un candidat au moment du verdict garder/jeter. */
@@ -132,7 +135,7 @@ export interface Taste {
     /** journal idempotent des duels tranchés (clé = paire de versions) :
      * re-choisir la même paire ne recompte pas, changer d'avis défait
      * les pas appliqués. Borné aux 32 derniers duels. */
-    duels?: Record<string, { winner: string; steps: Record<string, number> }>;
+    duels?: Record<string, { winner: string; steps: Record<string, number>; at?: number }>;
   };
   /** signature sonore personnelle dosable/verrouillable (point 2) */
   signature?: SignatureProfile;
@@ -211,7 +214,7 @@ const MAX_TASTE_VERDICTS = 500;
 const r3 = (x: number) => Math.round(x * 1000) / 1000;
 
 /** Records a like or a dislike of the project's direction. */
-export function recordFeedback(taste: Taste, p: Project, liked: boolean): Taste {
+export function recordFeedback(taste: Taste, p: Project, liked: boolean, now = Date.now()): Taste {
   const genre = p.genre ?? 'trap';
   const key = tasteVerdictKey(p);
   const previous = taste.verdicts?.[key];
@@ -279,6 +282,7 @@ export function recordFeedback(taste: Taste, p: Project, liked: boolean): Taste 
     presets: Object.values(p.crew?.vision?.palette ?? {}).filter(Boolean),
     bpm: p.bpm,
     liked,
+    at: now,
     scale: p.key?.scale,
     features: candidateFeatures(p),
     // Sources namespacées par type (libre3) : « amapiano » existe en
@@ -977,7 +981,7 @@ export function normalizeTaste(raw: unknown): Taste {
     const count = (v: unknown): number =>
       typeof v === 'number' && Number.isFinite(v) ? Math.max(0, Math.min(100000, Math.round(v))) : 0;
     const rawLeans = rec(g.leans);
-    const leanScore = (v: unknown) => typeof v === 'number' && Number.isFinite(v) ? clamp(Math.round(v), -6, 6) : 0;
+    const leanScore = (v: unknown) => typeof v === 'number' && Number.isFinite(v) ? clamp(Math.round(v * 2) / 2, -6, 6) : 0; // demi-pas sombre/lumineux préservés (avant : -0,5 arrondi à 0, perdu à la relecture)
     const rawFx = rec(g.fx);
     const fxValue = (v: unknown) => typeof v === 'number' && Number.isFinite(v) ? clamp(v, 0, 1) : undefined;
     const moods = cleanScores(g.moods, -6, 12);
@@ -1005,7 +1009,7 @@ export function normalizeTaste(raw: unknown): Taste {
     for (const [key, value] of Object.entries(rawVerdicts)) {
       if (Object.keys(verdicts).length >= MAX_TASTE_VERDICTS) break;
       const v = rec(value);
-      if (!key || key.length > 200 || !v) continue;
+      if (!key || key.length > 280 || !v) continue;
       if (typeof v.genre !== 'string' || !v.genre || v.genre.length > 80) continue;
       if (typeof v.liked !== 'boolean') continue;
       const features = cleanFeatures(v.features);
@@ -1020,6 +1024,7 @@ export function normalizeTaste(raw: unknown): Taste {
         bpm: typeof v.bpm === 'number' && Number.isFinite(v.bpm) ? Math.max(20, Math.min(400, Math.round(v.bpm))) : 120,
         liked: v.liked,
         ...(typeof v.scale === 'string' && v.scale.length <= 40 ? { scale: v.scale } : {}),
+        ...(typeof v.at === 'number' && Number.isFinite(v.at) && v.at > 0 ? { at: Math.min(v.at, 4102444800000) } : {}),
         ...(features ? { features } : {}),
         ...(Array.isArray(v.freeSources)
           ? {
@@ -1050,15 +1055,15 @@ export function normalizeTaste(raw: unknown): Taste {
   if (rawDuels) {
     for (const [key, value] of Object.entries(rawDuels).slice(-32)) {
       const d = rec(value);
-      if (!key || key.length > 240 || badTasteKey(key) || !d) continue;
-      if (typeof d.winner !== 'string' || !d.winner || d.winner.length > 160) continue;
+      if (!key || key.length > 600 || badTasteKey(key) || !d) continue;
+      if (typeof d.winner !== 'string' || !d.winner || d.winner.length > 280) continue;
       const steps: Record<string, number> = {};
       const rawSteps = rec(d.steps);
       for (const dim of ['energy', 'complexity', 'density', 'swing', 'bpm']) {
         const v = rawSteps?.[dim];
         if (typeof v === 'number' && Number.isFinite(v) && v !== 0) steps[dim] = clamp(v, -1, 1);
       }
-      duels[key] = { winner: d.winner, steps };
+      duels[key] = { winner: d.winner, steps, ...(typeof d.at === 'number' && Number.isFinite(d.at) && d.at > 0 ? { at: Math.min(d.at, 4102444800000) } : {}) };
     }
   }
   const blind = rawBlind && typeof rawBlind.battles === 'number' && rawBlind.battles > 0
