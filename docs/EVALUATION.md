@@ -278,7 +278,7 @@ stade notes, budget 3 s/beat borné).
   annulable entre candidats, motifs veto pénalisés au classement
   (jamais échangés contre du global), journal persisté
   `crew.tournament`, variante Pareto-diverse conservée en session
-  pour A/B (`swapParetoVariant`, remaster mesuré, réversible).
+  pour l'A/B aveugle (remaster mesuré avant duel).
 - **Arrangeur monde** : forme `bp.arrangement` réalisée (section +
   pattern par section, graine fille par section, densité des couches
   suit la section, transitions `transitionIn`, outro de résolution si
