@@ -5,7 +5,7 @@ import { DEMO, confirmAction, openExternal, platform, secretStoreKind } from '..
 import { keyStorageWarning } from '../../state/secret-storage';
 import { Icon } from '../Icon';
 import { formatBytesFr } from '../format';
-import { UxHead } from './UxHead';
+import { UxHead } from '../StudioHero';
 import { grooveSummary } from '../../agents/music/groove';
 import { tasteCount, tasteRecap } from '../../agents/taste';
 import { loadTaste, resetTaste } from '../../state/session';
@@ -36,7 +36,7 @@ import {
   saveQuotaLedger, storeFreeProviderKey,
   type FreeCandidateConfig,
 } from './free-provider-ui';
-import { readAutonomyFlags, writeAutonomyFlags } from '../../integration/autonomy-source';
+import { KILL_SWITCH_MESSAGE, readAutonomyFlags, writeAutonomyFlags } from '../../integration/autonomy-source';
 import { PacksPanel } from '../../packs/PacksPanel';
 import { Chip, Tgl } from '../Chip';
 
@@ -51,7 +51,9 @@ const EFFORTS: Array<{ id: Effort; label: string }> = [
 /** The licences of the libraries in the app, loaded when opened. */
 function Notices() {
   const [text, setText] = useState('');
+  const [failed, setFailed] = useState(false);
   const load = () => {
+    setFailed(false);
     const w = window as unknown as { __beatcrewNotices?: string };
     if (w.__beatcrewNotices) {
       setText(w.__beatcrewNotices);
@@ -60,12 +62,12 @@ function Notices() {
     const tag = document.createElement('script');
     tag.src = './third-party-notices.js';
     tag.onload = () => setText(w.__beatcrewNotices ?? '');
-    tag.onerror = () => setText('Les notices ne sont présentes que dans une version construite de l’app (npm run build).');
+    tag.onerror = () => { setFailed(true); setText('Les notices ne sont présentes que dans une version construite de l’app (npm run build). Referme et rouvre pour réessayer.'); };
     document.head.appendChild(tag);
   };
   return (
-    <details className="small" onToggle={(e) => { if ((e.target as HTMLDetailsElement).open && !text) load(); }}>
-      <summary>Licences des bibliothèques utilisées (React, Capacitor, SDK Anthropic…)</summary>
+    <details className="small" onToggle={(e) => { if ((e.target as HTMLDetailsElement).open && (!text || failed)) load(); }}>
+      <summary>Licences des bibliothèques utilisées (React, Capacitor…)</summary>
       <pre className="notices">{text || 'Chargement…'}</pre>
     </details>
   );
@@ -371,7 +373,7 @@ function AiGatewaySettings() {
           writeAutonomyFlags({ killSwitch: v, paused: v ? true : undefined });
           if (v) {
             set({ autoCrew: false });
-            useStore.getState().setAutoCrew({ status: 'off', message: 'Kill switch actif : toute autonomie est arrêtée, y compris la crew à l’ouverture.' });
+            useStore.getState().setAutoCrew({ status: 'off', message: KILL_SWITCH_MESSAGE });
           }
         }} style={{ marginTop: 3 }} />
         <span className="small">
@@ -630,6 +632,10 @@ export function SettingsView() {
   // les chiffres des crédits vivent dans les données entraînées, un chunk
   // séparé chargé à l'ouverture de cet écran (voir trained-data.ts)
   const [credits, setCredits] = useState<{ bars: number; heard: number } | null>(null);
+  const [creditsFailed, setCreditsFailed] = useState(false);
+  // Re-rendu après effacement des goûts (lot fiab3) : sans lui, le
+  // compteur et le récap restaient affichés alors que tout était effacé.
+  const [, setTasteRev] = useState(0);
   useEffect(() => {
     let alive = true;
     void ensureTrainedData()
@@ -637,7 +643,8 @@ export function SettingsView() {
         if (alive) setCredits({ bars: grooveSummary().reduce((a, f) => a + f.bars, 0), heard: referencesHeard() });
       })
       .catch(() => {
-        /* crédits sans chiffres plutôt qu'un écran cassé */
+        // Dit franchement plutôt qu'un « … » éternel (lot fiab3).
+        setCreditsFailed(true);
       });
     return () => {
       alive = false;
@@ -654,11 +661,11 @@ export function SettingsView() {
 
   const test = async () => {
     setTesting(true);
-    // le SDK Anthropic n'est chargé qu'ici (et au premier usage du mode
-    // Claude) : ouvrir les réglages en mode local ne le parse pas
+    // le client Anthropic interne n'est chargé qu'ici (et au premier usage
+    // du mode Claude) : ouvrir les réglages en mode local ne le parse pas
     let describeApiError: ((e: unknown) => string) | null = null;
     try {
-      const [{ default: Anthropic }, crew] = await Promise.all([import('@anthropic-ai/sdk'), import('../../agents/claude/crew')]);
+      const [{ Anthropic }, crew] = await Promise.all([import('../../agents/claude/client'), import('../../agents/claude/crew')]);
       describeApiError = crew.describeApiError;
       const client = new Anthropic({ apiKey: s.apiKey, dangerouslyAllowBrowser: true, maxRetries: 1 });
       const m = await client.models.retrieve(s.model);
@@ -817,17 +824,34 @@ export function SettingsView() {
           </div>
           <div className="sep" />
           <h2 className="h3" id="panneau-gouts" tabIndex={-1}>Tes goûts</h2>
-          <p className="small muted">
-            Chaque verdict apprend aux agents : garder/jeter une proposition de la crew,
-            « J’aime » / « Pas pour moi », retouches demandées, verrous manuels.
-            Tout reste sur cet appareil. {tasteCount(loadTaste()) ? `${tasteCount(loadTaste())} avis enregistrés.` : 'Aucun avis pour l’instant.'}
-          </p>
-          <ul className="small" aria-label="Ce que les agents ont appris de toi">
-            {tasteRecap(loadTaste()).map((line) => <li key={line}>{line}</li>)}
-          </ul>
-          <div className="row wrap">
-            <button className="chip" onClick={() => { resetTaste(); useStore.getState().toast('Goûts effacés : Visio repart de zéro.'); }}>Effacer mes goûts</button>
-          </div>
+          {(() => {
+            // Un seul instantané : compteur, récap et bouton disent le même chiffre.
+            const taste = loadTaste();
+            const tasteTotal = tasteCount(taste);
+            return (
+              <>
+                <p className="small muted">
+                  Chaque verdict apprend aux agents : garder/jeter une proposition de la crew,
+                  « J’aime » / « Pas pour moi », retouches demandées, verrous manuels.
+                  Tout reste sur cet appareil. {tasteTotal ? `${tasteTotal} avis enregistré${tasteTotal > 1 ? 's' : ''}.` : 'Aucun avis pour l’instant.'}
+                </p>
+                <ul className="small" aria-label="Ce que les agents ont appris de toi">
+                  {tasteRecap(taste).map((line, i) => <li key={`${i}-${line}`}>{line}</li>)}
+                </ul>
+                <div className="row wrap">
+                  {/* Irréversible et sans annulation : confirmation nommée
+                      (lot fiab3), désactivé quand il n'y a rien à effacer. */}
+                  <button className="chip" disabled={tasteTotal === 0}
+                    onClick={() => {
+                      if (!confirmAction(`Effacer tes ${tasteTotal} avis de goût ? Les agents repartiront de zéro, sans retour possible.`)) return;
+                      resetTaste();
+                      setTasteRev((n) => n + 1);
+                      useStore.getState().toast('Goûts effacés. La mémoire du cerveau (épisodes, profil) est conservée : dis « oublie tout » dans la discussion pour l’effacer aussi.');
+                    }}>Effacer mes goûts</button>
+                </div>
+              </>
+            );
+          })()}
           <div className="sep" />
           <h2 className="h3">À propos</h2>
           <p className="small muted">
@@ -842,10 +866,10 @@ export function SettingsView() {
           <div className="sep" />
           <h2 className="h3">Crédits et licences</h2>
           <p className="small muted">
-            Groove des batteurs : les modèles de placement, de nuances, de grooves et de fills de Kicko sont appris sur le Groove MIDI Dataset (Magenta, Google LLC), sous licence Creative Commons Attribution 4.0 — J. Gillick, A. Roberts, J. Engel, M. Gorman, P. Bamman, « Learning to Groove with Inverse Sequence Transformations », ICML 2019 ({credits ? credits.bars : '…'} mesures de batteurs professionnels). Aucun enregistrement n’est embarqué : seulement des statistiques.
+            Groove des batteurs : les modèles de placement, de nuances, de grooves et de fills de Kicko sont appris sur le Groove MIDI Dataset (Magenta, Google LLC), sous licence Creative Commons Attribution 4.0 — J. Gillick, A. Roberts, J. Engel, M. Gorman, P. Bamman, « Learning to Groove with Inverse Sequence Transformations », ICML 2019 ({credits ? credits.bars : creditsFailed ? 'chiffre indisponible' : '…'} mesures de batteurs professionnels). Aucun enregistrement n’est embarqué : seulement des statistiques.
           </p>
           <p className="small muted">
-            Références de mix et d’arrangement : Mixo, Masta et Visio visent les mesures (volume, punch, largeur, courbe tonale, mouvement de l’énergie) de {credits ? credits.heard : '…'} productions publiées par des netlabels sous licences Creative Commons sur l’Internet Archive, écoutées par l’oreille de l’équipe. Seules des statistiques par style sont embarquées : aucun son ni aucune note. Merci à leurs artistes ; la liste complète est dans le dépôt (training/CORPUS.md).
+            Références de mix et d’arrangement : Mixo, Masta et Visio visent les mesures (volume, punch, largeur, courbe tonale, mouvement de l’énergie) de {credits ? credits.heard : creditsFailed ? 'chiffre indisponible' : '…'} productions publiées par des netlabels sous licences Creative Commons sur l’Internet Archive, écoutées par l’oreille de l’équipe. Seules des statistiques par style sont embarquées : aucun son ni aucune note. Merci à leurs artistes ; la liste complète est dans le dépôt (training/CORPUS.md).
           </p>
           <div className="small" role="alert">
             <p>
