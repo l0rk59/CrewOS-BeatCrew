@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { samples } from '../../audio/samples';
-import { UxHead } from './UxHead';
+import { UxHead } from '../StudioHero';
 import { renderProject } from '../../audio/engine/render';
 import { audioQc, SIGNATURE_MASTER_PRESETS, type AudioQc, type SignaturePresetId } from '../../audio/dsp/excellence';
 import { enableMidi, onMidiMessage } from '../../audio/midi-input';
@@ -16,7 +16,7 @@ import {
   type AutonomousMission,
   type AutonomousState,
 } from '../../integration/autonomous';
-import { AUTONOMOUS_STATE_KEY, readAutonomyFlags, writeAutonomyFlags } from '../../integration/autonomy-source';
+import { AUTONOMOUS_STATE_KEY, KILL_SWITCH_MESSAGE, readAutonomyFlags, writeAutonomyFlags } from '../../integration/autonomy-source';
 import {
   compareBenchmarks,
   detectHardware,
@@ -313,7 +313,7 @@ export function StudioOSView() {
     });
     if (cleanState.killSwitch || cleanState.paused) {
       st.setAutoCrew({ status: 'off', message: cleanState.killSwitch
-        ? 'Kill switch actif : toute autonomie est arrêtée, y compris la crew à l’ouverture.'
+        ? KILL_SWITCH_MESSAGE
         : 'Autonomie en pause : les agents attendent ta demande.' });
     }
   };
@@ -905,7 +905,7 @@ export function StudioOSView() {
           <h2 className="h3">Cerveau de la crew — THE Brain</h2>
           <p className="small">{brainThought.explanationFr}</p>
           <p className="small muted">
-            Perception : {brainThought.perception.project.title} · {brainThought.perception.project.bpm} BPM · {brainThought.perception.project.tracks} pistes ·
+            Perception : {brainThought.perception.project.title} · {Math.round(brainThought.perception.project.bpm)} BPM · {brainThought.perception.project.tracks} pistes ·
             {brainThought.perception.project.notes} notes · {brainThought.perception.library.samples} samples · QC {brainThought.perception.audio.qualityScore ?? 'non mesuré'}.
           </p>
           <p className="small muted">
