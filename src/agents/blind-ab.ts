@@ -3,15 +3,19 @@
 // Deux versions du même morceau, côtés mélangés par graine, présentées
 // « Version 1 » / « Version 2 » sans nom, genre, lane, BPM ni score :
 // Lorenzo écoute, choisit à l'oreille, et seulement après le choix
-// l'identité est révélée. Le choix apprend aux agents de deux façons
-// réelles : verdict gagnant/perdant dans le Taste existant (lanes,
-// presets, tempo, bandit) + préférences par paire mesurées sur les
-// features des deux candidates (énergie, complexité, densité, swing,
-// BPM), qui penchent les prochaines générations via biasFor.
+// l'identité est révélée. Le choix apprend aux agents en COMPARATIF
+// pur (cerveau4) : préférences par paire mesurées sur les features des
+// deux candidates (énergie, complexité, densité, swing, BPM), qui
+// penchent les prochaines générations via biasFor/freeBiasFor. Avant,
+// il écrivait aussi un verdict garder/jeter absolu gagnant/perdant :
+// choisir une version ne veut pas dire jeter l'autre, un garder
+// explicite du champion était retourné en jeté, et le récap comptait
+// des gardés/jetés jamais dits. Un choix par paire identifie une
+// différence, pas un niveau absolu (Bradley-Terry, voir doc cerveau).
 
 import type { Project } from '../core/types';
 import { clamp } from '../core/theory';
-import { candidateFeatures, recordFeedback, type Taste } from './taste';
+import { candidateFeatures, tasteVerdictKey, type Taste } from './taste';
 
 export interface BlindSide {
   /** seul libellé visible avant le choix */
@@ -94,27 +98,48 @@ export interface BlindLearning {
   taste: Taste;
   /** résumé FR de ce qui a été appris, faits mesurés seulement */
   learned: string[];
+  /** même paire déjà tranchée dans le même sens : rien recompté */
+  alreadyCounted?: boolean;
 }
 
 const signStep = (delta: number, threshold: number): number =>
   Math.abs(delta) < threshold ? 0 : Math.sign(delta) * Math.min(1, Math.abs(delta) / (threshold * 4));
 
 /**
- * Apprend du choix aveugle : verdicts gagnant/perdant + préférences par
- * paire bornées (±6, comme les autres scores de goût). Un delta trop
- * faible sur une dimension n'apprend rien sur cette dimension.
+ * Apprend du choix aveugle : préférences par paire bornées (±6, comme
+ * les autres scores de goût), AUCUN verdict garder/jeter absolu.
+ * Idempotent par paire de versions (clé stable dérivée de l'événement,
+ * pas de l'instant de traitement) : re-choisir la même gagnante ne
+ * recompte rien ; changer d'avis sur la même paire défait les pas
+ * appliqués puis applique les nouveaux, sans gonfler le compteur de
+ * duels. Un delta trop faible sur une dimension n'apprend rien dessus.
  */
 export function learnBlindChoice(taste: Taste, battle: BlindBattle, winnerIndex: 0 | 1): BlindLearning {
   const winner = battle.sides[winnerIndex].project;
   const loser = battle.sides[1 - winnerIndex].project;
-  let next = recordFeedback(taste, winner, true);
-  next = recordFeedback(next, loser, false);
+  const pairKey = [tasteVerdictKey(winner), tasteVerdictKey(loser)].sort().join('|');
+  const winnerKey = tasteVerdictKey(winner);
+  const previous = taste.blind?.duels?.[pairKey];
+  if (previous?.winner === winnerKey) {
+    return {
+      taste, alreadyCounted: true,
+      learned: [`Choix aveugle déjà compté pour cette paire : ${revealSide(battle.sides[winnerIndex])} reste la préférée, rien n’est compté deux fois.`],
+    };
+  }
   const wf = candidateFeatures(winner);
   const lf = candidateFeatures(loser);
-  const blind = { ...(next.blind ?? { battles: 0, energy: 0, complexity: 0, density: 0, swing: 0, bpm: 0 }) };
-  blind.battles = Math.min(100000, blind.battles + 1);
+  const blind = { ...(taste.blind ?? { battles: 0, energy: 0, complexity: 0, density: 0, swing: 0, bpm: 0 }) };
+  // Changement d'avis sur la même paire : défaire l'ancien pas d'abord.
+  if (previous) {
+    for (const [dim, step] of Object.entries(previous.steps)) {
+      const key = dim as 'energy' | 'complexity' | 'density' | 'swing' | 'bpm';
+      blind[key] = clamp(Math.round((blind[key] - step) * 100) / 100, -6, 6);
+    }
+  } else {
+    blind.battles = Math.min(100000, blind.battles + 1);
+  }
   const learned: string[] = [
-    `Verdict aveugle enregistré : ${revealSide(battle.sides[winnerIndex])} gardée, l'autre écartée.`,
+    `Choix aveugle enregistré : ${revealSide(battle.sides[winnerIndex])} préférée à l’autre version à l’oreille (comparatif : l’autre n’est pas jetée pour autant).`,
   ];
   const dims: Array<[keyof typeof blind, number, number, string, string]> = [
     ['energy', wf.energy - lf.energy, 0.04, 'plus énergique', 'plus calme'],
@@ -123,11 +148,16 @@ export function learnBlindChoice(taste: Taste, battle: BlindBattle, winnerIndex:
     ['swing', (wf.swing - lf.swing) / 25, 0.04, 'plus swinguée', 'plus droite'],
     ['bpm', (wf.bpm - lf.bpm) / 60, 0.04, 'plus rapide', 'plus lente'],
   ];
+  const steps: Record<string, number> = {};
   for (const [key, delta, threshold, up, down] of dims) {
     const step = signStep(delta, threshold);
-    if (!step || key === 'battles') continue;
+    if (!step || key === 'battles' || key === 'duels') continue;
+    steps[key] = step;
     blind[key] = clamp(Math.round(((blind[key] as number) + step) * 100) / 100, -6, 6);
     learned.push(`Ton oreille a choisi la version ${delta > 0 ? up : down} : les agents pencheront ${delta > 0 ? up : down} sur ce style.`);
   }
-  return { taste: { ...next, blind }, learned };
+  const duels = { ...(blind.duels ?? {}), [pairKey]: { winner: winnerKey, steps } };
+  const duelKeys = Object.keys(duels);
+  for (const stale of duelKeys.slice(0, Math.max(0, duelKeys.length - 32))) delete duels[stale];
+  return { taste: { ...taste, blind: { ...blind, duels } }, learned };
 }
