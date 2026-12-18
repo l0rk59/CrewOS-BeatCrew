@@ -228,4 +228,18 @@ describe('play* voice cleanup', () => {
       expectChainDisconnectedOnLastEnd(ctx);
     }
   });
+
+  it('808/808par : aucun shaper série (pas de curve=null pour neutraliser, v14)', () => {
+    for (const type of ['808', '808par'] as const) {
+      const ctx = new FakeContext();
+      const patch = { ...bassPreset('808'), type, drive: 0.5, punch: 0.9 };
+      playBass(asCtx(ctx), asDest(new FakeNode('dest')), patch, note, fakeBuffer);
+      // seul le shaper du grit parallèle subsiste, jamais en série sur le sub
+      expect(ctx.created.filter((n) => n.kind === 'shaper')).toHaveLength(1);
+    }
+    const ctx = new FakeContext();
+    const patch = { ...bassPreset('808'), type: 'reese' as const, drive: 0.5, punch: 0.9 };
+    playBass(asCtx(ctx), asDest(new FakeNode('dest')), patch, note, fakeBuffer);
+    expect(ctx.created.filter((n) => n.kind === 'shaper').length).toBeGreaterThanOrEqual(1);
+  });
 });
