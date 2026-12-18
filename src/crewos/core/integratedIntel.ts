@@ -9,6 +9,7 @@
  * pas un LLM généraliste et pas un modèle audio génératif.
  */
 import { SEED_TASTE_PROFILE } from './spotify';
+import { MODULE_COLLECTIONS } from './module-collections';
 import { currentDeviceBudgetProfile, deviceBudgetProfile } from '../../integration/device-budgets';
 import { auditGoodMusic, blueprintForBrief, generateWorldCandidate, type WorldCandidate } from './worldMusic';
 import {
@@ -16,7 +17,7 @@ import {
   feedbackScoreFromVerdicts, maxJaccardSimilarity, qcScoreFromRecords,
 } from './externalEvidence';
 import type { ModuleCollection, WorkspaceState } from './types';
-import { clamp, round2 } from '../../core/util';
+import { clamp, hash32, round2 } from '../../core/util';
 
 /**
  * Budgets de performance par appareil (vague 5, device-budgets) :
@@ -99,14 +100,7 @@ export function expandTokens(text: string): string[] {
   return [...new Set(out)];
 }
 
-function hashString(raw: string): number {
-  let hash = 2166136261;
-  for (let i = 0; i < raw.length; i++) {
-    hash ^= raw.charCodeAt(i);
-    hash = Math.imul(hash, 16777619);
-  }
-  return hash >>> 0;
-}
+const hashString = hash32;
 
 function seededRng(seedText: string) {
   let x = hashString(seedText) || 1;
@@ -140,39 +134,43 @@ export interface ParsedBrief {
   confidence: number;
 }
 
+// GR(genre, aliases, bpm, energy) / MR(mood, aliases, energy) —
+// fabriques positionnelles des règles d'analyse de brief (lot E).
+const GR = (genre: string, aliases: string[], bpm: [number, number], energy: number) => ({ genre, aliases, bpm, energy });
+const MR = (mood: string, aliases: string[], energy: number) => ({ mood, aliases, energy });
 const GENRE_RULES: { genre: string; aliases: string[]; bpm: [number, number]; energy: number }[] = [
-  { genre: 'drill', aliases: ['drill', 'uk drill', 'ny drill'], bpm: [138, 146], energy: 0.78 },
-  { genre: 'cloud rap', aliases: ['cloud rap', 'cloud', 'ethere', 'planant'], bpm: [120, 140], energy: 0.48 },
-  { genre: 'trap', aliases: ['trap', 'trap fr', 'trap francais'], bpm: [130, 150], energy: 0.72 },
-  { genre: 'rap mélodique', aliases: ['rap melodique', 'melodique', 'chantant', 'autotune'], bpm: [125, 145], energy: 0.58 },
-  { genre: 'rap français', aliases: ['rap francais', 'rap fr', 'rap'], bpm: [85, 150], energy: 0.62 },
-  { genre: 'boom bap', aliases: ['boom bap', 'old school', 'annees 90'], bpm: [82, 96], energy: 0.55 },
-  { genre: 'lo-fi', aliases: ['lofi', 'lo-fi', 'dusty', 'vinyle'], bpm: [70, 92], energy: 0.35 },
-  { genre: 'afro', aliases: ['afro', 'afrobeat', 'amapiano'], bpm: [100, 115], energy: 0.7 },
-  { genre: 'dancehall', aliases: ['dancehall', 'shatta'], bpm: [96, 110], energy: 0.74 },
-  { genre: 'jersey club', aliases: ['jersey', 'jersey club'], bpm: [130, 145], energy: 0.85 },
-  { genre: 'phonk', aliases: ['phonk', 'memphis'], bpm: [130, 150], energy: 0.82 },
-  { genre: 'r&b', aliases: ['r&b', 'rnb', 'soul moderne'], bpm: [75, 105], energy: 0.45 },
-  { genre: 'cinématique', aliases: ['cinematique', 'cinema', 'orchestral', 'film'], bpm: [70, 120], energy: 0.55 },
-  { genre: 'maqâm', aliases: ['maqam', 'maghreb', 'levant', 'oud', 'darbuka', 'bayati', 'hijaz'], bpm: [80, 120], energy: 0.55 },
-  { genre: 'raga', aliases: ['raga', 'tala', 'tabla', 'sitar', 'bansuri', 'hindoustani'], bpm: [70, 130], energy: 0.55 },
-  { genre: 'afrobeat', aliases: ['afrobeat', 'amapiano', 'log drum'], bpm: [102, 116], energy: 0.75 },
-  { genre: 'latin', aliases: ['clave', 'salsa', 'latin', 'montuno', 'reggaeton', 'dembow', 'dancehall'], bpm: [84, 110], energy: 0.75 },
-  { genre: 'flamenco', aliases: ['flamenco', 'celtique', 'balkan', 'aksak', 'compas'], bpm: [90, 150], energy: 0.72 },
-  { genre: 'gamelan', aliases: ['gamelan', 'pelog', 'slendro', 'koto', 'guzheng', 'shakuhachi', 'erhu'], bpm: [70, 110], energy: 0.45 },
-  { genre: 'jazz', aliases: ['jazz', 'swing', 'walking bass', 'classique'], bpm: [60, 180], energy: 0.6 },
-  { genre: 'pop mondiale', aliases: ['electro', 'house', 'techno', 'rock', 'pop mondiale'], bpm: [90, 140], energy: 0.75 },
+  GR('drill', ['drill', 'uk drill', 'ny drill'], [138, 146], 0.78),
+  GR('cloud rap', ['cloud rap', 'cloud', 'ethere', 'planant'], [120, 140], 0.48),
+  GR('trap', ['trap', 'trap fr', 'trap francais'], [130, 150], 0.72),
+  GR('rap mélodique', ['rap melodique', 'melodique', 'chantant', 'autotune'], [125, 145], 0.58),
+  GR('rap français', ['rap francais', 'rap fr', 'rap'], [85, 150], 0.62),
+  GR('boom bap', ['boom bap', 'old school', 'annees 90'], [82, 96], 0.55),
+  GR('lo-fi', ['lofi', 'lo-fi', 'dusty', 'vinyle'], [70, 92], 0.35),
+  GR('afro', ['afro', 'afrobeat', 'amapiano'], [100, 115], 0.7),
+  GR('dancehall', ['dancehall', 'shatta'], [96, 110], 0.74),
+  GR('jersey club', ['jersey', 'jersey club'], [130, 145], 0.85),
+  GR('phonk', ['phonk', 'memphis'], [130, 150], 0.82),
+  GR('r&b', ['r&b', 'rnb', 'soul moderne'], [75, 105], 0.45),
+  GR('cinématique', ['cinematique', 'cinema', 'orchestral', 'film'], [70, 120], 0.55),
+  GR('maqâm', ['maqam', 'maghreb', 'levant', 'oud', 'darbuka', 'bayati', 'hijaz'], [80, 120], 0.55),
+  GR('raga', ['raga', 'tala', 'tabla', 'sitar', 'bansuri', 'hindoustani'], [70, 130], 0.55),
+  GR('afrobeat', ['afrobeat', 'amapiano', 'log drum'], [102, 116], 0.75),
+  GR('latin', ['clave', 'salsa', 'latin', 'montuno', 'reggaeton', 'dembow', 'dancehall'], [84, 110], 0.75),
+  GR('flamenco', ['flamenco', 'celtique', 'balkan', 'aksak', 'compas'], [90, 150], 0.72),
+  GR('gamelan', ['gamelan', 'pelog', 'slendro', 'koto', 'guzheng', 'shakuhachi', 'erhu'], [70, 110], 0.45),
+  GR('jazz', ['jazz', 'swing', 'walking bass', 'classique'], [60, 180], 0.6),
+  GR('pop mondiale', ['electro', 'house', 'techno', 'rock', 'pop mondiale'], [90, 140], 0.75),
 ];
 
 const MOOD_RULES: { mood: string; aliases: string[]; energy: number }[] = [
-  { mood: 'mélancolique', aliases: ['melancolique', 'triste', 'pluie', 'nostalgique'], energy: 0.42 },
-  { mood: 'sombre', aliases: ['sombre', 'dark', 'nocturne', 'menacant', 'tendu'], energy: 0.62 },
-  { mood: 'lumineux', aliases: ['lumineux', 'solaire', 'positif', 'ete'], energy: 0.68 },
-  { mood: 'énergique', aliases: ['energique', 'banger', 'puissant', 'club', 'violent'], energy: 0.88 },
-  { mood: 'calme', aliases: ['calme', 'chill', 'doux', 'pose', 'intime'], energy: 0.32 },
-  { mood: 'rêveur', aliases: ['reveur', 'planant', 'ethere', 'flottant'], energy: 0.4 },
-  { mood: 'luxueux', aliases: ['luxueux', 'classe', 'premium', 'elegant'], energy: 0.55 },
-  { mood: 'brut', aliases: ['brut', 'sale', 'raw', 'rugueux'], energy: 0.76 },
+  MR('mélancolique', ['melancolique', 'triste', 'pluie', 'nostalgique'], 0.42),
+  MR('sombre', ['sombre', 'dark', 'nocturne', 'menacant', 'tendu'], 0.62),
+  MR('lumineux', ['lumineux', 'solaire', 'positif', 'ete'], 0.68),
+  MR('énergique', ['energique', 'banger', 'puissant', 'club', 'violent'], 0.88),
+  MR('calme', ['calme', 'chill', 'doux', 'pose', 'intime'], 0.32),
+  MR('rêveur', ['reveur', 'planant', 'ethere', 'flottant'], 0.4),
+  MR('luxueux', ['luxueux', 'classe', 'premium', 'elegant'], 0.55),
+  MR('brut', ['brut', 'sale', 'raw', 'rugueux'], 0.76),
 ];
 
 const INSTRUMENTS = ['oud', 'qanun', 'ney', 'sitar', 'tabla', 'bansuri', 'tanpura', 'koto', 'guzheng', 'shakuhachi', 'erhu', 'congas', 'clave', 'cuivres', 'piano', 'guitare', 'pad', 'nappe', 'arpège', 'pluck', 'cordes', 'cuivres', 'flûte', 'cloche', 'choeur', 'voix', 'sample', 'vinyle', '808', 'basse', 'kick', 'snare', 'hats', 'percussions', 'synthé', 'orgue', 'rhodes'];
@@ -976,9 +974,6 @@ export class TinyNaiveBayes {
   }
 }
 
-const MODULE_COLLECTIONS: ModuleCollection[] = [
-  'mixChecks','grooves','fieldRecordings','rights','livePads','stems','collab','listings','snapshots','kits','progressions','chops','midiPatterns','promoClips','battles','patches','references','hearingSessions','plugins','jamSessions','basses','arrangements','transitions','searches','models','backups','melodies','textures','vinyl','repairs','covers','metadata','genres','agentMissions','lanSync','dawExports','midiMappings','nativeProfiles','audioModels','automations','realtimeRooms','syncPitches','voiceCommands','liveSets','sdkModules','spotifyImports','resourceHunts','signatures','originalityChecks','controlSurfaces','career','audience','visuals','renderJobs','bandmates','listeningWorlds','legacyArchives','controllers','openCrew',
-];
 
 export function workspaceDocs(state: WorkspaceState): IndexedDoc[] {
   const relationLinks = new Map<string, string[]>();
