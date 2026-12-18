@@ -32,70 +32,83 @@ export interface Lane {
 
 // ------------------------------------------------------------------ lanes
 
+// PL(chords, melody, counter) : palette d'une lane (absent = undefined).
+const PL = (chords?: string[], melody?: string[], counter?: string[]): Lane['palette'] => {
+  const palette: Lane['palette'] = {};
+  if (chords) palette.chords = chords;
+  if (melody) palette.melody = melody;
+  if (counter) palette.counter = counter;
+  return palette;
+};
+// LN(name, moods, palette, color, signature, reste?) — fabrique
+// positionnelle des lanes (lot E marge bundle), valeurs inchangées.
+const LN = (name: string, moods: string[], palette: Lane['palette'], color: string[], signature: string, extra?: Partial<Lane>): Lane =>
+  ({ name, moods, palette, color, signature, ...extra });
+
 const LANES: Record<GenreId, Lane[]> = {
   trap: [
-    { name: 'Rap neutre', moods: ['neutre'], palette: { chords: ['epiano', 'piano', 'pad', 'guitar'], melody: ['pluck', 'piano', 'guitar', 'flute', 'epiano'], counter: ['pad', 'strings'] }, color: ['neutre', 'équilibré', 'direct'], signature: 'le rap de base : 808 propre, mélodie claire, aucune couleur forcée', harmonicRhythm: 1, counter: 0.45 },
-    { name: 'Cloud rap', moods: ['planant'], palette: { chords: ['glasspad', 'pad', 'epiano', 'nylon'], melody: ['bells', 'pluck', 'celesta', 'flute', 'harp'], counter: ['choiroo', 'pad', 'glasspad'] }, color: ['planant', 'aérien', 'brumeux'], signature: 'arpèges de verre dans une reverb immense, batterie aérée loin derrière', melodyStyle: 'arp', harmonicRhythm: 0.5, counter: 0.5 },
-    { name: 'Rap festif', moods: ['énergique', 'joyeux'], palette: { chords: ['pluck', 'synthkeys', 'organ', 'guitar'], melody: ['marimba', 'pluck', 'brass', 'steelpan', 'flute'], counter: ['pad', 'horns'] }, color: ['festif', 'lumineux', 'bounce'], signature: 'plucks qui rebondissent, cuivres courts sur les temps, 808 qui saute', tempo: 0.3, harmonicRhythm: 1, counter: 0.4 },
-    { name: 'Trap sombre', moods: ['sombre', 'agressif'], palette: { chords: ['strings', 'choir', 'darkpad', 'harpsichord', 'pad'], melody: ['bells', 'piano', 'musicbox', 'koto', 'pizzicato', 'celesta'], counter: ['choir', 'strings', 'cello', 'choiroo', 'tubular'] }, color: ['sombre', 'cinématique', 'pesant'], signature: '808 longue qui glisse en fin de phrase, rolls de hi-hats en triolets', harmonicRhythm: 1, counter: 0.6 },
-    { name: 'Trap mélodique', moods: ['mélancolique', 'chill', 'romantique'], palette: { chords: ['piano', 'pad', 'strings', 'nylon', 'glasspad'], melody: ['piano', 'guitar', 'flute', 'pluck', 'nylon', 'eguitar', 'harp', 'oud'], counter: ['strings', 'pad', 'cello', 'harp', 'choirmorph'] }, color: ['mélancolique', 'aérien', 'émotionnel'], signature: 'une mélodie qui chante, et un contre-chant qui lui répond au refrain', harmonicRhythm: 1, counter: 0.75 },
-    { name: 'Plugg', moods: ['joyeux', 'planant', 'chill'], palette: { chords: ['pad', 'synthkeys', 'glasspad'], melody: ['musicbox', 'bells', 'pluck', 'celesta', 'squarelead'], counter: ['pad', 'choiroo'] }, color: ['rêveur', 'brillant', 'insouciant'], signature: 'boîte à musique très aiguë sur une 808 ronde', tempo: 0.3, harmonicRhythm: 1, counter: 0.3 },
-    { name: 'Trap épique', moods: ['épique', 'énergique'], palette: { chords: ['strings', 'choir', 'horns', 'organfull', 'tubular'], melody: ['brass', 'strings', 'bells', 'horns', 'pizzicato'], counter: ['choir', 'strings', 'cello'] }, color: ['épique', 'orchestral', 'puissant'], signature: 'cuivres sur les temps forts du refrain, chœurs en nappe', harmonicRhythm: 1, counter: 0.7 },
+    LN('Rap neutre', ['neutre'], PL(['epiano', 'piano', 'pad', 'guitar'], ['pluck', 'piano', 'guitar', 'flute', 'epiano'], ['pad', 'strings']), ['neutre', 'équilibré', 'direct'], 'le rap de base : 808 propre, mélodie claire, aucune couleur forcée', { harmonicRhythm: 1, counter: 0.45 }),
+    LN('Cloud rap', ['planant'], PL(['glasspad', 'pad', 'epiano', 'nylon'], ['bells', 'pluck', 'celesta', 'flute', 'harp'], ['choiroo', 'pad', 'glasspad']), ['planant', 'aérien', 'brumeux'], 'arpèges de verre dans une reverb immense, batterie aérée loin derrière', { melodyStyle: 'arp', harmonicRhythm: 0.5, counter: 0.5 }),
+    LN('Rap festif', ['énergique', 'joyeux'], PL(['pluck', 'synthkeys', 'organ', 'guitar'], ['marimba', 'pluck', 'brass', 'steelpan', 'flute'], ['pad', 'horns']), ['festif', 'lumineux', 'bounce'], 'plucks qui rebondissent, cuivres courts sur les temps, 808 qui saute', { tempo: 0.3, harmonicRhythm: 1, counter: 0.4 }),
+    LN('Trap sombre', ['sombre', 'agressif'], PL(['strings', 'choir', 'darkpad', 'harpsichord', 'pad'], ['bells', 'piano', 'musicbox', 'koto', 'pizzicato', 'celesta'], ['choir', 'strings', 'cello', 'choiroo', 'tubular']), ['sombre', 'cinématique', 'pesant'], '808 longue qui glisse en fin de phrase, rolls de hi-hats en triolets', { harmonicRhythm: 1, counter: 0.6 }),
+    LN('Trap mélodique', ['mélancolique', 'chill', 'romantique'], PL(['piano', 'pad', 'strings', 'nylon', 'glasspad'], ['piano', 'guitar', 'flute', 'pluck', 'nylon', 'eguitar', 'harp', 'oud'], ['strings', 'pad', 'cello', 'harp', 'choirmorph']), ['mélancolique', 'aérien', 'émotionnel'], 'une mélodie qui chante, et un contre-chant qui lui répond au refrain', { harmonicRhythm: 1, counter: 0.75 }),
+    LN('Plugg', ['joyeux', 'planant', 'chill'], PL(['pad', 'synthkeys', 'glasspad'], ['musicbox', 'bells', 'pluck', 'celesta', 'squarelead'], ['pad', 'choiroo']), ['rêveur', 'brillant', 'insouciant'], 'boîte à musique très aiguë sur une 808 ronde', { tempo: 0.3, harmonicRhythm: 1, counter: 0.3 }),
+    LN('Trap épique', ['épique', 'énergique'], PL(['strings', 'choir', 'horns', 'organfull', 'tubular'], ['brass', 'strings', 'bells', 'horns', 'pizzicato'], ['choir', 'strings', 'cello']), ['épique', 'orchestral', 'puissant'], 'cuivres sur les temps forts du refrain, chœurs en nappe', { harmonicRhythm: 1, counter: 0.7 }),
   ],
   drill: [
-    { name: 'Drill UK', moods: ['sombre', 'agressif'], palette: { chords: ['strings', 'choir', 'darkpad'], melody: ['piano', 'strings', 'bells', 'pizzicato', 'whistle', 'koto'], counter: ['choir', 'strings', 'cello', 'choiroo'] }, color: ['froid', 'tendu', 'menaçant'], signature: 'snares décalées, 808 qui glisse sans arrêt, cordes tendues', melodyStyle: 'sparse', harmonicRhythm: 1, counter: 0.6 },
-    { name: 'Drill mélodique', moods: ['mélancolique', 'épique'], palette: { chords: ['piano', 'strings', 'nylon'], melody: ['piano', 'flute', 'guitar', 'nylon', 'whistle', 'glockenspiel'], counter: ['strings', 'choir', 'cello'] }, color: ['mélancolique', 'tendu', 'nocturne'], signature: 'un piano triste qui répond aux glissés de la 808', melodyStyle: 'hook', harmonicRhythm: 1, counter: 0.6 },
+    LN('Drill UK', ['sombre', 'agressif'], PL(['strings', 'choir', 'darkpad'], ['piano', 'strings', 'bells', 'pizzicato', 'whistle', 'koto'], ['choir', 'strings', 'cello', 'choiroo']), ['froid', 'tendu', 'menaçant'], 'snares décalées, 808 qui glisse sans arrêt, cordes tendues', { melodyStyle: 'sparse', harmonicRhythm: 1, counter: 0.6 }),
+    LN('Drill mélodique', ['mélancolique', 'épique'], PL(['piano', 'strings', 'nylon'], ['piano', 'flute', 'guitar', 'nylon', 'whistle', 'glockenspiel'], ['strings', 'choir', 'cello']), ['mélancolique', 'tendu', 'nocturne'], 'un piano triste qui répond aux glissés de la 808', { melodyStyle: 'hook', harmonicRhythm: 1, counter: 0.6 }),
   ],
   boombap: [
-    { name: 'Boom bap soul', moods: ['mélancolique', 'joyeux'], palette: { chords: ['epiano', 'organ', 'wurli', 'jazzorgan', 'clav'], melody: ['epiano', 'brass', 'flute', 'sax', 'vibraphone', 'harmonica'], counter: ['strings', 'horns', 'harmonica'] }, color: ['chaleureux', 'granuleux', 'soulful'], signature: 'kick et snare qui claquent, swing MPC sur les croches', harmonicRhythm: 1, counter: 0.35 },
-    { name: 'Boom bap jazzy', moods: ['chill', 'planant', 'romantique'], palette: { chords: ['epiano', 'piano', 'wurli', 'vibraphone', 'jazzorgan', 'organfull'], melody: ['flute', 'epiano', 'piano', 'sax', 'vibraphone', 'clarinet'], counter: ['pad', 'strings'] }, color: ['feutré', 'jazzy', 'nocturne'], signature: 'accords de neuvième au piano électrique, contrebasse qui marche', harmonicRhythm: 1, counter: 0.3 },
-    { name: 'Boom bap sombre', moods: ['sombre', 'agressif', 'épique'], palette: { chords: ['piano', 'strings', 'harpsichord'], melody: ['piano', 'strings', 'cello', 'horns'], counter: ['strings', 'cello'] }, color: ['sombre', 'brut', 'new-yorkais'], signature: 'boucle de piano mineur, batterie sèche et lourde', harmonicRhythm: 1, counter: 0.3 },
+    LN('Boom bap soul', ['mélancolique', 'joyeux'], PL(['epiano', 'organ', 'wurli', 'jazzorgan', 'clav'], ['epiano', 'brass', 'flute', 'sax', 'vibraphone', 'harmonica'], ['strings', 'horns', 'harmonica']), ['chaleureux', 'granuleux', 'soulful'], 'kick et snare qui claquent, swing MPC sur les croches', { harmonicRhythm: 1, counter: 0.35 }),
+    LN('Boom bap jazzy', ['chill', 'planant', 'romantique'], PL(['epiano', 'piano', 'wurli', 'vibraphone', 'jazzorgan', 'organfull'], ['flute', 'epiano', 'piano', 'sax', 'vibraphone', 'clarinet'], ['pad', 'strings']), ['feutré', 'jazzy', 'nocturne'], 'accords de neuvième au piano électrique, contrebasse qui marche', { harmonicRhythm: 1, counter: 0.3 }),
+    LN('Boom bap sombre', ['sombre', 'agressif', 'épique'], PL(['piano', 'strings', 'harpsichord'], ['piano', 'strings', 'cello', 'horns'], ['strings', 'cello']), ['sombre', 'brut', 'new-yorkais'], 'boucle de piano mineur, batterie sèche et lourde', { harmonicRhythm: 1, counter: 0.3 }),
   ],
   lofi: [
-    { name: 'Lo-fi neutre', moods: ['neutre'], palette: { chords: ['epiano', 'piano', 'wurli', 'nylon'], melody: ['flute', 'epiano', 'guitar', 'kalimba', 'clarinet'], counter: ['pad', 'strings'] }, color: ['feutré', 'équilibré', 'direct'], signature: 'le lo-fi de base : accords jazzy feutrés, aucune couleur forcée', harmonicRhythm: 1, counter: 0.35 },
-    { name: 'Lo-fi jazzy', moods: ['chill', 'planant'], palette: { chords: ['epiano', 'wurli', 'vibraphone', 'nylon'], melody: ['flute', 'kalimba', 'musicbox', 'vibraphone', 'sax', 'celesta', 'harmonica', 'mbira'], counter: ['pad', 'choiroo'] }, color: ['feutré', 'vinyle', 'nostalgique'], signature: 'craquements de vinyle, accords de septième, batterie paresseuse derrière le temps', harmonicRhythm: 1, counter: 0.35 },
-    { name: 'Lo-fi mélancolique', moods: ['mélancolique', 'romantique'], palette: { chords: ['piano', 'epiano', 'nylon', 'wurli', 'handpan', 'harp'], melody: ['kalimba', 'guitar', 'flute', 'nylon', 'celesta', 'clarinet'], counter: ['pad', 'strings'] }, color: ['pluvieux', 'intime', 'nostalgique'], signature: 'piano feutré, mélodie simple qui revient comme un souvenir', harmonicRhythm: 1, counter: 0.35 },
+    LN('Lo-fi neutre', ['neutre'], PL(['epiano', 'piano', 'wurli', 'nylon'], ['flute', 'epiano', 'guitar', 'kalimba', 'clarinet'], ['pad', 'strings']), ['feutré', 'équilibré', 'direct'], 'le lo-fi de base : accords jazzy feutrés, aucune couleur forcée', { harmonicRhythm: 1, counter: 0.35 }),
+    LN('Lo-fi jazzy', ['chill', 'planant'], PL(['epiano', 'wurli', 'vibraphone', 'nylon'], ['flute', 'kalimba', 'musicbox', 'vibraphone', 'sax', 'celesta', 'harmonica', 'mbira'], ['pad', 'choiroo']), ['feutré', 'vinyle', 'nostalgique'], 'craquements de vinyle, accords de septième, batterie paresseuse derrière le temps', { harmonicRhythm: 1, counter: 0.35 }),
+    LN('Lo-fi mélancolique', ['mélancolique', 'romantique'], PL(['piano', 'epiano', 'nylon', 'wurli', 'handpan', 'harp'], ['kalimba', 'guitar', 'flute', 'nylon', 'celesta', 'clarinet'], ['pad', 'strings']), ['pluvieux', 'intime', 'nostalgique'], 'piano feutré, mélodie simple qui revient comme un souvenir', { harmonicRhythm: 1, counter: 0.35 }),
   ],
   rnb: [
-    { name: 'R&B neutre', moods: ['neutre'], palette: { chords: ['epiano', 'pad', 'wurli', 'synthkeys'], melody: ['epiano', 'flute', 'pluck', 'eguitar'], counter: ['pad', 'strings'] }, color: ['soyeux', 'équilibré', 'direct'], signature: 'le R&B de base : accords riches, snaps, aucune couleur forcée', harmonicRhythm: 1, counter: 0.45 },
-    { name: 'R&B nocturne', moods: ['romantique', 'planant'], palette: { chords: ['epiano', 'pad', 'wurli', 'glasspad', 'stringmachine', 'fmkeys'], melody: ['epiano', 'bells', 'flute', 'eguitar', 'celesta', 'fmkeys'], counter: ['pad', 'strings', 'choiroo'] }, color: ['sensuel', 'nocturne', 'soyeux'], signature: 'accords de neuvième, snaps, 808 douce qui glisse', harmonicRhythm: 1, counter: 0.5 },
-    { name: 'Trap soul', moods: ['mélancolique', 'chill'], palette: { chords: ['pad', 'epiano', 'guitar', 'nylon', 'glasspad'], melody: ['guitar', 'pluck', 'flute', 'nylon', 'eguitar'], counter: ['pad', 'choiroo'] }, color: ['mélancolique', 'enveloppant', 'moderne'], signature: 'guitare réverbérée, hi-hats en triolets, basse qui respire', harmonicRhythm: 1, counter: 0.4 },
+    LN('R&B neutre', ['neutre'], PL(['epiano', 'pad', 'wurli', 'synthkeys'], ['epiano', 'flute', 'pluck', 'eguitar'], ['pad', 'strings']), ['soyeux', 'équilibré', 'direct'], 'le R&B de base : accords riches, snaps, aucune couleur forcée', { harmonicRhythm: 1, counter: 0.45 }),
+    LN('R&B nocturne', ['romantique', 'planant'], PL(['epiano', 'pad', 'wurli', 'glasspad', 'stringmachine', 'fmkeys'], ['epiano', 'bells', 'flute', 'eguitar', 'celesta', 'fmkeys'], ['pad', 'strings', 'choiroo']), ['sensuel', 'nocturne', 'soyeux'], 'accords de neuvième, snaps, 808 douce qui glisse', { harmonicRhythm: 1, counter: 0.5 }),
+    LN('Trap soul', ['mélancolique', 'chill'], PL(['pad', 'epiano', 'guitar', 'nylon', 'glasspad'], ['guitar', 'pluck', 'flute', 'nylon', 'eguitar'], ['pad', 'choiroo']), ['mélancolique', 'enveloppant', 'moderne'], 'guitare réverbérée, hi-hats en triolets, basse qui respire', { harmonicRhythm: 1, counter: 0.4 }),
   ],
   afrobeats: [
-    { name: 'Afrobeats solaire', moods: ['joyeux', 'énergique'], palette: { chords: ['guitar', 'pluck', 'eguitar', 'organ', 'kora'], melody: ['marimba', 'kalimba', 'flute', 'steelpan', 'sax', 'brass', 'balafon', 'kora', 'ngoni'], counter: ['pad', 'horns', 'balafon'] }, color: ['solaire', 'chaloupé', 'dansant'], signature: 'guitare highlife, shakers et congas en 3-3-2', harmonicRhythm: 1, counter: 0.35 },
-    { name: 'Afro-love', moods: ['romantique', 'chill'], palette: { chords: ['epiano', 'guitar', 'pad', 'eguitar', 'wurli'], melody: ['flute', 'kalimba', 'guitar', 'sax', 'steelpan'], counter: ['pad', 'strings'] }, color: ['doux', 'chaloupé', 'romantique'], signature: 'piano électrique doux, flûte qui répond à la voix', harmonicRhythm: 1, counter: 0.5 },
+    LN('Afrobeats solaire', ['joyeux', 'énergique'], PL(['guitar', 'pluck', 'eguitar', 'organ', 'kora'], ['marimba', 'kalimba', 'flute', 'steelpan', 'sax', 'brass', 'balafon', 'kora', 'ngoni'], ['pad', 'horns', 'balafon']), ['solaire', 'chaloupé', 'dansant'], 'guitare highlife, shakers et congas en 3-3-2', { harmonicRhythm: 1, counter: 0.35 }),
+    LN('Afro-love', ['romantique', 'chill'], PL(['epiano', 'guitar', 'pad', 'eguitar', 'wurli'], ['flute', 'kalimba', 'guitar', 'sax', 'steelpan'], ['pad', 'strings']), ['doux', 'chaloupé', 'romantique'], 'piano électrique doux, flûte qui répond à la voix', { harmonicRhythm: 1, counter: 0.5 }),
   ],
   amapiano: [
-    { name: 'Amapiano', moods: ['énergique', 'joyeux'], palette: { chords: ['piano', 'epiano', 'jazzorgan', 'handpan'], melody: ['piano', 'flute', 'whistle', 'sax', 'handpan', 'mbira'], counter: ['pad', 'choiroo'] }, color: ['rebondissant', 'jazzy', 'solaire'], signature: 'log drum qui rebondit et glisse, piano jazzy, shakers serrés', harmonicRhythm: 1, counter: 0.4 },
-    { name: 'Private school', moods: ['planant', 'chill'], palette: { chords: ['epiano', 'pad', 'wurli'], melody: ['piano', 'flute', 'sax', 'vibraphone'], counter: ['pad', 'strings'] }, color: ['raffiné', 'aérien', 'jazzy'], signature: 'accords riches au piano électrique, log drum discret', harmonicRhythm: 1, counter: 0.5 },
+    LN('Amapiano', ['énergique', 'joyeux'], PL(['piano', 'epiano', 'jazzorgan', 'handpan'], ['piano', 'flute', 'whistle', 'sax', 'handpan', 'mbira'], ['pad', 'choiroo']), ['rebondissant', 'jazzy', 'solaire'], 'log drum qui rebondit et glisse, piano jazzy, shakers serrés', { harmonicRhythm: 1, counter: 0.4 }),
+    LN('Private school', ['planant', 'chill'], PL(['epiano', 'pad', 'wurli'], ['piano', 'flute', 'sax', 'vibraphone'], ['pad', 'strings']), ['raffiné', 'aérien', 'jazzy'], 'accords riches au piano électrique, log drum discret', { harmonicRhythm: 1, counter: 0.5 }),
   ],
   afrotrap: [
-    { name: 'Afro-trap', moods: [], palette: { chords: ['pluck', 'guitar', 'synthkeys', 'eguitar'], melody: ['marimba', 'pluck', 'flute', 'kalimba', 'steelpan', 'whistle', 'balafon', 'ngoni'], counter: ['pad'] }, color: ['entraînant', 'solaire', 'urbain'], signature: 'percussions africaines sur hi-hats trap, mélodie de marimba en boucle', harmonicRhythm: 1, counter: 0.3 },
+    LN('Afro-trap', [], PL(['pluck', 'guitar', 'synthkeys', 'eguitar'], ['marimba', 'pluck', 'flute', 'kalimba', 'steelpan', 'whistle', 'balafon', 'ngoni'], ['pad']), ['entraînant', 'solaire', 'urbain'], 'percussions africaines sur hi-hats trap, mélodie de marimba en boucle', { harmonicRhythm: 1, counter: 0.3 }),
   ],
   reggaeton: [
-    { name: 'Reggaeton romántico', moods: ['romantique', 'chill'], palette: { chords: ['piano', 'pluck', 'nylon'], melody: ['pluck', 'flute', 'guitar', 'nylon', 'accordion', 'harmonica'], counter: ['pad', 'strings'] }, color: ['sensuel', 'chaud', 'mélodieux'], signature: 'dembow souple, piano et guitare qui dialoguent', harmonicRhythm: 1, counter: 0.4 },
-    { name: 'Perreo', moods: ['énergique', 'agressif', 'joyeux', 'sombre'], palette: { chords: ['synthkeys', 'pluck'], melody: ['lead', 'pluck', 'marimba', 'brass', 'squarelead'], counter: ['pad'] }, color: ['dansant', 'percutant', 'nocturne'], signature: 'dembow serré, basse sur chaque kick, plucks qui claquent', harmonicRhythm: 1, counter: 0.3 },
+    LN('Reggaeton romántico', ['romantique', 'chill'], PL(['piano', 'pluck', 'nylon'], ['pluck', 'flute', 'guitar', 'nylon', 'accordion', 'harmonica'], ['pad', 'strings']), ['sensuel', 'chaud', 'mélodieux'], 'dembow souple, piano et guitare qui dialoguent', { harmonicRhythm: 1, counter: 0.4 }),
+    LN('Perreo', ['énergique', 'agressif', 'joyeux', 'sombre'], PL(['synthkeys', 'pluck'], ['lead', 'pluck', 'marimba', 'brass', 'squarelead'], ['pad']), ['dansant', 'percutant', 'nocturne'], 'dembow serré, basse sur chaque kick, plucks qui claquent', { harmonicRhythm: 1, counter: 0.3 }),
   ],
   house: [
-    { name: 'House classique', moods: ['énergique', 'joyeux'], palette: { chords: ['organ', 'piano', 'houseorgan', 'organfull', 'stringmachine'], melody: ['pluck', 'synthkeys', 'piano', 'brass', 'xylophone'], counter: ['pad', 'strings'] }, color: ['euphorique', 'dansant', 'chaleureux'], signature: 'accords en stabs sur le contretemps, open hats qui tirent le groove', chordRhythm: 'stabs', harmonicRhythm: 1, counter: 0.4 },
-    { name: 'Deep house', moods: ['planant', 'chill', 'romantique'], palette: { chords: ['epiano', 'pad', 'wurli', 'glasspad'], melody: ['pluck', 'bells', 'vibraphone', 'sax'], counter: ['pad', 'choiroo'] }, color: ['profond', 'feutré', 'nocturne'], signature: 'accords de septième au piano électrique, basse ronde et chaude', chordRhythm: 'stabs', harmonicRhythm: 1, counter: 0.5 },
+    LN('House classique', ['énergique', 'joyeux'], PL(['organ', 'piano', 'houseorgan', 'organfull', 'stringmachine'], ['pluck', 'synthkeys', 'piano', 'brass', 'xylophone'], ['pad', 'strings']), ['euphorique', 'dansant', 'chaleureux'], 'accords en stabs sur le contretemps, open hats qui tirent le groove', { chordRhythm: 'stabs', harmonicRhythm: 1, counter: 0.4 }),
+    LN('Deep house', ['planant', 'chill', 'romantique'], PL(['epiano', 'pad', 'wurli', 'glasspad'], ['pluck', 'bells', 'vibraphone', 'sax'], ['pad', 'choiroo']), ['profond', 'feutré', 'nocturne'], 'accords de septième au piano électrique, basse ronde et chaude', { chordRhythm: 'stabs', harmonicRhythm: 1, counter: 0.5 }),
   ],
   ukg: [
-    { name: 'UK garage 2-step', moods: [], palette: { chords: ['organ', 'epiano', 'synthkeys', 'houseorgan', 'organfull'], melody: ['pluck', 'bells', 'choir', 'choiroo', 'steelpan'], counter: ['pad'] }, color: ['sautillant', 'swingué', 'urbain'], signature: '2-step qui saute, accords de neuvième en stabs, basse d’orgue', harmonicRhythm: 1, counter: 0.4 },
+    LN('UK garage 2-step', [], PL(['organ', 'epiano', 'synthkeys', 'houseorgan', 'organfull'], ['pluck', 'bells', 'choir', 'choiroo', 'steelpan'], ['pad']), ['sautillant', 'swingué', 'urbain'], '2-step qui saute, accords de neuvième en stabs, basse d’orgue', { harmonicRhythm: 1, counter: 0.4 }),
   ],
   dnb: [
-    { name: 'Liquid', moods: ['planant', 'mélancolique', 'chill'], palette: { chords: ['pad', 'strings', 'glasspad', 'epiano', 'harp'], melody: ['bells', 'pluck', 'celesta', 'flute', 'vibraphone', 'glockenspiel', 'gender', 'harp'], counter: ['choir', 'choiroo'] }, color: ['aérien', 'fluide', 'lumineux'], signature: 'breakbeat léger à 174, nappes qui flottent, basse ronde', harmonicRhythm: 0.5, counter: 0.5 },
-    { name: 'Dark drum & bass', moods: ['sombre', 'agressif', 'énergique', 'épique'], palette: { chords: ['pad', 'strings', 'darkpad'], melody: ['lead', 'bells', 'sawlead', 'cello'], counter: ['choir', 'cello'] }, color: ['sombre', 'rapide', 'massif'], signature: 'reese profonde qui gronde sous un breakbeat tranchant', harmonicRhythm: 0.5, counter: 0.3 },
+    LN('Liquid', ['planant', 'mélancolique', 'chill'], PL(['pad', 'strings', 'glasspad', 'epiano', 'harp'], ['bells', 'pluck', 'celesta', 'flute', 'vibraphone', 'glockenspiel', 'gender', 'harp'], ['choir', 'choiroo']), ['aérien', 'fluide', 'lumineux'], 'breakbeat léger à 174, nappes qui flottent, basse ronde', { harmonicRhythm: 0.5, counter: 0.5 }),
+    LN('Dark drum & bass', ['sombre', 'agressif', 'énergique', 'épique'], PL(['pad', 'strings', 'darkpad'], ['lead', 'bells', 'sawlead', 'cello'], ['choir', 'cello']), ['sombre', 'rapide', 'massif'], 'reese profonde qui gronde sous un breakbeat tranchant', { harmonicRhythm: 0.5, counter: 0.3 }),
   ],
   jerseyclub: [
-    { name: 'Jersey club', moods: [], palette: { chords: ['synthkeys', 'pluck', 'pad'], melody: ['pluck', 'bells', 'lead', 'squarelead', 'sawlead', 'xylophone'], counter: ['choir', 'choiroo'] }, color: ['frénétique', 'rebondissant', 'festif'], signature: 'kicks en rafale « 1, 2, 3-et, 4 », claps qui claquent', harmonicRhythm: 1, counter: 0.3 },
+    LN('Jersey club', [], PL(['synthkeys', 'pluck', 'pad'], ['pluck', 'bells', 'lead', 'squarelead', 'sawlead', 'xylophone'], ['choir', 'choiroo']), ['frénétique', 'rebondissant', 'festif'], 'kicks en rafale « 1, 2, 3-et, 4 », claps qui claquent', { harmonicRhythm: 1, counter: 0.3 }),
   ],
   phonk: [
-    { name: 'Drift phonk', moods: ['agressif', 'énergique'], palette: { chords: ['strings', 'choir', 'darkpad'], melody: ['drum:cowbell'], counter: ['choir', 'choiroo'] }, color: ['saturé', 'agressif', 'nocturne'], signature: 'cowbell en mélodie, 808 saturée, ambiance de course de nuit', tempo: 0.4, harmonicRhythm: 1, counter: 0.3 },
-    { name: 'Memphis phonk', moods: ['sombre'], palette: { chords: ['choir', 'choirmorph', 'strings', 'harpsichord', 'tubular'], melody: ['drum:cowbell', 'bells', 'celesta'], counter: ['choir'] }, color: ['sombre', 'brumeux', 'cassette'], signature: 'cowbell lugubre, chœurs, grain de cassette', tempo: -0.4, harmonicRhythm: 1, counter: 0.4 },
+    LN('Drift phonk', ['agressif', 'énergique'], PL(['strings', 'choir', 'darkpad'], ['drum:cowbell'], ['choir', 'choiroo']), ['saturé', 'agressif', 'nocturne'], 'cowbell en mélodie, 808 saturée, ambiance de course de nuit', { tempo: 0.4, harmonicRhythm: 1, counter: 0.3 }),
+    LN('Memphis phonk', ['sombre'], PL(['choir', 'choirmorph', 'strings', 'harpsichord', 'tubular'], ['drum:cowbell', 'bells', 'celesta'], ['choir']), ['sombre', 'brumeux', 'cassette'], 'cowbell lugubre, chœurs, grain de cassette', { tempo: -0.4, harmonicRhythm: 1, counter: 0.4 }),
   ],
   rage: [
-    { name: 'Rage', moods: [], palette: { chords: ['supersaw', 'supersawcurve', 'pad', 'darkpad'], melody: ['supersaw', 'supersawcurve', 'lead', 'bells', 'sawlead', 'squarelead'], counter: ['pad'] }, color: ['saturé', 'frénétique', 'futuriste'], signature: 'leads supersaw saturés en arpèges, 808 énorme', harmonicRhythm: 1, counter: 0.3 },
+    LN('Rage', [], PL(['supersaw', 'supersawcurve', 'pad', 'darkpad'], ['supersaw', 'supersawcurve', 'lead', 'bells', 'sawlead', 'squarelead'], ['pad']), ['saturé', 'frénétique', 'futuriste'], 'leads supersaw saturés en arpèges, 808 énorme', { harmonicRhythm: 1, counter: 0.3 }),
   ],
 };
 
@@ -351,7 +364,7 @@ export function feelOf(genreId: GenreId): Feel {
 function pickLane(genre: GenreProfile, mood: string, rng: Rng, taste?: TasteBias): Lane {
   const lanes = LANES[genre.id] ?? [];
   if (lanes.length === 0) {
-    return { name: genre.name, moods: [], palette: {}, color: [mood], signature: genre.description };
+    return LN(genre.name, [], {}, [mood], genre.description);
   }
   return rng.weighted(lanes.map((l) => [l, (l.moods.length === 0 ? 1
     : l.moods.includes(mood) ? 4

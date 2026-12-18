@@ -3,18 +3,25 @@
 // and tool set. Streaming, adaptive thinking, prompt caching, refusal
 // fallbacks. The loop runs on the device: every tool acts on local state.
 
-import Anthropic from '@anthropic-ai/sdk';
+// Client interne (lot E marge bundle) : même surface et même
+// comportement que le SDK Anthropic pour les deux usages réels
+// (beta.messages.stream, models.retrieve), sans ses ~390 Ko embarqués.
+// Voir client.ts et tests/claude-client.test.ts.
+import { Anthropic } from './client';
+import type {
+  BetaMessage, BetaMessageParam, BetaTool, BetaToolResultBlockParam, BetaToolUseBlock,
+} from './client';
 import { z } from './schema';
 import { ALL_TOOLS, inputSchema, projectSummary, toolByName, type Workspace } from './tools';
 import { ROLE_TOOLS, systemFor, type ClaudeRole } from './prompts';
 import { addUsage, costCapReached, emptyUsage, modelInfo, sanitizeMaxCostPerRequestUsd, type Effort, type Usage } from './models';
 import type { AgentId } from '../types';
 
-type MessageParam = Anthropic.Beta.Messages.BetaMessageParam;
-type ToolParam = Anthropic.Beta.Messages.BetaTool;
-type ToolResult = Anthropic.Beta.Messages.BetaToolResultBlockParam;
-type ToolUse = Anthropic.Beta.Messages.BetaToolUseBlock;
-type Message = Anthropic.Beta.Messages.BetaMessage;
+type MessageParam = BetaMessageParam;
+type ToolParam = BetaTool;
+type ToolResult = BetaToolResultBlockParam;
+type ToolUse = BetaToolUseBlock;
+type Message = BetaMessage;
 
 export interface ClaudeConfig {
   apiKey: string;
