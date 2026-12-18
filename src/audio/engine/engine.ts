@@ -6,7 +6,7 @@ import type { AudioData, Project, Track } from '../../core/types';
 import { stepSeconds } from '../../core/project';
 import { collectAudioSegments, collectEvents, playLength, type PlayMode } from '../../core/timeline';
 import { bpmAtStep, secondsToStep, stepToSeconds } from '../../core/tempo-map';
-import { BufferCache, toAudioBuffer, warmInstruments } from './buffers';
+import { BufferCache, toAudioBuffer, warmInstruments, warmRemaining } from './buffers';
 import { MixGraph, peakLevel } from './graph';
 import { Scheduler } from './scheduler';
 import { disconnectWhenEnded, playBuffer, type Voice } from './voices';
@@ -52,6 +52,7 @@ export class AudioEngine {
   /** boucle de section en mode morceau (live, point 4), pas absolus */
   loopRange: { from: number; to: number } | null = null;
   private suspendTimer: ReturnType<typeof setTimeout> | null = null;
+  private warmTimer: ReturnType<typeof setTimeout> | null = null;
   /** le gate master est ouvert (false après un stop depuis la pause) */
   private gateOpen = true;
 
@@ -151,6 +152,18 @@ export class AudioEngine {
    * playback keeps running during warm-up and is only torn down once the
    * new one is ready, so a failed start leaves it untouched.
    */
+  /** Complète le pool round-robin en tranches de ~24 ms, hors chemin critique. */
+  private scheduleWarmRest(project: Project, token: number): void {
+    if (this.warmTimer) clearTimeout(this.warmTimer);
+    const step = () => {
+      this.warmTimer = null;
+      if (!this.gate.isCurrent(token)) return;
+      warmInstruments(project, 24);
+      if (warmRemaining(project) > 0) this.warmTimer = setTimeout(step, 60);
+    };
+    this.warmTimer = setTimeout(step, 60);
+  }
+
   async play(mode: PlayMode, patternId: string | undefined, fromStep = 0, countIn = 0): Promise<void> {
     const token = this.gate.begin();
     this.startingToken = token;
@@ -160,9 +173,13 @@ export class AudioEngine {
       if (!this.gate.isCurrent(token)) return;
       const project = this.getProject();
       this.graph!.sync(project, { immediate: true });
-      // the notes of the modelled instruments are rendered before the first beat (once, then cached),
-      // the samples of the SoundFont banks decoded
-      warmInstruments(project);
+      // Premières prises rendues avant le premier temps ; le pool
+      // round-robin se complète en tranches idle pendant la lecture
+      // (lot inst2 : plus de bloc synchrone notes×couches×4 prises qui
+      // chauffait le téléphone avant même de jouer). Une prise pas
+      // encore chaude se rend à la demande dans le scheduler.
+      warmInstruments(project, Number.POSITIVE_INFINITY, 0);
+      this.scheduleWarmRest(project, token);
       await banks.warm(project);
       await this.graph!.preparePlugins(project);
       if (!this.gate.isCurrent(token)) return;
