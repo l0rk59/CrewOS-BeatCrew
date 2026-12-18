@@ -320,6 +320,10 @@ class BankLibrary {
     }
     let p = this.loading.get(id);
     if (!p) {
+      // Génération capturée (lot pcfix) : un parse lancé avant une
+      // réinstallation ne doit pas réinstaller l'ancienne version
+      // dans `loaded` après que registerSfzPack l'a purgée.
+      const generation = this.generations.get(id) ?? 0;
       p = (async (): Promise<LoadedBank | null> => {
         const manifest = this.manifests.get(id);
         if (manifest) {
@@ -335,7 +339,7 @@ class BankLibrary {
         return { kind: 'sf2', sf: parseSoundFont(bytes) };
       })()
         .then((bank) => {
-          if (bank) {
+          if (bank && (this.generations.get(id) ?? 0) === generation) {
             this.loaded.set(id, bank);
             this.trimLoaded(id);
           }
@@ -519,6 +523,52 @@ class BankLibrary {
     return { kind: 'enregistre', label: `Enregistré — ${ref.name}${suffix}` };
   }
 
+  /**
+   * Résumé honnête des sources du morceau pour le lecteur (lot
+   * pcfix) : Lorenzo écoute dans Écouter/Créer, pas dans l'éditeur
+   * de piste — il doit y voir si les packs installés jouent
+   * vraiment, ou si c'est encore la synthèse (et pourquoi).
+   */
+  soundSourceSummary(project: Project): string | null {
+    if (!project.tracks.length) return null;
+    let recorded = 0;
+    let loading = 0;
+    let synth = 0;
+    let sample = 0;
+    const absent = new Set<string>();
+    const bankNames = new Set<string>();
+    for (const t of project.tracks) {
+      const source = this.soundSource(project, t.id);
+      if (source.kind === 'enregistre') {
+        recorded++;
+        const ref = bankOf(project, t.id);
+        const info = ref ? this.infos.find((b) => b.id === ref.id) : undefined;
+        if (info) bankNames.add(info.name);
+      } else if (source.kind === 'enregistre-chargement') loading++;
+      else if (source.kind === 'sample') sample++;
+      else {
+        synth++;
+        if (source.kind === 'repli-synthese') {
+          const ref = bankOf(project, t.id);
+          if (ref) absent.add(ref.name);
+        }
+      }
+    }
+    const parts: string[] = [];
+    if (recorded) {
+      parts.push(`${recorded} piste${recorded > 1 ? 's' : ''} enregistrée${recorded > 1 ? 's' : ''}${bankNames.size ? ` (${[...bankNames].join(', ')})` : ''}`);
+    }
+    if (loading) parts.push(`${loading} en chargement (synthèse en attendant)`);
+    if (sample) parts.push(`${sample} sample${sample > 1 ? 's' : ''}`);
+    if (synth) parts.push(`${synth} synthèse`);
+    let label = `Sources du son : ${parts.join(' · ')}`;
+    if (absent.size) label += ` — banque absente de cet appareil : ${[...absent].join(', ')}`;
+    else if (!recorded && !loading && this.infos.length) {
+      label += ' — relance une génération pour prendre les banques installées';
+    }
+    return label;
+  }
+
   /** The crew's view of what is installed. */
   finder(): BankFinder {
     const ref = (b: BankInfo, p: { name: string; bank: number; program: number; preset?: string }): BankRef => ({
@@ -610,6 +660,17 @@ class BankLibrary {
           for (const b of ordered) {
             for (const p of b.presets) {
               if (p.bank !== bankWanted || p.program !== program) continue;
+              // finder strict couverture (lot inst7) : un preset
+              // mélodique troué (hang ré mineur, 10 touches) ou trop
+              // étroit (< 2 octaves, basse 26-45) ne répond jamais à
+              // une piste chromatique — le lecteur transposerait la
+              // zone la plus proche jusqu'à l'absurde, plus faux que
+              // la synthèse ou le SF3 pleine tessiture. Il reste
+              // trouvable par nom (choix manuel). Couverture inconnue
+              // (pack d'avant ce lot) : pas d'exclusion prétendue.
+              const cov = metaOf(b, p.preset)?.keyCoverage;
+              if (cov && p.bank !== 128
+                && (cov.density < 0.8 || cov.hi - cov.lo + 1 < 24)) continue;
               const meta = metaOf(b, p.preset);
               if (bankWanted === 1 && meta && (meta.confidence ?? 0.5) < 0.4) uncertain.push({ b, p });
               else candidates.push({ b, p });
@@ -633,7 +694,11 @@ class BankLibrary {
           }
         }
         const any = ordered.flatMap((b) =>
-          b.presets.filter((p) => p.program === program && p.bank < 120).map((p) => ({ b, p })));
+          b.presets.filter((p) => {
+            if (p.program !== program || p.bank >= 120) return false;
+            const cov = metaOf(b, p.preset)?.keyCoverage;
+            return !(cov && (cov.density < 0.8 || cov.hi - cov.lo + 1 < 24));
+          }).map((p) => ({ b, p })));
         return bestOf(any, prefer);
       },
       kit: (programs) => {
