@@ -176,6 +176,11 @@ export const TABS: NavTab[] = [
   ] },
 ];
 
+/** Options d'accessibilité de la coquille (source unique : barre PC + menu mobile). */
+export const A11Y_OPTIONS = [
+  ['large', 'Texte agrandi'], ['motion', 'Réduire animations'], ['contrast', 'Contraste renforcé'],
+] as const;
+
 export const tabSurfaces = (t: NavTab): NavEntry[] => t.groups.flatMap((g) => g.surfaces);
 export const ALL_SURFACES: NavEntry[] = TABS.flatMap(tabSurfaces);
 export const sameSurface = (a: Surface, b: Surface): boolean => JSON.stringify(a) === JSON.stringify(b);
@@ -222,6 +227,9 @@ export interface SearchHit {
   surface: Surface;
   focusId?: string;
   trackId?: string;
+  /** Résultat « onglet » : ouvrir l'onglet (écran ou liste groupée),
+   *  pas sa première surface (Studio ne doit pas sauter au Séquenceur). */
+  destId?: string;
 }
 
 function scoreHit(label: string, haystack: string, tokens: string[]): number {
@@ -250,7 +258,7 @@ export function unifiedSearch(query: string, workspace: WorkspaceState, project:
     if (score >= 0) scored.push({ hit, score, order: order++ });
   };
   for (const s of workspace.samples) {
-    push({ label: s.name, detail: `Sample · ${s.type}${s.bpm ? ` · ${s.bpm} BPM` : ''}`, surface: co('samplevault'), focusId: s.id },
+    push({ label: s.name, detail: `Sample · ${s.type}${s.bpm ? ` · ${Math.round(s.bpm)} BPM` : ''}`, surface: co('samplevault'), focusId: s.id },
       `${s.type} ${s.tags.join(' ')} ${s.musicalKey ?? ''} sample`);
   }
   for (const i of workspace.ideas) {
@@ -270,7 +278,7 @@ export function unifiedSearch(query: string, workspace: WorkspaceState, project:
       `piste ${project.name}`);
   }
   for (const tab of TABS) {
-    push({ label: tab.label, detail: `Onglet · ${tab.sub}`, surface: tab.home ?? tabSurfaces(tab)[0]!.surface },
+    push({ label: tab.label, detail: `Onglet · ${tab.sub}`, surface: tab.home ?? tabSurfaces(tab)[0]!.surface, destId: tab.id },
       `onglet section ${tab.sub}`);
     for (const g of tab.groups) {
       for (const e of g.surfaces) {

@@ -29,9 +29,9 @@ describe('capture express d’idée', () => {
     expect(parseQuickIdea('#lumineux arpège 128 BPM doux')).toEqual({ title: 'arpège doux', bpm: 128, mood: 'lumineux' });
     expect(parseQuickIdea('Juste un titre')).toEqual({ title: 'Juste un titre', bpm: undefined, mood: '' });
   });
-  it('refuse une capture sans titre et ignore un BPM aberrant', () => {
+  it('refuse une capture sans titre ; un BPM aberrant reste visible dans le titre (lot fiab3)', () => {
     expect(parseQuickIdea('   ')).toBeNull();
     expect(parseQuickIdea('#sombre 92bpm')).toBeNull();
-    expect(parseQuickIdea('Test 999bpm')).toEqual({ title: 'Test', bpm: undefined, mood: '' });
+    expect(parseQuickIdea('Test 999bpm')).toEqual({ title: 'Test 999bpm', bpm: undefined, mood: '' });
   });
 });

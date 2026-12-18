@@ -61,9 +61,12 @@ export function parseQuickIdea(raw: string): QuickIdea | null {
   let bpm: number | undefined;
   const moods: string[] = [];
   const title = raw
-    .replace(/\b(\d{2,3})\s*bpm\b/gi, (_m, n: string) => {
+    .replace(/\b(\d{2,3})\s*bpm\b/gi, (m, n: string) => {
       const v = Number(n);
-      if (v >= 30 && v <= 300) bpm = v;
+      // Hors bornes ou second BPM : le jeton reste visible dans le
+      // titre au lieu d'être avalé/écrasé en silence (lot fiab3).
+      if (bpm !== undefined || v < 30 || v > 300) return m;
+      bpm = v;
       return ' ';
     })
     .replace(/#([\p{L}\p{N}-]+)/gu, (_m, tag: string) => {
