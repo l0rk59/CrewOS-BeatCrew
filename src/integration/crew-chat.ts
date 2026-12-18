@@ -212,12 +212,63 @@ export function replyContradictsFacts(reply: string, facts: string): boolean {
   if (/\b(voici|je te propose|j['’]ai écrit)\b[^.]{0,40}\b(paroles?|couplet|refrain chanté|texte chanté)(?![a-zà-ÿ])/i.test(reply)) return true;
   // Verdict inventé OU inversé : la polarité dite doit être celle des
   // faits (avant, « tu l'as jeté » passait si les faits disaient gardé).
-  const factVerdict = facts.match(/verdict de Lorenzo\s*:\s*(gardé|jeté)(?![a-zà-ÿ])/i)?.[1];
-  const claim = reply.match(
-    /\btu (?:(?:l['’]as|as) (gardé|jeté|aimé)|(?:adores|kiffes|détestes))(?![a-zà-ÿ])/i);
-  if (claim) {
-    const claimed = /jeté|détestes/i.test(claim[0]) ? 'jeté' : 'gardé';
+  // TOUTES les affirmations sont vérifiées, pas seulement la première :
+  // « tu l'as gardé… enfin tu l'as jeté » ne doit pas passer.
+  // cerveau6 : temps composés (« tu l'avais jeté »), forme nominale
+  // (« ton verdict : jeté », « ce morceau est jeté ») et négation orale
+  // (« tu l'as pas gardé » = jeté) — sondés comme trous réels.
+  const factVerdict = facts.match(/verdict de Lorenzo\s*:\s*(gardé|jeté)(?![a-zà-ÿ])/i)?.[1]?.toLowerCase();
+  const verdictClaims: Array<'gardé' | 'jeté'> = [];
+  for (const claim of reply.matchAll(
+    /\btu (?:(?:l['’]as|l['’]avais|as|avais) (pas )?(gardé|jeté|aimé|détesté)|(?:adores|kiffes|détestes))(?![a-zà-ÿ])/gi)) {
+    const positive = !/jeté|détest/i.test(claim[0]);
+    verdictClaims.push(claim[1] ? (positive ? 'jeté' : 'gardé') : (positive ? 'gardé' : 'jeté'));
+  }
+  for (const claim of reply.matchAll(
+    /(?:ton verdict|verdict de Lorenzo|ce (?:morceau|titre|beat)(?: est)?|il est)\s*:?\s*(gardé|jeté)(?![a-zà-ÿ])/gi)) {
+    verdictClaims.push(claim[1]!.toLowerCase() as 'gardé' | 'jeté');
+  }
+  for (const claimed of verdictClaims) {
     if (claimed !== factVerdict) return true;
+  }
+  // Comptes de verdicts/épisodes/duels inventés : le nombre doit se
+  // retrouver dans les faits (n=, épisodes proches, verdicts pondérés),
+  // en chiffres OU en lettres (« douze verdicts », cerveau6).
+  const factNumbers = new Set(nums(/(\d{1,4})/g, facts));
+  const countUnit = '(?:verdicts?|épisodes?|duels?|morceaux gardés|morceaux jetés)';
+  for (const m of reply.matchAll(new RegExp(`(\\d{1,4})\\s*${countUnit}\\b`, 'gi'))) {
+    if (!factNumbers.has(Number(m[1]))) return true;
+  }
+  for (const v of wordNums(countUnit, reply)) {
+    if (!factNumbers.has(v)) return true;
+  }
+  // Profil/exclusions inventés (cerveau6) : « tu préfères le fort »,
+  // « tu as exclu les violons » alors que les faits disent autre chose
+  // (ou rien). L'étiquette affirmée doit se retrouver, mot pour mot
+  // (accents/casse insensibles), dans le profil/exclusions des faits.
+  // Hallucination intrinsèque (Ji et al. 2023) : contradiction avec le
+  // contexte fourni, vérifiable sans source externe.
+  const norm = (s: string) => s.toLowerCase().normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '').replace(/['’]/g, ' ');
+  const factProfile = norm([
+    facts.match(/Profil de Lorenzo\s*:\s*([^.]*)/i)?.[1] ?? '',
+    facts.match(/Exclusions\s*:\s*([^.]*)/i)?.[1] ?? '',
+  ].join(' '));
+  const stop = new Set(['les', 'des', 'une', 'dans', 'avec', 'pour', 'plus', 'tres', 'trop', 'bien', 'tout', 'tous', 'cette', 'celui', 'morceau', 'beat', 'titre']);
+  const labelGrounded = (label: string) => {
+    const words = norm(label).split(/[^a-z0-9]+/)
+      .filter((w) => w.length >= 3 && !stop.has(w));
+    return words.length > 0 && words.every((w) => factProfile.includes(w));
+  };
+  for (const claim of reply.matchAll(
+    /\btu (?:préfères|prefere|cherches|évites|evites|aimes|adores|détestes|detestes)\s+(?:le\s+|la\s+|les\s+|l['’]\s*|du\s+|des\s+)?([a-zà-ÿ0-9][a-zà-ÿ0-9 -]{1,40}?)(?=[.,;!?]| et | mais |$)/gi)) {
+    const label = claim[1]!.trim();
+    if (/^(ce|cet|cette|ça|ca|cela)\b/i.test(label)) continue; // verdict, déjà jugé
+    if (!labelGrounded(label)) return true;
+  }
+  for (const claim of reply.matchAll(
+    /\btu (?:as|avais) (?:exclu|interdit|banni)\s+(?:le\s+|la\s+|les\s+|l['’]\s*)?([a-zà-ÿ0-9][a-zà-ÿ0-9 -]{1,40}?)(?=[.,;!?]| et | mais |$)/gi)) {
+    if (!labelGrounded(claim[1]!.trim())) return true;
   }
   return false;
 }
