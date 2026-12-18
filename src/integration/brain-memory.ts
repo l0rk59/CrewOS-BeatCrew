@@ -137,16 +137,16 @@ export function normalizeBrainMemoryState(raw: unknown): BrainMemoryState {
   if (Array.isArray(r.episodes)) {
     for (const item of r.episodes.slice(-MAX_EPISODES)) {
       const e = rec(item);
-      if (!e || !str(e.id, 80) || !str(e.decision, 400)) continue;
+      if (!e || !str(e.id, 600) || !str(e.decision, 400)) continue;
       const f = rec(e.features) ?? {};
       const p = rec(e.predicted);
       const o = rec(e.outcome);
       episodes.push({
-        id: str(e.id, 80),
+        id: str(e.id, 600),
         at: num(e.at, 0, 0, 4102444800000),
         kind: (['decision', 'verdict', 'correction', 'anticipation', 'chat'] as const)
           .includes(e.kind as BrainEpisode['kind']) ? e.kind as BrainEpisode['kind'] : 'decision',
-        ...opt('projectId', str(e.projectId, 120)),
+        ...opt('projectId', str(e.projectId, 280)),
         decision: str(e.decision, 400),
         features: {
           ...opt('genre', str(f.genre, 60)),
@@ -154,6 +154,7 @@ export function normalizeBrainMemoryState(raw: unknown): BrainMemoryState {
           ...(typeof f.bpm === 'number' ? { bpm: num(f.bpm, 120, 30, 300) } : {}),
           ...(typeof f.energy === 'number' ? { energy: num(f.energy, 0.5, 0, 1) } : {}),
           ...(typeof f.complexity === 'number' ? { complexity: num(f.complexity, 0.5, 0, 1) } : {}),
+          ...(typeof f.density === 'number' ? { density: num(f.density, 0, 0, 500) } : {}),
           ...(Array.isArray(f.sources)
             ? { sources: [...new Set(f.sources.map((s) => str(s, 80)).filter(Boolean))].slice(0, 8) }
             : {}),
@@ -200,7 +201,7 @@ export function normalizeBrainMemoryState(raw: unknown): BrainMemoryState {
   }
   const preferences: ExplicitPreference[] = [];
   if (Array.isArray(r.preferences)) {
-    for (const item of r.preferences.slice(0, MAX_PREFERENCES)) {
+    for (const item of r.preferences.slice(-MAX_PREFERENCES)) {
       const p = rec(item);
       if (!p || !str(p.label, 120)) continue;
       preferences.push({
@@ -240,7 +241,7 @@ export function normalizeBrainMemoryState(raw: unknown): BrainMemoryState {
     ...(archive ? { archive } : {}),
     preferences,
     exclusions: Array.isArray(r.exclusions)
-      ? [...new Set(r.exclusions.map((x) => str(x, 80)).filter(Boolean))].slice(0, MAX_EXCLUSIONS)
+      ? [...new Set(r.exclusions.map((x) => str(x, 80)).filter(Boolean))].slice(-MAX_EXCLUSIONS)
       : [],
     habits: {
       sessions: Math.floor(num(h.sessions, 0, 0, 100000)),
@@ -876,10 +877,16 @@ export function declaredPreferenceLean(
 
 export type MemoryCorrection =
   | { op: 'prefer'; label: string; polarity: number }
+  /** rétractation d'une préférence déclarée (« oublie que je préfère… ») :
+   * retire la préférence, ne crée pas la préférence inverse */
+  | { op: 'unprefer'; label: string }
   | { op: 'exclude'; label: string }
   | { op: 'unexclude'; label: string }
   | { op: 'forget-last' }
   | { op: 'forget-all' };
+
+/** Même étiquette au sens du profil (casse/accents/articles insensibles). */
+const sameLabel = (a: string, b: string): boolean => slug(a) === slug(b) && slug(a) !== '';
 
 const slug = (label: string) => label.toLowerCase().normalize('NFD')
   .replace(/[\u0300-\u036f]/g, '').replace(/[^a-z0-9]+/g, '-').slice(0, 60);
@@ -902,18 +909,47 @@ export function applyMemoryCorrection(
       ].slice(-MAX_PREFERENCES);
       const lean = declaredPreferenceLean(label, correction.polarity);
       const steers = lean.energy !== 0 || lean.complexity !== 0;
+      // Dernière instruction explicite gagne (cerveau6) : chercher une
+      // étiquette exclue lève l'exclusion, sinon profil et exclusions
+      // se contredisaient en silence dans le récap et la délibération.
+      const lifted = correction.polarity > 0
+        ? state.exclusions.filter((x) => sameLabel(x, label)) : [];
+      const exclusions = lifted.length
+        ? state.exclusions.filter((x) => !sameLabel(x, label)) : state.exclusions;
       return {
-        state: { ...state, preferences },
+        state: { ...state, preferences, exclusions },
         line: `Noté dans ton profil : ${correction.polarity >= 0 ? 'tu cherches' : 'tu évites'} « ${label} »`
+          + `${lifted.length ? ' — exclusion levée au passage (dernière instruction gagne)' : ''}`
           + `${steers ? ' — les prochaines générations pencheront dans ce sens, borné' : ' — noté pour la discussion et le profil, sans réglage automatique de génération'}`
           + ' ; ça ne retouche pas le morceau ouvert (dis la retouche pour ça). Corrigeable en phrase.',
+      };
+    }
+    case 'unprefer': {
+      const label = str(correction.label, 120);
+      if (!label) return { state, line: 'Préférence vide : rien retiré.' };
+      const preferences = state.preferences.filter((p) => !sameLabel(p.label, label) && p.id !== slug(label));
+      return {
+        state: { ...state, preferences },
+        line: preferences.length === state.preferences.length
+          ? `« ${label} » n’était pas dans ton profil : rien à retirer.`
+          : `Préférence retirée de ton profil : « ${label} » (sans créer la préférence inverse ; tes verdicts restent).`,
       };
     }
     case 'exclude': {
       const label = str(correction.label, 80);
       if (!label) return { state, line: 'Exclusion vide : rien enregistré.' };
       const exclusions = [...new Set([...state.exclusions, label])].slice(-MAX_EXCLUSIONS);
-      return { state: { ...state, exclusions }, line: `Exclusion notée : plus de « ${label} » sans que tu le redemandes.` };
+      // Symétrique : exclure une étiquette cherchée retire la
+      // préférence positive contradictoire (dernière instruction gagne).
+      const dropped = state.preferences.filter((p) => p.polarity > 0 && sameLabel(p.label, label));
+      const preferences = dropped.length
+        ? state.preferences.filter((p) => !(p.polarity > 0 && sameLabel(p.label, label)))
+        : state.preferences;
+      return {
+        state: { ...state, exclusions, preferences },
+        line: `Exclusion notée : plus de « ${label} » sans que tu le redemandes.`
+          + `${dropped.length ? ' Préférence contradictoire retirée du profil.' : ''}`,
+      };
     }
     case 'unexclude': {
       const label = str(correction.label, 80).toLowerCase();
@@ -927,7 +963,18 @@ export function applyMemoryCorrection(
     }
     case 'forget-last': {
       if (!state.episodes.length) return { state, line: 'Aucun épisode à oublier.' };
-      const last = state.episodes[state.episodes.length - 1]!;
+      // Le plus RÉCENT daté, pas le dernier du tableau (cerveau6) :
+      // après une fusion/restauration, de vieux épisodes importés sont
+      // ajoutés en fin de tableau et « oublie le dernier » oubliait un
+      // vieux verdict au lieu du sien. Égalité de date : le plus tard
+      // inséré gagne (ordre d'arrivée local).
+      let lastIdx = 0;
+      state.episodes.forEach((e, i) => {
+        const at = Math.max(e.at, e.outcome?.at ?? 0);
+        const best = Math.max(state.episodes[lastIdx]!.at, state.episodes[lastIdx]!.outcome?.at ?? 0);
+        if (at >= best) lastIdx = i;
+      });
+      const last = state.episodes[lastIdx]!;
       // Cohérence : oublier un épisode jugé décompte aussi habitudes
       // et heure de verdict (sinon le récap compterait un fantôme).
       const habits = { ...state.habits, corrections: { ...state.habits.corrections },
@@ -944,8 +991,9 @@ export function applyMemoryCorrection(
         if (theme) habits.corrections[theme] = Math.max(0, habits.corrections[theme]! - 1);
       }
       return {
-        state: { ...state, episodes: state.episodes.slice(0, -1), habits },
-        line: `Épisode oublié : « ${last.decision.slice(0, 90)} ». Tes verdicts de goût restent inchangés.`,
+        state: { ...state, episodes: state.episodes.filter((_, i) => i !== lastIdx), habits },
+        line: `Épisode oublié : « ${last.decision.slice(0, 90)} ». Tes verdicts de goût restent inchangés`
+          + `${last.outcome?.liked !== undefined ? ' (re-taper le même garder/jeter réparera cette mémoire, rien compté double)' : ''}.`,
       };
     }
     case 'forget-all':
@@ -961,29 +1009,82 @@ export function applyMemoryCorrection(
  * « plus jamais de… », « oublie… »). Pure et testée ; null = pas une
  * commande mémoire, le routage normal (créer/changer/avis) s'applique.
  */
-export function parseMemoryCommand(text: string): MemoryCorrection | null {
-  const t = text.trim().replace(/\s+/g, ' ');
-  const clean = (s: string) => s.replace(/[.!?…]+$/, '').trim()
+function parseOneMemoryCommand(raw: string): MemoryCorrection | null {
+  // Préfixe oral (« finalement j'aime les cloches ») : retiré avant lecture.
+  const t = raw.replace(/^(?:finalement|alors|bon|en fait)[, ]+/i, '');
+  const clean = (s: string) => s.split(/\s+mais\s+/i)[0]!.replace(/[.!?…]+$/, '').trim()
     .replace(/^(?:de la|de l'|des|du|de|les|la|le|l')\s+/i, '').trim();
+  // Étiquette générique seulement : « j'aime ce morceau / ça » est un
+  // avis sur le titre ouvert (routage normal), pas un profil.
+  const generic = (label: string) => label.length >= 2
+    && !/^(ce|cet|cette|celui|ça|ca|cela|lui|elle|le morceau|le beat|le titre|ce morceau|ce beat|ce titre)\b/i.test(label);
   let m = t.match(/^(?:oublie|efface)\s+(?:tout|toute ta mémoire|ta mémoire)\b/i);
   if (m) return { op: 'forget-all' };
-  m = t.match(/^(?:oublie|efface)\s+(?:le dernier|mon dernier verdict|le dernier verdict|ça|cela|ce souvenir)\b/i);
+  m = t.match(/^(?:oublie|efface|annule|retire)\s+(?:le dernier|mon dernier verdict|le dernier verdict|ça|cela|ce souvenir)\b/i);
   if (m) return { op: 'forget-last' };
+  // Rétractation (cerveau6) : « oublie que je préfère X », « je ne
+  // préfère plus X » (sans « de » : avec « de », « je préfère plus de
+  // basse » = davantage, oral ambigu tranché par la préposition).
+  m = t.match(/^(?:oublie|efface|retire)(?: que)?\s+(?:ma préférence pour|je (?:préfère|prefere|aime|adore|déteste|deteste))\s+(.+)$/i);
+  if (m) return { op: 'unprefer', label: clean(m[1]!) };
+  m = t.match(/^je (?:ne )?(?:préfère|prefere) plus\s+(?!de\s|des\s|du\s)(.+)$/i);
+  if (m) return { op: 'unprefer', label: clean(m[1]!) };
   m = t.match(/^(?:plus jamais de|plus jamais|jamais de|interdis|exclus)\s+(.+)$/i);
+  if (m) return { op: 'exclude', label: clean(m[1]!) };
+  m = t.match(/^je (?:ne )?(?:veux|voudrais) plus jamais (?:de\s+|des\s+|du\s+)?(.+)$/i);
   if (m) return { op: 'exclude', label: clean(m[1]!) };
   m = t.match(/^je ne (?:veux|voudrais) plus (?:de\s+|des\s+|du\s+)?(.+)$/i);
   if (m) return { op: 'exclude', label: clean(m[1]!) };
+  // « je veux plus de X du tout » : le « du tout » tranche l'ambiguïté
+  // orale plus=davantage / plus=ne…plus, en exclusion.
+  m = t.match(/^je (?:ne )?veux plus (?:de\s+|des\s+|du\s+)?(.+?)\s+du tout$/i);
+  if (m) return { op: 'exclude', label: clean(m[1]!) };
   m = t.match(/^(?:autorise à nouveau|réautorise|tu peux remettre)\s+(.+)$/i);
   if (m) return { op: 'unexclude', label: clean(m[1]!) };
-  m = t.match(/^souviens-toi(?: que)?\s+je (?:n'aime pas|déteste|deteste|veux moins de|évite|evite)\s+(.+)$/i);
+  m = t.match(/^souviens-toi(?: que)?\s+(?:je |j')?(?:n'aime pas|aime pas|déteste|deteste|veux moins de|évite|evite)\s+(.+)$/i);
   if (m) return { op: 'prefer', label: clean(m[1]!), polarity: -1 };
+  m = t.match(/^souviens-toi(?: que)?\s+(?:je |j')?(?:préfère|prefere|aime|adore|kiffe|cherche)\s+(.+)$/i);
+  if (m && generic(clean(m[1]!))) return { op: 'prefer', label: clean(m[1]!), polarity: 1 };
+  // Négation orale sans « ne » (cerveau6) : en français parlé, le
+  // « ne » tombe dans la grande majorité des négations (Meisner,
+  // C-ORAL-ROM : 71 % sans « ne », 89 % en conversation privée) —
+  // « je préfère pas les cloches » était appris À L'ENVERS (+1).
+  m = t.match(/^je (?:préfère|prefere|veux) pas (?:de\s+|des\s+|du\s+)?(.+)$/i);
+  if (m && generic(clean(m[1]!))) return { op: 'prefer', label: clean(m[1]!), polarity: -1 };
+  m = t.match(/^(?:je n'aime pas|j'aime pas|je (?:déteste|deteste|veux moins de|évite|evite))\s+(.+)$/i);
+  if (m && generic(clean(m[1]!))) return { op: 'prefer', label: clean(m[1]!), polarity: -1 };
+  m = t.match(/^je (?:préfère|prefere|cherche) plus de\s+(.+)$/i);
+  if (m && generic(clean(m[1]!))) return { op: 'prefer', label: clean(m[1]!), polarity: 1 };
   m = t.match(/^je (?:préfère|prefere|veux plus de|cherche)\s+(.+)$/i);
-  if (m) return { op: 'prefer', label: clean(m[1]!), polarity: 1 };
-  m = t.match(/^je (?:n'aime pas|déteste|deteste|veux moins de|évite|evite)\s+(.+)$/i);
-  if (m) return { op: 'prefer', label: clean(m[1]!), polarity: -1 };
+  if (m && generic(clean(m[1]!))) return { op: 'prefer', label: clean(m[1]!), polarity: 1 };
+  m = t.match(/^(?:j'aime|j'adore|je kiffe)\s+(?!pas\b)(.+)$/i);
+  if (m && generic(clean(m[1]!))) return { op: 'prefer', label: clean(m[1]!), polarity: 1 };
   m = t.match(/^souviens-toi(?: que)?\s+(.+)$/i);
   if (m) return { op: 'prefer', label: clean(m[1]!), polarity: 1 };
   return null;
+}
+
+export function parseMemoryCommand(text: string): MemoryCorrection | null {
+  return parseMemoryCommands(text)[0] ?? null;
+}
+
+/**
+ * Phrase composée (cerveau6) : « je préfère le calme mais plus jamais
+ * de cloches » = deux commandes appliquées dans l'ordre, au lieu d'une
+ * étiquette polluée « calme mais plus jamais de cloches ». Découpage
+ * seulement si CHAQUE morceau est une commande mémoire reconnue —
+ * sinon la phrase entière garde le routage normal (aucun morceau
+ * appliqué à moitié).
+ */
+export function parseMemoryCommands(text: string): MemoryCorrection[] {
+  const t = text.trim().replace(/\s+/g, ' ');
+  const parts = t.split(/\s+(?:mais|et)\s+(?=(?:plus jamais|jamais de|je |j'|oublie|efface|autorise|tu peux|souviens-toi)\b)/i);
+  if (parts.length > 1) {
+    const parsed = parts.map((p) => parseOneMemoryCommand(p.trim()));
+    if (parsed.every((p) => p !== null)) return parsed as MemoryCorrection[];
+  }
+  const single = parseOneMemoryCommand(t);
+  return single ? [single] : [];
 }
 
 /** Récap visible et corrigeable : faits de la mémoire, rien d'inventé. */
@@ -1020,6 +1121,21 @@ export function brainRecapLines(state: BrainMemoryState): string[] {
   }
   const lastLesson = [...state.episodes].reverse().find((e) => e.lesson);
   if (lastLesson) lines.push(`Dernière leçon : ${lastLesson.lesson}`);
+  // Dernier verdict réel daté (cerveau6) : Lorenzo peut vérifier d'un
+  // coup d'œil que son garder/jeter de tout à l'heure est bien capturé,
+  // sans fouiller. Le plus récent daté, pas le dernier du tableau.
+  const lastJudged = judgedEps.reduce<BrainEpisode | null>((best, e) =>
+    !best || (e.outcome!.at >= best.outcome!.at) ? e : best, null);
+  if (lastJudged) {
+    lines.push(`Dernier verdict capturé : ${lastJudged.outcome!.liked ? 'gardé' : 'jeté'}`
+      + `${lastJudged.outcome!.at > 0 ? ` le ${new Date(lastJudged.outcome!.at).toLocaleString('fr-FR')}` : ' (date inconnue, import ancien)'}.`);
+  }
+  // Contradiction héritée (ancien état/import) : dite, jamais masquée.
+  const contradictions = prefs.filter((p) => p.polarity > 0
+    && state.exclusions.some((x) => sameLabel(x, p.label)));
+  if (contradictions.length) {
+    lines.push(`Contradiction dans ton profil : tu cherches et tu exclus « ${contradictions.map((p) => p.label).join(', ')} » — dis-moi laquelle garder (« je préfère… » ou « plus jamais de… », la dernière instruction gagne).`);
+  }
   const cal = calibrationStats(state);
   if (cal.n >= 3) {
     lines.push(`Calibration : sur ${cal.n} prédictions annoncées avant ton verdict${cal.archived ? ` (dont ${cal.archived} consolidée(s) en archive)` : ''}, Brier ${cal.brier} (0 = parfait), log-loss ${cal.logLoss}, écart moyen ${cal.ece}, biais ${cal.bias! > 0 ? '+' : ''}${cal.bias}${cal.brierSkill !== null ? `, skill vs taux de base ${cal.brierSkill}` : ''}.`);
@@ -1034,7 +1150,7 @@ export function brainRecapLines(state: BrainMemoryState): string[] {
   if (topCorrection && topCorrection[1] >= 3) {
     lines.push(`Habitude : tu demandes souvent « ${topCorrection[0]} » (${topCorrection[1]} fois) — j’en tiens compte avant de livrer.`);
   }
-  lines.push('Corrige-moi en phrase : « je préfère… », « plus jamais de… », « oublie le dernier », « oublie tout ».');
+  lines.push('Corrige-moi en phrase : « je préfère… », « j’aime pas… », « plus jamais de… », « oublie que je préfère… », « oublie le dernier », « oublie tout ».');
   return lines;
 }
 
@@ -1051,7 +1167,8 @@ export function brainContextSummary(
   // Morceau ouvert d'abord : prédiction annoncée et verdict réel de CE
   // titre — l'ancre factuelle la plus utile pour Qwen, avant le profil.
   const own = projectId
-    ? [...state.episodes].reverse().find((e) => e.projectId === projectId && e.kind !== 'correction')
+    ? [...state.episodes].reverse().find((e) => e.projectId === projectId
+      && (e.kind === 'decision' || e.kind === 'verdict'))
     : undefined;
   if (own) {
     parts.push(`Ce morceau : ${own.decision}`
@@ -1078,5 +1195,11 @@ export function brainContextSummary(
       `${episode.lesson ?? episode.decision}`).join(' ')}`);
   }
   if (!parts.length) return 'Mémoire de Lorenzo : rien appris encore, aucun goût inventé.';
-  return parts.join('. ').slice(0, maxChars);
+  const joined = parts.join('. ');
+  if (joined.length <= maxChars) return joined;
+  // Tronquer à une frontière de phrase/mot : un contexte coupé en plein
+  // mot peut faire dire à Qwen un fait déformé.
+  const cut = joined.slice(0, maxChars);
+  const boundary = Math.max(cut.lastIndexOf('. '), cut.lastIndexOf(' ; '), cut.lastIndexOf(' '));
+  return boundary > maxChars * 0.5 ? cut.slice(0, boundary) : cut;
 }
