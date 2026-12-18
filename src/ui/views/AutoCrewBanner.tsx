@@ -12,18 +12,41 @@ import {
   autoCrewBannerMode, autoCrewDismissKey, localDayKey,
 } from '../../integration/auto-crew-state';
 import { requestUnifiedNavigate } from '../../unified/navigate-event';
+import { errorFr } from '../../core/util';
 
 const session = () => import('../../state/session');
+
+// Une seule action verdict en vol (lot fiab5) : Garder puis Jeter en
+// double tap concurrent laissait deux états contradictoires (projet
+// ouvert + « proposition écartée »), verdicts appris en double.
+let actionInFlight = false;
 const DISMISS_KEY = 'crewos-beatcrew:auto-crew-banner-dismissed';
 
 // Aucun clic mort silencieux : si le chunk session ne charge pas,
 // l'erreur s'affiche en toast (visible dans la coquille unifiée).
-const run = (fn: (m: typeof import('../../state/session')) => unknown) => {
+type SessionFn = (m: typeof import('../../state/session')) => unknown;
+const run = (fn: SessionFn) => {
   void session().then(fn).catch((e: unknown) => {
     useStore.getState().toast(
-      `Action impossible : ${e instanceof Error ? e.message : 'erreur inconnue'}. Réessaie dans un instant.`,
+      `Action impossible : ${errorFr(e)}. Réessaie dans un instant.`,
       'error',
     );
+  });
+};
+// Verdicts seulement (écouter/garder/retoucher/jeter/revenir) : la
+// garde ne doit jamais bloquer Arrêter/Pause pendant une génération.
+const runVerdict = (fn: SessionFn, setPending: (v: boolean) => void) => {
+  if (actionInFlight) return;
+  actionInFlight = true;
+  setPending(true);
+  void session().then(fn).catch((e: unknown) => {
+    useStore.getState().toast(
+      `Action impossible : ${errorFr(e)}. Réessaie dans un instant.`,
+      'error',
+    );
+  }).finally(() => {
+    actionInFlight = false;
+    setPending(false);
   });
 };
 
@@ -40,6 +63,8 @@ export function AutoCrewBanner() {
   const busy = useStore((s) => s.busy);
   const { status, message } = autoCrew;
   const [dismissedKey, setDismissedKey] = useState<string | null>(readDismissed);
+  const [pending, setPending] = useState(false);
+  const act = (fn: SessionFn) => runVerdict(fn, setPending);
   const key = autoCrewDismissKey(autoCrew, localDayKey());
 
   // Un autre onglet/surface a fermé : rester cohérent.
@@ -128,7 +153,8 @@ export function AutoCrewBanner() {
         {(status === 'ready' || status === 'current') && (
           <button
             className="btn small accent"
-            onClick={() => run((m) => m.previewAutoProposal())}
+            disabled={pending}
+            onClick={() => act((m) => m.previewAutoProposal())}
           >
             ▶ Écouter{status === 'ready' ? ' (aperçu)' : ''}
           </button>
@@ -136,7 +162,8 @@ export function AutoCrewBanner() {
         {(status === 'ready' || status === 'preview') && (
           <button
             className="btn small accent"
-            onClick={() => run((m) => m.keepAutoProposal(status !== 'preview'))}
+            disabled={pending}
+            onClick={() => act((m) => m.keepAutoProposal(status !== 'preview'))}
           >
             Garder
           </button>
@@ -145,9 +172,10 @@ export function AutoCrewBanner() {
           <button
             className="btn small"
             title="Ouvrir la proposition et la retoucher avec la crew (sans verdict forcé)"
+            disabled={pending}
             onClick={() => {
               const go = () => requestUnifiedNavigate({ destId: 'creer', anchor: 'panneau-discussion' });
-              if (status === 'ready') run((m) => m.previewAutoProposal().then(go));
+              if (status === 'ready') act((m) => m.previewAutoProposal().then(go));
               else go();
             }}
           >
@@ -157,7 +185,8 @@ export function AutoCrewBanner() {
         {status === 'preview' && (
           <button
             className="btn small"
-            onClick={() => run((m) => m.returnFromAutoPreview())}
+            disabled={pending}
+            onClick={() => act((m) => m.returnFromAutoPreview())}
           >
             Revenir à mon projet
           </button>
@@ -165,7 +194,8 @@ export function AutoCrewBanner() {
         {(status === 'ready' || status === 'preview') && (
           <button
             className="btn small ghost"
-            onClick={() => run((m) => m.discardAutoProposal())}
+            disabled={pending}
+            onClick={() => act((m) => m.discardAutoProposal())}
           >
             Jeter
           </button>

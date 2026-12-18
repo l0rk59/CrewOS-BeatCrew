@@ -9,6 +9,7 @@ import {
 } from '../../integration/crew-chat';
 import { autoDownloadState, subscribeAutoDownloads } from '../../packs/auto-state';
 import { Icon } from '../Icon';
+import { errorFr } from '../../core/util';
 
 const HISTORY_KEY = 'crewos-beatcrew:crew-chat-history';
 const MAX_HISTORY = 100;
@@ -62,7 +63,9 @@ export function CrewChat() {
       const auto = autoDownloadState();
       const autoNote = auto.phase === 'running' && auto.current
         ? ` · en cours : ${auto.current}`
-        : auto.phase === 'waiting-network' ? ' · en attente de Wi-Fi' : '';
+        : auto.phase === 'waiting-network' ? ' · en attente de Wi-Fi'
+        : auto.phase === 'retrying' ? ' · coupure, reprise automatique en attente'
+        : auto.phase === 'error' ? ' · téléchargement en échec, reprise automatique prévue' : '';
       setModelLabel(`${await localTierLabel()}${autoNote}`);
     } catch {
       setModelLabel('modèles illisibles ; agents actifs');
@@ -153,7 +156,7 @@ export function CrewChat() {
       }
     } catch (e) {
       pushCrew('regles-locales',
-        `Action impossible : ${e instanceof Error ? e.message : 'erreur inconnue'}. Rien modifié en silence ; réessaie autrement.`);
+        `Action impossible : ${errorFr(e)}. Rien modifié en silence ; réessaie autrement.`);
     } finally {
       setSending(false);
       void refreshModelLabel();
@@ -170,6 +173,9 @@ export function CrewChat() {
       </details>
       <details className="cv-model-state">
         <summary>Ce que le cerveau retient de toi</summary>
+        {brainLines.length === 0 && !anticipation && (
+          <p className="small muted" style={{ margin: '4px 0' }}>Rien retenu pour l’instant : garde ou jette un morceau, ou dis « je préfère… », et le cerveau retiendra.</p>
+        )}
         {brainLines.map((line) => (
           <p key={line} className="small muted" style={{ margin: '4px 0' }}>{line}</p>
         ))}
@@ -181,6 +187,8 @@ export function CrewChat() {
             void import('../../state/session').then((session) => {
               session.cancelAnticipation();
               void refreshBrain();
+            }).catch((e: unknown) => {
+              useStore.getState().toast(`Anticipation non annulée : ${errorFr(e)}`, 'error');
             });
           }}>
             Annuler l’anticipation
@@ -223,6 +231,11 @@ export function CrewChat() {
             </div>
           ))}
         </div>
+      )}
+      {locked && (
+        <p className="small muted" role="status" style={{ margin: '0 0 6px' }}>
+          {sending ? 'La crew répond…' : 'La crew travaille : ton message partira dès qu’elle a fini, écris-le en attendant.'}
+        </p>
       )}
       <div className="cv-chatbar">
         <textarea

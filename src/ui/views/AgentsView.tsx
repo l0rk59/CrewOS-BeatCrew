@@ -32,7 +32,8 @@ import { RadioPanel } from './RadioPanel';
 import { LessonsPanel } from './LessonsPanel';
 import { CrewChat } from './CrewChat';
 import { Pts2Panel } from '../Pts2Panel';
-import { Chip, Tgl } from '../Chip';
+import { Chip, Slider, Tgl, pctLabel } from '../Chip';
+import { errorFr } from '../../core/util';
 
 const QUICK: Array<{ id: Parameters<typeof quickAction>[0]; label: string }> = [
   { id: 'drums', label: 'Nouvelle batterie' },
@@ -143,8 +144,10 @@ function PipelineSteps({ log, busy }: { log: AgentEvent[]; busy: boolean }) {
     { label: 'Composition 12 agents', done: has('arranger', 'done') || has('mix', 'done') },
     { label: 'Arrangement', done: has('arranger', 'done') },
     { label: 'Mix auto', done: has('mix', 'done', 'Mix réglé') },
-    { label: 'Mastering / QC', done: has('master', 'done') },
+    // Ordre réel du pipeline (lot fiab4) : les effets se règlent
+    // avant le mastering, pas après — l'étape « en cours » mentait.
     { label: 'Effets auto (reverb, delay, EQ…)', done: log.some((e) => e.agent === 'mix' && e.text.startsWith('Effets réglés automatiquement')) },
+    { label: 'Mastering / QC', done: has('master', 'done') },
     { label: 'Lecteur + exports prêts', done: !busy && log.some((e) => e.agent === 'producer' && e.kind === 'done') },
   ];
   if (!busy && !steps.some((s) => s.done)) return null;
@@ -274,6 +277,9 @@ export function AgentsView() {
   const [reference, setReference] = useState<ReferenceTrack | null>(null);
   const [refState, setRefState] = useState<{ busy: boolean; error: string }>({ busy: false, error: '' });
   const [feedFilter, setFeedFilter] = useState<FeedFilter>('tout');
+  // Option avancée genre : ouverte d’emblée si un sous-genre/verrou est
+  // actif, mais refermable par Lorenzo (lot fiab5).
+  const [advOpen, setAdvOpen] = useState(() => !!subgenreId || !!settings.styleLock);
   // Personnalisation : accordéons repliés partout (mobile ET PC) — le
   // résumé porte la valeur, un tap ouvre. Ouverts seulement si un brief
   // prérempli porte des réglages avancés, pour ne rien cacher.
@@ -313,6 +319,10 @@ export function AgentsView() {
   }, []);
 
   const g = GENRES.find((x) => x.id === genre) ?? GENRES[0]!;
+  // BPM manuel affiché borné pendant la saisie (lot fiab5) : champ vidé
+  // = 0, « - » = NaN, le résumé annonçait « 0 BPM » / « NaN BPM » alors
+  // que le brief part borné 50–220.
+  const bpmShown = Math.min(220, Math.max(50, Number.isFinite(bpm) && bpm > 0 ? Math.round(bpm) : 140));
   const moodLabel = MOODS.find((m) => m.id === mood)?.label ?? mood;
   const engineLabel = claude ? 'Claude' : gateway ? 'Hybride gratuit (local/cloud)' : 'Intégré léger';
   const blueprint = ALL_MUSIC_BLUEPRINTS.find((b) => b.id === worldBlueprintId);
@@ -329,7 +339,7 @@ export function AgentsView() {
       setReference(r);
       setRefState({ busy: false, error: '' });
     } catch (e) {
-      setRefState({ busy: false, error: (e as Error).message });
+      setRefState({ busy: false, error: errorFr(e) });
     }
   };
 
@@ -342,7 +352,9 @@ export function AgentsView() {
       energy,
       complexity,
       prompt: prompt.trim() || undefined,
-      bpm: autoBpm ? undefined : bpm,
+      // BPM manuel borné (lot fiab4) : 999 ou champ vide (NaN) partaient
+      // tels quels dans le brief, morceau à 999 BPM ou tempo NaN.
+      bpm: autoBpm ? undefined : Math.min(220, Math.max(50, Number.isFinite(bpm) ? Math.round(bpm) : 140)),
       key: autoKey ? undefined : { root: keyRoot, scale: keyScale },
       reference: reference ?? undefined,
       subgenre: !freeMode && subgenreId ? subgenreId : undefined,
@@ -359,6 +371,10 @@ export function AgentsView() {
 
   // Barre post-génération : écoute et export sans quitter l'écran Créer.
   const generated = !busy && (!!project.genre || log.some((e) => e.agent === 'producer' && e.kind === 'done'));
+  // Bannière d'échec honnête (lot fiab4) : un vieil échec suivi d'un
+  // succès ne doit plus annoncer « la dernière demande a échoué ».
+  const lastError = log.map((e, i) => (e.kind === 'error' ? i : -1)).reduce((a, b) => Math.max(a, b), -1);
+  const lastDone = log.map((e, i) => (e.agent === 'producer' && e.kind === 'done' ? i : -1)).reduce((a, b) => Math.max(a, b), -1);
 
 
   return (
@@ -391,7 +407,8 @@ export function AgentsView() {
             />
           </div>
 
-          <details className="cv-advanced-genre" id="panneau-sousgenres" tabIndex={-1} open={!!sub || styleLocked}>
+          <details className="cv-advanced-genre" id="panneau-sousgenres" tabIndex={-1} open={advOpen}
+            onToggle={(e) => setAdvOpen(e.currentTarget.open)}>
             <summary>Option avancée : genre, sous-genre et fusion (facultatif)</summary>
             <p className="cv-hint">Par défaut, musique libre : les agents mélangent leurs grammaires et ton goût appris sur tes gardés/jetés. Ouvre seulement si tu veux imposer une couleur précise.</p>
           <div className="field">
@@ -400,7 +417,7 @@ export function AgentsView() {
               {FAMILIES.map((f) => (
                 <Chip key={f.id} on={family === f.id && sub} aria-pressed={family === f.id && !!sub} onClick={() => pickFamily(f.id)}>{f.label}</Chip>
               ))}
-              <Chip on={freeMode} onClick={() => { pickSubgenre(''); setFreeMode(true); }}>Libre (les agents mélangent)</Chip>
+              <Chip on={freeMode} onClick={() => { pickSubgenre(''); setWorldBlueprintId(''); setFreeMode(true); }}>Libre (les agents mélangent)</Chip>
             </div>
             <div className="row wrap" role="group" aria-label="Sous-genre" style={{ marginTop: 8 }}>
               {subgenresOf(family).map((x) => (
@@ -410,16 +427,11 @@ export function AgentsView() {
             {sub ? (
               <>
                 <p className="cv-genre-desc">{sub.description} Batterie, basse, harmonie, mélodie et mix suivent cette grammaire.</p>
-                <div className="slider">
-                  <span id="lbl-subintensity">Intensité</span>
-                  <input type="range" min={0} max={1} step={0.05} value={subIntensity} aria-labelledby="lbl-subintensity" aria-valuetext={`${Math.round(subIntensity * 100)} %`}
-                    onChange={(e) => {
-                      const v = +e.target.value;
-                      setSubIntensity(v);
-                      if (styleLocked) useStore.getState().setSettings({ styleLock: { subgenre: sub.id, intensity: v } });
-                    }} />
-                  <span className="val">{Math.round(subIntensity * 100)} %</span>
-                </div>
+                <Slider label="Intensité" value={subIntensity} min={0} max={1} step={0.05} fmt={pctLabel}
+                  onChange={(v) => {
+                    setSubIntensity(v);
+                    if (styleLocked) useStore.getState().setSettings({ styleLock: { subgenre: sub.id, intensity: v } });
+                  }} />
                 <div className="row wrap">
                   <Chip on={styleLocked} onClick={toggleLock}>
                     {styleLocked ? 'Verrouillé : la crew autonome respecte ce sous-genre' : 'Verrouiller ce sous-genre'}
@@ -449,7 +461,7 @@ export function AgentsView() {
             <span className="label" id="lbl-ambiance">Humeur — pilotage en 1 tap (optionnel)</span>
             <div className="row wrap" role="group" aria-labelledby="lbl-ambiance">
               {MOODS.map((m) => (
-                <Chip key={m.id} on={mood === m.id} onClick={() => setMood(m.id)}>{m.label}</Chip>
+                <Chip key={m.id} on={mood === m.id} title={mood === m.id ? 'Re-taper pour revenir sans humeur imposée' : undefined} onClick={() => setMood(mood === m.id ? '' : m.id)}>{m.label}</Chip>
               ))}
             </div>
           </div>
@@ -496,29 +508,21 @@ export function AgentsView() {
                   </div>
                 </div>
               </div>
-              <div className="slider">
-                <span id="lbl-energy">Énergie</span>
-                <input type="range" min={0} max={1} step={0.01} value={energy} onChange={(e) => setEnergy(+e.target.value)} aria-labelledby="lbl-energy" aria-valuetext={`${Math.round(energy * 100)} %`} />
-                <span className="val">{Math.round(energy * 100)} %</span>
-              </div>
-              <div className="slider">
-                <span id="lbl-complexity">Complexité</span>
-                <input type="range" min={0} max={1} step={0.01} value={complexity} onChange={(e) => setComplexity(+e.target.value)} aria-labelledby="lbl-complexity" aria-valuetext={`${Math.round(complexity * 100)} %`} />
-                <span className="val">{Math.round(complexity * 100)} %</span>
-              </div>
+              <Slider label="Énergie" value={energy} min={0} max={1} fmt={pctLabel} onChange={setEnergy} />
+              <Slider label="Complexité" value={complexity} min={0} max={1} fmt={pctLabel} onChange={setComplexity} />
             </Group>
 
             <Group
               id="tempo"
               title="Tempo et tonalité"
-              value={`${autoBpm ? (blueprint ? `Tempo auto (${blueprint.bpm[0]}–${blueprint.bpm[1]} BPM, blueprint)` : 'Tempo auto') : `${bpm} BPM`} · ${autoKey ? 'Tonalité auto' : `${NOTE_NAMES_FR[keyRoot]} ${SCALE_LABELS[keyScale]}`}`}
+              value={`${autoBpm ? (blueprint ? `Tempo auto (${blueprint.bpm[0]}–${blueprint.bpm[1]} BPM, blueprint)` : 'Tempo auto') : `${bpmShown} BPM`} · ${autoKey ? 'Tonalité auto' : `${NOTE_NAMES_FR[keyRoot]} ${SCALE_LABELS[keyScale]}`}`}
               open={openGroups.tempo}
               onToggle={toggleGroup}
             >
               <div className="row wrap" style={{ gap: 14 }}>
                 <div className="row">
                   <Chip on={autoBpm} onClick={() => setAutoBpm(!autoBpm)}>Tempo auto</Chip>
-                  {!autoBpm && <input className="input" type="number" min={50} max={220} value={bpm} onChange={(e) => setBpm(+e.target.value)} style={{ width: 88 }} aria-label="BPM" />}
+                  {!autoBpm && <input className="input" type="number" min={50} max={220} value={Number.isFinite(bpm) ? bpm : ''} onChange={(e) => setBpm(+e.target.value)} onBlur={() => setBpm(Math.min(220, Math.max(50, Number.isFinite(bpm) ? Math.round(bpm) : 140)))} style={{ width: 88 }} aria-label="BPM (50 à 220)" />}
                 </div>
                 <div className="row wrap">
                   <Chip on={autoKey} onClick={() => setAutoKey(!autoKey)}>Tonalité auto</Chip>
@@ -612,7 +616,7 @@ export function AgentsView() {
           <p className="cv-summary">
             <span><b>{freeMode ? 'Libre' : g.name}</b>{moodLabel ? ` · ${moodLabel}` : ''}</span>
             <span>{structure === 'song' ? 'Morceau complet' : 'Boucle'}</span>
-            <span>{autoBpm ? `${freeMode ? 'tempo libre' : `${(blueprint ?? g).bpm[0]}–${(blueprint ?? g).bpm[1]}`} BPM (auto)` : `${bpm} BPM`}</span>
+            <span>{autoBpm ? `${freeMode ? 'tempo libre' : `${(blueprint ?? g).bpm[0]}–${(blueprint ?? g).bpm[1]}`} BPM (auto)` : `${bpmShown} BPM`}</span>
             <span>Moteur {engineLabel.toLowerCase()}</span>
             {blueprint && <span>Blueprint {blueprint.name}</span>}
             {reference && <span>Référence {reference.name}</span>}
@@ -668,7 +672,7 @@ export function AgentsView() {
             <PlayerB compact />
           )}
 
-          {!busy && log.some((e) => e.kind === 'error') && (
+          {!busy && lastError > lastDone && (
             <div className="row wrap" role="alert">
               <span className="small">La dernière demande a échoué (détail dans le fil ci-dessous). Ton morceau actuel est intact.</span>
               <button className="btn small" onClick={start}>Relancer l’équipe sur ce brief</button>
@@ -693,7 +697,9 @@ export function AgentsView() {
               </div>
             )}
             {log.length > 0 && shownLog.length === 0 && (
-              <p className="cv-empty">Rien dans ce filtre pour l’instant.</p>
+              <p className="cv-empty">Rien dans ce filtre pour l’instant.{' '}
+                <button className="btn small ghost" onClick={() => setFeedFilter('tout')}>Tout afficher</button>
+              </p>
             )}
             {shownLog.map((e) => <Message key={e.id} e={e} />)}
           </div>
