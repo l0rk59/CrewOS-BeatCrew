@@ -101,6 +101,71 @@ export function glueAttackSec(glue: number): number {
   return g <= 0.45 ? 0.03 : Math.max(0.012, 0.03 - (g - 0.45) * 0.12);
 }
 
+/**
+ * Release du limiteur selon la glue (v10, mesuré avant) : à 90 ms
+ * fixes, l'amapiano (glue 0,50) s'arrêtait à -16,5 LUFS pour -12
+ * visés avec un punch de 15 dB — le limiteur restait en réduction
+ * entre les coups de log drum/shekeré au lieu de récupérer. Glue
+ * forte (club afro/amapiano 0,50-0,54) = release plus courte
+ * (plancher 55 ms, encore loin de la distorsion du grave) ; glue
+ * ≤0,45 (rap/flamenco/maqâm/raga) inchangée à 90 ms.
+ */
+export function limiterReleaseSec(glue: number): number {
+  const g = Math.max(0, Math.min(1, glue));
+  return g <= 0.45 ? 0.09 : Math.max(0.055, 0.09 - (g - 0.45) * 0.35);
+}
+
+/**
+ * Soft-clip pré-limiteur (v10) : le clipper prend les crêtes les
+ * plus rapides sans mouvement d'attaque/release, le limiteur
+ * derrière tient le plafond — pratique club documentée (1-2 dB
+ * par étage plutôt que tout au limiteur). Scopé glue forte
+ * (>0,45 : afro/amapiano) ; en dessous, courbe identité, le
+ * chemin rap/flamenco/maqâm/raga est inchangé. Genou 4,6 dB
+ * au-dessus du plafond, asymptote +5,8 : sous le genou le signal
+ * passe intact (un projet club à drive bas n'est jamais touché),
+ * seules les crêtes qui auraient mangé le budget limiteur sont
+ * arrondies. Premier essai mesuré genou +2,2 : afrobeat +1,0 dB
+ * RMS mais amapiano -0,25 (le corps tenu du log drum, drive +7,
+ * était saturé en continu, pas seulement ses crêtes) — genou
+ * relevé deux fois (essai +3,4 : amapiano encore -0,48 dB RMS vs avant, afro +0,69) pour ne prendre que le haut des transitoires.
+ * Exporté (tests).
+ */
+/** Oversampling du clip final master : 'none' (v12, ringing 2x > plafond mesuré bulerías). Exporté (tests). */
+export const FINAL_CLIP_OVERSAMPLE: OverSampleType = 'none';
+
+/**
+ * Garde true-peak v13 : passe-bas doux juste avant le clip final.
+ * Mesuré sur le WAV bulerías v12 (plafond échantillon -2,0 tenu) :
+ * true-peak PAR CANAL +0,88 dBTP (polyphase 4x et FFT 4x d'accord ;
+ * le -0,62 du rapport v12 était une mesure mono qui sous-estimait).
+ * L'excès inter-échantillon (+2,9 dB) vient du contenu HF des
+ * palmas près de Nyquist : un tone à fs/4 cache jusqu'à 3 dB entre
+ * échantillons (BS.1770, gazillionindustries.com/true-peak).
+ * Simulation hors-ligne sur ce WAV : LP Butterworth 2e ordre
+ * 16 kHz + re-clip au même plafond -> TP -0,98, RMS -0,01 dB ;
+ * afro -0,84 -> -1,32, libre -0,42 -> -1,40, soleá -0,78 -> -1,48,
+ * amapiano -1,02 -> -1,55, RMS tous à ±0,04 dB. L'air 6-14 kHz
+ * (signature palmas/shaker) est préservé, seule l'extrême HF qui
+ * reconstruit au-dessus du plafond est roulée — comme le filtre de
+ * décimation d'un limiteur true-peak oversamplé, sans son ringing
+ * au-dessus de l'asymptote (v12). Fréquence ~0,363 x fs (16 kHz à
+ * 44,1 kHz, 17,4 à 48 kHz), plafonnée 17,5 kHz ; sous 40 kHz
+ * (rendus de mesure internes 22,05 kHz) le garde est neutre pour
+ * ne pas fausser les mesures loudness/garde-fou. Exporté (tests).
+ */
+export function truePeakGuardHz(sampleRate: number): number {
+  if (!Number.isFinite(sampleRate) || sampleRate < 40000) return 20000;
+  return Math.round(Math.min(17500, sampleRate * 0.363));
+}
+
+export function preLimiterClip(glue: number, ceilingDb: number): {
+  enabled: boolean; kneeDb: number; asymptoteDb: number;
+} {
+  const enabled = glue > 0.45;
+  return { enabled, kneeDb: ceilingDb + 4.6, asymptoteDb: ceilingDb + 5.8 };
+}
+
 /** Échantillon master complet (sec compensé + copie saturée), hors LP 6,5 kHz. */
 export function parallelTapeSample(x: number, amount: number): number {
   return tapeDryGain(amount) * x + tapeBlend(amount) * tapeSample(x, amount);
@@ -204,10 +269,10 @@ export function driveCurve(amount: number, ceiling = 1): Float32Array<ArrayBuffe
  * so the curve covers [-2, 2]: unity below 80 % of the ceiling, then a
  * smooth bend that never goes past the ceiling.
  */
-function clipCurve(ceiling: number): Float32Array<ArrayBuffer> {
+function clipCurve(ceiling: number, kneeRatio = 0.8): Float32Array<ArrayBuffer> {
   const n = 8192;
   const c = new Float32Array(new ArrayBuffer(n * 4));
-  const knee = 0.8 * ceiling;
+  const knee = kneeRatio * ceiling;
   for (let i = 0; i < n; i++) {
     const x = ((i / (n - 1)) * 2 - 1) * 2;
     const a = Math.abs(x);
@@ -215,6 +280,14 @@ function clipCurve(ceiling: number): Float32Array<ArrayBuffer> {
     if (a > knee) y = knee + (ceiling - knee) * Math.tanh((a - knee) / (ceiling - knee));
     c[i] = Math.sign(x) * y;
   }
+  return c;
+}
+
+/** Courbe identité sur [-2, 2] (pré-clip désactivé, jamais de null). */
+function identityCurve(): Float32Array<ArrayBuffer> {
+  const n = 8192;
+  const c = new Float32Array(new ArrayBuffer(n * 4));
+  for (let i = 0; i < n; i++) c[i] = ((i / (n - 1)) * 2 - 1) * 2;
   return c;
 }
 
@@ -1082,7 +1155,13 @@ export class MasterBus {
   private widthRL: GainNode;
   private widthRR: GainNode;
   private pre: GainNode;
+  /** soft-clip pré-limiteur club (v10, identité hors glue forte) */
+  private preClipIn: GainNode;
+  private preClip: WaveShaperNode;
+  private lastPreClip = '';
   private limiter: DynamicsCompressorNode;
+  /** garde true-peak v13 : LP ~16 kHz avant le clip final (voir truePeakGuardHz) */
+  private tpGuard: BiquadFilterNode;
   private clipIn: GainNode;
   private clip: WaveShaperNode;
   private vinylGain: GainNode;
@@ -1161,18 +1240,38 @@ export class MasterBus {
     this.widthRL = c.createGain();
     this.widthRR = c.createGain();
     this.pre = c.createGain();
+    this.preClipIn = c.createGain();
+    this.preClipIn.gain.value = 0.5;
+    this.preClip = c.createWaveShaper();
+    this.preClip.oversample = '2x';
     this.limiter = c.createDynamicsCompressor();
     this.limiter.knee.value = 0;
     this.limiter.ratio.value = 20;
     this.limiter.attack.value = 0.001;
     this.limiter.release.value = 0.09;
+    this.tpGuard = c.createBiquadFilter();
+    this.tpGuard.type = 'lowpass';
+    this.tpGuard.frequency.value = truePeakGuardHz(c.sampleRate);
+    this.tpGuard.Q.value = 0.707;
     this.clipIn = c.createGain();
     this.clipIn.gain.value = 0.5;
     this.clip = c.createWaveShaper();
-    // 2x : le soft-clip final génère des harmoniques qui replient en
-    // aliasing sans oversampling ; un seul nœud master, coût négligeable,
-    // même chemin pour tout le signal (aucun déphasage entre pistes).
-    this.clip.oversample = '2x';
+    // v12 : PAS d'oversampling sur le clip final. En 2x, les filtres
+    // d'interpolation/décimation sonnent après la courbe et repassent
+    // au-dessus de l'asymptote : crête mesurée -0,4 dBTP pour un
+    // plafond -1,4 sur le hook bulerías (palmas brillantes, drive
+    // faible, limiteur à peine engagé), 0,00 dBFS sur le morceau ;
+    // soleá/libre -0,88/-0,89, afro -1,05, amapiano/rap au plafond.
+    // Le genou est doux (80 % du plafond, tanh) : l'aliasing du clip
+    // sans oversampling reste sous les harmoniques du pré-clip 2x,
+    // qui lui est avant le limiteur (son ringing est rattrapé ici).
+    // Plafond échantillon tenu exactement ; la marge -1,4 couvre
+    // l'inter-échantillon résiduel (cible -1 dBTP). v13 : elle ne
+    // suffisait pas (bulerías +0,88 dBTP par canal mesuré) — le
+    // passe-bas tpGuard juste avant ce clip roule l'extrême HF qui
+    // reconstruit entre échantillons, et autoMaster vérifie le
+    // true-peak mesuré du hook à 44,1 kHz (plafond adaptatif).
+    this.clip.oversample = FINAL_CLIP_OVERSAMPLE;
     this.gate = c.createGain();
     this.autoFilter = c.createBiquadFilter();
     this.autoFilter.type = 'lowpass';
@@ -1218,9 +1317,19 @@ export class MasterBus {
     this.vinylGain.connect(this.pre);
     this.inserts = new InsertChain(c);
     this.pre.connect(this.satOut).connect(this.excOut).connect(this.inserts.input);
-    this.inserts.output.connect(this.limiter);
-    this.limiter.connect(this.clipIn).connect(this.clip).connect(this.gate)
-      .connect(this.autoFilter).connect(this.autoPan).connect(this.autoGain).connect(this.output);
+    this.inserts.output.connect(this.preClipIn).connect(this.preClip).connect(this.limiter);
+    // v12 : le clip final est le DERNIER étage avant le volume de
+    // sortie. Avant, il était avant gate/autoFilter(20 kHz, Q 0,9)/
+    // autoPan/autoGain : la résonance du passe-bas d'automation et
+    // les gains d'automation repassaient au-dessus du plafond
+    // (bulerías morceau crête 0,97 pour plafond -1,4 malgré le clip
+    // sans oversampling, afro -1,15, amapiano -1,20 pour -1,8).
+    // Ici, crête échantillon <= plafond quoi qu'il arrive en amont ;
+    // seul le volume master de Lorenzo (après) peut dépasser, c'est
+    // son réglage explicite.
+    this.limiter.connect(this.gate)
+      .connect(this.autoFilter).connect(this.autoPan).connect(this.autoGain)
+      .connect(this.tpGuard).connect(this.clipIn).connect(this.clip).connect(this.output);
     this.output.connect(this.comfort);
     if (!(ctx instanceof OfflineAudioContext)) this.comfort.connect(this.analyser);
     this.comfort.connect(destination);
@@ -1243,6 +1352,7 @@ export class MasterBus {
     setSmooth(this.glueMakeup.gain, dbToGain(m.glue * 6.5), c, immediate);
     setSmooth(this.low.gain, m.eqLow, c, immediate);
     setSmooth(this.lowMid.gain, m.eqLowMid ?? 0, c, immediate);
+    setSmooth(this.lowMid.frequency, Math.max(120, Math.min(600, m.eqLowMidFreq ?? 350)), c, immediate);
     setSmooth(this.presence.gain, m.eqPresence ?? 0, c, immediate);
     setSmooth(this.high.gain, m.eqHigh, c, immediate);
     if (Math.abs(m.saturation - this.lastSat) > 0.001) {
@@ -1264,6 +1374,15 @@ export class MasterBus {
     setSmooth(this.pre.gain, dbToGain(m.drive), c, immediate);
     const ceiling = Math.max(-12, Math.min(0, m.ceiling));
     setSmooth(this.limiter.threshold, ceiling - 2, c, immediate);
+    setSmooth(this.limiter.release, limiterReleaseSec(m.glue), c, immediate);
+    const pc = preLimiterClip(m.glue, ceiling);
+    const pcKey = pc.enabled ? `preclip|${ceiling.toFixed(3)}` : 'preclip|off';
+    if (pcKey !== this.lastPreClip) {
+      assignCurve(this.preClip, pcKey, pc.enabled
+        ? clipCurve(dbToGain(pc.asymptoteDb), dbToGain(pc.kneeDb) / dbToGain(pc.asymptoteDb))
+        : identityCurve());
+      this.lastPreClip = pcKey;
+    }
     if (ceiling !== this.lastCeiling) {
       assignCurve(this.clip, `clip|${ceiling.toFixed(3)}`, clipCurve(dbToGain(ceiling)));
       this.lastCeiling = ceiling;
@@ -1617,6 +1736,7 @@ export class FxBuses {
   private reverbOut: GainNode;
   private delayOut: GainNode;
   private delHp: BiquadFilterNode;
+  private revHp: BiquadFilterNode;
   private reverbDucking = 0;
   private delayA: DelayNode;
   private delayB: DelayNode;
@@ -1639,6 +1759,7 @@ export class FxBuses {
     const revHp = c.createBiquadFilter();
     revHp.type = 'highpass';
     revHp.frequency.value = 220;
+    this.revHp = revHp;
     this.predelay = c.createDelay(0.3);
     this.predelay.delayTime.value = 0.032;
     this.reverbReturn = c.createGain();
@@ -1696,7 +1817,10 @@ export class FxBuses {
     const tone = 1200 + fx.delayTone * 9000;
     setSmooth(this.toneA.frequency, tone, this.ctx, immediate);
     setSmooth(this.toneB.frequency, tone, this.ctx, immediate);
-    setSmooth(this.delHp.frequency, overrides?.delayLowCut ?? 280, this.ctx, immediate);
+    setSmooth(this.delHp.frequency, overrides?.delayLowCut ?? fx.delayLowCut ?? 280, this.ctx, immediate);
+    // v10 : coupe-bas retour reverb piloté par le projet (garde-fou
+    // boue) ; défaut 220 inchangé quand le champ est absent
+    setSmooth(this.revHp.frequency, fx.reverbLowCut ?? 220, this.ctx, immediate);
     setSmooth(this.reverbOut.gain, dbToGain(overrides?.reverbOutputDb ?? 0), this.ctx, immediate);
     setSmooth(this.delayOut.gain, dbToGain(overrides?.delayOutputDb ?? 0), this.ctx, immediate);
     this.reverbDucking = overrides?.reverbDucking ?? 0;
