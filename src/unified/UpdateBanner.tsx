@@ -8,18 +8,26 @@ import {
   type UpdateCheck,
 } from '../platform/update';
 
+const DISMISS_KEY = 'crewos-beatcrew:update-dismissed-version';
+
 export function UpdateBanner() {
   const [check, setCheck] = useState<UpdateCheck | null>(null);
   const [msg, setMsg] = useState('');
   const [busy, setBusy] = useState(false);
+  const [done, setDone] = useState(false);
   const [dismissed, setDismissed] = useState(false);
 
   useEffect(() => {
     if (!shouldAutoCheckUpdate() || APP_VERSION === 'dev') return;
     let alive = true;
     void checkForUpdate({ currentVersion: APP_VERSION }).then((result) => {
-      if (alive && result.status === 'update-available' && result.artifact) setCheck(result);
-    });
+      if (!alive || result.status !== 'update-available' || !result.artifact) return;
+      // « Plus tard » mémorisé PAR VERSION (ux3) : la même version ne
+      // re-harcèle pas à chaque ouverture, une plus récente réaffiche.
+      let seen = '';
+      try { seen = localStorage.getItem(DISMISS_KEY) ?? ''; } catch { /* session seulement */ }
+      if (seen !== result.manifest?.version) setCheck(result);
+    }).catch(() => { /* vérification auto muette : aucun bandeau, réessai demain */ });
     return () => { alive = false; };
   }, []);
 
@@ -27,6 +35,7 @@ export function UpdateBanner() {
   const artifact = check.artifact;
 
   const install = async () => {
+    if (busy) return;
     setBusy(true);
     try {
       const native = window.beatcrewNative;
@@ -35,6 +44,7 @@ export function UpdateBanner() {
           artifact.url, artifact.sha256, artifact.size, artifact.fileName,
         );
         setMsg(result.ok ? (result.message ?? 'Installateur lancé.') : `Mise à jour refusée : ${result.error ?? 'erreur inconnue'}`);
+        if (result.ok) setDone(true);
         return;
       }
       if (detectUpdatePlatform() === 'android') {
@@ -50,28 +60,41 @@ export function UpdateBanner() {
         const { saveFile } = await import('../platform');
         await saveFile(artifact.fileName, bytes, 'application/vnd.android.package-archive');
         setMsg('APK de mise à jour vérifié (SHA-256) et enregistré : ouvre-le pour installer (Android demandera confirmation).');
+        setDone(true);
         return;
       }
       openExternal(artifact.url);
       setMsg('Téléchargement ouvert dans le navigateur (vérifie le SHA-256 du manifeste avant d’installer).');
+      setDone(true);
     } catch (e) {
       setMsg(`Mise à jour impossible : ${e instanceof Error ? e.message : String(e)}`);
     } finally { setBusy(false); }
   };
 
   return (
-    <div role="status" style={{
-      display: 'flex', gap: 12, alignItems: 'center', padding: '10px 14px',
+    <div role="status" className="unified-update-banner" style={{
+      display: 'flex', flexWrap: 'wrap', gap: 12, alignItems: 'center', padding: '10px 14px',
       background: 'var(--panel, #171a21)', borderBottom: '1px solid var(--line, #2a2f3a)',
     }}>
       <span aria-hidden="true">⬆️</span>
-      <span style={{ flex: 1 }}>
+      <span style={{ flex: '1 1 220px', minWidth: 0 }}>
         {msg || `${check.message}${check.manifest?.notes ? ` ${check.manifest.notes}` : ''}`}
       </span>
-      <button className="btn small primary" disabled={busy} onClick={() => void install()}>
-        Mettre à jour
-      </button>
-      <button className="btn small ghost" onClick={() => setDismissed(true)}>Plus tard</button>
+      {!done && (
+        <button className="btn small primary" disabled={busy} onClick={() => void install()}>
+          {busy ? 'Mise à jour en cours…' : 'Mettre à jour'}
+        </button>
+      )}
+      <button className="btn small ghost" disabled={busy} onClick={() => {
+        // « Fermer » après installation ne doit pas enterrer la version
+        // (lot fiab3) : si l'installateur n'a pas été confirmé, la
+        // proposition doit revenir à la prochaine ouverture. Seul
+        // « Plus tard » mémorise le report.
+        if (!done) {
+          try { localStorage.setItem(DISMISS_KEY, check.manifest?.version ?? ''); } catch { /* session seulement */ }
+        }
+        setDismissed(true);
+      }}>{done ? 'Fermer' : 'Plus tard'}</button>
     </div>
   );
 }

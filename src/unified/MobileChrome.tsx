@@ -5,10 +5,30 @@ import { formatClock, songDurationSeconds } from '../core/project';
 import { CREW } from '../agents/types';
 import { ALL_MUSIC_BLUEPRINTS } from './musicBlueprints';
 import { FIRST_TRACK_5_MIN, PROJECT_TEMPLATES } from './templates';
-import { sameSurface, type NavTab, type Surface } from './navigation';
+import { A11Y_OPTIONS, sameSurface, type NavTab, type Surface } from './navigation';
 import { foldSearchText } from './shortcuts';
 import { PlayerB } from '../ui/views/PlayerB';
 import { Tgl } from '../ui/Chip';
+import { AutoDownloadBanner } from './AutoDownloadBanner';
+import { HearingBanner } from './HearingBanner';
+import { UpdateBanner } from './UpdateBanner';
+
+// Bannières du shell dans le même chunk paresseux que le chrome
+// (lot G marge bundle) : tout arrive au premier rendu, un seul
+// dictionnaire gzip au lieu de micro-chunks séparés. Composants et
+// positions inchangés.
+export { AutoCrewBanner } from '../ui/views/AutoCrewBanner';
+
+/** Les trois bannières du flux, dans l'ordre historique de la coquille. */
+export function ShellBanners() {
+  return (
+    <>
+      <AutoDownloadBanner />
+      <HearingBanner />
+      <UpdateBanner />
+    </>
+  );
+}
 
 /**
  * Chrome + accueil « Écouter » en chunk paresseux : transport, menu,
@@ -79,19 +99,30 @@ export function MiniTransport({ onAgents }: { onAgents?: () => void }) {
   const posLabel = playing && pos >= 0
     ? `${Math.floor(pos / 16) + 1}.${Math.floor((pos % 16) / 4) + 1}`
     : '—';
+  // Jamais de clic muet (ux3) : si le chunk transport ne charge pas,
+  // l'échec se dit au lieu de laisser un bouton mort en silence.
+  const transport = (fn: (m: typeof import('../ui/Transport')) => void) => {
+    void import('../ui/Transport').then(fn).catch((e: unknown) => {
+      useBeatCrewStore.getState().toast(
+        `Lecture impossible : ${e instanceof Error ? e.message : 'erreur inconnue'}. Réessaie dans un instant.`,
+        'error',
+      );
+    });
+  };
   return (
     <div className="unified-transport-mini" role="region" aria-label="Transport">
       <button className={`unified-play${playing && !paused ? ' on' : ''}`}
         aria-label={paused ? 'Reprendre' : playing ? 'Pause' : 'Lecture'}
         onPointerDown={() => { void import('../ui/Transport'); }}
-        onClick={() => { void import('../ui/Transport').then((m) => m.togglePlay()); }}>
+        onClick={() => transport((m) => m.togglePlay())}>
         <span aria-hidden="true">{playing && !paused ? '❚❚' : '▶'}</span>
       </button>
       <span className="unified-transport-title" title={name}>{name}</span>
       <span className="unified-transport-bpm">
         <button className="unified-transport-step" aria-label="Moins vite"
           onClick={() => setBpm(bpm - 1)}><span aria-hidden="true">−</span></button>
-        <input value={bpmText} inputMode="decimal" aria-label="BPM"
+        <input value={bpmText} inputMode="decimal" aria-label="BPM (40 à 240)" min={40} max={240}
+          title="BPM, entre 40 et 240"
           onChange={(e) => setBpmText(e.target.value)} onBlur={commitBpm}
           onKeyDown={(e) => { if (e.key === 'Enter') (e.target as HTMLInputElement).blur(); }} />
         <span aria-hidden="true">BPM</span>
@@ -100,21 +131,21 @@ export function MiniTransport({ onAgents }: { onAgents?: () => void }) {
       </span>
       <span className="unified-transport-seg" role="group" aria-label="Mode de lecture">
         <Tgl on={playMode === 'pattern'}
-          onClick={() => { void import('../ui/Transport').then((m) => m.switchPlayMode('pattern')); }}>Pattern</Tgl>
+          onClick={() => transport((m) => m.switchPlayMode('pattern'))}>Pattern</Tgl>
         <Tgl on={playMode === 'song'}
-          onClick={() => { void import('../ui/Transport').then((m) => m.switchPlayMode('song')); }}>Morceau</Tgl>
+          onClick={() => transport((m) => m.switchPlayMode('song'))}>Morceau</Tgl>
       </span>
       {/* Desktop : transport complet omniprésent (masqué en mobile compact) */}
       <span className="unified-transport-extra">
         {playMode === 'pattern' && (
           <select className="unified-transport-pattern" value={patternId} aria-label="Pattern"
-            onChange={(e) => { void import('../ui/Transport').then((m) => m.pickPattern(e.target.value)); }}>
+            onChange={(e) => transport((m) => m.pickPattern(e.target.value))}>
             {patterns.map((pt) => <option key={pt.id} value={pt.id}>{pt.name}</option>)}
           </select>
         )}
         <button onClick={tap} title="Tape le tempo (trois fois ou plus)">Tap</button>
         <span className="unified-transport-pos" title="Position (mesure.temps)">{posLabel}</span>
-        <span className="unified-transport-key">{keyLabel(musicalKey)} · swing {swing}%</span>
+        <span className="unified-transport-key">{keyLabel(musicalKey)} · swing {Math.round(swing)} %</span>
         <Tgl
           on={metronome}
           onClick={() => useBeatCrewStore.getState().setSettings({ metronome: !metronome })}>
@@ -129,7 +160,7 @@ export function MiniTransport({ onAgents }: { onAgents?: () => void }) {
         <button disabled={!canRedo} aria-label="Rétablir" title="Rétablir (Ctrl+Shift+Z)" onClick={() => useBeatCrewStore.getState().redo()}>
           <span aria-hidden="true">↪</span><span className="unified-transport-btn-label"> Rétablir</span>
         </button>
-        <button className={`unified-transport-crew${busy ? ' working' : ''}`} onClick={onAgents}>
+        <button className={`unified-transport-crew${busy ? ' working' : ''}`} disabled={!onAgents} onClick={onAgents}>
           <span className="daw-status-dot" aria-hidden="true" />
           {busy ? (busyLabel || 'La crew travaille') : 'Crew au repos'}
         </button>
@@ -139,16 +170,22 @@ export function MiniTransport({ onAgents }: { onAgents?: () => void }) {
 }
 
 
-interface RecentProject { id: string; name: string; genre?: string; bpm: number; updatedAt: number }
+interface RecentProject { id: string; name: string; genre?: string; freeLabel?: string; bpm: number; updatedAt: number }
 
 function relativeDay(ts: number): string {
+  if (!Number.isFinite(ts) || ts <= 0) return 'date inconnue';
   const d = new Date(ts); const now = new Date();
   const same = (a: Date, b: Date) => a.getFullYear() === b.getFullYear() && a.getMonth() === b.getMonth() && a.getDate() === b.getDate();
   const time = d.toLocaleTimeString('fr-FR', { hour: '2-digit', minute: '2-digit' });
   if (same(d, now)) return `aujourd’hui ${time}`;
   const yesterday = new Date(now); yesterday.setDate(now.getDate() - 1);
   if (same(d, yesterday)) return `hier ${time}`;
-  return d.toLocaleDateString('fr-FR', { day: 'numeric', month: 'short' });
+  // Année affichée hors année courante : « 3 janv. » sans année
+  // laissait croire à un projet récent vieux d'un an (chiffre faux).
+  return d.toLocaleDateString('fr-FR', {
+    day: 'numeric', month: 'short',
+    ...(d.getFullYear() !== now.getFullYear() ? { year: 'numeric' } : {}),
+  });
 }
 
 /**
@@ -172,19 +209,28 @@ export function DawHome({ sessionReady, onGo, onCreate, onCapture, onPickBluepri
   const busyLabel = useBeatCrewStore((s) => s.busyLabel);
   const [recents, setRecents] = useState<RecentProject[] | null>(null);
   const [learned, setLearned] = useState<string[] | null>(null);
+  // Vide ≠ erreur (ent-fiab) : un échec de lecture ne doit pas se
+  // déguiser en « aucun projet » / « récap illisible » quand il n'y
+  // a simplement rien encore — ni l'inverse.
+  // Erreurs séparées par source (lot fiab2) : un échec récents ne
+  // doit pas afficher « récap illisible », ni l'inverse — l'ancien
+  // drapeau partagé dépendait de l'ordre d'arrivée des promesses.
+  const [recentsError, setRecentsError] = useState(false);
+  const [learnedError, setLearnedError] = useState(false);
+  const [reload, setReload] = useState(0);
 
   useEffect(() => {
     if (!sessionReady || busy) return;
     let alive = true;
     void import('../state/db')
       .then(({ db }) => (db.available() ? db.listProjects() : []))
-      .then((list) => { if (alive) setRecents([...list].sort((a, b) => b.updatedAt - a.updatedAt).slice(0, 6)); })
-      .catch(() => { if (alive) setRecents([]); });
+      .then((list) => { if (alive) { setRecents([...list].sort((a, b) => (Number.isFinite(b.updatedAt) ? b.updatedAt : 0) - (Number.isFinite(a.updatedAt) ? a.updatedAt : 0)).slice(0, 6)); setRecentsError(false); } })
+      .catch(() => { if (alive) { setRecents([]); setRecentsError(true); } });
     void import('../state/session')
-      .then(({ tasteRecapLines }) => { if (alive) setLearned(tasteRecapLines()); })
-      .catch(() => { if (alive) setLearned([]); });
+      .then(({ crewLearnedLines }) => { if (alive) { setLearned(crewLearnedLines()); setLearnedError(false); } })
+      .catch(() => { if (alive) { setLearned([]); setLearnedError(true); } });
     return () => { alive = false; };
-  }, [sessionReady, busy, project.id]);
+  }, [sessionReady, busy, project.id, reload]);
 
   const seconds = songDurationSeconds(project);
   return (
@@ -203,20 +249,25 @@ export function DawHome({ sessionReady, onGo, onCreate, onCapture, onPickBluepri
         </div>
         <PlayerB />
         <div className="daw-project-actions">
-          <button className="daw-cta" onClick={onCreate}>Créer un morceau</button>
-          <button onClick={() => onGo({ kind: 'beatcrew', view: 'agents', anchor: 'panneau-discussion' }, 'creer')}>Retoucher avec la crew</button>
-          <button onClick={() => onGo({ kind: 'beatcrew', view: 'song' }, 'studio')}>Morceau</button>
-          <button onClick={() => onGo({ kind: 'beatcrew', view: 'mixer' }, 'studio')}>Mix</button>
-          <button onClick={onCapture}>+ Idée express</button>
+          {([
+            ['Créer un morceau', onCreate, 'daw-cta'],
+            ['Retoucher avec la crew', () => onGo({ kind: 'beatcrew', view: 'agents', anchor: 'panneau-discussion' }, 'creer')],
+            ['Morceau', () => onGo({ kind: 'beatcrew', view: 'song' }, 'studio')],
+            ['Mix', () => onGo({ kind: 'beatcrew', view: 'mixer' }, 'studio')],
+            ['+ Idée express', onCapture],
+          ] as Array<[string, () => void, string?]>).map(([label, fn, cls]) => (
+            <button key={label} className={cls} onClick={fn}>{label}</button>
+          ))}
         </div>
         <p className="daw-crew-status" role="status">
-          {busy ? (busyLabel || 'La crew travaille…') : '12 agents au repos — prêts à créer.'}
+          {busy ? (busyLabel || 'La crew travaille…') : `${Object.keys(CREW).length} agents au repos — prêts à créer.`}
           {' '}<button className="daw-link" onClick={() => onGo({ kind: 'beatcrew', view: 'agents' }, 'creer')}>Ouvrir Créer</button>
         </p>
         <ul className="daw-agents daw-agents-compact" aria-label="La crew">
           {Object.values(CREW).map((a) => (
             <li key={a.id}>
               <button className="daw-agent" title={`${a.name} — ${a.role}`}
+                aria-label={`${a.name} — ${a.role} : ouvrir Créer`}
                 onClick={() => onGo({ kind: 'beatcrew', view: 'agents' }, 'creer')}>
                 <span className="daw-avatar" style={{ background: a.color }} aria-hidden="true">{a.name.slice(0, 2).toUpperCase()}</span>
                 <span className="daw-agent-name">{a.name}</span>
@@ -233,6 +284,8 @@ export function DawHome({ sessionReady, onGo, onCreate, onCapture, onPickBluepri
         </div>
         {recents === null ? (
           <p className="daw-empty" role="status">Lecture des projets locaux…</p>
+        ) : recents.length === 0 && recentsError ? (
+          <p className="daw-empty" role="alert">Lecture des projets locaux impossible pour l’instant — tes projets ne sont pas perdus. <button className="daw-link" onClick={() => { setRecents(null); setReload((n) => n + 1); }}>Réessayer</button></p>
         ) : recents.length === 0 ? (
           <p className="daw-empty">Aucun projet sauvegardé pour l’instant : ton projet en cours apparaîtra ici après sa première sauvegarde locale.</p>
         ) : (
@@ -243,7 +296,7 @@ export function DawHome({ sessionReady, onGo, onCreate, onCapture, onPickBluepri
                   ? onGo({ kind: 'beatcrew', view: 'song' }, 'studio')
                   : onOpenRecent(r.id))}>
                   <span className="daw-recent-name">{r.name}{r.id === project.id ? ' · En cours' : ''}</span>
-                  <small>{r.bpm} BPM{r.genre ? ` · ${r.genre}` : ''} · {relativeDay(r.updatedAt)}</small>
+                  <small>{r.freeLabel ? `${r.freeLabel} · ` : ''}{Number.isFinite(r.bpm) && r.bpm > 0 ? `${Math.round(r.bpm)} BPM · ` : ''}{relativeDay(r.updatedAt)}</small>
                 </button>
               </li>
             ))}
@@ -282,8 +335,12 @@ export function DawHome({ sessionReady, onGo, onCreate, onCapture, onPickBluepri
       <details className="daw-panel daw-fold">
         <summary>Appris de toi et raccourcis</summary>
         {learned?.length
-          ? <ul>{learned.slice(0, 4).map((line) => <li key={line}>{line}</li>)}</ul>
-          : <p role="status">{learned === null ? 'Lecture de tes verdicts…' : 'Récap illisible : Plus → Réglages de l’app → Tes goûts.'}</p>}
+          ? <ul>{learned.slice(0, 4).map((line, i) => <li key={`${i}-${line}`}>{line}</li>)}</ul>
+          : <p role="status">{learned === null
+            ? 'Lecture de tes verdicts…'
+            : learnedError
+              ? 'Récap illisible pour l’instant : Plus → Réglages de l’app → Tes goûts.'
+              : 'Rien appris pour l’instant : garde ou jette un morceau, les agents retiendront tes verdicts.'}</p>}
         <button className="daw-link" onClick={() => onGo({ kind: 'beatcrew', view: 'settings', anchor: 'panneau-gouts' }, 'plus')}>
           Tes goûts en détail
         </button>
@@ -314,12 +371,10 @@ export function MenuPanel({ captureOpen, onCapture, a11y, onA11y, showHelp, onHe
       <button onClick={onSettings}>Réglages de l’app</button>
       <fieldset className="unified-menu-a11y">
         <legend>Accessibilité</legend>
-        <label><input type="checkbox" checked={Boolean(a11y.large)}
-          onChange={(e) => onA11y({ ...a11y, large: e.target.checked })} /> Texte agrandi</label>
-        <label><input type="checkbox" checked={Boolean(a11y.motion)}
-          onChange={(e) => onA11y({ ...a11y, motion: e.target.checked })} /> Réduire animations</label>
-        <label><input type="checkbox" checked={Boolean(a11y.contrast)}
-          onChange={(e) => onA11y({ ...a11y, contrast: e.target.checked })} /> Contraste renforcé</label>
+        {A11Y_OPTIONS.map(([key, label]) => (
+            <label key={key}><input type="checkbox" checked={Boolean(a11y[key])}
+              onChange={(e) => onA11y({ ...a11y, [key]: e.target.checked })} /> {label}</label>
+          ))}
       </fieldset>
       <button aria-expanded={showHelp} onClick={onHelp}>Aide</button>
       <p className="unified-menu-local">Local-first : fonctionne hors ligne, cloud seulement en renfort consenti.</p>
@@ -359,7 +414,9 @@ export function TabList({ tab, current, sessionReady, onGo }: {
           onChange={(e) => setFilter(e.target.value)} />
       </div>
       {groups.length === 0 && (
-        <p className="tab-list-empty" role="status">Aucun écran pour « {filter.trim()} » dans {tab.label}. Essaie la recherche globale en haut.</p>
+        <p className="tab-list-empty" role="status">Aucun écran pour « {filter.trim()} » dans {tab.label}.{' '}
+          <button type="button" className="daw-link" onClick={() => setFilter('')}>Effacer le filtre</button>
+          {' '}ou essaie la recherche globale en haut.</p>
       )}
       {groups.map((g) => (
         <section key={g.label} className="tab-group" aria-label={g.label}>
@@ -372,10 +429,13 @@ export function TabList({ tab, current, sessionReady, onGo }: {
                   <button className={on ? 'on' : ''}
                     aria-current={on ? 'page' : undefined}
                     disabled={!sessionReady && e.surface.kind === 'beatcrew'}
+                    title={!sessionReady && e.surface.kind === 'beatcrew' ? 'Restauration du dernier projet en cours…' : undefined}
                     onClick={() => onGo(e.surface, tab.id)}>
                     <span className="tab-row-text">
                       <span className="tab-row-label">{e.label}</span>
-                      <small>{e.sub}</small>
+                      {/* Raison visible, pas seulement en title (invisible au tactile) */}
+                      <small>{!sessionReady && e.surface.kind === 'beatcrew'
+                        ? 'Restauration du dernier projet en cours…' : e.sub}</small>
                     </span>
                     <span className="tab-row-chevron" aria-hidden="true">›</span>
                   </button>
@@ -386,5 +446,70 @@ export function TabList({ tab, current, sessionReady, onGo }: {
         </section>
       ))}
     </div>
+  );
+}
+
+/**
+ * Aide + onboarding (lot fiab2) : sortis du chunk d'entrée vers ce
+ * chunk chrome déjà chargé au premier rendu — le premier écran ne
+ * paie plus ~4 Ko de texte conditionnel. Contenu inchangé.
+ */
+export function HelpPanel({ onClose }: { onClose: () => void }) {
+  return (
+    <section className="unified-help" aria-label="Aide rapide">
+      <h2>Aide rapide</h2>
+      <ul>
+        <li className="unified-help-touch"><strong>Au doigt</strong> : 5 onglets en bas : Écouter (lecteur, garder/retoucher/jeter), Créer (brief + discussion crew), Studio, Bibliothèque, Plus (sorties, appareils, réglages). Chaque onglet ouvre une liste groupée ou son écran ; re-tape l’onglet actif pour sa liste. Recherche en haut, « ⋯ » pour l’idée express, les réglages et l’accessibilité.</li>
+        <li className="unified-help-keys"><strong>Ctrl+K</strong> : recherche globale (↑/↓ + Entrée pour ouvrir). <strong>Alt+I</strong> : capture express d’idée. <strong>Alt+1…5</strong> : changer d’onglet. <strong>Échap</strong> : fermer recherche/aide/capture.</li>
+        <li className="unified-help-keys"><strong>Dans le Studio</strong> : Espace = lecture/pause, Ctrl+Z / Ctrl+Shift+Z = annuler/rétablir le projet. <strong>Dans CrewOS</strong> : Ctrl+Z = annuler la dernière action du workspace.</li>
+        <li><strong>Zéro geste</strong> : ouvre l’app, la crew a déjà créé un morceau complet toute seule (composition, effets, mix, mastering). Écoute-le dans Écouter, garde-le, retouche-le ou jette-le. Pause auto à tout moment, réglage dans Plus → Réglages de l’app.</li>
+        <li><strong>Créer</strong> : brief, discussion crew, album, fusion, radio, agents et cerveau.</li>
+        <li><strong>Studio</strong> : séquenceur, piano roll, pads, sampler, morceau, mix et effets (auto, assisté ou manuel ; tes verrous ne sont jamais écrasés).</li>
+        <li><strong>Bibliothèque → Voix et tags</strong> : voix originales, micro, découpe et droits.</li>
+        <li><strong>Plus</strong> : sorties et droits, modèles et appareils (PC + téléphones même réseau), réglages et sauvegardes.</li>
+      </ul>
+      <h3>Où trouver quoi</h3>
+      <ul>
+        <li><strong>Un son</strong> : Bibliothèque → Samples. <strong>Une voix</strong> : Bibliothèque → Voix et tags.</li>
+        <li><strong>Publier</strong> : Plus → Préparer une sortie, puis Droits et licences.</li>
+        <li><strong>Ton goût</strong> : Bibliothèque → Ton goût Spotify.</li>
+        <li><strong>Sauvegarder</strong> : Plus → Sauvegardes, ou Écouter → Projet et exports.</li>
+        <li><strong>Discussion crew</strong> : Créer → Discussion avec la crew. <strong>Album, fusion, radio</strong> : Créer. <strong>Relais, scellée, sortie pro</strong> : Plus. Ou Ctrl+K.</li>
+      </ul>
+      <button type="button" onClick={onClose}>Fermer l’aide</button>
+    </section>
+  );
+}
+
+export function OnboardingPanel({ onCreate, onCapture, onStudio, onDismiss }: {
+  onCreate: () => void;
+  onCapture: () => void;
+  onStudio: () => void;
+  onDismiss: () => void;
+}) {
+  const steps: Array<[string, string]> = [
+    ['1 · Ouvre', 'l’app : la crew crée un morceau complet toute seule (composition, effets, mix, mastering).'],
+    ['2 · Écoute', 'depuis la bannière 🤖, puis garde, retouche ou jette.'],
+    ['3 · Exporte', 'en WAV/MP3 quand il te plaît — ou décris ton propre morceau dans Créer.'],
+  ];
+  const actions: Array<[string, () => void]> = [
+    ['Créer mon premier morceau', onCreate],
+    ['Capturer une idée', onCapture],
+    ['Ouvrir le studio', onStudio],
+    ['J’ai compris', onDismiss],
+  ];
+  return (
+    <section className="unified-onboarding" aria-label="Bienvenue">
+      <div>
+        <h2>Bienvenue dans ton studio fusionné</h2>
+        <p>La crew autonome est activée par défaut : les agents créent seuls, tu gardes toujours la main sur les effets verrouillés, les droits et les publications.</p>
+        <ol className="unified-onboarding-steps">
+          {steps.map(([head, rest]) => <li key={head}><strong>{head}</strong> {rest}</li>)}
+        </ol>
+      </div>
+      <div className="unified-onboarding-actions">
+        {actions.map(([label, fn]) => <button key={label} type="button" onClick={fn}>{label}</button>)}
+      </div>
+    </section>
   );
 }
