@@ -197,8 +197,8 @@ export const CONTENT_PACKS: ContentPack[] = [
     sourceUrl: 'https://github.com/freepats/spanish-classical-guitar',
     fileName: 'spanish-classical-guitar.zip',
     format: 'sfz',
-    sizeBytes: 5_400_000,
-    sizeApprox: true,
+    sizeBytes: 5_373_338,
+    sizeApprox: false,
     licence: 'CC0',
     attribution: 'FreePats — Spanish Classical Guitar (Roberto), CC0',
     source: 'github.com/freepats/spanish-classical-guitar (commit épinglé, automatique fichier par fichier)',
@@ -207,6 +207,58 @@ export const CONTENT_PACKS: ContentPack[] = [
     playableNow: true,
     blockedReason: AUTO_GITHUB,
     gmHint: { program: 24, label: 'guitare nylon Spanish Classical' },
+  },
+  {
+    // Piano droit enregistré réel, petit (~33 Mo) : la famille piano
+    // modélisée était la plus clone du catalogue (0,66 de corrélation
+    // entre prises avant lot inst7) et le Salamander (~707 Mio)
+    // n'arrive qu'en Monde — avant lui, seul le piano SF3 couvrait.
+    // FreePats Upright Piano KW v2022-02-21 : Kawai droit enregistré
+    // au Zoom H1 dans un salon, 2 couches de vélocité, tessiture
+    // 21-108, boucles graves. LICENSE CC0 1.0 et README relus à la
+    // source le 2026-12-18 au commit épinglé (tête du dépôt),
+    // taille mesurée à l'arbre GitHub filtré : 32 878 894 o.
+    // Honnête : un vrai piano droit de salon, pas un queue de studio.
+    id: 'freepats-upright-piano-kw',
+    name: 'FreePats Upright Piano KW (piano droit Kawai enregistré CC0)',
+    tier: 'essentiel',
+    url: null,
+    sourceUrl: 'https://github.com/freepats/upright-piano-KW',
+    fileName: 'upright-piano-KW.zip',
+    format: 'sfz',
+    sizeBytes: 32_878_894,
+    sizeApprox: false,
+    licence: 'CC0',
+    attribution: 'FreePats — Upright Piano KW (Gonzalo & Roberto), CC0',
+    source: 'github.com/freepats/upright-piano-KW (commit épinglé, automatique fichier par fichier)',
+    autoGithub: { repo: 'freepats/upright-piano-KW', ref: '570f6c60ed2eff67accad3b85d5b452e57a3ad28' },
+    description: 'Vrai piano droit Kawai enregistré CC0 (~33 Mo, 2 couches de vélocité, tessiture complète) : il couvre la famille piano dès l’Essentiel, avant le Salamander du palier Monde. Enregistrement de salon assumé.',
+    playableNow: true,
+    blockedReason: AUTO_GITHUB,
+  },
+  {
+    // Accordéon bouton enregistré réel, minuscule (~4,5 Mo) :
+    // FreePats Button Accordion HN v2024-03-21, Hohner enregistré
+    // par Jeff Stauffer, 1 couche, boucles + bruits de relâchement,
+    // tessiture étirée 0-127. LICENSE CC0 1.0 et README relus à la
+    // source le 2026-12-18 au commit épinglé, taille mesurée à
+    // l'arbre filtré : 4 470 533 o.
+    id: 'freepats-button-accordion-hn',
+    name: 'FreePats Button Accordion HN (accordéon Hohner enregistré CC0)',
+    tier: 'essentiel',
+    url: null,
+    sourceUrl: 'https://github.com/freepats/button-accordion-HN',
+    fileName: 'button-accordion-HN.zip',
+    format: 'sfz',
+    sizeBytes: 4_470_533,
+    sizeApprox: false,
+    licence: 'CC0',
+    attribution: 'FreePats — Button Accordion HN (Jeff Stauffer / michael02022), CC0',
+    source: 'github.com/freepats/button-accordion-HN (commit épinglé, automatique fichier par fichier)',
+    autoGithub: { repo: 'freepats/button-accordion-HN', ref: 'd70d16456fd99305d1c24c612b205ab38846eb0f' },
+    description: 'Vrai accordéon bouton Hohner enregistré CC0 (~4,5 Mo, boucles et relâchements) : quasi gratuit, il arrive en Essentiel juste après la guitare nylon.',
+    playableNow: true,
+    blockedReason: AUTO_GITHUB,
   },
   {
     // Suite lames VCSL (lot inst4) : mbiras/nyunga, glockenspiel,
@@ -272,6 +324,10 @@ export const CONTENT_PACKS: ContentPack[] = [
     attribution: 'Alexander Holm — Salamander Grand Piano V3, CC BY 3.0 (mapping SFZ : kinwie, sfzinstruments)',
     source: 'github.com/sfzinstruments/SalamanderGrandPiano (commit épinglé, automatique fichier par fichier)',
     autoGithub: { repo: 'sfzinstruments/SalamanderGrandPiano', ref: '3382bf9496bba2486f5ab0de55a264d1dfc38404' },
+    // Piano connu du catalogue (lot pcfix) : programme 0 garanti même
+    // si le nom du .sfz ne dit pas « piano » — sinon le finder
+    // préférait le SF3 et le pack installé ne jouait jamais.
+    gmHint: { program: 0, label: 'piano Salamander Grand Piano' },
     description: 'Vrai piano à queue multisample (tierces mineures, 16 couches de vélocité, releases de résonance/martelets exclus de l’attaque par le lecteur). Téléchargé automatiquement avant les gros packs : le piano enregistré remplace la synthèse dès ~700 Mo, sans attendre les ~6 Go de VCSL.',
     playableNow: true,
     blockedReason: AUTO_GITHUB,
@@ -346,18 +402,21 @@ export const CONTENT_PACKS: ContentPack[] = [
     sourceUrl: 'https://karoryfer.com',
     fileName: 'karoryfer.zip',
     format: 'sfz',
-    // forfait prudent (lot inst5) pour les 3 seuls kits non mesurés
-    // (Swirly Drums, Frankensnare, Black and Blue Basses, sizeBytes 0
-    // dans auto.ts faute de mesure d'arbre) — pas une mesure, et les
-    // kits déjà comptés (cœur Monde, compléments mesurés) ne sont
-    // pas recomptés ici
-    sizeBytes: 3_200_000_000,
-    sizeApprox: true,
-    installedBytes: 3_200_000_000,
+    // Swirly Drums (1 821 419 720 o) et Frankensnare (359 077 429 o)
+    // mesurés à l'arbre GitHub épinglé le 2026-12-18 (lot inst6,
+    // licences CC0 1.0 relues dans le fichier license de chaque
+    // dépôt) ; Black and Blue Basses mesuré le même jour au lot
+    // inst7 quand le quota API l'a permis : 1 124 158 166 o gardés
+    // par le filtre du téléchargeur (le forfait prudent de 1 Go du
+    // lot inst6 sous-estimait de ~124 Mo). Les kits déjà comptés
+    // (cœur Monde, compléments mesurés) ne sont pas recomptés ici.
+    sizeBytes: 1_821_419_720 + 359_077_429 + 1_124_158_166,
+    sizeApprox: false,
+    installedBytes: 1_821_419_720 + 359_077_429 + 1_124_158_166,
     licence: 'CC0',
     attribution: 'Karoryfer Samples — CC0 (releases à partir du 2022-11-04 uniquement)',
     source: 'github.com/sfzinstruments (kits Karoryfer CC0, automatique kit par kit) / karoryfer.com',
-    description: 'Kits et basses enregistrés CC0 non encore mesurés à l’arbre GitHub (Swirly Drums, Frankensnare, Black and Blue Basses) : forfait de taille prudent, pas une mesure. Les autres kits Karoryfer sont comptés séparément, sans double comptage. Téléchargés automatiquement kit par kit depuis leurs dépôts sfzinstruments officiels.',
+    description: 'Kits et basses enregistrés CC0 : Swirly Drums (~1,82 Go), Frankensnare (~359 Mo) et Black and Blue Basses (~1,12 Go) mesurés à l’arbre GitHub épinglé. Les autres kits Karoryfer sont comptés séparément, sans double comptage. Téléchargés automatiquement kit par kit depuis leurs dépôts sfzinstruments officiels.',
     playableNow: true,
     blockedReason: AUTO_GITHUB,
   },
@@ -380,7 +439,7 @@ export const CONTENT_PACKS: ContentPack[] = [
 ];
 
 export const TIER_LABELS: Record<PackTier, { label: string; note: string }> = {
-  essentiel: { label: 'Essentiel', note: 'Téléchargé automatiquement à l’ouverture : MuseScore General SF3 (~40 Mo, toutes les familles GM enregistrées), guitare nylon FreePats (~5 Mo, CC0), e-pianos Greg Sullivan (~19 Mo, Wurlitzer/CP80/Pianet CC BY 3.0), steelpan jSteelDrum (~39 Mo, domaine public), lames VCSL marimba/kalimba/xylophone/balafon (~120 Mo) et mbira/glockenspiel/vibraphone/tubular (~266 Mo, CC0) + modèle e5. Le son enregistré remplace déjà la synthèse partout où un programme GM existe.' },
+  essentiel: { label: 'Essentiel', note: 'Téléchargé automatiquement à l’ouverture : MuseScore General SF3 (~40 Mo, toutes les familles GM enregistrées), guitare nylon FreePats (~5 Mo, CC0), accordéon Hohner FreePats (~4,5 Mo, CC0), piano droit Kawai FreePats (~33 Mo, CC0), e-pianos Greg Sullivan (~19 Mo, Wurlitzer/CP80/Pianet CC BY 3.0), steelpan jSteelDrum (~39 Mo, domaine public), lames VCSL marimba/kalimba/xylophone/balafon (~120 Mo) et mbira/glockenspiel/vibraphone/tubular (~266 Mo, CC0) + modèle e5. Le son enregistré remplace déjà la synthèse partout où un programme GM existe.' },
   monde: { label: 'Monde', note: 'Cœur de beat enregistré, dans l’ordre qui corrige le plus le « faux » : piano Salamander (~707 Mio), kit Big Rusty, basses Meatbass/Growlybass, guitare Shinyguitar, violoncelle Karoryfer×bigcat, sax Weresax, guitare électrique Emilyguitar (CC0/CC-BY, automatique fichier par fichier, commits épinglés). ~3,2 Go : les familles les plus exposées arrivent avant les gros packs.' },
   complet: { label: 'Complet', note: 'Monde + kits supplémentaires Karoryfer, Bear Sax baryton, Sneakybass, contrebasse Rubner, War Tuba, kit jazz Virtuosity Drums (CC0) + VCSL (~5 875 Mio, cordes/vents/instruments du monde CC0, inclut l’essentiel de VSCO2 — pas de double comptage). ~15 Go : ton 1 To a la place.' },
 };
@@ -407,6 +466,8 @@ export function tierBytes(tier: PackTier): number {
   const byId = (id: string) => CONTENT_PACKS.find((p) => p.id === id)!;
   const essentiel = installedOf(byId('musescore-general-sf3'))
     + installedOf(byId('freepats-spanish-nylon'))
+    + installedOf(byId('freepats-button-accordion-hn'))
+    + installedOf(byId('freepats-upright-piano-kw'))
     + installedOf(byId('greg-sullivan-epianos'))
     + installedOf(byId('jlearman-steeldrum'))
     + installedOf(byId('vcsl-lames'))

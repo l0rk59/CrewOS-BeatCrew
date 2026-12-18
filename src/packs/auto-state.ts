@@ -2,7 +2,8 @@
 // de la coquille l'importe sans charger le moteur de téléchargement).
 
 export type AutoDownloadPhase =
-  | 'idle' | 'running' | 'paused' | 'waiting-network' | 'done' | 'error' | 'disabled';
+  | 'idle' | 'running' | 'paused' | 'waiting-network' | 'retrying'
+  | 'done' | 'error' | 'disabled';
 
 export interface AutoDownloadState {
   phase: AutoDownloadPhase;
@@ -18,10 +19,53 @@ export interface AutoDownloadState {
   message: string | null;
   /** éléments installés pendant cette session */
   installed: string[];
+  /** échecs de session avec raison, jamais écrasés par la suite (dlfix) */
+  failed?: string[];
+  /** dernier incident dit honnêtement (coupure + reprise annoncée) */
+  notice?: string | null;
+  /** étape réelle de l'élément en cours (lot pcfix) : après 100 %
+   *  téléchargé, l'installation continue (copie, indexation,
+   *  calibration) — la bannière doit la dire, pas rester figée sur
+   *  « Téléchargement 100 % » comme sur la capture PC Salamander. */
+  step?: string | null;
+  /** détail d'étape affichable (fichier x/y, nom court…) */
+  stepDetail?: string | null;
+}
+
+export interface AutoStep { step: string; detail: string | null }
+
+const STEP_LABELS: Record<string, string> = {
+  telechargement: 'Téléchargement',
+  extraction: 'Installation — copie des fichiers',
+  indexation: 'Installation — indexation des instruments',
+  verification: 'Installation — vérification des samples',
+  calibration: 'Installation — calibration des niveaux',
+  installation: 'Installation',
+  termine: 'Terminé',
+};
+
+/**
+ * Traduit un progrès pack/modèle en étape honnête pour la bannière.
+ * Pur et testé (tests/pcfix.test.ts). Sans phase (modèles) =
+ * téléchargement. Le détail ne montre que le nom court du fichier.
+ */
+export function describeAutoStep(p: {
+  phase?: string; current?: string; filesDone?: number; filesTotal?: number;
+}): AutoStep {
+  const step = STEP_LABELS[p.phase ?? 'telechargement'] ?? 'Téléchargement';
+  const short = p.current ? (p.current.split('/').pop() ?? p.current) : null;
+  if (p.filesDone !== undefined && p.filesTotal) {
+    return { step, detail: `fichier ${p.filesDone}/${p.filesTotal}${short ? ` · ${short}` : ''}` };
+  }
+  if (p.filesDone !== undefined && p.phase && p.phase !== 'telechargement') {
+    return { step, detail: `fichier ${p.filesDone}${short ? ` · ${short}` : ''}` };
+  }
+  if (p.phase && p.phase !== 'telechargement' && short) return { step, detail: short };
+  return { step, detail: null };
 }
 
 const initial: AutoDownloadState = {
-  phase: 'idle', current: null, received: 0, total: null, queue: [], message: null, installed: [],
+  phase: 'idle', current: null, received: 0, total: null, queue: [], message: null, installed: [], failed: [], notice: null, step: null, stepDetail: null,
 };
 
 let state: AutoDownloadState = initial;

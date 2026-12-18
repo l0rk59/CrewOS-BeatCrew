@@ -5,6 +5,7 @@
 // fichier depuis leurs dépôts GitHub officiels (CORS-ok) ; l'import
 // guidé reste en secours pour ce qui n'a pas de source automatique.
 import { useEffect, useRef, useState } from 'react';
+import { errorFr } from '../core/util';
 import { useStore } from '../state/store';
 import { banks } from '../audio/banks';
 import { useBanks } from '../ui/hooks';
@@ -109,7 +110,7 @@ export function PacksPanel() {
       toast(
         aborted
           ? 'Import annulé. Rien de partiel n’a été installé ; réimporter le même fichier reprend proprement.'
-          : `Import impossible : ${e instanceof Error ? e.message : String(e)}`,
+          : `Import impossible : ${errorFr(e)}`,
         'error',
       );
       setRetryFiles(aborted ? null : files);
@@ -133,7 +134,7 @@ export function PacksPanel() {
       );
     } catch (e) {
       const aborted = e instanceof DOMException && e.name === 'AbortError';
-      toast(aborted ? 'Recalibration annulée, niveaux inchangés.' : `Recalibration impossible : ${e instanceof Error ? e.message : String(e)}`, 'error');
+      toast(aborted ? 'Recalibration annulée, niveaux inchangés.' : `Recalibration impossible : ${errorFr(e)}`, 'error');
     } finally {
       setBusyId(null);
       abortRef.current = null;
@@ -152,7 +153,7 @@ export function PacksPanel() {
       });
       toast(`${pack.name} retiré de cet appareil.`);
     } catch (e) {
-      toast(`Retrait impossible : ${e instanceof Error ? e.message : String(e)}`, 'error');
+      toast(`Retrait impossible : ${errorFr(e)}`, 'error');
     } finally {
       setBusyId(null);
     }
@@ -204,8 +205,11 @@ export function PacksPanel() {
         </label>
         <span className="small muted" role="status">
           État : {autoState.phase === 'running' && autoState.current
-            ? `téléchargement de ${autoState.current}${autoState.total ? ` (${fmt(autoState.received)} / ${fmt(autoState.total)})` : ''}`
+            ? `téléchargement de ${autoState.current}${autoState.total ? ` (${fmt(autoState.received)} / ${fmt(autoState.total)})` : ''}${autoState.notice ? ` — ${autoState.notice}` : ''}`
             : autoState.message ?? 'en attente de la prochaine ouverture.'}
+          {autoState.failed?.length
+            ? ` Échec(s) avec raison, progression conservée : ${autoState.failed.join(' · ')}`
+            : ''}
         </span>
         <div className="row wrap" style={{ gap: 8 }}>
           {autoState.phase === 'running' && (
@@ -216,6 +220,9 @@ export function PacksPanel() {
           )}
           {autoState.phase === 'waiting-network' && (
             <button className="btn small accent" onClick={() => void import('./auto').then((m) => m.continueOnMobileData())}>Continuer quand même (données mobiles)</button>
+          )}
+          {(autoState.phase === 'retrying' || autoState.phase === 'error' || autoState.phase === 'idle') && (
+            <button className="btn small accent" onClick={() => void import('./auto').then((m) => m.retryAutoDownloads())}>Reprendre maintenant</button>
           )}
         </div>
       </div>
