@@ -1,4 +1,5 @@
 import { useMemo, useRef, useState } from 'react';
+import { errorFr, frNum } from '../core/util';
 import { useStore as useCrewStore } from '../crewos/core/store';
 import {
   TTS_PROVIDERS, VOICE_ARCHETYPES, buildVoiceExport, chopBySilence,
@@ -55,7 +56,7 @@ export function VoiceSampleLab() {
     // Plafond avant lecture/décodage (aligné import sample) + erreur dite
     // à l'utilisateur plutôt qu'un rejet de promesse silencieux (vague 2).
     if (blob.size > 100 * 1024 * 1024) {
-      setMsg(`« ${name} » est trop lourd : ${(blob.size / 1024 / 1024).toFixed(0)} Mo (maximum 100 Mo). Découpe-le d'abord.`);
+      setMsg(`« ${name} » est trop lourd : ${frNum(blob.size / 1024 / 1024, 1)} Mo (maximum 100 Mo). Découpe-le d'abord.`);
       return;
     }
     const ctx = new AudioContext();
@@ -75,7 +76,7 @@ export function VoiceSampleLab() {
       setAudio(mono);
       setSampleRate(buf.sampleRate);
       setAudioName(name);
-      setMsg(`Audio chargé : ${name} (${buf.duration.toFixed(2)} s). Analyse silence/chops prête.`);
+      setMsg(`Audio chargé : ${name} (${frNum(buf.duration, 2)} s). Analyse silence/chops prête.`);
     } catch {
       setMsg(`« ${name} » : format audio non reconnu ou fichier corrompu.`);
     } finally {
@@ -155,7 +156,7 @@ export function VoiceSampleLab() {
     try {
       await putBlob(id, blob);
     } catch (e) {
-      setMsg(`Export impossible : stockage local indisponible (${e instanceof Error ? e.message : 'erreur inconnue'}). Rien n’a été exporté.`);
+      setMsg(`Export impossible : stockage local indisponible (${errorFr(e)}). Rien n’a été exporté.`);
       return;
     }
     // Le vrai audio entre aussi dans la bibliothèque BeatCrew :
@@ -191,7 +192,7 @@ export function VoiceSampleLab() {
       } as never,
     });
     setMsg(payload.rights.commercialAllowed
-      ? `« ${payload.name} » exportée avec son audio (${(audio.length / sampleRate).toFixed(2)} s) : Samples, pads et séquenceur la jouent, droits au registre.`
+      ? `« ${payload.name} » exportée avec son audio (${frNum(audio.length / sampleRate, 2)} s) : Samples, pads et séquenceur la jouent, droits au registre.`
       : `« ${payload.name} » exportée en local avec son audio, monétisation bloquée : ${payload.rights.blockers.join(' ')}`);
   };
   // section, pas main : le landmark main est celui de la coquille unifiée
@@ -241,10 +242,10 @@ export function VoiceSampleLab() {
             <input type="file" accept="audio/*" onChange={(e) => { const f = e.target.files?.[0]; if (f) void decode(f, f.name); }} />
           </label>
           <button onClick={() => void record()}>{recording ? 'Arrêter l’enregistrement' : 'Enregistrer au micro'}</button>
-          {audio && <p>{audioName} · {(audio.length / sampleRate).toFixed(2)} s · silences détectés {silences} · chops {chops}</p>}
+          {audio && <p>{audioName} · {frNum(audio.length / sampleRate, 2)} s · silences détectés {silences} · chops {chops}</p>}
           <label>Pitch (demi-tons) <input type="range" min={-12} max={12} step={1} value={pitch} onChange={(e) => setPitch(Number(e.target.value))} /> {pitch}</label>
           <label>Formant <input type="range" min={-6} max={6} step={1} value={formant} onChange={(e) => setFormant(Number(e.target.value))} /> {formant}</label>
-          <label>Vitesse <input type="range" min={0.5} max={2} step={0.05} value={speed} onChange={(e) => setSpeed(Number(e.target.value))} /> {speed.toFixed(2)}</label>
+          <label>Vitesse <input type="range" min={0.5} max={2} step={0.05} value={speed} onChange={(e) => setSpeed(Number(e.target.value))} /> {frNum(speed, 2)}</label>
           <label>Émotion <input value={emotion} onChange={(e) => setEmotion(e.target.value)} /></label>
           <label>Effet
             <select value={effect} onChange={(e) => setEffect(e.target.value as VoiceEffect)}>

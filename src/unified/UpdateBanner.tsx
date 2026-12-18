@@ -2,6 +2,7 @@
  * démarrage, proposition en un geste, SHA-256 vérifié avant installation.
  * Sans release publiée, elle ne montre rien (le dit seulement en réglages). */
 import { useEffect, useState } from 'react';
+import { errorFr } from '../core/util';
 import { APP_VERSION, openExternal } from '../platform';
 import {
   checkForUpdate, detectUpdatePlatform, shouldAutoCheckUpdate, verifyArtifact,
@@ -67,7 +68,7 @@ export function UpdateBanner() {
       setMsg('Téléchargement ouvert dans le navigateur (vérifie le SHA-256 du manifeste avant d’installer).');
       setDone(true);
     } catch (e) {
-      setMsg(`Mise à jour impossible : ${e instanceof Error ? e.message : String(e)}`);
+      setMsg(`Mise à jour impossible : ${errorFr(e)}`);
     } finally { setBusy(false); }
   };
 

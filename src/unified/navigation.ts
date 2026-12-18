@@ -38,17 +38,28 @@ const uni = (id: 'voice-lab' | 'plugin-suite'): Surface => ({ kind: 'unified', i
 const s = (label: string, sub: string, surface: Surface, keywords?: string): NavEntry =>
   ({ label, sub, surface, ...(keywords ? { keywords } : {}) });
 
+// Fabriques positionnelles (lot fiab4, marge bundle entrée) : les
+// clés id/label/sub/icon/home/groups/surfaces répétées par onglet et
+// groupe sont factorisées, valeurs prouvées identiques par snapshot
+// JSON avant/après. tab(id, label, sub, icon, home|null, groupes),
+// grp(label, surfaces), s(label, sub, surface, keywords?).
+const tab = (id: string, label: string, sub: string, icon: string,
+  home: Surface | null, groups: NavTab['groups']): NavTab =>
+  ({ id, label, sub, icon, ...(home ? { home } : {}), groups });
+const grp = (label: string, surfaces: NavEntry[]): NavTab['groups'][number] =>
+  ({ label, surfaces });
+
 export const TABS: NavTab[] = [
-  { id: 'ecouter', label: 'Écouter', sub: 'Ton morceau, garder ou jeter', icon: '▶', home: { kind: 'unified', id: 'ecoute' }, groups: [
-    { label: 'Ton projet', surfaces: [
+  tab('ecouter', 'Écouter', 'Ton morceau, garder ou jeter', '▶', { kind: 'unified', id: 'ecoute' }, [
+    grp('Ton projet', [
       s('Projet et exports', 'Projet BeatCrew · WAV, MIDI, sauvegarde', bc('project')),
       s('Mode studio pro', 'Bundle DAW · stems, MIDI, partition MusicXML', bc('project', 'sortie-pro-projet')),
       s('Vue d’ensemble', 'Hub CrewOS · modules et activité', co('hub')),
       s('Pont CrewOS', 'Échanges BeatCrew ↔ CrewOS', bc('crewos')),
-    ] },
-  ] },
-  { id: 'creer', label: 'Créer', sub: 'Brief, crew et discussion', icon: '✦', home: bc('agents'), groups: [
-    { label: 'Créer avec la crew', surfaces: [
+    ]),
+  ]),
+  tab('creer', 'Créer', 'Brief, crew et discussion', '✦', bc('agents'), [
+    grp('Créer avec la crew', [
       s('Créer avec la crew', '12 agents', bc('agents')),
       s('Discussion avec la crew', 'Actions réelles', bc('agents', 'panneau-discussion'), 'chat'),
       s('Genre et sous-genre (avancé)', 'Optionnel · 33 sous-genres, intensité et verrou', bc('agents', 'panneau-sousgenres'), 'sous-genres drill humeur'),
@@ -56,40 +67,40 @@ export const TABS: NavTab[] = [
       s('Fusion de genres (avancé)', 'Optionnel · au curseur', bc('agents', 'panneau-fusion'), 'fusion genres'),
       s('Radio personnelle', 'Flux continu', bc('agents', 'panneau-radio')),
       s('Cours de la crew', 'Leçons du journal', bc('agents', 'panneau-cours'), 'lecon'),
-    ] },
-    { label: 'Agents et cerveau', surfaces: [
+    ]),
+    grp('Agents et cerveau', [
       s('Consulter un agent', 'AgentHub · questions ciblées', co('agenthub')),
       s('Missions autonomes', 'AgentOS · débat et mémoire', co('agentos')),
       s('Cerveau et modèles', 'ModelLab / THE Brain · routage local', co('modellab')),
       s('IA gratuites', 'AI Gateway · local et cloud consenti', co('aigateway')),
       s('Assistant vocal studio', 'VoiceAssistant · commandes', co('voiceassistant')),
       s('Bandmates agents', 'AIBandmates · contre-chant', co('aibandmates')),
-    ] },
-    { label: 'Idées', surfaces: [
+    ]),
+    grp('Idées', [
       s('Capturer une idée', 'IdeaCatcher · idées brutes', co('ideacatcher')),
       s('Notes liées', 'MindCrew · second cerveau', co('mindcrew')),
       s('Versions et snapshots', 'TimeCapsule · revenir en arrière', co('timecapsule')),
       s('Retours collab', 'CollabRoom · retours async', co('collabroom')),
       s('Collaboration à distance', 'RealtimeCollab · async (partiel)', co('realtimecollab')),
-    ] },
-  ] },
-  { id: 'studio', label: 'Studio', sub: 'Composer, mixer, jouer', icon: '▦', groups: [
-    { label: 'Composer', surfaces: [
+    ]),
+  ]),
+  tab('studio', 'Studio', 'Composer, mixer, jouer', '▦', null, [
+    grp('Composer', [
       s('Séquenceur', 'Steps et groove', bc('sequencer')),
       s('Piano roll', 'Notes et accords', bc('pianoroll')),
       s('Pads', 'Jouer au doigt', bc('pads')),
       s('Sampler', 'Découper et rejouer un son', bc('sampler')),
       s('Morceau', 'Sections et arrangement', bc('song')),
-    ] },
-    { label: 'Instruments des agents', surfaces: [
+    ]),
+    grp('Instruments des agents', [
       s('Batterie', 'DrumLab · Kicko programme le projet', co('drumlab')),
       s('Basse', 'BassLab · Subby écrit la basse du projet', co('basslab')),
       s('Mélodie', 'MelodyLab · Mélo compose sur tes accords', co('melodylab')),
       s('Accords', 'ChordForge · Harmo écrit grille et voicings', co('chordforge')),
       s('Arrangement', 'ArrangementMap · sections et énergie', co('arrangementmap')),
       s('Groove et swing', 'GrooveDNA · swing', co('groovedna')),
-    ] },
-    { label: 'Mix et finition', surfaces: [
+    ]),
+    grp('Mix et finition', [
       s('Mixeur', 'Mixeur BeatCrew · niveaux et effets', bc('mixer')),
       s('Contrôle du mix', 'MixCheck · analyse du projet et du rendu', co('mixcheck')),
       s('Santé auditive', 'Dose et pauses', co('hearingguard', 'panneau-sante'), 'oreilles'),
@@ -97,24 +108,24 @@ export const TABS: NavTab[] = [
       s('Signature sonore', 'SignatureLab · calculée depuis ton projet (partiel)', co('signaturelab')),
       s('Caractère vinyle', 'VinylLab · DSP vinyle', co('vinyllab')),
       s('Écoutes simulées', 'ListeningWorlds · simulations', co('listeningworlds')),
-    ] },
-    { label: 'Versions et live', surfaces: [
+    ]),
+    grp('Versions et live', [
       s('Versions et Live', 'A/B aveugle, signature, stems, remix, performance', bc('versions')),
       s('A/B aveugle + série', 'Duel puis série', bc('versions', 'ab-aveugle'), 'rounds'),
       s('Pads live et scènes', 'LivePad · scènes, prise quantifiée', co('livepad'), 'pads scenes performance'),
       s('Jam avec les agents', 'JamRoom · improvisation', co('jamroom'), 'jam improvisation'),
       s('Duel de versions', 'VersionBattle · A/B de versions', co('versionbattle')),
       s('Mode live', 'LiveMode · setlist verrouillée', co('livemode')),
-    ] },
-    { label: 'Outils', surfaces: [
+    ]),
+    grp('Outils', [
       s('Outils MIDI', 'MIDIForge · patterns MIDI', co('midiforge')),
       s('Transitions', 'TransitionLab · risers et impacts', co('transitionlab')),
       s('Textures et drones', 'TextureLab · grains', co('texturelab')),
       s('Référence de structure', 'ReferenceDNA · structure', co('referencedna')),
-    ] },
-  ] },
-  { id: 'bibliotheque', label: 'Bibliothèque', sub: 'Sons, voix, effets, ressources', icon: '▤', groups: [
-    { label: 'Sons', surfaces: [
+    ]),
+  ]),
+  tab('bibliotheque', 'Bibliothèque', 'Sons, voix, effets, ressources', '▤', null, [
+    grp('Sons', [
       s('Samples', 'SampleVault · ta banque de sons', co('samplevault')),
       s('Découper un sample', 'SampleChopLab · slices, timestretch, pitch', co('samplechoplab')),
       s('Recherche de sons', 'SmartSearch · recherche locale', co('smartsearch')),
@@ -123,20 +134,20 @@ export const TABS: NavTab[] = [
       s('Enregistrer le monde', 'FieldRecorder · micro local', co('fieldrecorder')),
       s('Réparer un son', 'RepairLab · normalisation', co('repairlab')),
       s('Archive long terme', 'LegacyVault · archive', co('legacyvault')),
-    ] },
-    { label: 'Voix et effets', surfaces: [
+    ]),
+    grp('Voix et effets', [
       s('Voix et tags', 'Voice Sample Lab · voix originales', uni('voice-lab')),
       s('Effets internes', 'Plugins internes · suite maison', uni('plugin-suite')),
       s('Registre de plugins', 'PluginVault · licences', co('pluginvault')),
-    ] },
-    { label: 'Goûts et ressources', surfaces: [
+    ]),
+    grp('Goûts et ressources', [
       s('Ton goût Spotify', 'TasteBridge · métadonnées autorisées', co('tastebridge')),
       s('Ressources gratuites', 'Resource Hunter · licences claires', co('resourcehunter')),
       s('Styles du monde', 'GenreAtlas · atlas des genres', co('genreatlas')),
-    ] },
-  ] },
-  { id: 'plus', label: 'Plus', sub: 'Sortir, appareils, réglages', icon: '⋯', groups: [
-    { label: 'Sortir', surfaces: [
+    ]),
+  ]),
+  tab('plus', 'Plus', 'Sortir, appareils, réglages', '⋯', null, [
+    grp('Sortir', [
       s('Préparer une sortie', 'ReleaseDeck · checklist de sortie', co('releasedeck')),
       s('Sortie pro', 'Livraison', co('releasedeck', 'panneau-sortie-pro'), 'distributeur'),
       s('Boutique de beats', 'BeatStore · catalogue et licences', co('beatstore')),
@@ -149,8 +160,8 @@ export const TABS: NavTab[] = [
       s('Sync licensing', 'SyncLicensing · pitch local', co('synclicensing')),
       s('Carrière producteur', 'CareerOS · compteurs', co('careeros')),
       s('Audience', 'AudienceLab · stats CSV', co('audiencelab')),
-    ] },
-    { label: 'Appareils et modèles', surfaces: [
+    ]),
+    grp('Appareils et modèles', [
       s('Studio autonome', 'Studio OS BeatCrew · runtime et cluster', bc('studio')),
       s('Modèles audio', 'Modèles locaux sur l’appareil', co('audiomodels')),
       s('Rendu partagé', 'Rendu distribué · local, cluster si appairé (partiel)', co('distributedrender')),
@@ -164,16 +175,16 @@ export const TABS: NavTab[] = [
       s('Contrôle Xiaomi', 'XiaomiControl · pads locaux', co('xiaomicontrol')),
       s('Contrôleurs sur mesure', 'ControllerLab · MIDI Learn', co('controllerlab')),
       s('Open source', 'OpenCrew · manifeste', co('opencrew')),
-    ] },
-    { label: 'Réglages et sauvegardes', surfaces: [
+    ]),
+    grp('Réglages et sauvegardes', [
       s('Réglages de l’app', 'Réglages BeatCrew · audio et clés', bc('settings')),
       s('Téléchargements automatiques', 'Zéro geste', bc('settings', 'panneau-telechargements'), 'packs wifi'),
       s('Sauvegardes', 'BackupMesh · copies chiffrées', co('backupmesh')),
       s('Sauvegarde totale chiffrée', 'Historique + samples + workspace, un fichier AES-GCM', co('syncbridge', 'panneau-sauvegarde-totale')),
       s('Sauvegarde scellée', 'Code de secours', co('syncbridge', 'panneau-scellee')),
       s('Appareil et diagnostics', 'Natif / diagnostics · Android et Windows', co('nativehub')),
-    ] },
-  ] },
+    ]),
+  ]),
 ];
 
 /** Options d'accessibilité de la coquille (source unique : barre PC + menu mobile). */
@@ -257,26 +268,26 @@ export function unifiedSearch(query: string, workspace: WorkspaceState, project:
     const score = scoreHit(hit.label, haystack, tokens);
     if (score >= 0) scored.push({ hit, score, order: order++ });
   };
-  for (const s of workspace.samples) {
-    push({ label: s.name, detail: `Sample · ${s.type}${s.bpm ? ` · ${Math.round(s.bpm)} BPM` : ''}`, surface: co('samplevault'), focusId: s.id },
-      `${s.type} ${s.tags.join(' ')} ${s.musicalKey ?? ''} sample`);
-  }
-  for (const i of workspace.ideas) {
-    push({ label: i.title, detail: `Idée · ${i.status}${i.mood ? ` · ${i.mood}` : ''}`, surface: co('ideacatcher'), focusId: i.id },
-      `${i.description} ${i.mood} ${i.chords} ${i.musicalKey} ${i.status} idee`);
-  }
-  for (const n of workspace.notes) {
-    push({ label: n.title, detail: 'Note MindCrew', surface: co('mindcrew'), focusId: n.id },
-      `${n.body} ${n.tags.join(' ')} note`);
-  }
-  for (const r of workspace.releases) {
-    push({ label: r.title, detail: `Release · ${r.status}`, surface: co('releasedeck'), focusId: r.id },
-      `${r.artist} ${r.status} release`);
-  }
-  for (const t of project.tracks) {
-    push({ label: t.name, detail: `Piste BeatCrew · ${project.name}`, surface: bc('sequencer'), trackId: t.id },
-      `piste ${project.name}`);
-  }
+  // Sources de données en table (lot fiab4, factorisation entrée) :
+  // même ordre, mêmes libellés/détails qu'avant, une seule boucle.
+  const dataHits: Array<[SearchHit, string]> = [
+    ...workspace.samples.map((x): [SearchHit, string] => [
+      { label: x.name, detail: `Sample · ${x.type}${x.bpm ? ` · ${Math.round(x.bpm)} BPM` : ''}`, surface: co('samplevault'), focusId: x.id },
+      `${x.type} ${x.tags.join(' ')} ${x.musicalKey ?? ''} sample`]),
+    ...workspace.ideas.map((x): [SearchHit, string] => [
+      { label: x.title, detail: `Idée · ${x.status}${x.mood ? ` · ${x.mood}` : ''}`, surface: co('ideacatcher'), focusId: x.id },
+      `${x.description} ${x.mood} ${x.chords} ${x.musicalKey} ${x.status} idee`]),
+    ...workspace.notes.map((x): [SearchHit, string] => [
+      { label: x.title, detail: 'Note MindCrew', surface: co('mindcrew'), focusId: x.id },
+      `${x.body} ${x.tags.join(' ')} note`]),
+    ...workspace.releases.map((x): [SearchHit, string] => [
+      { label: x.title, detail: `Release · ${x.status}`, surface: co('releasedeck'), focusId: x.id },
+      `${x.artist} ${x.status} release`]),
+    ...project.tracks.map((x): [SearchHit, string] => [
+      { label: x.name, detail: `Piste BeatCrew · ${project.name}`, surface: bc('sequencer'), trackId: x.id },
+      `piste ${project.name}`]),
+  ];
+  for (const [hit, haystack] of dataHits) push(hit, haystack);
   for (const tab of TABS) {
     push({ label: tab.label, detail: `Onglet · ${tab.sub}`, surface: tab.home ?? tabSurfaces(tab)[0]!.surface, destId: tab.id },
       `onglet section ${tab.sub}`);

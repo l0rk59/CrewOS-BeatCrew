@@ -33,12 +33,12 @@
 .unified-nav button{transition:transform .16s ease,background .16s ease}
 .unified-nav button:active{transform:scale(.97)}
 
-.unified-shell .icon-btn{min-width:24px}
+/* Tactile ≥ 40 (lot fiab4) : 24 px écrasait le min-width:44 scopé CrewOS */
+.unified-shell .icon-btn{min-width:40px;min-height:40px}
 
 .unified-shell input[type="checkbox"],.unified-shell input[type="radio"]{width:24px!important;height:24px!important;flex:none}
-.unified-shell input[type="range"]{min-height:24px;min-width:24px}
 .unified-shell .bubble summary{color:#d7e8dc}
-.unified-shell .fader-wrap input[type="range"]{min-height:0;height:150px;min-width:26px;width:26px}
+.unified-shell .fader-wrap input[type="range"]{min-height:0;height:150px;min-width:40px;width:40px}
 
 /* Capture express, avis transitoire, résultat de recherche actif */
 .unified-capture{margin:.7rem 1rem 0;padding:.8rem 1rem;border:1px solid #2b3247;border-radius:16px;background:#12151f;display:flex;gap:.5rem;align-items:center;flex-wrap:wrap}
