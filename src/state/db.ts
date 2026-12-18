@@ -32,6 +32,14 @@ function open(): Promise<IDBDatabase> {
   if (!dbPromise) {
     const promise = new Promise<IDBDatabase>((resolve, reject) => {
       const req = indexedDB.open(DB_NAME, VERSION);
+      let settled = false;
+      let blockedTimer: ReturnType<typeof setTimeout> | null = null;
+      const settle = (fn: () => void) => {
+        if (settled) return;
+        settled = true;
+        if (blockedTimer) clearTimeout(blockedTimer);
+        fn();
+      };
       req.onupgradeneeded = () => {
         const db = req.result;
         if (!db.objectStoreNames.contains('projects')) db.createObjectStore('projects', { keyPath: 'id' });
@@ -44,10 +52,22 @@ function open(): Promise<IDBDatabase> {
         // Un autre onglet (ou une ancienne version de l'app) tient la base :
         // la demande reste en attente et aboutira dès qu'il la libérera.
         // Le dire, plutôt que de laisser l'utilisateur devant un silence.
+        // Échéance (lot pcfix) : passé 10 s bloqué, on rejette — avant,
+        // la promesse pendait pour toujours et tous les écrans restaient
+        // en « Lecture des projets locaux… » (capture PC). Le prochain
+        // accès réessaiera (promesse rejetée non mise en cache).
         console.warn('IndexedDB bloqué : un autre onglet BeatCrew tient la base de données, en attente de sa libération.');
+        blockedTimer = setTimeout(() => {
+          settle(() => reject(new Error(
+            'Base locale bloquée par une autre fenêtre de l’app : ferme l’autre onglet/fenêtre BeatCrew puis réessaie. Tes projets ne sont pas perdus.',
+          )));
+        }, 10_000);
       };
       req.onsuccess = () => {
         const db = req.result;
+        // Succès tardif après rejet « bloqué » : fermer, ne pas fuiter
+        // une connexion que personne ne tient.
+        if (settled) { db.close(); return; }
         // Un autre onglet veut monter de version : fermer cette connexion
         // pour ne pas le bloquer, le prochain accès rouvrira la base.
         db.onversionchange = () => {
@@ -57,9 +77,9 @@ function open(): Promise<IDBDatabase> {
         db.onclose = () => {
           if (dbPromise === promise) dbPromise = null;
         };
-        resolve(db);
+        settle(() => resolve(db));
       };
-      req.onerror = () => reject(req.error ?? new Error('Ouverture d’IndexedDB impossible'));
+      req.onerror = () => settle(() => reject(req.error ?? new Error('Ouverture d’IndexedDB impossible')));
     });
     dbPromise = promise;
     // Un échec transitoire ne condamne pas la persistance pour toute la

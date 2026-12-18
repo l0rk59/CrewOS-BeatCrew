@@ -47,6 +47,18 @@ export function quarantineRaw(
     const safe = redact ? redact(raw) : raw;
     const truncated = safe.length > MAX_CHARS;
     const kept = truncated ? `${safe.slice(0, MAX_CHARS)}\n…[tronqué, ${safe.length} caractères au total]` : safe;
+    // Déduplication : le même contenu illisible relu à chaque chargement
+    // ne doit pas remplir la quarantaine et éjecter les autres traces
+    // (la réparation partielle au chargement peut ainsi quarantiner
+    // sans spam). Même origine + même contenu conservé = déjà à l'abri.
+    for (const existing of quarantineKeys(storage)) {
+      try {
+        const parsed = JSON.parse(storage.getItem(existing) ?? '{}') as {
+          originKey?: string; raw?: string;
+        };
+        if (parsed.originKey === originKey && parsed.raw === kept) return true;
+      } catch { /* entrée illisible : on continue */ }
+    }
     const key = `${QUARANTINE_PREFIX}${now}.${originKey}`;
     storage.setItem(key, JSON.stringify({ at: now, originKey, reason, truncated, raw: kept }));
     const keys = quarantineKeys(storage);
