@@ -17,6 +17,7 @@ import { NOTE_NAMES_FR, SCALE_LABELS, keyLabel } from '../../core/theory';
 import type { ReferenceTrack, ScaleName } from '../../core/types';
 import { analyseReference, describeReference } from '../../audio/reference';
 import { generateBeat, loadTaste, quickAction, rateBeat, stopCrew } from '../../state/session';
+import { verdictFor } from '../../agents/taste';
 import { chooseAutoBrief } from '../../integration/auto-crew';
 import { useStore } from '../../state/store';
 import { modelInfo } from '../../agents/claude/models';
@@ -55,6 +56,9 @@ const KIND_LABEL: Record<AgentEvent['kind'], string> = {
   warn: 'attention',
   error: 'erreur',
 };
+
+/** Jetons : exact sous 1000 (avant « 0k » pour 400 jetons, lot fiab3). */
+const tokensLabel = (n: number): string => (n < 1000 ? String(Math.round(n)) : `${Math.round(n / 1000)}k`);
 
 const REPORT_REASONS = ['Offensant ou haineux', 'Dangereux ou illégal', 'Faux ou trompeur', 'Autre'];
 
@@ -144,11 +148,14 @@ function PipelineSteps({ log, busy }: { log: AgentEvent[]; busy: boolean }) {
     { label: 'Lecteur + exports prêts', done: !busy && log.some((e) => e.agent === 'producer' && e.kind === 'done') },
   ];
   if (!busy && !steps.some((s) => s.done)) return null;
+  // Une seule étape « en cours » (lot fiab3) : avant, toutes les étapes
+  // non faites portaient … et aria-current, comme si tout tournait à la fois.
+  const current = busy ? steps.findIndex((s) => !s.done) : -1;
   return (
     <ol className="cv-pipeline" aria-label="Pipeline automatique de génération">
-      {steps.map((s) => (
-        <li key={s.label} className={s.done ? 'done' : busy ? 'doing' : ''} aria-current={!s.done && busy ? 'step' : undefined}>
-          {s.done ? '✓ ' : busy ? '… ' : ''}{s.label}
+      {steps.map((s, i) => (
+        <li key={s.label} className={s.done ? 'done' : i === current ? 'doing' : ''} aria-current={i === current ? 'step' : undefined}>
+          {s.done ? '✓ ' : i === current ? '… ' : ''}{s.label}
         </li>
       ))}
     </ol>
@@ -186,6 +193,15 @@ export function AgentsView() {
   const usage = useStore((s) => s.usage);
   const project = useStore((s) => s.project);
   const [rated, setRated] = useState<{ id: string; liked: boolean } | null>(null);
+  // Avis déjà donné sur ce projet (persisté) : le réafficher au lieu
+  // de redemander comme si rien n'avait été appris (ux3). Ajustement
+  // au changement de projet, pas un effet.
+  const [ratedProjectId, setRatedProjectId] = useState('');
+  if (project.id !== ratedProjectId) {
+    setRatedProjectId(project.id);
+    const liked = verdictFor(loadTaste(), project);
+    setRated(liked === undefined ? null : { id: project.id, liked });
+  }
   // Brief prérempli depuis CrewOS : lu une fois au montage, puis consommé.
   const [pending] = useState(() => useStore.getState().pendingBrief);
   useEffect(() => {
@@ -624,7 +640,7 @@ export function AgentsView() {
             busy={busy}
             badge={project.genre ? (
               <span className="cv-project-badge">
-                {project.name} · {GENRES.find((x) => x.id === project.genre)?.name} · {Math.round(project.bpm)} BPM · {keyLabel(project.key)}
+                {project.name} · {project.crew?.free?.label ?? GENRES.find((x) => x.id === project.genre)?.name} · {Math.round(project.bpm)} BPM · {keyLabel(project.key)}
               </span>
             ) : undefined}
           />
@@ -637,10 +653,10 @@ export function AgentsView() {
             <span className="usage">
               {claude
                 ? usage.cost > 0
-                  ? `Claude : ${Math.round((usage.input + usage.cacheRead + usage.cacheWrite) / 1000)}k jetons lus · ${Math.round(usage.output / 1000)}k écrits · ~${usage.cost.toFixed(2)} $ (plafond ${settings.maxCostPerRequestUsd} $/demande)`
-                  : `Claude configuré · plafond ${settings.maxCostPerRequestUsd} $/demande · génération locale d’abord`
+                  ? `Claude : ${tokensLabel(usage.input + usage.cacheRead + usage.cacheWrite)} jetons lus · ${tokensLabel(usage.output)} écrits · ~${usage.cost < 0.01 ? '< 0,01' : usage.cost.toFixed(2).replace('.', ',')} $ (plafond ${String(settings.maxCostPerRequestUsd).replace('.', ',')} $/demande)`
+                  : `Claude configuré · plafond ${String(settings.maxCostPerRequestUsd).replace('.', ',')} $/demande · génération locale d’abord`
                 : gateway
-                  ? `Hybride gratuit : ${settings.aiModel.trim() || 'modèle à configurer'} · politique ${settings.aiPolicy} · budget 0 € · génération locale`
+                  ? `Hybride gratuit : ${settings.aiModel.trim() || 'modèle à configurer'} · politique ${{ hybrid: 'hybride', local: 'locale', cloud: 'cloud', ask: 'demander' }[settings.aiPolicy]} · budget 0 € · génération locale`
                   : 'Équipe locale : 0 €, aucun envoi réseau'}
             </span>
             {log.length > 0 && !busy && <button className="btn small ghost" onClick={() => useStore.getState().clearLog()}>Effacer</button>}
@@ -672,7 +688,7 @@ export function AgentsView() {
             {log.length === 0 && (
               <div className="cv-empty">
                 <b>L’équipe attend ton brief</b>
-                <p>Choisis un style et lance l’équipe : chaque agent te dira ce qu’il fait, en direct.</p>
+                <p>Lance l’équipe quand tu veux — aucun style à choisir, libre par défaut : chaque agent te dira ce qu’il fait, en direct.</p>
                 <p className="small">Ensuite, demande des changements comme à un producteur : « plus de rolls », « 808 qui glisse », « mets-le en Sol mineur »…</p>
               </div>
             )}

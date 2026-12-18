@@ -5,7 +5,7 @@
 import { useEffect, useRef, useState } from 'react';
 import { useStore } from '../../state/store';
 import {
-  crewChatIntent, fallbackCrewReply, isDegenerateText, projectSummary, sanitizeCrewReply, type CrewChatMessage,
+  crewChatIntent, fallbackCrewReply, isDegenerateText, projectSummary, replyContradictsFacts, sanitizeCrewReply, type CrewChatMessage,
 } from '../../integration/crew-chat';
 import { autoDownloadState, subscribeAutoDownloads } from '../../packs/auto-state';
 import { Icon } from '../Icon';
@@ -51,6 +51,8 @@ export function CrewChat() {
   const [draft, setDraft] = useState('');
   const [sending, setSending] = useState(false);
   const [modelLabel, setModelLabel] = useState('modèles…');
+  const [brainLines, setBrainLines] = useState<string[]>([]);
+  const [anticipation, setAnticipation] = useState('');
   const listRef = useRef<HTMLDivElement>(null);
   const locked = busy || sending;
 
@@ -67,8 +69,17 @@ export function CrewChat() {
     }
   };
 
+  const refreshBrain = async () => {
+    try {
+      const session = await import('../../state/session');
+      setBrainLines(session.brainRecap());
+      setAnticipation(session.anticipationStatus().message);
+    } catch { /* récap indisponible : la discussion reste utilisable */ }
+  };
+
   useEffect(() => {
     void refreshModelLabel();
+    void refreshBrain();
     return subscribeAutoDownloads(() => void refreshModelLabel());
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
@@ -93,10 +104,19 @@ export function CrewChat() {
     push(userMessage);
     const intent = crewChatIntent(text);
     try {
+      // Commande mémoire (« je préfère… », « plus jamais de… »,
+      // « oublie… ») : action réelle sur le profil, avant tout routage
+      // créer/changer — « plus jamais de cloches » n'est pas un mix.
+      const session = await import('../../state/session');
+      const memoryLine = session.applyBrainMemoryCommand(text);
+      if (memoryLine) {
+        pushCrew('agents', memoryLine);
+        await refreshBrain();
+        return;
+      }
       if (intent === 'create' || intent === 'change') {
         // Vraie action des agents, pas une réponse qui fait semblant.
-        const { askCrew } = await import('../../state/session');
-        await askCrew(text);
+        await session.askCrew(text);
         const summary = projectSummary(useStore.getState().project);
         pushCrew('agents', intent === 'create'
           ? `Fait par les agents : ${summary}. Écoute, garde, retouche ou jette.`
@@ -108,15 +128,27 @@ export function CrewChat() {
           const reply = await localCrewChat(
             [...messages, userMessage].map((m) => ({ role: m.role, text: m.text })),
             projectSummary(project),
+            {},
+            session.brainChatContext(project),
           );
-          pushCrew('qwen-local', sanitizeCrewReply(reply.text));
+          const clean = sanitizeCrewReply(reply.text);
+          // BPM inventé ≠ faits fournis : repli factuel étiqueté.
+          if (replyContradictsFacts(clean, `${projectSummary(project)} ${session.brainChatContext(project)}`)) {
+            pushCrew('regles-locales', fallbackCrewReply(
+              intent, project, modelLabel, true, session.brainChatContext(project),
+            ));
+          } else {
+            pushCrew('qwen-local', clean);
+          }
         } catch (e) {
           // Modèle absent/en erreur, ou sortie bouclée écartée par la
           // garde : repli factuel étiqueté « règles locales — pas le
           // modèle », jamais la boucle, même partielle.
           const degraded = e instanceof Error && /boucl/.test(e.message);
           await refreshModelLabel();
-          pushCrew('regles-locales', fallbackCrewReply(intent, project, modelLabel, degraded));
+          pushCrew('regles-locales', fallbackCrewReply(
+            intent, project, modelLabel, degraded, session.brainChatContext(project),
+          ));
         }
       }
     } catch (e) {
@@ -125,6 +157,7 @@ export function CrewChat() {
     } finally {
       setSending(false);
       void refreshModelLabel();
+      void refreshBrain();
     }
   };
 
@@ -134,6 +167,29 @@ export function CrewChat() {
       <details className="cv-model-state">
         <summary>État des modèles locaux</summary>
         <p className="small muted" role="status">{modelLabel}</p>
+      </details>
+      <details className="cv-model-state">
+        <summary>Ce que le cerveau retient de toi</summary>
+        {brainLines.map((line) => (
+          <p key={line} className="small muted" style={{ margin: '4px 0' }}>{line}</p>
+        ))}
+        {anticipation && (
+          <p className="small muted" role="status" style={{ margin: '4px 0' }}>{anticipation}</p>
+        )}
+        <div className="row wrap">
+          <button className="chip" onClick={() => {
+            void import('../../state/session').then((session) => {
+              session.cancelAnticipation();
+              void refreshBrain();
+            });
+          }}>
+            Annuler l’anticipation
+          </button>
+          <button className="chip" disabled={locked}
+            onClick={() => void send('oublie le dernier')}>
+            Oublier le dernier épisode
+          </button>
+        </div>
       </details>
       {messages.length === 0 && (
         <div>

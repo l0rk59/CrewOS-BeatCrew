@@ -101,7 +101,7 @@ export function AutoCrewBanner() {
                 disabled={busy}
                 onClick={() => run((m) => m.requestAutoProposal())}
               >
-                Demander un morceau
+                {busy ? 'La crew travaille…' : 'Demander un morceau'}
               </button>
               <button className="btn small ghost" onClick={() => run((m) => m.pauseAutoCrew())}>
                 Pause auto
@@ -128,7 +128,7 @@ export function AutoCrewBanner() {
         {(status === 'ready' || status === 'current') && (
           <button
             className="btn small accent"
-            onClick={() => run((m) => (status === 'ready' ? m.previewAutoProposal() : m.keepAutoProposal(true)))}
+            onClick={() => run((m) => m.previewAutoProposal())}
           >
             ▶ Écouter{status === 'ready' ? ' (aperçu)' : ''}
           </button>
@@ -176,7 +176,7 @@ export function AutoCrewBanner() {
             disabled={busy}
             onClick={() => run((m) => m.requestAutoProposal())}
           >
-            Réessayer
+            {busy ? 'La crew travaille…' : 'Réessayer'}
           </button>
         )}
         {status !== 'preview' && (
