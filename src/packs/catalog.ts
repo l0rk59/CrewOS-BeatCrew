@@ -44,7 +44,27 @@ export interface ContentPack {
    * le dépôt GitHub officiel (CORS-ok via raw.githubusercontent.com).
    * ref = branche SFZ officielle ou commit épinglé.
    */
-  autoGithub?: { repo: string; ref: string };
+  autoGithub?: {
+    repo: string;
+    ref: string;
+    /**
+     * Sous-ensemble du dépôt (préfixes de chemins) : ne télécharger que
+     * ces dossiers/fichiers (+ licence), pas tout le dépôt. Sert à
+     * faire arriver tôt les familles les plus « clones » d'un gros
+     * pack (lames VCSL) sans attendre ses ~6 Go ; le pack complet
+     * reste planifié ensuite et écrase/complète sans doublon de
+     * contenu utile (mêmes presets, verrous manuels préservés).
+     */
+    pathPrefixes?: string[];
+  };
+  /**
+   * Instrument connu du pack (catalogue vérifié) : programme GM à
+   * appliquer aux presets dont le nom ne dit rien (« 1-solo-mono.sfz »
+   * du Bear Sax, « emily_clean.sfz »…). Sans lui, ces presets tombaient
+   * en programme inconnu à faible confiance et les agents ne les
+   * choisissaient jamais : l'enregistré restait inatteignable (lot inst2).
+   */
+  gmHint?: { program: number; bank?: number; label: string };
 }
 
 const AUTO_GITHUB =
@@ -58,13 +78,176 @@ export const CONTENT_PACKS: ContentPack[] = [
     url: 'https://ftp.osuosl.org/pub/musescore/soundfont/MuseScore_General/MuseScore_General.sf3',
     fileName: 'MuseScore_General.sf3',
     format: 'sf3',
-    sizeBytes: 38_000_000,
-    sizeApprox: true,
+    // taille réelle vérifiée (lot inst5) : 39 900 972 o, MIT
+    sizeBytes: 39_900_972,
+    sizeApprox: false,
     licence: 'MIT',
     attribution: 'MuseScore General SoundFont — licence MIT, notice conservée',
     source: 'ftp.osuosl.org (miroir officiel MuseScore)',
     description: '128 instruments General MIDI enregistrés + kits de batterie. Les agents choisissent dedans dès l’installation.',
     playableNow: true,
+  },
+  {
+    // E-pianos enregistrés réels, petits (~19 Mo) : la famille
+    // epiano/wurli modélisée restait la plus « clone » (répétitions
+    // corrélées 0,956 avant lot inst3). Wurlitzer EP200, Yamaha CP80
+    // et Hohner Pianet T échantillonnés par Greg Sullivan, mapping SFZ
+    // kinwie. LICENSE du dépôt relue le 2026-12-18 : CC BY 3.0
+    // (attribution conservée ci-dessous et dans le manifeste).
+    // Commit épinglé = tête du dépôt (2020-08-23).
+    id: 'greg-sullivan-epianos',
+    name: 'Greg Sullivan E-Pianos (Wurlitzer EP200, CP80, Pianet T enregistrés)',
+    tier: 'essentiel',
+    url: null,
+    sourceUrl: 'https://github.com/sfzinstruments/GregSullivan.E-Pianos',
+    fileName: 'GregSullivan.E-Pianos.zip',
+    format: 'sfz',
+    sizeBytes: 19_000_000,
+    sizeApprox: true,
+    licence: 'CC BY 3.0',
+    attribution: 'Greg Sullivan — E-Pianos (Wurlitzer EP200, Yamaha CP80, Hohner Pianet T), CC BY 3.0 (mapping SFZ : kinwie, sfzinstruments)',
+    source: 'github.com/sfzinstruments/GregSullivan.E-Pianos (commit épinglé, automatique fichier par fichier)',
+    autoGithub: { repo: 'sfzinstruments/GregSullivan.E-Pianos', ref: '8c3e581acda3594b553948ff0222d4f84a698376' },
+    description: 'Vrais pianos électriques enregistrés (~19 Mo, couches de vélocité) : ils arrivent juste après le SF3, avant les gros packs — le meilleur rapport anti-« faux » par Mo du catalogue avec le steelpan ci-dessous.',
+    playableNow: true,
+    blockedReason: AUTO_GITHUB,
+    gmHint: { program: 5, label: 'piano électrique Greg Sullivan' },
+  },
+  {
+    // Steelpan enregistré réel (~39 Mo, 5 couches de vélocité, pan
+    // ténor en do fait main à Trinidad, échantillonné par Jeff
+    // Learman). LICENSE relue le 2026-12-18 : Unlicense (domaine
+    // public). Commit épinglé = tête du dépôt ce jour-là.
+    id: 'jlearman-steeldrum',
+    name: 'jSteelDrum (steelpan de Trinidad enregistré, domaine public)',
+    tier: 'essentiel',
+    url: null,
+    sourceUrl: 'https://github.com/jlearman/jlearman.SteelDrum',
+    fileName: 'jlearman.SteelDrum.zip',
+    format: 'sfz',
+    sizeBytes: 39_000_000,
+    sizeApprox: true,
+    licence: 'Unlicense (domaine public)',
+    attribution: 'Jeff Learman — jSteelDrum, Unlicense (domaine public)',
+    source: 'github.com/jlearman/jlearman.SteelDrum (commit épinglé, automatique fichier par fichier)',
+    autoGithub: { repo: 'jlearman/jlearman.SteelDrum', ref: 'c3647b5bf764a3f8230176e5233432db461a42bf' },
+    description: 'Vrai steelpan enregistré (~39 Mo, 5 couches de vélocité) : remplace le modèle steelpan dès le palier Essentiel, sans attendre VCSL.',
+    playableNow: true,
+    blockedReason: AUTO_GITHUB,
+    gmHint: { program: 114, label: 'steelpan jSteelDrum' },
+  },
+  {
+    // Lames/lamelles enregistrées VCSL (lot inst-suite) : marimba,
+    // xylophone (3 maillets), kalimbas Kenya/Tanzania et balafon
+    // (3 maillets) sont les familles modélisées les plus « clones »
+    // en répétition (corrélations > 0,91 mesurées inst3) — mais dans
+    // VCSL complet elles n'arrivaient qu'en dernier, après ~6 Go.
+    // Même dépôt officiel, même commit épinglé et même licence CC0
+    // que le pack vcsl ci-dessous (LICENSE CC0 1.0 relue à la source
+    // le 2026-12-18, arbre vérifié au même commit : chemins
+    // Idiophones/Struck Idiophones/{Marimba,Balafon,Xylophone} et
+    // Idiophones/Plucked Idiophones/Kalimba présents), filtré aux
+    // seuls dossiers de ces 4 familles : ~120 Mo estimés d'après les
+    // tailles d'arbre (marimba ~33 Mo, kalimbas ~44 Mo, xylophone
+    // ~26 Mo, balafon ~11 Mo), téléchargés en Essentiel, avant le
+    // piano. Le VCSL complet reste planifié en Complet ; il
+    // retéléchargera ces fichiers dans son lot (cache de reprise
+    // supprimé après installation), verrous manuels préservés.
+    id: 'vcsl-lames',
+    name: 'VCSL Lames (marimba, kalimba, xylophone, balafon enregistrés CC0)',
+    tier: 'essentiel',
+    url: null,
+    sourceUrl: 'https://github.com/sgossner/VCSL',
+    fileName: 'VCSL-lames.zip',
+    format: 'sfz',
+    sizeBytes: 120_000_000,
+    sizeApprox: true,
+    installedBytes: 120_000_000,
+    licence: 'CC0',
+    attribution: 'Versilian Studios — VCSL (sous-ensemble lames/lamelles), CC0',
+    source: 'github.com/sgossner/VCSL (commit épinglé, automatique fichier par fichier, dossiers lames uniquement)',
+    autoGithub: {
+      repo: 'sgossner/VCSL',
+      ref: 'dfcf4a4918771eee884b96ad4493de82ef84daf6',
+      pathPrefixes: [
+        'Idiophones/Struck Idiophones/Marimba',
+        'Idiophones/Struck Idiophones/Balafon',
+        'Idiophones/Struck Idiophones/Xylophone',
+        'Idiophones/Plucked Idiophones/Kalimba',
+      ],
+    },
+    description: 'Vraies lames/lamelles enregistrées CC0 (~120 Mo) : marimba (3 couches), xylophone et balafon (maillets doux/moyen/dur), kalimbas Kenya et Tanzania (round-robin). Elles remplacent la synthèse marimba/kalimba/xylophone/balafon dès l’Essentiel, sans attendre les ~6 Go de VCSL complet.',
+    playableNow: true,
+    blockedReason: AUTO_GITHUB,
+  },
+  {
+    // Guitare nylon enregistrée réelle, minuscule (~5,4 Mo) : la
+    // famille nylon modélisée sautait en niveau entre prises et
+    // restait sans enregistré avant Shinyguitar (archtop acier,
+    // palier Monde). FreePats Spanish Classical Guitar v2019-06-18,
+    // CC0 : LICENSE (texte CC0 1.0) et README relus à la source le
+    // 2026-12-18, commit épinglé = tête du dépôt (2022-07-23),
+    // 48 samples FLAC, 1 couche de vélocité, conditions
+    // d'enregistrement « far from ideal » dites par l'auteur —
+    // honnête : un vrai nylon imparfait, pas un multisample pro.
+    id: 'freepats-spanish-nylon',
+    name: 'FreePats Spanish Classical Guitar (nylon enregistré CC0)',
+    tier: 'essentiel',
+    url: null,
+    sourceUrl: 'https://github.com/freepats/spanish-classical-guitar',
+    fileName: 'spanish-classical-guitar.zip',
+    format: 'sfz',
+    sizeBytes: 5_400_000,
+    sizeApprox: true,
+    licence: 'CC0',
+    attribution: 'FreePats — Spanish Classical Guitar (Roberto), CC0',
+    source: 'github.com/freepats/spanish-classical-guitar (commit épinglé, automatique fichier par fichier)',
+    autoGithub: { repo: 'freepats/spanish-classical-guitar', ref: '6f4eb1b092acc88f5448cea1a0001bd07b971af8' },
+    description: 'Vraie guitare classique nylon enregistrée CC0 (~5,4 Mo, 48 notes, 1 couche) : elle arrive en Essentiel, avant les e-pianos — le meilleur rapport anti-« faux » par Mo du catalogue. Enregistrement imparfait assumé par FreePats.',
+    playableNow: true,
+    blockedReason: AUTO_GITHUB,
+    gmHint: { program: 24, label: 'guitare nylon Spanish Classical' },
+  },
+  {
+    // Suite lames VCSL (lot inst4) : mbiras/nyunga, glockenspiel,
+    // vibraphone (maillets doux/dur + archet) et tubular bells 1 —
+    // familles modélisées clones (mbira 0,79, glockenspiel 0,76,
+    // gender/vibraphone/tubular 0,62-0,80 avant geste inst4) qui
+    // n'arrivaient qu'avec les ~6 Go de VCSL complet. Pack séparé
+    // de vcsl-lames (déjà installé chez qui l'a reçu : un même id
+    // élargi ne se retéléchargerait jamais). Même dépôt/commit/
+    // licence CC0 que vcsl ; chemins vérifiés à l'arbre épinglé le
+    // 2026-12-18, tailles de dossiers mesurées à la source :
+    // mbiras+nyunga ~83 Mo, glockenspiel ~17 Mo, vibraphone
+    // ~100 Mo, tubular bells 1 ~66 Mo.
+    id: 'vcsl-lames2',
+    name: 'VCSL Lames 2 (mbira, glockenspiel, vibraphone, tubular bells CC0)',
+    tier: 'essentiel',
+    url: null,
+    sourceUrl: 'https://github.com/sgossner/VCSL',
+    fileName: 'VCSL-lames2.zip',
+    format: 'sfz',
+    sizeBytes: 266_000_000,
+    sizeApprox: true,
+    installedBytes: 266_000_000,
+    licence: 'CC0',
+    attribution: 'Versilian Studios — VCSL (sous-ensemble mbira/glockenspiel/vibraphone/tubular), CC0',
+    source: 'github.com/sgossner/VCSL (commit épinglé, automatique fichier par fichier, dossiers ciblés uniquement)',
+    autoGithub: {
+      repo: 'sgossner/VCSL',
+      ref: 'dfcf4a4918771eee884b96ad4493de82ef84daf6',
+      pathPrefixes: [
+        'Idiophones/Plucked Idiophones/Mbira Mavembe (Gandanga), Zimbabwe, Low G',
+        'Idiophones/Plucked Idiophones/Mbira dzaVadzimu Nyamaropa, Zimbabwe, Low B',
+        'Idiophones/Plucked Idiophones/Nyunga Nyunga, Mozambique, Low F',
+        'Idiophones/Struck Idiophones/Glockenspiel',
+        'Idiophones/Struck Idiophones/Vibraphone',
+        'Idiophones/Struck Idiophones/Tubular Bells 1',
+      ],
+    },
+    description: 'Vraies mbiras (Mavembe, dzaVadzimu, nyunga nyunga), glockenspiel, vibraphone (maillets doux/dur, archet) et tubular bells enregistrés CC0 (~266 Mo) : ils remplacent la synthèse de ces familles dès l’Essentiel, sans attendre VCSL complet.',
+    playableNow: true,
+    blockedReason: AUTO_GITHUB,
   },
   {
     // Piano d'abord : c'est la famille la plus exposée au « faux
@@ -107,7 +290,10 @@ export const CONTENT_PACKS: ContentPack[] = [
     licence: 'CC0',
     attribution: 'Versilian Studios — VSCO 2 CE, CC0',
     source: 'github.com/sgossner/VSCO-2-CE branche SFZ (automatique) / versilian-studios.com',
-    autoGithub: { repo: 'sgossner/VSCO-2-CE', ref: 'SFZ' },
+    // commit épinglé le 2026-12-18 (tête de la branche SFZ ce jour-là,
+    // LICENSE CC0 relue à la source) : une branche mobile pouvait
+    // changer contenu/licence sans qu'on le voie
+    autoGithub: { repo: 'sgossner/VSCO-2-CE', ref: '6dd651d55dde97fd4028699be9d4481f26917891' },
     description: 'Orchestre complet CC0 (~2,5 Go de zip, ~3 Go installé, SFZ+WAV). Lecteur SFZ réel : cordes, cuivres, bois enregistrés, articulations sustain par défaut pour les agents.',
     playableNow: true,
     blockedReason: AUTO_GITHUB,
@@ -127,7 +313,9 @@ export const CONTENT_PACKS: ContentPack[] = [
     licence: 'CC0',
     attribution: 'Versilian Studios — VCSL, CC0 (inclut l’essentiel de VSCO2 : ne pas additionner les deux)',
     source: 'github.com/sgossner/VCSL branche sfz (automatique fichier par fichier)',
-    autoGithub: { repo: 'sgossner/VCSL', ref: 'sfz' },
+    // commit épinglé le 2026-12-18 (tête de la branche sfz ce jour-là,
+    // LICENSE CC0 1.0 relue à la source)
+    autoGithub: { repo: 'sgossner/VCSL', ref: 'dfcf4a4918771eee884b96ad4493de82ef84daf6' },
     description: 'Instruments du monde et percussions CC0 (~5 875 Mio, SFZ+WAV). Inclut l’essentiel de VSCO2 : VCSL seul suffit, VSCO2 n’est pas retéléchargé. Arrive après le cœur de beat (piano/kit/basses/guitare) : ses ~6 Go ne doivent pas retarder ce qui corrige le plus le « faux ».',
     playableNow: true,
     blockedReason: AUTO_GITHUB,
@@ -158,14 +346,18 @@ export const CONTENT_PACKS: ContentPack[] = [
     sourceUrl: 'https://karoryfer.com',
     fileName: 'karoryfer.zip',
     format: 'sfz',
-    // reste des kits après le cœur compté en Monde (approché)
+    // forfait prudent (lot inst5) pour les 3 seuls kits non mesurés
+    // (Swirly Drums, Frankensnare, Black and Blue Basses, sizeBytes 0
+    // dans auto.ts faute de mesure d'arbre) — pas une mesure, et les
+    // kits déjà comptés (cœur Monde, compléments mesurés) ne sont
+    // pas recomptés ici
     sizeBytes: 3_200_000_000,
     sizeApprox: true,
     installedBytes: 3_200_000_000,
     licence: 'CC0',
     attribution: 'Karoryfer Samples — CC0 (releases à partir du 2022-11-04 uniquement)',
     source: 'github.com/sfzinstruments (kits Karoryfer CC0, automatique kit par kit) / karoryfer.com',
-    description: 'Kits et basses enregistrés CC0 (Swirly Drums, Frankensnare, Meatbass, Growlybass, Shinyguitar, Black and Blue Basses…), téléchargés automatiquement kit par kit depuis leurs dépôts sfzinstruments officiels. Ils s’additionnent dans la banque des agents.',
+    description: 'Kits et basses enregistrés CC0 non encore mesurés à l’arbre GitHub (Swirly Drums, Frankensnare, Black and Blue Basses) : forfait de taille prudent, pas une mesure. Les autres kits Karoryfer sont comptés séparément, sans double comptage. Téléchargés automatiquement kit par kit depuis leurs dépôts sfzinstruments officiels.',
     playableNow: true,
     blockedReason: AUTO_GITHUB,
   },
@@ -188,9 +380,9 @@ export const CONTENT_PACKS: ContentPack[] = [
 ];
 
 export const TIER_LABELS: Record<PackTier, { label: string; note: string }> = {
-  essentiel: { label: 'Essentiel', note: 'Téléchargé automatiquement à l’ouverture : MuseScore General SF3 (~38 Mo, toutes les familles GM enregistrées) + modèle e5. Le son enregistré remplace déjà la synthèse partout où un programme GM existe.' },
-  monde: { label: 'Monde', note: 'Cœur de beat enregistré, dans l’ordre qui corrige le plus le « faux » : piano Salamander (~707 Mio), kit Big Rusty, basses Meatbass/Growlybass, guitare Shinyguitar (CC0/CC-BY, automatique fichier par fichier). ~2,3 Go : les familles les plus exposées arrivent avant les gros packs.' },
-  complet: { label: 'Complet', note: 'Monde + kits supplémentaires Karoryfer + VCSL (~5 875 Mio, cordes/vents/instruments du monde CC0, inclut l’essentiel de VSCO2 — pas de double comptage). ~12 Go : ton 1 To a la place.' },
+  essentiel: { label: 'Essentiel', note: 'Téléchargé automatiquement à l’ouverture : MuseScore General SF3 (~40 Mo, toutes les familles GM enregistrées), guitare nylon FreePats (~5 Mo, CC0), e-pianos Greg Sullivan (~19 Mo, Wurlitzer/CP80/Pianet CC BY 3.0), steelpan jSteelDrum (~39 Mo, domaine public), lames VCSL marimba/kalimba/xylophone/balafon (~120 Mo) et mbira/glockenspiel/vibraphone/tubular (~266 Mo, CC0) + modèle e5. Le son enregistré remplace déjà la synthèse partout où un programme GM existe.' },
+  monde: { label: 'Monde', note: 'Cœur de beat enregistré, dans l’ordre qui corrige le plus le « faux » : piano Salamander (~707 Mio), kit Big Rusty, basses Meatbass/Growlybass, guitare Shinyguitar, violoncelle Karoryfer×bigcat, sax Weresax, guitare électrique Emilyguitar (CC0/CC-BY, automatique fichier par fichier, commits épinglés). ~3,2 Go : les familles les plus exposées arrivent avant les gros packs.' },
+  complet: { label: 'Complet', note: 'Monde + kits supplémentaires Karoryfer, Bear Sax baryton, Sneakybass, contrebasse Rubner, War Tuba, kit jazz Virtuosity Drums (CC0) + VCSL (~5 875 Mio, cordes/vents/instruments du monde CC0, inclut l’essentiel de VSCO2 — pas de double comptage). ~15 Go : ton 1 To a la place.' },
 };
 
 function installedOf(pack: ContentPack): number {
@@ -200,25 +392,38 @@ function installedOf(pack: ContentPack): number {
 /**
  * Taille installée cumulée d'un palier, sans double comptage :
  * VCSL inclut l'essentiel de VSCO2 (le plus gros des deux, pas la
- * somme). Les kits/basses/guitare du cœur (Meatbass ~244 Mo,
- * Growlybass ~160 Mo, Shinyguitar ~439 Mo décompressé) vivent dans
- * auto.ts (KARORYFER_AUTO_KITS) : leur somme approchée est comptée
- * ici pour que les paliers affichés restent honnêtes.
+ * somme). Les kits du cœur (Meatbass ~244 Mo, Growlybass ~160 Mo,
+ * Shinyguitar ~439 Mo, violoncelle ~142 Mo, Weresax ~203 Mo,
+ * Emilyguitar ~126 Mo — trois derniers vérifiés à l'arbre GitHub le
+ * 2026-12-17) vivent dans auto.ts (KARORYFER_AUTO_KITS) : leur somme
+ * est comptée ici pour que les paliers affichés restent honnêtes.
  */
-export const CORE_KIT_BYTES = 843_000_000;
+export const CORE_KIT_BYTES = 1_314_000_000;
+/** Compléments Complet vérifiés (Bear Sax, Sneakybass, contrebasse,
+ * War Tuba, Virtuosity Drums : tailles d'arbre GitHub 2026-12-17). */
+export const COMPLET_KIT_BYTES = 2_457_000_000;
 
 export function tierBytes(tier: PackTier): number {
   const byId = (id: string) => CONTENT_PACKS.find((p) => p.id === id)!;
-  const essentiel = installedOf(byId('musescore-general-sf3'));
+  const essentiel = installedOf(byId('musescore-general-sf3'))
+    + installedOf(byId('freepats-spanish-nylon'))
+    + installedOf(byId('greg-sullivan-epianos'))
+    + installedOf(byId('jlearman-steeldrum'))
+    + installedOf(byId('vcsl-lames'))
+    + installedOf(byId('vcsl-lames2'));
   const monde = essentiel
     + installedOf(byId('salamander-grand-piano'))
     + installedOf(byId('big-rusty-drums'))
     + CORE_KIT_BYTES;
   if (tier === 'essentiel') return essentiel;
   if (tier === 'monde') return monde;
+  // les lames VCSL de l'Essentiel (~386 Mo) sont un sous-ensemble de
+  // VCSL complet : soustraites, pas comptées deux fois (lot inst5)
+  const lames = installedOf(byId('vcsl-lames')) + installedOf(byId('vcsl-lames2'));
   return monde
-    + Math.max(installedOf(byId('vsco2-ce')), installedOf(byId('vcsl')))
-    + installedOf(byId('karoryfer-kits'));
+    + Math.max(installedOf(byId('vsco2-ce')), installedOf(byId('vcsl')) - lames)
+    + installedOf(byId('karoryfer-kits'))
+    + COMPLET_KIT_BYTES;
 }
 
 // État installé : dérivé de banks.list() (manifestes OPFS pour les

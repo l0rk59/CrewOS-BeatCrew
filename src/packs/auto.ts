@@ -73,24 +73,42 @@ export function networkVerdict(conn: NetworkLike | null | undefined): NetworkVer
  */
 export const KARORYFER_AUTO_KITS: ContentPack[] = ([
   // cœur de beat (palier Monde) : basse acoustique, basse électrique, guitare
-  ['karoryfer-meatbass', 'Karoryfer Meatbass (contrebasse CC0)', 'sfzinstruments/karoryfer.meatbass', 'ac9e859564bda286ab5ec672d00ff1aa2fef2895', 'monde', 244_000_000],
-  ['karoryfer-growlybass', 'Karoryfer Growlybass (basse électrique CC0)', 'sfzinstruments/karoryfer.growlybass', '4f483268fc66b5a6d5781d421c0d11b8d08d3fc6', 'monde', 160_000_000],
-  ['karoryfer-shinyguitar', 'Karoryfer Shinyguitar (guitare archtop CC0)', 'sfzinstruments/karoryfer.shinyguitar', '57243cca85277dbcc120ce17c6178032f93c80f3', 'monde', 439_000_000],
+  ['karoryfer-meatbass', 'Karoryfer Meatbass (contrebasse CC0)', 'sfzinstruments/karoryfer.meatbass', 'ac9e859564bda286ab5ec672d00ff1aa2fef2895', 'monde', 244_000_000, 32, 'contrebasse Meatbass'],
+  ['karoryfer-growlybass', 'Karoryfer Growlybass (basse électrique CC0)', 'sfzinstruments/karoryfer.growlybass', '4f483268fc66b5a6d5781d421c0d11b8d08d3fc6', 'monde', 160_000_000, 33, 'basse électrique Growlybass'],
+  ['karoryfer-shinyguitar', 'Karoryfer Shinyguitar (guitare archtop CC0)', 'sfzinstruments/karoryfer.shinyguitar', '57243cca85277dbcc120ce17c6178032f93c80f3', 'monde', 439_000_000, 25, 'guitare archtop Shinyguitar'],
+  // familles exposées ajoutées au lot inst2 (dépôts, licences CC0-1.0,
+  // commits HEAD et tailles d'arbre vérifiés via l'API GitHub le
+  // 2026-12-17 ; aucun n'est prétendu installé avant téléchargement réel)
+  ['karoryfer-bigcat-cello', 'Karoryfer × bigcat Cello (violoncelle CC0)', 'sfzinstruments/karoryfer-bigcat.cello', '6fd75fbfc1dbb3109bf26220ba1adea46188a18b', 'monde', 141_805_227, 42, 'violoncelle Karoryfer × bigcat'],
+  ['karoryfer-weresax', 'Karoryfer Weresax (saxophone alto CC0)', 'sfzinstruments/karoryfer.weresax', 'a4d756b21d2a573aca0d840cce7e71ba5effd4c6', 'monde', 202_527_773, 65, 'saxophone alto Weresax'],
+  ['karoryfer-emilyguitar', 'Karoryfer Emilyguitar (guitare électrique CC0)', 'sfzinstruments/karoryfer.emilyguitar', 'b4920dc662fd9cad6dcaccdeecffdd91c8725d8c', 'monde', 125_531_462, 27, 'guitare électrique Emilyguitar'],
   // compléments (palier Complet)
-  ['karoryfer-swirly-drums', 'Karoryfer Swirly Drums (kit CC0)', 'sfzinstruments/karoryfer.swirly-drums', 'c40dafe0011cb2e54c0c220ff0fa308a11fc60f5', 'complet', 0],
-  ['karoryfer-frankensnare', 'Karoryfer Frankensnare (caisses CC0)', 'sfzinstruments/karoryfer.frankensnare', '9151c2d79fcbb73c65d63f78918d4ba7abc91a81', 'complet', 0],
-  ['karoryfer-black-and-blue-basses', 'Karoryfer Black and Blue Basses (basses CC0)', 'sfzinstruments/karoryfer.black-and-blue-basses', '6e7d674cdb41be7a54dbccb15472401ad01099b9', 'complet', 0],
-] as Array<[string, string, string, string, PackTier, number]>).map(([id, name, repo, ref, tier, sizeBytes]) => ({
-  id, name, tier, url: null,
-  fileName: `${id}.zip`, format: 'sfz' as const,
-  sizeBytes, sizeApprox: true,
-  licence: 'CC0',
-  attribution: 'Karoryfer Samples — CC0 (releases >= 2022-11-04, commit épinglé)',
-  source: `github.com/${repo} (automatique fichier par fichier, commit épinglé)`,
-  description: 'Instrument CC0 téléchargé automatiquement (sfzinstruments).',
-  playableNow: true,
-  autoGithub: { repo, ref },
-}));
+  ['karoryfer-swirly-drums', 'Karoryfer Swirly Drums (kit CC0)', 'sfzinstruments/karoryfer.swirly-drums', 'c40dafe0011cb2e54c0c220ff0fa308a11fc60f5', 'complet', 0, -1, ''],
+  ['karoryfer-frankensnare', 'Karoryfer Frankensnare (caisses CC0)', 'sfzinstruments/karoryfer.frankensnare', '9151c2d79fcbb73c65d63f78918d4ba7abc91a81', 'complet', 0, -1, ''],
+  ['karoryfer-black-and-blue-basses', 'Karoryfer Black and Blue Basses (basses CC0)', 'sfzinstruments/karoryfer.black-and-blue-basses', '6e7d674cdb41be7a54dbccb15472401ad01099b9', 'complet', 0, 33, 'basses Black and Blue'],
+  ['karoryfer-bear-sax', 'Karoryfer Bear Sax (saxophone baryton 1926 CC0)', 'sfzinstruments/karoryfer.bear-sax', '7abb3c652525a15dfac80e1b5dfbba9964ee568f', 'complet', 143_837_243, 65, 'saxophone baryton Bear Sax'],
+  ['karoryfer-sneakybass', 'Karoryfer Sneakybass (contrebasse pizz CC0)', 'sfzinstruments/karoryfer.sneakybass', 'cc1a67e5c913678b85eaad1a3b5cb180d3be3e2d', 'complet', 415_139_505, 32, 'contrebasse Sneakybass'],
+  ['dsmolken-double-bass', 'D. Smolken Double Bass (contrebasse Rubner 1958 CC0)', 'sfzinstruments/dsmolken.double-bass', 'c2985eb647109d2a8f30a70071e3e163339d7396', 'complet', 288_886_149, 32, 'contrebasse Rubner 1958'],
+  ['karoryfer-war-tuba', 'Karoryfer War Tuba (tuba CC0)', 'sfzinstruments/karoryfer.war-tuba', '5b62dd6ef6b00281bb734769e44a63f5e013018a', 'complet', 138_512_737, 58, 'tuba War Tuba'],
+  ['virtuosity-drums', 'Virtuosity Drums (kit jazz CC0)', 'sfzinstruments/virtuosity_drums', '9f04cf9a734527edfbb0a4eee1f674e45bbf71bc', 'complet', 1_469_667_223, -2, 'kit jazz Virtuosity Drums'],
+] as Array<[string, string, string, string, PackTier, number, number, string]>)
+  .map(([id, name, repo, ref, tier, sizeBytes, gmProgram, gmLabel]) => ({
+    id, name, tier, url: null,
+    fileName: `${id}.zip`, format: 'sfz' as const,
+    sizeBytes, sizeApprox: sizeBytes === 0,
+    licence: 'CC0',
+    attribution: 'Karoryfer Samples — CC0 (releases >= 2022-11-04, commit épinglé)',
+    source: `github.com/${repo} (automatique fichier par fichier, commit épinglé)`,
+    description: 'Instrument CC0 téléchargé automatiquement (sfzinstruments).',
+    playableNow: true,
+    autoGithub: { repo, ref },
+    // programme -2 = kit (bank 128), -1 = pas de hint (nom explicite)
+    ...(gmProgram >= 0
+      ? { gmHint: { program: gmProgram, label: gmLabel } }
+      : gmProgram === -2
+        ? { gmHint: { program: 0, bank: 128, label: gmLabel } }
+        : {}),
+  }));
 
 export interface AutoPlanItem {
   kind: 'pack-direct' | 'pack-github' | 'model';
@@ -106,7 +124,7 @@ const TIER_ORDER: Record<PackTier, number> = { essentiel: 0, monde: 1, complet: 
 /**
  * Plan pur et testé, ordre = ce qui corrige le plus le « faux
  * instrument » perçu, par Mo téléchargé (verdict Lorenzo 2026-12-17) :
- * 1. MuseScore General SF3 (~38 Mo) : toutes les familles GM en
+ * 1. MuseScore General SF3 (~40 Mo) : toutes les familles GM en
  *    enregistré d'un coup, la synthèse recule partout immédiatement ;
  * 2. piano Salamander (~707 Mio) : famille la plus exposée, 16 couches
  *    de vélocité — avant, il attendait un import guidé qui n'arrivait
@@ -149,17 +167,39 @@ export function planAutoDownloads(input: {
   };
 
   pack(byId('musescore-general-sf3'), 'pack-direct');
+  // nylon FreePats (~5 Mo, lot inst4) : quasi gratuit, avant tout
+  pack(byId('freepats-spanish-nylon'), 'pack-github');
+  // petits packs enregistrés à fort rapport anti-faux/Mo (lot inst3) :
+  // ~58 Mo pour les familles epiano/wurli/steelpan, avant les 707 Mio
+  // du piano — l'ordre suit le « faux » corrigé par Mo téléchargé
+  pack(byId('greg-sullivan-epianos'), 'pack-github');
+  pack(byId('jlearman-steeldrum'), 'pack-github');
+  // lames/lamelles VCSL (~120 Mo, lot inst-suite) : marimba/kalimba/
+  // xylophone/balafon enregistrés avant le piano — familles les plus
+  // clones en synthèse, et VCSL complet (~6 Go) reste en dernier
+  pack(byId('vcsl-lames'), 'pack-github');
+  // suite lames (~266 Mo, lot inst4) : mbira/glock/vibra/tubular
+  // enregistrés en Essentiel, toujours avant le piano
+  pack(byId('vcsl-lames2'), 'pack-github');
   pack(byId('salamander-grand-piano'), 'pack-github');
   pack(byId('big-rusty-drums'), 'pack-github');
   kit('karoryfer-meatbass');
   kit('karoryfer-growlybass');
   kit('karoryfer-shinyguitar');
+  kit('karoryfer-bigcat-cello');
+  kit('karoryfer-weresax');
+  kit('karoryfer-emilyguitar');
   if (input.e5Runnable && !input.readyModelIds.has('e5-small')) {
     items.push({ kind: 'model', id: 'e5-small', label: 'Modèle e5-small (135 Mo, MIT)', tier: 'essentiel', modelId: 'e5-small' });
   }
   kit('karoryfer-swirly-drums');
   kit('karoryfer-frankensnare');
   kit('karoryfer-black-and-blue-basses');
+  kit('karoryfer-bear-sax');
+  kit('karoryfer-sneakybass');
+  kit('dsmolken-double-bass');
+  kit('karoryfer-war-tuba');
+  kit('virtuosity-drums');
   // VCSL seul : VSCO2 en doublon n'est pas téléchargé tout seul
   pack(byId('vcsl'), 'pack-github');
   if (max >= 2) {

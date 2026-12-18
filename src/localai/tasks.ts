@@ -129,6 +129,8 @@ export async function localCrewChat(
   history: Array<{ role: 'user' | 'crew'; text: string }>,
   projectSummary: string,
   opts: TaskOpts = {},
+  /** contexte mémoire Lorenzo borné (profil/exclusions/réflexions mesurées) */
+  memoryContext = '',
 ): Promise<{ text: string; model: string; provenance: 'local' }> {
   const messages = [
     {
@@ -136,11 +138,20 @@ export async function localCrewChat(
       content:
         'Maestro, chef de crew BeatCrew. Français, 3-5 phrases courtes, aucune répétition. ' +
         'UNIQUEMENT les faits ci-dessous, rien inventer (titre, genre, sous-genre, BPM, tonalité, ' +
-        'section, score, verdict) ; fait absent = « je ne l’ai pas dans les faits du projet ». ' +
+        'section, score, verdict, goût de Lorenzo) ; fait absent = « je ne l’ai pas dans les faits ». ' +
         'Tu ne modifies rien, ne prétends jamais l’avoir fait : créer/changer se demande, les ' +
-        'agents appliquent. Pas de paroles.\n' +
-        `Faits du projet : ${projectSummary.slice(0, 1_600)}`,
+        'agents appliquent. Pas de paroles. Tout chiffre (BPM, %, score, durée) doit recopier ' +
+        'exactement les faits ci-dessous, sinon ne donne aucun chiffre.\n' +
+        `Faits du projet : ${projectSummary.slice(0, 1_600)}` +
+        (memoryContext ? `\nFaits de mémoire Lorenzo : ${memoryContext.slice(0, 900)}` : ''),
     },
+    // Historique ancien résumé en une ancre (demandes de Lorenzo
+    // seulement) : le modèle garde le fil sans relire 100 messages.
+    ...(history.length > 6 ? [{
+      role: 'system' as const,
+      content: `Demandes précédentes de Lorenzo : ${history.slice(0, -6)
+        .filter((m) => m.role === 'user').map((m) => m.text.slice(0, 90)).join(' ; ').slice(0, 360)}`,
+    }] : []),
     // Une réponse crew dégénérée (ancien bug) ne rentre jamais dans
     // le contexte : elle réamorcerait la boucle au tour suivant.
     ...history.filter((m) => m.role === 'user' || !isDegenerateText(m.text)).slice(-6).map((m) => ({

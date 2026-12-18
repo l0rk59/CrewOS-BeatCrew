@@ -78,10 +78,13 @@ describe('manifest paliers modèles locaux', () => {
   it('plan auto : bases avant paliers supérieurs, déjà prêts retirés', () => {
     const plan = planAutoDownloads({
       tier: 'complet',
-      installedPackIds: new Set(['musescore-general-sf3', 'salamander-grand-piano',
+      installedPackIds: new Set(['musescore-general-sf3', 'greg-sullivan-epianos', 'jlearman-steeldrum', 'vcsl-lames', 'freepats-spanish-nylon', 'vcsl-lames2', 'salamander-grand-piano',
         'vcsl', 'big-rusty-drums', 'karoryfer-shinyguitar',
         'karoryfer-swirly-drums', 'karoryfer-frankensnare', 'karoryfer-meatbass',
-        'karoryfer-growlybass', 'karoryfer-black-and-blue-basses']),
+        'karoryfer-growlybass', 'karoryfer-black-and-blue-basses',
+        'karoryfer-bigcat-cello', 'karoryfer-weresax', 'karoryfer-emilyguitar',
+        'karoryfer-bear-sax', 'karoryfer-sneakybass', 'dsmolken-double-bass',
+        'karoryfer-war-tuba', 'virtuosity-drums']),
       readyModelIds: new Set(),
       qwenRunnable: true,
       e5Runnable: true,
