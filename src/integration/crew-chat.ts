@@ -71,9 +71,9 @@ export function projectSummary(project: Project): string {
   const sub = crew?.subgenre;
   const veto = crew?.veto;
   const names = (xs: Array<{ name: string }>, sep = ', ') => xs.map((x) => x.name).join(sep);
-  const scores = crew?.review
-    ? Object.entries(crew.review).sort((a, b) => b[1] - a[1]).slice(0, 6)
-    : [];
+  const review = crew?.review ? Object.entries(crew.review).sort((a, b) => b[1] - a[1]) : [];
+  const scores = review.slice(0, 6);
+  const weakest = review[review.length - 1];
   return [
     `« ${project.name} »`,
     project.genre && `genre ${project.genre}`,
@@ -84,7 +84,10 @@ export function projectSummary(project: Project): string {
     `${project.tracks.length} pistes (${names(project.tracks)})`,
     `${project.sections.length} sections (${names(project.sections, ' → ')})`,
     `durée ${formatClock(songDurationSeconds(project))}`,
+    crew && `énergie ${Math.round(crew.energy * 100)} %, complexité ${Math.round(crew.complexity * 100)} %, structure ${crew.structure === 'song' ? 'morceau complet' : 'boucle'}`,
+    crew?.free?.sources.length && `sources libres mélangées : ${crew.free.sources.map((x) => x.id).join(', ')}`,
     scores.length && `scores agents sur 100 : ${scores.map(([k, v]) => `${k} ${Math.round(v)}`).join(', ')}`,
+    weakest && weakest[1] < 75 && `point faible mesuré : ${weakest[0]} ${Math.round(weakest[1])}/100`,
     veto && (veto.active
       ? `veto critique actif : ${veto.reasons.join(' ; ')}`
       : veto.outcome !== 'none' && `verdict critique : ${veto.outcome}`),
@@ -101,13 +104,120 @@ export function fallbackCrewReply(
   modelStateLabel: string,
   /** true : Qwen présent mais sortie bouclée écartée par la garde. */
   degraded = false,
+  /** contexte mémoire Lorenzo borné (brain-memory), faits seulement */
+  memoryContext = '',
 ): string {
   const summary = projectSummary(project);
+  const memory = memoryContext ? ` Mémoire : ${memoryContext}` : '';
+  const weak = project.crew?.review
+    ? Object.entries(project.crew.review).sort((a, b) => a[1] - b[1])[0] : undefined;
+  const suggestion = weak && weak[1] < 75
+    ? ` Point faible mesuré : ${weak[0]} ${Math.round(weak[1])}/100 — dis « refais ${weak[0] === 'groove' || weak[0] === 'batterie' ? 'la batterie' : weak[0] === 'melodie' ? 'la mélodie' : weak[0] === 'harmonie' ? 'la grille d’accords' : 'le mix'} » et les agents l’appliquent pour de vrai.`
+    : '';
   if (degraded) {
-    return `Qwen a bouclé : réponse écartée plutôt qu’affichée. Faits : ${summary}.`;
+    return `Réponse du modèle écartée (boucle ou fait contredisant les données) plutôt qu’affichée. Faits : ${summary}.${memory}${suggestion}`;
   }
   const head = `Modèle local pas encore là (${modelStateLabel})`;
   return intent === 'opinion'
-    ? `${head} : pas de faux avis simulé. Faits : ${summary}. Un changement (« plus sombre ») sera appliqué pour de vrai par les agents.`
-    : `${head}. Demande un morceau ou un changement (« plus sombre »), les 12 agents s’en occupent. Projet : ${summary}.`;
+    ? `${head} : pas de faux avis simulé. Faits : ${summary}.${memory}${suggestion} Un changement (« plus sombre ») sera appliqué pour de vrai par les agents.`
+    : `${head}. Demande un morceau ou un changement (« plus sombre »), les 12 agents s’en occupent. Projet : ${summary}.${memory}`;
+}
+
+/**
+ * Garde d'ancrage post-modèle (Qwen petit modèle, faits fournis) :
+ * tout chiffre structuré de la réponse doit se retrouver dans les
+ * faits — BPM, pourcentages, scores /100, pistes/sections, durée.
+ * Plus : fausse action accomplie (« j'ai modifié… » alors que le
+ * modèle ne touche à rien) et paroles proposées (exclues par
+ * Lorenzo) = réponse écartée au profit du repli factuel étiqueté.
+ * Tolérance d'arrondi ±1 sur les pourcentages/scores recopiés.
+ * Le discours sans chiffre structuré n'est pas jugé ici.
+ */
+const WORD_NUM: Record<string, number> = {
+  zéro: 0, un: 1, une: 1, deux: 2, trois: 3, quatre: 4, cinq: 5, six: 6,
+  sept: 7, huit: 8, neuf: 9, dix: 10, onze: 11, douze: 12, treize: 13,
+  quatorze: 14, quinze: 15, seize: 16, vingt: 20, trente: 30,
+  quarante: 40, cinquante: 50, soixante: 60, cent: 100,
+};
+
+/** Nombre français en lettres (0..199) : « cent trente-quatre », « quatre-vingt-dix ». */
+function parseWordNumber(phrase: string): number | null {
+  const tokens = phrase.toLowerCase().split(/[\s-]+/).filter((w) => w && w !== 'et');
+  if (!tokens.length || tokens.some((w) => !(w in WORD_NUM) && w !== 'vingts')) return null;
+  let total = 0; let current = 0;
+  for (const w of tokens) {
+    if (w === 'cent') { current = (current || 1) * 100; continue; }
+    const v = w === 'vingts' ? 20 : WORD_NUM[w]!;
+    // quatre-vingt(s) = 80, soixante-dix = 70 : multiplication/addition
+    // selon le contexte, pas une somme naïve (4 + 20 = 24 serait faux).
+    if (v === 20 && current > 0 && current < 10) current *= 20;
+    else current += v;
+  }
+  total += current;
+  return total;
+}
+
+export function replyContradictsFacts(reply: string, facts: string): boolean {
+  const num = (raw: string) => Number(raw.replace(',', '.'));
+  const nums = (re: RegExp, text: string) =>
+    [...text.matchAll(re)].map((m) => num(m[1]!));
+  const traced = (values: number[], allowed: number[], tol = 0) =>
+    values.every((v) => allowed.some((a) => Math.abs(a - v) <= tol));
+  // Chiffres en lettres avant une unité structurée (« quatorze pistes »,
+  // « cent trente-quatre BPM ») : mêmes faits exigés qu'en chiffres —
+  // avant, la garde ne voyait que les digits et laissait tout passer.
+  const wordNums = (unit: string, text: string) => {
+    const words = Object.keys(WORD_NUM).join('|');
+    const re = new RegExp(
+      `\\b((?:(?:${words}|vingts|et)[\\s-]+){0,5}(?:${words}|vingts))\\s+(?:${unit})\\b`, 'gi');
+    return [...text.matchAll(re)]
+      .map((m) => parseWordNumber(m[1]!))
+      .filter((v): v is number => v !== null);
+  };
+  const bpmRe = /(\d{2,3}(?:[.,]\d+)?)\s*BPM/gi;
+  if (!traced([...nums(bpmRe, reply), ...wordNums('BPM', reply)],
+    nums(bpmRe, facts), 1)) return true;
+  const pctRe = /(\d{1,3}(?:[.,]\d+)?)\s*(?:%|pour cent)/gi;
+  const factPcts = nums(pctRe, facts);
+  if (!traced([...nums(pctRe, reply), ...wordNums('pour cent', reply)], factPcts, 1)) return true;
+  // Fraction « énergie 0,72 » = 72 % : conversion, pas un passe-droit.
+  const fractions = [...reply.matchAll(
+    /(?:énergie|complexité|garde)[^.\d]{0,20}0[.,](\d{1,2})(?!\d)/gi)]
+    .map((m) => Number(m[1]!.padEnd(2, '0')));
+  if (!traced(fractions, factPcts, 1)) return true;
+  const score100 = (text: string) => [
+    ...nums(/(\d{1,3}(?:[.,]\d+)?)\s*(?:\/|sur)\s*100/gi, text),
+    ...nums(/(\d(?:[.,]\d+)?)\s*(?:\/|sur)\s*10(?!\d)/gi, text).map((v) => v * 10),
+  ];
+  if (!traced(score100(reply), score100(facts), 1)) return true;
+  for (const unit of ['pistes?', 'sections?']) {
+    const re = new RegExp(`(\\d{1,3})\\s*${unit}`, 'gi');
+    if (!traced([...nums(re, reply), ...wordNums(unit, reply)], nums(re, facts))) return true;
+  }
+  const durations = (text: string) => [...text.matchAll(/(\d{1,2}):(\d{2})/g)]
+    .map((m) => Number(m[1]) * 60 + Number(m[2]));
+  const factDurations = durations(facts);
+  if (!traced(durations(reply), factDurations, 2)) return true;
+  // Durée en minutes/secondes : conversion dans la même unité.
+  for (const m of reply.matchAll(/(\d{1,3})\s*(minutes?|secondes?)\b/gi)) {
+    const seconds = Number(m[1]) * (/^min/i.test(m[2]!) ? 60 : 1);
+    const tol = /^min/i.test(m[2]!) ? 30 : 2;
+    if (!traced([seconds], factDurations, tol)) return true;
+  }
+  // Fausse action : le modèle ne modifie/crée rien lui-même, ni au
+  // passé (« a été modifié »), ni en promesse (« je vais modifier »).
+  if (/\b(j['’]ai|je viens de|a été|ont été)\s+(modifié|changé|créé|refait|ajouté|retiré|appliqué|généré|composé)(?![a-zà-ÿ])/i.test(reply)) return true;
+  if (/\bje vais\s+(modifier|changer|créer|refaire|ajouter|retirer|appliquer|générer|composer)\b/i.test(reply)) return true;
+  // Paroles : exclues du périmètre, jamais proposées (couplet/refrain chanté compris).
+  if (/\b(voici|je te propose|j['’]ai écrit)\b[^.]{0,40}\b(paroles?|couplet|refrain chanté|texte chanté)(?![a-zà-ÿ])/i.test(reply)) return true;
+  // Verdict inventé OU inversé : la polarité dite doit être celle des
+  // faits (avant, « tu l'as jeté » passait si les faits disaient gardé).
+  const factVerdict = facts.match(/verdict de Lorenzo\s*:\s*(gardé|jeté)(?![a-zà-ÿ])/i)?.[1];
+  const claim = reply.match(
+    /\btu (?:(?:l['’]as|as) (gardé|jeté|aimé)|(?:adores|kiffes|détestes))(?![a-zà-ÿ])/i);
+  if (claim) {
+    const claimed = /jeté|détestes/i.test(claim[0]) ? 'jeté' : 'gardé';
+    if (claimed !== factVerdict) return true;
+  }
+  return false;
 }

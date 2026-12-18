@@ -530,6 +530,14 @@ export class CrewMeshLanClient {
   private unacked = new Map<string, QueuedMeshMessage>();
   private checkpoints = new MeshCheckpointStore();
   private heartbeatTimer: unknown = null;
+  // Chaînes de sérialisation : la signature/vérification WebCrypto est
+  // asynchrone et son ordre d'achèvement n'est pas garanti. Sans file,
+  // deux enveloppes concurrentes peuvent partir (ou être vérifiées)
+  // dans l'ordre inverse de leur seq — et le ReplayGuard du pair
+  // rejette alors un message légitime comme un rejeu. L'ordre
+  // d'émission/réception devient l'ordre de traitement, point.
+  private sendChain: Promise<unknown> = Promise.resolve();
+  private receiveChain: Promise<unknown> = Promise.resolve();
   private reconnectTimer: unknown = null;
   private manualClose = false;
   private flushing = false;
@@ -610,7 +618,10 @@ export class CrewMeshLanClient {
       });
       this.startHeartbeat();
     };
-    socket.onmessage = (event) => { void this.handleMessage(event.data); };
+    socket.onmessage = (event) => {
+      const run = this.receiveChain.then(() => this.handleMessage(event.data));
+      this.receiveChain = run.catch(() => { /* handleMessage compte ses rejets */ });
+    };
     socket.onerror = () => {
       if (this.socket !== socket) return;
       this.lastError = 'Erreur WebSocket (pair injoignable, cleartext bloqué ou certificat refusé).';
@@ -694,7 +705,17 @@ export class CrewMeshLanClient {
     return { ...result, id: item.id };
   }
 
-  private async sendSigned(
+  private sendSigned(
+    type: MeshTransportMessageType,
+    payload: Record<string, unknown>,
+    id?: string,
+  ): Promise<boolean> {
+    const run = this.sendChain.then(() => this.sendSignedNow(type, payload, id));
+    this.sendChain = run.catch(() => false);
+    return run;
+  }
+
+  private async sendSignedNow(
     type: MeshTransportMessageType,
     payload: Record<string, unknown>,
     id?: string,
