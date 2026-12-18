@@ -3,6 +3,7 @@
  * + code de secours affiché une fois), inventaire sans secret, restauration
  * à blanc avant toute écriture. Aucun secret n'est stocké. */
 import { useRef, useState } from 'react';
+import { errorFr } from '../../core/util';
 import { passphraseStrength, restoreDryRun, sealText, unsealText } from '../../sync/sealed-backup';
 import { copiesVerdict, rotationPlan, sealedInventory, type SealedInventory } from '../../sync/sealed-extensions';
 import { MemoryVersionStore, parseSyncBundle } from '../../sync/engine';
@@ -53,7 +54,7 @@ export default function SealedBackupPanel({ onRestored }: { onRestored: () => vo
       setPassphrase('');
       setMsg('Sauvegarde scellée exportée (historique complet, chiffrée AES-256-GCM). Note le code de secours ci-dessous MAINTENANT : il ne sera plus jamais affiché. Passphrase + code perdus = irrécupérable, personne ne peut rouvrir à ta place.');
     } catch (e) {
-      setMsg(e instanceof Error ? e.message : String(e));
+      setMsg(errorFr(e));
     } finally { setBusy(false); }
   };
 
@@ -82,7 +83,7 @@ export default function SealedBackupPanel({ onRestored }: { onRestored: () => vo
       setDryRunLines([report.message]);
       setMsg('Restauration à blanc terminée : rien n’a été écrit. Si le bilan te convient, « Restaurer pour de vrai » fusionnera sans écraser.');
     } catch (e) {
-      setMsg(e instanceof Error ? e.message : String(e));
+      setMsg(errorFr(e));
     } finally { setBusy(false); }
   };
 
@@ -95,7 +96,7 @@ export default function SealedBackupPanel({ onRestored }: { onRestored: () => vo
       setMsg(`Sauvegarde restaurée et fusionnée : ${result.report.added} version(s) ajoutée(s), ${result.appliedProjects.length} projet(s) mis à jour, ${result.appliedSamples} sample(s). Conflits éventuels conservés dans l’historique, rien écrasé.`);
       await onRestored();
     } catch (e) {
-      setMsg(e instanceof Error ? e.message : String(e));
+      setMsg(errorFr(e));
     } finally { setBusy(false); }
   };
 

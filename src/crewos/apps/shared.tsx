@@ -1,5 +1,6 @@
 /** Composants partagés entre modules CrewOS. */
 import { useState } from 'react';
+import { errorFr } from '../../core/util';
 import { AGENTS } from '../core/agents';
 import { exportCrewLink } from '../core/crewlink';
 import { useStore } from '../core/store';
@@ -165,7 +166,7 @@ export function downloadFile(filename: string, content: string | Blob, mime = 'a
       if (where) useBeatStore.getState().toast(`Fichier ${filename} : ${where}.`);
     } catch (e) {
       useBeatStore.getState().toast(
-        `Export ${filename} impossible : ${e instanceof Error ? e.message : 'erreur inconnue'}`,
+        `Export ${filename} impossible : ${errorFr(e)}`,
         'error',
       );
     }

@@ -1,5 +1,6 @@
 /** SyncBridge — fichiers partagés, bundle workspace, pont BeatCrew (CrewLink). */
 import { Suspense, lazy, useEffect, useRef, useState } from 'react';
+import { errorFr } from '../../core/util';
 import { analyzeAudioFile } from '../core/audio';
 import { base64ToBytes } from '../../core/base64';
 import {
@@ -21,6 +22,9 @@ import { SYNC_BUNDLE_MAX_CHARS, type SyncVersion } from '../../sync/engine';
 import {
   buildTotalBackup, decryptTotalBackup, encryptTotalBackup, TOTAL_BACKUP_MAX_CHARS,
 } from '../../sync/total-backup';
+import {
+  brainMergeLine, brainSalvageTotal, readBrainSnapshot, restoreBrainSnapshot,
+} from '../../integration/brain-backup';
 import CollabPanel from './CollabPanel';
 // Panneaux relais/scellé en lazy : le premier écran ne les paie pas.
 const RelayPanel = lazy(() => import('./RelayPanel'));
@@ -79,7 +83,7 @@ export default function SyncBridge() {
       downloadFile('crewos-synchro.bundle.json', await db.exportSyncBundle());
       setMsg('Bundle de synchro exporté : historique complet des projets + samples. Importe-le sur l’autre appareil (Xiaomi ↔ PC) : fusion sans écrasement, conflits conservés.');
     } catch (e) {
-      setMsg(`Export de synchro impossible : ${e instanceof Error ? e.message : String(e)}`);
+      setMsg(`Export de synchro impossible : ${errorFr(e)}`);
     }
   };
 
@@ -100,7 +104,7 @@ export default function SyncBridge() {
       );
       await refreshSync();
     } catch (e) {
-      setMsg(`Import de synchro refusé : ${e instanceof Error ? e.message : String(e)}`);
+      setMsg(`Import de synchro refusé : ${errorFr(e)}`);
     }
   };
 
@@ -111,20 +115,23 @@ export default function SyncBridge() {
       setMsg(`Version restaurée pour « ${project.name} » (nouvelle version créée). Rouvre le projet dans BeatCrew pour l’écouter.`);
       await refreshSync();
     } catch (e) {
-      setMsg(`Restauration impossible : ${e instanceof Error ? e.message : String(e)}`);
+      setMsg(`Restauration impossible : ${errorFr(e)}`);
     }
   };
 
 
-  // Sécurité totale (point 8) : historique DAG + samples + workspace,
+  // Sécurité totale (point 8 + cerveau5) : historique DAG + samples +
+  // workspace + cerveau complet (verdicts/goût/mémoire épisodique),
   // un seul fichier chiffré AES-GCM. La passphrase n'est jamais stockée.
   const exportTotalBackup = async () => {
     if (totalPass.length < 8) { setMsg('Passphrase trop courte : 8 caractères minimum pour la sauvegarde totale chiffrée.'); return; }
     try {
       const syncBundle = await db.exportSyncBundle();
       const workspace = await createFullBackup(state, getBlob);
+      const brainRead = readBrainSnapshot(localStorage);
       const backup = buildTotalBackup({
         syncBundle, workspaceBackup: workspace.json, deviceId: deviceId(),
+        brain: brainRead.snapshot,
       });
       const encrypted = await encryptTotalBackup(backup, totalPass);
       downloadFile('crewos-sauvegarde-totale.encrypted.json', encrypted);
@@ -134,14 +141,21 @@ export default function SyncBridge() {
       setMsg(
         `Sauvegarde totale chiffrée exportée : ${backup.manifest.projects} projet(s), `
         + `${backup.manifest.versions} version(s) d’historique, ${backup.manifest.samples} sample(s), `
-        + `workspace + ${workspace.includedBlobKeys.length} fichier(s) audio`
+        + `workspace + ${workspace.includedBlobKeys.length} fichier(s) audio, `
+        + `cerveau complet (${backup.manifest.brainVerdicts ?? 0} verdict(s), ${backup.manifest.brainEpisodes ?? 0} épisode(s) de mémoire)`
         + (workspace.missingBlobKeys.length
           ? ` — ⚠️ ${workspace.missingBlobKeys.length} audio référencé(s) introuvable(s), listés dans la sauvegarde.`
           : '.')
+        + (brainRead.corruptKeys.length
+          ? ` ⚠️ Donnée cerveau illisible sur cet appareil (${brainRead.corruptKeys.join(', ')}) : exportée vide pour cette partie, l’original reste en quarantaine — vérifie avant de changer d’appareil.`
+          : '')
+        + (brainSalvageTotal(brainRead.salvage)
+          ? ` ⚠️ ${brainSalvageTotal(brainRead.salvage)} entrée(s) cerveau illisible(s) écartée(s) à l’export, le reste est sauvé.`
+          : '')
         + ' Garde la passphrase ailleurs : sans elle, le fichier est irrécupérable (elle n’est stockée nulle part).',
       );
     } catch (e) {
-      setMsg(`Export de la sauvegarde totale impossible : ${e instanceof Error ? e.message : String(e)}`);
+      setMsg(`Export de la sauvegarde totale impossible : ${errorFr(e)}`);
     }
   };
 
@@ -173,10 +187,25 @@ export default function SyncBridge() {
     }
     if (!confirmAction(
       `Restaurer cette sauvegarde totale ?\nContenu : ${parsed.summary}\n`
-      + 'L’historique des projets sera FUSIONNÉ (union, rien perdu, conflits conservés) '
+      + 'L’historique des projets et le cerveau (verdicts/goût/mémoire) seront FUSIONNÉS '
+      + '(union idempotente, rien écrasé, rien compté double, conflits d’avis dits) '
       + 'et un snapshot du workspace actuel sera conservé avant restauration.',
     )) return;
     try {
+      // Cerveau d'abord, atomique avec rollback : si le stockage refuse,
+      // on s'arrête avant l'historique/workspace (rien à moitié appliqué).
+      let brainMsg = 'cerveau absent de cette sauvegarde (v1) : verdicts/goût/mémoire locaux inchangés';
+      if (parsed.backup.brain) {
+        const restored = restoreBrainSnapshot(localStorage, parsed.backup.brain);
+        if (!restored.ok) {
+          setMsg(`Restauration arrêtée avant toute écriture d’historique : ${restored.error}`);
+          return;
+        }
+        brainMsg = brainMergeLine(restored.report)
+          + (parsed.brainSalvage && brainSalvageTotal(parsed.brainSalvage)
+            ? ` ; ${brainSalvageTotal(parsed.brainSalvage)} entrée(s) illisible(s) du fichier écartée(s), le reste restauré`
+            : '');
+      }
       const result = await db.importSyncBundle(parsed.backup.syncBundle);
       let workspaceMsg = 'workspace absent de la sauvegarde (historique seul restauré)';
       if (parsed.backup.workspaceBackup !== null && persistence) {
@@ -184,7 +213,7 @@ export default function SyncBridge() {
           currentState: state, persistence, putBlobFn: putBlob,
         });
         if (!out.ok) {
-          setMsg(`Historique fusionné (${result.report.added} version(s) ajoutée(s)), mais workspace non restauré : ${out.error}`);
+          setMsg(`Historique fusionné (${result.report.added} version(s) ajoutée(s)), ${brainMsg}, mais workspace non restauré : ${out.error}`);
           await refreshSync();
           return;
         }
@@ -194,7 +223,7 @@ export default function SyncBridge() {
       setMsg(
         `Sauvegarde totale restaurée : ${result.report.added} version(s) d’historique ajoutée(s), `
         + `${result.report.duplicates} déjà connue(s), ${result.appliedProjects.length} projet(s) mis à jour, `
-        + `${result.appliedSamples} sample(s), ${workspaceMsg}`
+        + `${result.appliedSamples} sample(s), ${workspaceMsg}, ${brainMsg}`
         + (result.report.conflicts.length
           ? ` — ⚠️ ${result.report.conflicts.length} conflit(s) conservé(s) dans l’historique (rien perdu).`
           : ', aucun conflit.')
@@ -202,7 +231,7 @@ export default function SyncBridge() {
       );
       await refreshSync();
     } catch (e) {
-      setMsg(`Restauration de la sauvegarde totale interrompue : ${e instanceof Error ? e.message : String(e)}`);
+      setMsg(`Restauration de la sauvegarde totale interrompue : ${errorFr(e)}`);
     }
   };
 
@@ -225,7 +254,7 @@ export default function SyncBridge() {
             : '.'),
       );
     } catch (e) {
-      setMsg(`Export du backup impossible : ${e instanceof Error ? e.message : String(e)}`);
+      setMsg(`Export du backup impossible : ${errorFr(e)}`);
     }
   };
 
@@ -307,7 +336,7 @@ export default function SyncBridge() {
       await persistence.snapshotPreRestore(state);
       return true;
     } catch (e) {
-      setMsg(`Snapshot préalable impossible, opération annulée : ${e instanceof Error ? e.message : String(e)}`);
+      setMsg(`Snapshot préalable impossible, opération annulée : ${errorFr(e)}`);
       return false;
     }
   };
@@ -324,7 +353,7 @@ export default function SyncBridge() {
       restored = await persistence.restorePreRestore(state);
     } catch (e) {
       // Conflit multi-onglet détecté sous verrou : rien n'a été écrasé.
-      setMsg(e instanceof Error ? e.message : 'Restauration du snapshot refusée.');
+      setMsg(errorFr(e));
       return;
     }
     if (!restored) { setMsg('Snapshot pré-restauration introuvable.'); return; }
@@ -350,7 +379,7 @@ export default function SyncBridge() {
       downloadFile('crewos-conflit-multi-onglet-backup.json', backup.json);
       setMsg('État en conflit exporté en backup complet : tu pourras le restaurer ou le comparer sans rien perdre.');
     } catch (e) {
-      setMsg(`Export de l’état en conflit impossible : ${e instanceof Error ? e.message : String(e)}`);
+      setMsg(`Export de l’état en conflit impossible : ${errorFr(e)}`);
     }
   };
 
@@ -601,12 +630,14 @@ export default function SyncBridge() {
         <p>
           Un seul fichier chiffré (AES-256-GCM, passphrase PBKDF2) pour tout :
           historique complet des projets BeatCrew (toutes les versions, conflits
-          compris), samples, et workspace CrewOS avec audio. Tes verdicts,
-          ton goût appris et la mémoire du cerveau restent sur cet appareil :
-          ils ne sont pas dans cette sauvegarde. La restauration
-          fusionne l’historique sans rien écraser et conserve un snapshot du
-          workspace actuel. La passphrase n’est stockée nulle part : perdue,
-          le fichier est irrécupérable.
+          compris), samples, workspace CrewOS avec audio, ET le cerveau complet :
+          tes verdicts garder/retoucher/jeter, ton goût appris, la mémoire
+          épisodique, tes préférences déclarées et exclusions. La restauration
+          fusionne historique et cerveau en union idempotente (rien écrasé,
+          rien compté double, restaurer deux fois ne change rien) et conserve
+          un snapshot du workspace actuel. Les anciennes sauvegardes sans
+          cerveau restent lisibles et le disent. La passphrase n’est stockée
+          nulle part : perdue, le fichier est irrécupérable.
         </p>
         <p className="muted small" role="status">
           {lastTotalBackup

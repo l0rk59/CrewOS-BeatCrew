@@ -1,6 +1,7 @@
 /** SampleVault — banque de sons : import, lecture, waveform, métadonnées,
  *  recherche/filtres, suggestions étiquetées, corrections = apprentissage. */
 import { useMemo, useRef, useState } from 'react';
+import { errorFr } from '../../core/util';
 import { analyzeAudioFile, playBlob, playDemo, type Playback } from '../core/audio';
 import { executeChat, localSuggestions, parseTagSuggestions, type Suggestion } from '../core/ai';
 import { useAi } from '../core/aiStore';
@@ -131,7 +132,7 @@ export default function SampleVault() {
         ok += 1;
       } catch (e) {
         failed += 1;
-        if (!firstFailure) firstFailure = e instanceof Error ? e.message : 'format non décodable';
+        if (!firstFailure) firstFailure = errorFr(e);
       }
     }
     setImportMsg(
