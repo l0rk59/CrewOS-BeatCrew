@@ -1,6 +1,7 @@
 /** Collaboration (point 5) : invitation, partage ciblé, commentaires timeline.
  * Transport réel : bundle fichier. Aucun serveur déployé — dit dans l'UI. */
 import { useEffect, useRef, useState } from 'react';
+import { errorFr } from '../../core/util';
 import {
   addComment, COLLAB_ROLES, createInvite, emptyCollabDoc, joinDoc, parseInvite,
   replyToComment, resolveComment, type CollabDoc, type CollabRole,
@@ -59,7 +60,7 @@ export default function CollabPanel({ projects, onImported }: {
       });
       setInviteLink(link);
       setMsg(`Invitation ${COLLAB_ROLES[inviteRole].label} créée (14 jours). Envoie le lien en privé, avec le bundle de partage ci-dessous : le lien seul ne contient pas le projet.`);
-    } catch (e) { setMsg(e instanceof Error ? e.message : String(e)); }
+    } catch (e) { setMsg(errorFr(e)); }
   };
 
   const acceptInvite = async () => {
@@ -81,7 +82,7 @@ export default function CollabPanel({ projects, onImported }: {
     try {
       downloadFile(`partage-${project.name.replace(/[^\w-]+/g, '_')}.bundle.json`, await db.exportCollabBundle(project.id));
       setMsg('Bundle de partage exporté : projet + commentaires + samples référencés. Envoie-le à ton invité (partage, mail…) ; il l’importe ici, fusion sans écrasement.');
-    } catch (e) { setMsg(e instanceof Error ? e.message : String(e)); }
+    } catch (e) { setMsg(errorFr(e)); }
   };
 
   const importBundle = async (file: File) => {
@@ -90,7 +91,7 @@ export default function CollabPanel({ projects, onImported }: {
       setMsg(`Partage importé depuis ${result.fromDevice} : ${result.report.added} version(s), ${result.appliedProjects.length} projet(s) à jour, commentaires fusionnés sans perte.`);
       await onImported();
       if (project) setDoc(await db.loadCollabDoc(project.id));
-    } catch (e) { setMsg(`Import refusé : ${e instanceof Error ? e.message : String(e)}`); }
+    } catch (e) { setMsg(`Import refusé : ${errorFr(e)}`); }
   };
 
   const submitComment = async () => {
@@ -103,7 +104,7 @@ export default function CollabPanel({ projects, onImported }: {
       });
       setCommentText('');
       await persist(next, 'Commentaire ajouté au fil (versionné dans le DAG, partagé au prochain bundle).');
-    } catch (e) { setMsg(e instanceof Error ? e.message : String(e)); }
+    } catch (e) { setMsg(errorFr(e)); }
   };
 
   return (
@@ -177,7 +178,7 @@ export default function CollabPanel({ projects, onImported }: {
                       const text = window.prompt('Ta réponse :');
                       if (!text) return;
                       try { void persist(replyToComment(ensureDoc(), c.id, { author: name, role: myRole, text }), 'Réponse ajoutée.'); }
-                      catch (e) { setMsg(e instanceof Error ? e.message : String(e)); }
+                      catch (e) { setMsg(errorFr(e)); }
                     }}>Répondre</button>
                   </span>
                 </div>
