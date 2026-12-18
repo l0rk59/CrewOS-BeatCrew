@@ -34,26 +34,30 @@ describe('plan automatique : Essentiel d’abord, pas de doublon VSCO2/VCSL', ()
     qwenRunnable: true,
     e5Runnable: true,
   };
-  it('palier essentiel : SF3 puis e5, rien d’autre', () => {
+  it('palier essentiel : SF3, e-pianos/steelpan enregistrés, puis e5', () => {
     const plan = planAutoDownloads({ ...base, tier: 'essentiel' });
-    expect(plan.map((i) => i.id)).toEqual(['musescore-general-sf3', 'e5-small']);
+    expect(plan.map((i) => i.id)).toEqual(['musescore-general-sf3', 'freepats-spanish-nylon', 'greg-sullivan-epianos', 'jlearman-steeldrum', 'vcsl-lames', 'vcsl-lames2', 'e5-small']);
   });
   it('palier complet : ordre anti-faux (SF3, piano, kit, basses, guitare, e5, VCSL, Qwen)', () => {
     const plan = planAutoDownloads({ ...base, tier: 'complet' });
     expect(plan.map((i) => i.id)).toEqual([
-      'musescore-general-sf3', 'salamander-grand-piano', 'big-rusty-drums',
+      'musescore-general-sf3', 'freepats-spanish-nylon', 'greg-sullivan-epianos', 'jlearman-steeldrum', 'vcsl-lames', 'vcsl-lames2', 'salamander-grand-piano', 'big-rusty-drums',
       'karoryfer-meatbass', 'karoryfer-growlybass', 'karoryfer-shinyguitar',
+      'karoryfer-bigcat-cello', 'karoryfer-weresax', 'karoryfer-emilyguitar',
       'e5-small',
       'karoryfer-swirly-drums', 'karoryfer-frankensnare',
-      'karoryfer-black-and-blue-basses', 'vcsl', 'qwen25-05b',
+      'karoryfer-black-and-blue-basses', 'karoryfer-bear-sax',
+      'karoryfer-sneakybass', 'dsmolken-double-bass', 'karoryfer-war-tuba',
+      'virtuosity-drums', 'vcsl', 'qwen25-05b',
     ]);
     expect(plan.some((i) => i.id === 'vsco2-ce')).toBe(false);
   });
   it('palier monde : cœur de beat enregistré, pas les ~6 Go de VCSL', () => {
     const plan = planAutoDownloads({ ...base, tier: 'monde' });
     expect(plan.map((i) => i.id)).toEqual([
-      'musescore-general-sf3', 'salamander-grand-piano', 'big-rusty-drums',
+      'musescore-general-sf3', 'freepats-spanish-nylon', 'greg-sullivan-epianos', 'jlearman-steeldrum', 'vcsl-lames', 'vcsl-lames2', 'salamander-grand-piano', 'big-rusty-drums',
       'karoryfer-meatbass', 'karoryfer-growlybass', 'karoryfer-shinyguitar',
+      'karoryfer-bigcat-cello', 'karoryfer-weresax', 'karoryfer-emilyguitar',
       'e5-small',
     ]);
   });
@@ -100,7 +104,9 @@ describe('arbre GitHub : instruments et samples seulement, chemins sûrs', () =>
   });
   it('catalogue : sources automatiques officielles épinglées', () => {
     const byId = (id: string) => CONTENT_PACKS.find((p) => p.id === id)!;
-    expect(byId('vcsl').autoGithub).toEqual({ repo: 'sgossner/VCSL', ref: 'sfz' });
+    expect(byId('vcsl').autoGithub?.repo).toBe('sgossner/VCSL');
+    expect(byId('vcsl').autoGithub?.ref).toMatch(/^[0-9a-f]{40}$/); // épinglé lot inst3, plus de branche mobile
+    expect(byId('vsco2-ce').autoGithub?.ref).toMatch(/^[0-9a-f]{40}$/);
     expect(byId('vsco2-ce').autoGithub?.repo).toBe('sgossner/VSCO-2-CE');
     expect(byId('big-rusty-drums').autoGithub?.ref).toMatch(/^[0-9a-f]{40}$/);
     // Salamander : SFZ+FLAC auto depuis le dépôt officiel épinglé, CC BY 3.0
