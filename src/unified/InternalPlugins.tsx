@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
+import { frNum } from '../core/util';
 import { useStore } from '../state/store';
 import {
   INTERNAL_PLUGINS, PLUGIN_CONFLICT_RULE, instantiatePlugin, instrumentTrackCompatibility,
@@ -289,8 +290,8 @@ export function InternalPlugins() {
         })}
         {quality && (
           <p role="status">
-            Qualité mesurée (proxy) : {quality.verdict}, peak {quality.peakDb.toFixed(1)} dB,
-            crest {quality.crestDb.toFixed(1)} dB, rendu {quality.renderMs} ms, latence {quality.latencyMs} ms.
+            Qualité mesurée (proxy) : {quality.verdict}, peak {frNum(quality.peakDb, 1)} dB,
+            crest {frNum(quality.crestDb, 1)} dB, rendu {quality.renderMs} ms, latence {quality.latencyMs} ms.
             {quality.limits}
           </p>
         )}

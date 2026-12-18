@@ -29,6 +29,7 @@ function makeChrome() {
     DawHome: chromeLazy('DawHome'),
     HelpPanel: chromeLazy('HelpPanel'),
     OnboardingPanel: chromeLazy('OnboardingPanel'),
+    CaptureForm: chromeLazy('CaptureForm'),
   };
 }
 const makeAiProvider = () => lazyNamed(() => import('../crewos/core/aiStore'), 'AiProvider');
@@ -40,10 +41,13 @@ import { setSettingsSaveErrorHandler } from '../state/settings';
 import {
   loadLocalJson, loadLocalText, persistLocal, persistLocalJson, setStorageAlertHandler,
 } from '../state/storage-alerts';
-import '../crewos/styles.css';
+// CSS CrewOS chargé avec sa surface paresseuse (crewos/App) : le
+// premier écran Écouter ne paie plus ~14 Ko de styles de modules
+// qu'il n'affiche pas (lot fiab4, graphe initial).
 import './unified.css';
 import { UNIFIED_NAVIGATE_EVENT, destForBeatView, type UnifiedNavigateDetail } from './navigate-event';
 import type { View } from '../state/store';
+import { errorFr } from '../core/util';
 
 // Surfaces lourdes chargées à la demande : l'accueil reste léger sur
 // Xiaomi et PC faible. Le studio, CrewOS et le Voice Lab arrivent en
@@ -73,7 +77,7 @@ class SurfaceBoundary extends Component<
 > {
   state = { error: null as string | null };
   static getDerivedStateFromError(e: unknown) {
-    return { error: e instanceof Error ? e.message : 'Erreur inconnue' };
+    return { error: errorFr(e) };
   }
   render() {
     if (this.state.error) {
@@ -105,6 +109,18 @@ function Loading({ label }: { label: string }) {
   );
 }
 
+/** Frontière locale + Suspense factorisés (lot fiab4, marge entrée) :
+ *  même retry recréant les lazy, même fallback, une seule copie. */
+function Zone({ onRetry, fallback = null, children }: {
+  onRetry: () => void; fallback?: ReactNode; children: ReactNode;
+}) {
+  return (
+    <SurfaceBoundary onRetry={onRetry}>
+      <Suspense fallback={fallback}>{children}</Suspense>
+    </SurfaceBoundary>
+  );
+}
+
 function Shell() {
   const [tabId, setTabId] = useState('ecouter');
   const [surface, setSurface] = useState<Surface>({ kind: 'unified', id: 'ecoute' });
@@ -119,7 +135,7 @@ function Shell() {
   const [notice, setNotice] = useState('');
   const [surfaces, setSurfaces] = useState(makeSurfaces);
   const [chrome, setChrome] = useState(makeChrome);
-  const { MiniTransport, ShellBanners, AutoCrewBanner, MenuPanel, TabList, DawHome, HelpPanel, OnboardingPanel } = chrome;
+  const { MiniTransport, ShellBanners, AutoCrewBanner, MenuPanel, TabList, DawHome, HelpPanel, OnboardingPanel, CaptureForm } = chrome;
   const regenChrome = () => setChrome(makeChrome());
   const scrollTop = () => mainRef.current?.scrollTo(0, 0);
   const pendingGoRef = useRef<{ surface: Surface; destId?: string } | null>(null);
@@ -130,7 +146,6 @@ function Shell() {
     loadLocalText(ONBOARDING_KEY, '', 'l’onboarding unifié') === 'done');
   const [a11y, setA11y] = useState<A11yPrefs>(loadA11y);
   const searchRef = useRef<HTMLInputElement>(null);
-  const captureRef = useRef<HTMLInputElement>(null);
   const mainRef = useRef<HTMLElement>(null);
   const goRef = useRef<(s: Surface, d?: string, hit?: SearchHit) => boolean>(() => false);
   const openTabRef = useRef<(id: string) => void>(() => {});
@@ -274,6 +289,8 @@ function Shell() {
   }, [sessionReady]);
 
   useEffect(() => { goRef.current = go; });
+  // Raccourci surfaces BeatCrew (lot fiab4, factorisation entrée).
+  const goView = (view: View, dest: string) => go({ kind: 'beatcrew', view }, dest);
 
   // Demandes de navigation des panneaux CrewOS (« Écouter dans le
   // Studio »…) : la coquille change réellement de surface, sinon le
@@ -345,7 +362,7 @@ function Shell() {
     setCaptureError('');
     setMenuOpen(false);
     scrollTop();
-    requestAnimationFrame(() => captureRef.current?.focus());
+    requestAnimationFrame(() => document.getElementById('unified-capture-input')?.focus());
   };
   const toggleHelp = () => {
     setMenuOpen(false);
@@ -358,7 +375,7 @@ function Shell() {
     const parsed = parseQuickIdea(captureText);
     if (!parsed) {
       setCaptureError('Écris au moins un titre, par exemple « Boucle nocturne 92bpm #sombre ».');
-      captureRef.current?.focus();
+      document.getElementById('unified-capture-input')?.focus();
       return;
     }
     const now = Date.now();
@@ -469,14 +486,12 @@ function Shell() {
       </div>
 
       {menuOpen && (
-        <SurfaceBoundary onRetry={regenChrome}>
-        <Suspense fallback={null}>
+        <Zone onRetry={regenChrome}>
           <MenuPanel captureOpen={captureOpen}
             onCapture={() => (captureOpen ? setCaptureOpen(false) : openCapture())}
             a11y={a11y} onA11y={updateA11y} showHelp={showHelp} onHelp={toggleHelp}
-            onSettings={() => go({ kind: 'beatcrew', view: 'settings' }, 'plus')} />
-        </Suspense>
-        </SurfaceBoundary>
+            onSettings={() => goView('settings', 'plus')} />
+        </Zone>
       )}
 
       {notice && (
@@ -541,63 +556,46 @@ function Shell() {
           div/section, jamais un second main imbriqué. */}
       <main id="unified-main" className="unified-main" tabIndex={-1} ref={mainRef}>
       {captureOpen && (
-        <form className="unified-capture" aria-label="Capture express d’idée"
-          onSubmit={(e) => { e.preventDefault(); saveCapture(); }}>
-          <label htmlFor="unified-capture-input">Ton idée, en une ligne</label>
-          <input ref={captureRef} id="unified-capture-input" type="text" autoComplete="off"
-            placeholder="Boucle nocturne 92bpm #sombre"
-            value={captureText} onChange={(e) => { setCaptureText(e.target.value); setCaptureError(''); }}
-            aria-invalid={captureError ? true : undefined}
-            aria-describedby="unified-capture-hint" />
-          <button type="submit">Capturer</button>
-          <button type="button" className="ghost" onClick={() => setCaptureOpen(false)}>Annuler</button>
-          <p id="unified-capture-hint" className="unified-capture-hint">
-            Entrée pour enregistrer dans Idées. « 92bpm » et « #sombre » sont reconnus et retirés du titre ; le reste est gardé tel quel.
-          </p>
-          {captureError && <p className="unified-capture-error" role="alert">{captureError}</p>}
-        </form>
+        <Zone onRetry={regenChrome}>
+          <CaptureForm text={captureText} error={captureError}
+            onText={(v) => { setCaptureText(v); setCaptureError(''); }}
+            onSubmit={saveCapture} onCancel={() => setCaptureOpen(false)} />
+        </Zone>
       )}
 
       {showHelp && (
-        <SurfaceBoundary onRetry={regenChrome}>
-          <Suspense fallback={<p className="unified-state" role="status">Chargement de l’aide…</p>}>
-            <HelpPanel onClose={() => setShowHelp(false)} />
-          </Suspense>
-        </SurfaceBoundary>
+        <Zone onRetry={regenChrome} fallback={<p className="unified-state" role="status">Chargement de l’aide…</p>}>
+          <HelpPanel onClose={() => setShowHelp(false)} />
+        </Zone>
       )}
 
       {!onboarded && (
-        <SurfaceBoundary onRetry={regenChrome}>
-          <Suspense fallback={null}>
+        <Zone onRetry={regenChrome}>
             <OnboardingPanel
-              onCreate={() => { if (go({ kind: 'beatcrew', view: 'agents' }, 'creer')) dismissOnboarding(); }}
+              onCreate={() => { if (goView('agents', 'creer')) dismissOnboarding(); }}
               onCapture={() => { dismissOnboarding(); openCapture(); }}
-              onStudio={() => { if (go({ kind: 'beatcrew', view: 'sequencer' }, 'studio')) dismissOnboarding(); }}
+              onStudio={() => { if (goView('sequencer', 'studio')) dismissOnboarding(); }}
               onDismiss={dismissOnboarding} />
-          </Suspense>
-        </SurfaceBoundary>
+        </Zone>
       )}
 
       {!sessionReady && <p className="unified-state" role="status" aria-live="polite">Restauration de ton dernier projet… les surfaces Studio s’ouvrent dès qu’il est prêt.</p>}
       {/* Bannières dans le flux : elles poussent le contenu, ne le recouvrent plus. */}
-      <SurfaceBoundary onRetry={regenChrome}><Suspense fallback={null}><ShellBanners /></Suspense></SurfaceBoundary>
+      <Zone onRetry={regenChrome}><ShellBanners /></Zone>
       {listOpen ? (
-        <SurfaceBoundary onRetry={regenChrome}>
-        <Suspense fallback={<Loading label={tab.label} />}>
+        <Zone onRetry={regenChrome} fallback={<Loading label={tab.label} />}>
           {/* key par onglet : le filtre d'un onglet ne doit pas vider la liste du suivant */}
           <TabList key={tab.id} tab={tab} current={surface} sessionReady={sessionReady} onGo={(s, id) => go(s, id)} />
-        </Suspense>
-        </SurfaceBoundary>
+        </Zone>
       ) : surface.kind === 'unified' && surface.id === 'ecoute' ? (
         <>
-          <SurfaceBoundary onRetry={regenChrome}>
-          <Suspense fallback={null}><AutoCrewBanner /></Suspense>
-          <Suspense fallback={<p className="unified-state" role="status">Chargement du lecteur…</p>}>
+          <Zone onRetry={regenChrome}><AutoCrewBanner /></Zone>
+          <Zone onRetry={regenChrome} fallback={<p className="unified-state" role="status">Chargement du lecteur…</p>}>
             <DawHome sessionReady={sessionReady}
               onGo={(s, d) => go(s, d)}
-              onCreate={() => go({ kind: 'beatcrew', view: 'agents' }, 'creer')}
+              onCreate={() => goView('agents', 'creer')}
               onCapture={openCapture}
-              onPickBlueprint={(name, bpm, worldBlueprintId) => { setPendingBrief({ prompt: name, bpm, worldBlueprintId }); go({ kind: 'beatcrew', view: 'agents' }, 'creer'); }}
+              onPickBlueprint={(name, bpm, worldBlueprintId) => { setPendingBrief({ prompt: name, bpm, worldBlueprintId }); goView('agents', 'creer'); }}
               onTemplate={(t) => {
                 void import('./templates')
                   .then(({ templatePendingBrief }) => { setPendingBrief(templatePendingBrief(t)); go({ kind: 'beatcrew', view: 'agents' }, 'creer'); })
@@ -606,11 +604,10 @@ function Shell() {
               onOpenRecent={(id) => {
                 void import('../state/session')
                   .then((m) => m.openStoredProject(id))
-                  .then(() => go({ kind: 'beatcrew', view: 'song' }, 'studio'))
-                  .catch((e: unknown) => setNotice(`Projet non ouvert : ${e instanceof Error ? e.message : 'erreur inconnue'}. Tes autres projets locaux sont intacts.`));
+                  .then(() => goView('song', 'studio'))
+                  .catch((e: unknown) => setNotice(`Projet non ouvert : ${errorFr(e)}. Tes autres projets locaux sont intacts.`));
               }} />
-          </Suspense>
-          </SurfaceBoundary>
+          </Zone>
         </>
       ) : (
         <SurfaceBoundary key={surface.kind === 'crewos' ? 'crewos' : JSON.stringify(surface)} onRetry={() => setSurfaces(makeSurfaces())}>
@@ -638,7 +635,7 @@ function Shell() {
         ))}
       </div>
 
-      <SurfaceBoundary onRetry={regenChrome}><Suspense fallback={null}><MiniTransport onAgents={() => go({ kind: 'beatcrew', view: 'agents' }, 'creer')} /></Suspense></SurfaceBoundary>
+      <Zone onRetry={regenChrome}><MiniTransport onAgents={() => goView('agents', 'creer')} /></Zone>
 
       <nav className="unified-bottom-nav" aria-label="Navigation principale">
         {TABS.map((t) => (
@@ -661,7 +658,9 @@ export function UnifiedApp() {
           laisser un écran blanc sans message. Réessayer RECRÉE le lazy
           (la promesse rejetée est en cache sur l'ancien, lot fiab2). */}
       <SurfaceBoundary onRetry={() => setAiProvider(makeAiProvider())}>
-        <Suspense fallback={null}>
+        {/* Pas d’écran blanc muet au boot (lot fiab5) : sur Xiaomi le
+            chunk AiProvider peut prendre un moment, on le dit. */}
+        <Suspense fallback={<p className="unified-state" role="status" aria-live="polite">Chargement de ton studio…</p>}>
           <AiProvider>
             <Shell />
           </AiProvider>

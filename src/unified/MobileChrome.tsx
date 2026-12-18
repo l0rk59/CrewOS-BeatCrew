@@ -7,6 +7,7 @@ import { ALL_MUSIC_BLUEPRINTS } from './musicBlueprints';
 import { FIRST_TRACK_5_MIN, PROJECT_TEMPLATES } from './templates';
 import { A11Y_OPTIONS, sameSurface, type NavTab, type Surface } from './navigation';
 import { foldSearchText } from './shortcuts';
+import { errorFr, withDeadline } from '../core/util';
 import { PlayerB } from '../ui/views/PlayerB';
 import { Tgl } from '../ui/Chip';
 import { AutoDownloadBanner } from './AutoDownloadBanner';
@@ -63,6 +64,11 @@ export function MiniTransport({ onAgents }: { onAgents?: () => void }) {
   const setBpm = (v: number) => {
     if (!Number.isFinite(v)) { setBpmText(String(bpm)); return; }
     const b = Math.max(40, Math.min(240, Math.round(v * 10) / 10));
+    // Bornage dit (lot fiab4) : taper 999 devenait 240 en silence,
+    // comme si la saisie avait été acceptée telle quelle.
+    if (b !== Math.round(v * 10) / 10) {
+      useBeatCrewStore.getState().toast(`BPM borné à ${b} (plage 40 à 240).`);
+    }
     useBeatCrewStore.getState().update((p) => { p.bpm = b; }, { coalesce: 'bpm' });
     setBpmText(String(b));
   };
@@ -70,12 +76,22 @@ export function MiniTransport({ onAgents }: { onAgents?: () => void }) {
   // Tap tempo (repris de l'ancien transport interne, supprimé en
   // embarqué : un seul transport, en bas de la coquille).
   const taps = useRef<number[]>([]);
+  const tapTimer = useRef(0);
+  const [tapCount, setTapCount] = useState(0);
   const tap = () => {
     const now = performance.now();
     const list = taps.current.filter((t) => now - t < 8000);
     if (list.length && now - list[list.length - 1]! > 2000) list.length = 0;
     list.push(now);
     taps.current = list.slice(-6);
+    // Retour visible dès le 1er tap (lot fiab4) : avant, deux taps
+    // muets laissaient croire le bouton mort (le title est invisible
+    // au tactile et le bouton n'existe qu'en PC).
+    setTapCount(Math.min(3, taps.current.length));
+    // Compteur périmé effacé (lot fiab5) : « Tap 2/3 » restait affiché
+    // indéfiniment après un tap abandonné.
+    window.clearTimeout(tapTimer.current);
+    tapTimer.current = window.setTimeout(() => { taps.current = []; setTapCount(0); }, 2500);
     if (taps.current.length >= 3) {
       const gaps = taps.current.slice(1).map((t, i) => t - taps.current[i]!);
       setBpm(Math.round(60000 / (gaps.reduce((a, b) => a + b, 0) / gaps.length)));
@@ -104,7 +120,7 @@ export function MiniTransport({ onAgents }: { onAgents?: () => void }) {
   const transport = (fn: (m: typeof import('../ui/Transport')) => void) => {
     void import('../ui/Transport').then(fn).catch((e: unknown) => {
       useBeatCrewStore.getState().toast(
-        `Lecture impossible : ${e instanceof Error ? e.message : 'erreur inconnue'}. Réessaie dans un instant.`,
+        `Lecture impossible : ${errorFr(e)}. Réessaie dans un instant.`,
         'error',
       );
     });
@@ -119,14 +135,16 @@ export function MiniTransport({ onAgents }: { onAgents?: () => void }) {
       </button>
       <span className="unified-transport-title" title={name}>{name}</span>
       <span className="unified-transport-bpm">
-        <button className="unified-transport-step" aria-label="Moins vite"
+        <button className="unified-transport-step" aria-label="Moins vite" disabled={bpm <= 40}
+          title={bpm <= 40 ? 'Tempo minimum (40 BPM)' : undefined}
           onClick={() => setBpm(bpm - 1)}><span aria-hidden="true">−</span></button>
         <input value={bpmText} inputMode="decimal" aria-label="BPM (40 à 240)" min={40} max={240}
           title="BPM, entre 40 et 240"
           onChange={(e) => setBpmText(e.target.value)} onBlur={commitBpm}
           onKeyDown={(e) => { if (e.key === 'Enter') (e.target as HTMLInputElement).blur(); }} />
         <span aria-hidden="true">BPM</span>
-        <button className="unified-transport-step" aria-label="Plus vite"
+        <button className="unified-transport-step" aria-label="Plus vite" disabled={bpm >= 240}
+          title={bpm >= 240 ? 'Tempo maximum (240 BPM)' : undefined}
           onClick={() => setBpm(bpm + 1)}><span aria-hidden="true">+</span></button>
       </span>
       <span className="unified-transport-seg" role="group" aria-label="Mode de lecture">
@@ -140,10 +158,16 @@ export function MiniTransport({ onAgents }: { onAgents?: () => void }) {
         {playMode === 'pattern' && (
           <select className="unified-transport-pattern" value={patternId} aria-label="Pattern"
             onChange={(e) => transport((m) => m.pickPattern(e.target.value))}>
+            {/* Pattern courant absent de la liste (supprimé/restauré) :
+                le dire, au lieu d’afficher le premier pattern comme
+                s’il était sélectionné (chiffre faux, lot fiab5). */}
+            {!patterns.some((pt) => pt.id === patternId) && (
+              <option value={patternId}>Pattern introuvable</option>
+            )}
             {patterns.map((pt) => <option key={pt.id} value={pt.id}>{pt.name}</option>)}
           </select>
         )}
-        <button onClick={tap} title="Tape le tempo (trois fois ou plus)">Tap</button>
+        <button onClick={tap} title="Tape le tempo (trois fois ou plus)">{tapCount > 0 && tapCount < 3 ? `Tap ${tapCount}/3` : 'Tap'}</button>
         <span className="unified-transport-pos" title="Position (mesure.temps)">{posLabel}</span>
         <span className="unified-transport-key">{keyLabel(musicalKey)} · swing {Math.round(swing)} %</span>
         <Tgl
@@ -177,6 +201,9 @@ function relativeDay(ts: number): string {
   const d = new Date(ts); const now = new Date();
   const same = (a: Date, b: Date) => a.getFullYear() === b.getFullYear() && a.getMonth() === b.getMonth() && a.getDate() === b.getDate();
   const time = d.toLocaleTimeString('fr-FR', { hour: '2-digit', minute: '2-digit' });
+  // Horloge décalée / projet importé du futur (lot fiab4) : le dire,
+  // pas l'annoncer « aujourd’hui » comme un projet frais.
+  if (ts > Date.now() + 5 * 60_000) return `date future (${d.toLocaleDateString('fr-FR', { day: 'numeric', month: 'short', year: 'numeric' })})`;
   if (same(d, now)) return `aujourd’hui ${time}`;
   const yesterday = new Date(now); yesterday.setDate(now.getDate() - 1);
   if (same(d, yesterday)) return `hier ${time}`;
@@ -220,17 +247,24 @@ export function DawHome({ sessionReady, onGo, onCreate, onCapture, onPickBluepri
   const [reload, setReload] = useState(0);
 
   useEffect(() => {
-    if (!sessionReady || busy) return;
+    if (!sessionReady) return;
     let alive = true;
-    void import('../state/db')
-      .then(({ db }) => (db.available() ? db.listProjects() : []))
+    // Pas de gate sur `busy` (lot pcfix) : la crew occupée au boot
+    // laissait « Lecture des projets locaux… » pour toujours, la
+    // lecture n'était même pas lancée. Échéance 8 s : un IndexedDB
+    // bloqué (autre onglet/version PC) dit son échec avec Réessayer
+    // au lieu d'un chargement éternel.
+    void withDeadline(import('../state/db'), 8000, 'lecture des projets trop longue')
+      .then(({ db }) => (db.available()
+        ? withDeadline(db.listProjects(), 8000, 'lecture des projets trop longue')
+        : []))
       .then((list) => { if (alive) { setRecents([...list].sort((a, b) => (Number.isFinite(b.updatedAt) ? b.updatedAt : 0) - (Number.isFinite(a.updatedAt) ? a.updatedAt : 0)).slice(0, 6)); setRecentsError(false); } })
       .catch(() => { if (alive) { setRecents([]); setRecentsError(true); } });
-    void import('../state/session')
+    void withDeadline(import('../state/session'), 8000, 'lecture des verdicts trop longue')
       .then(({ crewLearnedLines }) => { if (alive) { setLearned(crewLearnedLines()); setLearnedError(false); } })
       .catch(() => { if (alive) { setLearned([]); setLearnedError(true); } });
     return () => { alive = false; };
-  }, [sessionReady, busy, project.id, reload]);
+  }, [sessionReady, project.id, reload]);
 
   const seconds = songDurationSeconds(project);
   return (
@@ -283,7 +317,9 @@ export function DawHome({ sessionReady, onGo, onCreate, onCapture, onPickBluepri
           <button className="daw-link" onClick={() => onGo({ kind: 'beatcrew', view: 'project' }, 'ecouter')}>Tous les projets</button>
         </div>
         {recents === null ? (
-          <p className="daw-empty" role="status">Lecture des projets locaux…</p>
+          <p className="daw-empty" role="status">{busy
+            ? 'La crew travaille : tes projets récents s’afficheront juste après.'
+            : 'Lecture des projets locaux…'}</p>
         ) : recents.length === 0 && recentsError ? (
           <p className="daw-empty" role="alert">Lecture des projets locaux impossible pour l’instant — tes projets ne sont pas perdus. <button className="daw-link" onClick={() => { setRecents(null); setReload((n) => n + 1); }}>Réessayer</button></p>
         ) : recents.length === 0 ? (
@@ -511,5 +547,33 @@ export function OnboardingPanel({ onCreate, onCapture, onStudio, onDismiss }: {
         {actions.map(([label, fn]) => <button key={label} type="button" onClick={fn}>{label}</button>)}
       </div>
     </section>
+  );
+}
+
+/**
+ * Capture express (lot fiab4) : formulaire sorti du chunk d'entrée
+ * vers ce chunk chrome déjà chargé au premier rendu, comme l'aide et
+ * l'onboarding avant lui. Contenu et ids inchangés.
+ */
+export function CaptureForm({ text, error, onText, onSubmit, onCancel }: {
+  text: string; error: string;
+  onText: (v: string) => void; onSubmit: () => void; onCancel: () => void;
+}) {
+  return (
+    <form className="unified-capture" aria-label="Capture express d’idée"
+      onSubmit={(e) => { e.preventDefault(); onSubmit(); }}>
+      <label htmlFor="unified-capture-input">Ton idée, en une ligne</label>
+      <input id="unified-capture-input" type="text" autoComplete="off"
+        placeholder="Boucle nocturne 92bpm #sombre"
+        value={text} onChange={(e) => onText(e.target.value)}
+        aria-invalid={error ? true : undefined}
+        aria-describedby="unified-capture-hint" />
+      <button type="submit">Capturer</button>
+      <button type="button" className="ghost" onClick={onCancel}>Annuler</button>
+      <p id="unified-capture-hint" className="unified-capture-hint">
+        Entrée pour enregistrer dans Idées. « 92bpm » et « #sombre » sont reconnus et retirés du titre ; le reste est gardé tel quel.
+      </p>
+      {error && <p className="unified-capture-error" role="alert">{error}</p>}
+    </form>
   );
 }

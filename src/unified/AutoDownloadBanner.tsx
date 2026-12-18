@@ -1,8 +1,11 @@
 // Bannière discrète du téléchargement automatique : progression,
 // pause/reprise/annulation, feu vert explicite sur données mobiles.
-// N'apparaît que quand quelque chose se télécharge ou attend le
-// Wi-Fi ; jamais bloquante, jamais modale.
+// Apparaît quand quelque chose se télécharge, attend le Wi-Fi,
+// attend sa reprise automatique après coupure, ou a échoué avec
+// raison dite (lot dlfix : avant, échec = bannière disparue en
+// silence, « ça se coupe tout seul »). Jamais bloquante, jamais modale.
 import { useEffect, useState } from 'react';
+import { errorFr } from '../core/util';
 import {
   autoDownloadState, subscribeAutoDownloads, type AutoDownloadState,
 } from '../packs/auto-state';
@@ -17,11 +20,19 @@ export function AutoDownloadBanner() {
   // Masquée pour CE téléchargement seulement : un nouveau palier ou
   // une attente Wi-Fi réaffiche la bannière (avant : cachée pour toute
   // la session, feu vert données mobiles devenu introuvable).
-  const phaseKey = `${state.phase}:${state.current ?? ''}`;
+  const phaseKey = `${state.phase}:${state.current ?? ''}:${state.phase === 'error' || state.phase === 'done' ? state.message ?? '' : ''}`;
   const [hiddenKey, setHiddenKey] = useState('');
 
-  const active = state.phase === 'running' || state.phase === 'paused' || state.phase === 'waiting-network';
+  // 'done' visible aussi (lot pcfix) : un pack installé en silence
+  // laissait Lorenzo attendre sans savoir qu'il pouvait relancer une
+  // génération. Fermable d'un tap, réaffichée au prochain palier.
+  // 'retrying'/'error' visibles aussi (lot dlfix) : coupure et
+  // reprise automatique dites, jamais un retour muet à zéro.
+  const active = state.phase === 'running' || state.phase === 'paused'
+    || state.phase === 'waiting-network' || state.phase === 'retrying'
+    || state.phase === 'error' || state.phase === 'done';
   if (!active || hiddenKey === phaseKey) return null;
+  const installing = !!state.step && state.step !== 'Téléchargement';
   const pct = state.total && state.total > 0
     ? Math.min(100, Math.max(0, Math.round((state.received / state.total) * 100)))
     : null;
@@ -30,7 +41,7 @@ export function AutoDownloadBanner() {
     // Jamais de clic muet (ux3) : un chunk illisible se dit.
     void import('../packs/auto').then(fn).catch((e: unknown) => {
       useStore.getState().toast(
-        `Téléchargement : action impossible (${e instanceof Error ? e.message : 'erreur inconnue'}). Le téléchargement continue en arrière-plan.`,
+        `Téléchargement : action impossible (${errorFr(e)}). Le téléchargement continue en arrière-plan.`,
         'error',
       );
     });
@@ -44,17 +55,27 @@ export function AutoDownloadBanner() {
     >
       <span aria-hidden="true">⬇️</span>
       <span style={{ flex: '1 1 220px', minWidth: 0 }}>
-        {state.phase === 'waiting-network'
+        {state.phase === 'waiting-network' || state.phase === 'retrying'
+          || state.phase === 'error' || state.phase === 'done'
           ? state.message
           : state.current
-            ? `${state.phase === 'paused' ? 'En pause' : 'Téléchargement automatique'} : ${state.current}${pct !== null ? ` · ${pct} % (${fmt(Math.min(state.received, state.total!))} / ${state.totalApprox ? '≈ ' : ''}${fmt(state.total!)})` : ''}${state.queue.length ? ` · ensuite ${state.queue.length} élément${state.queue.length > 1 ? 's' : ''}` : ''}`
+            ? installing
+              // 100 % téléchargé ≠ fini : l'installation se dit avec
+              // son avancement réel (copie x/y, calibration…).
+              ? `${state.step} : ${state.current}${state.stepDetail ? ` · ${state.stepDetail}` : ''}${state.queue.length ? ` · ensuite ${state.queue.length} élément${state.queue.length > 1 ? 's' : ''}` : ''}`
+              : `${state.phase === 'paused' ? 'En pause' : 'Téléchargement automatique'} : ${state.current}${pct !== null ? ` · ${pct} % (${fmt(Math.min(state.received, state.total!))} / ${state.totalApprox ? '≈ ' : ''}${fmt(state.total!)})` : ''}${state.queue.length ? ` · ensuite ${state.queue.length} élément${state.queue.length > 1 ? 's' : ''}` : ''}`
             : state.message ?? 'Téléchargement automatique…'}
+        {state.phase === 'running' && state.notice ? ` ${state.notice}` : ''}
+        {state.failed?.length && state.phase !== 'error'
+          ? ` Échec(s) gardé(s) pour reprise : ${state.failed.length}.`
+          : ''}
       </span>
-      {pct !== null && state.phase !== 'waiting-network' && (
+      {pct !== null && state.phase !== 'waiting-network' && state.phase !== 'error'
+        && state.phase !== 'done' && (
         <span className="dl-progress" role="progressbar"
           aria-label="Progression du téléchargement"
           aria-valuemin={0} aria-valuemax={100} aria-valuenow={pct}
-          aria-valuetext={`${pct} %`}>
+          aria-valuetext={installing ? `${state.step}${state.stepDetail ? `, ${state.stepDetail}` : ''}` : `${pct} %`}>
           <span style={{ width: `${pct}%` }} />
         </span>
       )}
@@ -69,7 +90,12 @@ export function AutoDownloadBanner() {
       {state.phase === 'paused' && (
         <button className="btn small accent" onClick={() => act((m) => m.resumeAutoDownloads())}>Reprendre</button>
       )}
-      <button className="btn small ghost" onClick={() => act((m) => m.cancelAutoDownloads())}>Annuler</button>
+      {(state.phase === 'retrying' || state.phase === 'error') && (
+        <button className="btn small accent" onClick={() => act((m) => m.retryAutoDownloads())}>Reprendre maintenant</button>
+      )}
+      {state.phase !== 'error' && state.phase !== 'done' && (
+        <button className="btn small ghost" onClick={() => act((m) => m.cancelAutoDownloads())}>Annuler</button>
+      )}
       <button className="btn small ghost" aria-label="Masquer la bannière" onClick={() => setHiddenKey(phaseKey)}>✕</button>
     </div>
   );
