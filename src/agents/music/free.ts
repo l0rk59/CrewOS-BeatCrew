@@ -55,13 +55,42 @@ const mid = (r: [number, number]) => (r[0] + r[1]) / 2;
 const r2 = (x: number) => Math.round(x * 100) / 100;
 const CALM = new Set(['sombre', 'mélancolique', 'chill', 'planant', 'romantique']);
 
+const CHORD_HITS: Record<string, number> = {
+  sustain: 1, stabs: 4, arp: 8, comp: 4, strum: 8, pulse: 8, syncopated: 4,
+};
+
+/**
+ * Densité proxy d'une source, calibrée sur la densité RÉELLE des
+ * morceaux produits (candidateFeatures : attaques/mesure, lot fiab4).
+ * Avant : 18 + 2·voix + 14·rolls classait afrobeats (71,8 mesuré),
+ * jersey (61,6) et house (51,7) sous trap (35,4) — un goût « dense »
+ * gardé visait les mauvaises sources, un goût « aéré » aussi.
+ * Mesuré 15 genres × 4 graines, boucle, énergie/complexité neutres :
+ * MAE de l'ancien proxy 15,0 attaques/mesure, celui-ci 3,3 (en
+ * échantillon, coefficients arrondis et lisibles : frappes de
+ * batterie des patterns du profil, notes d'accords par mesure,
+ * mélodie, rolls, fills). Le goût par caractéristiques compare
+ * enfin des pommes à des pommes.
+ */
+function genreDensity(g: GenreProfile): number {
+  const drumHits = g.drums.reduce((a, d) => a + (d.presence ?? 1)
+    * d.patterns.reduce((x, pat) => x
+      + [...pat].filter((c) => c !== '.' && c !== '-' && c !== ' ').length, 0)
+    / Math.max(1, d.patterns.length), 0);
+  const chordNotes = g.chords
+    ? (CHORD_HITS[g.chords.rhythm] ?? 4) * mid(g.chordSize) * g.chords.presence : 0;
+  const melodyNotes = (g.melody?.density ?? 0) * 16 * (g.melody?.presence ?? 0);
+  return 4 + drumHits * 0.8 + chordNotes * 1.15 + melodyNotes * 0.7
+    + g.hatRolls * 10 + g.fills * 6;
+}
+
 function genreVector(g: GenreProfile): number[] {
-  // Densité proxy calibrée sur l'échelle candidateFeatures (~20-50) :
-  // couches de batterie, rolls et fills du profil.
-  const density = 18 + g.drums.length * 2 + g.hatRolls * 14 + g.fills * 6;
+  const density = genreDensity(g);
   return vec(
     0.18 + mid(g.bpm) / 320 + g.hatRolls * 0.18 + g.fills * 0.12,
-    density / 85 + mid(g.chordSize) / 14 + (g.melody?.density ?? 0.3) * 0.25,
+    // Échelle recalée avec la densité calibrée (avant /85 saturait
+    // la complexité proxy dès qu'une source est réellement dense).
+    density / 140 + mid(g.chordSize) / 14 + (g.melody?.density ?? 0.3) * 0.25,
     mid(g.bpm), mid(g.swing), density,
   );
 }
@@ -71,14 +100,28 @@ function subVector(s: Subgenre): number[] {
   const g = s.grammar;
   [g.energy, g.complexity + g.melodyDensity * 0.4, g.tempoBias * 0.35, g.swing / 25]
     .forEach((d, i) => { v[i] = clamp(v[i] + d, -1, 1); });
+  // Densité du sous-genre (lot fiab4) : rolls/fills/ghost/mélodie de
+  // la grammaire déplacent aussi la dimension densité du goût —
+  // avant, un sous-genre dense et son neutre avaient le même vecteur
+  // de densité, le goût ne pouvait pas les distinguer.
+  const base = genreById(s.genre);
+  const density = genreDensity(base)
+    + (g.rolls - 1) * base.hatRolls * 10 + g.fills * 6 + g.ghostSnares * 4
+    + g.melodyDensity * 16 * 0.7;
+  v[4] = clamp(density / 60) * 2 - 1;
   return v;
 }
 
 const worldVector = (b: WorldBlueprint) => vec(
   mid(b.energy), b.melody.density + b.rhythm.layers.length / 12, mid(b.bpm),
   b.rhythm.swing * 100,
-  b.rhythm.layers.reduce((a, l) => a + l.steps.length * l.probability, 0)
-    / Math.max(1, b.rhythm.cycleSteps / 16),
+  // Même calibration que les genres (lot fiab4) : le proxy brut des
+  // couches (5–17) sous-estimait la densité réelle des projets monde
+  // (12–36 mesurés sur 6 blueprints × 2 graines) d'environ moitié —
+  // le goût « dense » ne choisissait jamais un monde, « aéré »
+  // toujours. 4 + 1,5·couches + 8·densité mélodique : MAE ~3.
+  4 + b.rhythm.layers.reduce((a, l) => a + l.steps.length * l.probability, 0)
+    / Math.max(1, b.rhythm.cycleSteps / 16) * 1.5 + b.melody.density * 8,
 );
 
 /**
@@ -104,7 +147,11 @@ function tasteScore(v: number[], t: NonNullable<FreeSteer['taste']>): number {
       }
       return (sum / totalW) * Math.min(1, totalW / 6);
     };
-    return clamp((kernel(ex.liked) - kernel(ex.disliked)) * 1.9, -0.95, 0.95);
+    // Dose pleine (6+ verdicts) : ×2,6 borné ±1,15 (lot fiab4) —
+    // avec la densité calibrée, ×1,9 ne déplaçait plus assez un
+    // goût « milieu » (BPM > 140 : 23,3 % → 17,0 %, seuil du test
+    // libre3) ; le ratio de poids max reste borné (e^2,3 ≈ 10).
+    return clamp((kernel(ex.liked) - kernel(ex.disliked)) * 2.6, -1.15, 1.15);
   }
   let dot = 0;
   for (let i = 0; i < 6; i++) dot += v[i] * ((t.liked?.[i] ?? 0) - (t.disliked?.[i] ?? 0));
@@ -152,7 +199,15 @@ function weight(
   return Math.max(0.02, w);
 }
 
-export function planFree(seed: number, steer: FreeSteer): FreePlan {
+export function planFree(seed: number, rawSteer: FreeSteer): FreePlan {
+  // Steer assaini (lot fiab4) : énergie/complexité NaN ou infinies
+  // (brief importé, réglage corrompu) traversaient clamp() — qui
+  // laisse passer NaN — et finissaient dans le brief du producteur.
+  const steer: FreeSteer = {
+    ...rawSteer,
+    energy: Number.isFinite(rawSteer.energy) ? clamp(rawSteer.energy) : 0.6,
+    complexity: Number.isFinite(rawSteer.complexity) ? clamp(rawSteer.complexity) : 0.55,
+  };
   const rng = new Rng((seed ^ 0x1b873593) >>> 0);
   const pick = <T,>(items: T[], w: (x: T) => number) =>
     rng.weighted(items.map((x) => [x, w(x)] as const));
@@ -232,8 +287,13 @@ export function planFree(seed: number, steer: FreeSteer): FreePlan {
   const base = sub ? applySubgenre(anchor, sub, intensity).profile : anchor;
   const profile = fusion?.genreB
     ? fuseGenreProfiles(base, genreById(fusion.genreB), fusion.mix) : base;
+  // Humeur dosée par le mélange (lot fiab4) : profile.moods vient de
+  // dosedPool (copies pondérées par le dosage de fusion) — le Set
+  // d'avant les dédupliquait en tirage uniforme, une fusion 85/15
+  // tirait son humeur comme un 50/50. Les doublons SONT le poids ;
+  // l'humeur du sous-genre garde une voix propre en plus.
   const mood = steer.mood ?? pick(
-    [...new Set([...(sub ? [sub.mood] : []), ...profile.moods])],
+    [...(sub ? [sub.mood] : []), ...profile.moods],
     (m) => Math.exp(clamp((steer.taste?.moods?.[m] ?? 0) * 0.45, -1.4, 1.4)),
   );
   const moodShift = CALM.has(mood) ? -1 : mood === 'neutre' ? 0 : 1;
