@@ -2,6 +2,7 @@
 // et pourquoi, depuis le journal réel. Extension récursive : chaque
 // leçon peut lancer la retouche correspondante, et le cours s'exporte.
 import { useMemo, useState } from 'react';
+import { errorFr } from '../../core/util';
 import { CREW } from '../../agents/types';
 import { buildLessons, lessonsEmptyMessage, lessonsToMarkdown } from '../../integration/lessons';
 import { useStore } from '../../state/store';
@@ -26,7 +27,7 @@ export function LessonsPanel() {
       );
       if (where) useStore.getState().toast(`Cours exporté : ${where}.`);
     } catch (e) {
-      useStore.getState().toast(e instanceof Error ? e.message : String(e), 'error');
+      useStore.getState().toast(errorFr(e), 'error');
     }
   };
 

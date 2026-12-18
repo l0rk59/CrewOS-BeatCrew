@@ -9,7 +9,12 @@ import { usePlayhead } from '../hooks';
 import { Icon } from '../Icon';
 import { seekSong, stopPlayback, switchPlayMode, togglePlay } from '../Transport';
 import './player-b.css';
+import { coverBars, shortSectionLabel } from './player-b-helpers';
+import { coverArt } from './cover-art';
+import { banks } from '../../audio/banks';
+import { useBanks } from '../hooks';
 import { Tgl } from '../Chip';
+import { errorFr, frNum } from '../../core/util';
 import { requestUnifiedNavigate } from '../../unified/navigate-event';
 
 /**
@@ -34,6 +39,10 @@ export function PlayerB({ compact = false }: { compact?: boolean }) {
   const playMode = useStore((s) => s.playMode);
   const pos = usePlayhead();
   const [busy, setBusy] = useState('');
+  const [busyKind, setBusyKind] = useState('');
+  // Ré-affiche l'étiquette source quand un pack finit de s'installer
+  // pendant l'écoute (lot pcfix : installé ≠ en silence).
+  useBanks();
   // Scrub en cours : la cible affichée prime sur le playhead jusqu'au relâcher.
   const [scrub, setScrub] = useState<number | null>(null);
   // Miroir synchrone : le commit (blur/relâcher) lit la dernière valeur,
@@ -89,24 +98,34 @@ export function PlayerB({ compact = false }: { compact?: boolean }) {
     const next = Math.max(0, Math.min(project.sections.length - 1, base + dir));
     seek(starts[next]);
   };
-  const run = async (label: string, fn: () => Promise<string | null>) => {
+  const run = async (kind: string, label: string, fn: () => Promise<string | null>) => {
+    setBusyKind(kind);
     setBusy(label);
     try { const where = await fn(); if (where) useStore.getState().toast(`Fichier ${where}.`); }
-    catch (e) { useStore.getState().toast((e as Error).message, 'error'); }
-    finally { setBusy(''); }
+    catch (e) { useStore.getState().toast(errorFr(e), 'error'); }
+    finally { setBusy(''); setBusyKind(''); }
   };
 
-  // Pochette générée des données réelles : une colonne par section,
-  // hauteur = densité de pistes jouées, couleurs = pistes du projet.
-  const cover = project.sections.map((s, i) => {
-    const played = project.tracks.filter((t) => !s.muted.includes(t.id));
-    return { id: s.id, h: 25 + Math.round((played.length / Math.max(1, project.tracks.length)) * 75), color: played[i % Math.max(1, played.length)]?.color ?? '#8b6cff', name: s.name };
-  });
+  // Pochette générée des données réelles (inf11 = uxcap + pcfix) :
+  // artwork du titre (initiales + fond plein déterministe, pcfix —
+  // les barres seules lisaient comme un placeholder sur PC) ET
+  // colonnes coverBars (uxcap : une par section, repli déterministe
+  // coloré sans section, couleurs quasi noires remplacées — jamais
+  // noire vide, capture Xiaomi). Hauteur définie dans player-b.css.
+  const art = coverArt(project.name);
+  const sourceSummary = banks.soundSourceSummary(project);
+  const cover = coverBars(project.name, project.sections, project.tracks);
 
   return (
     <section className={`pb-player ${compact ? 'pb-compact' : ''}`} aria-label="Lecteur du morceau">
-      <div className="pb-cover" aria-hidden="true">
-        {cover.map((c) => <i key={c.id} style={{ height: `${c.h}%`, background: c.color }} />)}
+      <div className="pb-cover" aria-hidden="true" style={{ background: art.background }}>
+        <span className="pb-cover-art">
+          <b>{art.initials}</b>
+          <small>{project.name}</small>
+        </span>
+        <span className="pb-cover-bars">
+          {cover.map((c) => <i key={c.id} style={{ height: `${c.h}%`, background: c.color }} />)}
+        </span>
       </div>
       <div className="pb-main">
         <span className="pb-eyebrow">Lecteur · {paused ? 'En pause' : playMode === 'song' ? 'Morceau entier' : 'Pattern en boucle'}</span>
@@ -114,22 +133,30 @@ export function PlayerB({ compact = false }: { compact?: boolean }) {
         <p className="pb-meta">
           {[genre, project.crew?.free ? null : project.mood, `${Math.round(project.bpm)} BPM`, keyLabel(project.key), fmt(project, total), `${project.sections.length} section${project.sections.length > 1 ? 's' : ''}`].filter(Boolean).join(' · ')}
         </p>
+        {sourceSummary && <p className="pb-meta pb-source">{sourceSummary}</p>}
 
+        {project.sections.length === 0 && (
+          <p className="pb-meta" role="status">Aucune section à écouter pour l’instant : crée un morceau dans Créer, ou ajoute une section dans Studio → Morceau.</p>
+        )}
         <div className="pb-progress" role="group" aria-label="Progression du morceau, touche une section pour y aller">
           {project.sections.map((s, i) => {
             const len = sectionSteps(s, project.patterns.find((p) => p.id === s.patternId));
             const fill = Math.max(0, Math.min(1, (shown - starts[i]) / Math.max(1, len)));
             return (
-              <button key={s.id} className={`pb-seg ${i === curIdx ? 'on' : ''}`} style={{ flexGrow: len }}
+              <button key={s.id} className={`pb-seg ${i === curIdx ? 'on' : ''}`} style={{ flexGrow: len, flexShrink: len }}
+                title={s.name}
                 aria-label={`Aller à la section ${s.name}, à ${fmt(project, starts[i])}`}
                 onClick={() => seek(starts[i])}>
                 <i style={{ width: `${fill * 100}%` }} />
-                <span>{s.name}</span>
+                {/* Nom complet si le lecteur est large, abréviation sinon
+                    (container query player-b.css) — jamais de mot cassé. */}
+                <span className="pb-seg-full" aria-hidden="true">{s.name}</span>
+                <span className="pb-seg-short" aria-hidden="true">{shortSectionLabel(s.name)}</span>
               </button>
             );
           })}
         </div>
-        <input className="pb-scrub" type="range" min={0} max={Math.max(0, total - 1)} step={1}
+        <input className="pb-scrub" type="range" min={0} max={Math.max(0, total - 1)} step={1} disabled={total === 0}
           value={Math.round(shown)}
           aria-label="Position dans le morceau"
           aria-valuetext={`${fmt(project, elapsed)} sur ${fmt(project, total)}${curIdx >= 0 ? `, section ${project.sections[curIdx].name}` : ''}`}
@@ -168,19 +195,19 @@ export function PlayerB({ compact = false }: { compact?: boolean }) {
           </div>
           <label className="pb-vol">
             <Icon name="speaker" size={18} /> Volume
-            <input type="range" min={-24} max={6} step={0.5} value={project.master.volume}
+            <input type="range" min={-24} max={6} step={0.5} value={Math.min(6, Math.max(-24, Number.isFinite(project.master.volume) ? project.master.volume : 0))}
               aria-label="Volume du morceau"
               onChange={(e) => useStore.getState().update((p) => { p.master.volume = +e.target.value; }, { coalesce: 'master:vol' })} />
-            <span>{project.master.volume.toFixed(1).replace('.', ',')} dB</span>
+            <span>{frNum(Math.min(6, Math.max(-24, project.master.volume)), 1)} dB</span>
           </label>
         </div>
 
         <div className="pb-actions">
-          <button className="btn" disabled={!!busy} onClick={() => void run('Rendu du morceau…', () => exportWav(project, 'song', undefined, 24, (m) => useStore.getState().toast(m, 'error'), (m) => useStore.getState().toast(m)))}>
-            <Icon name="download" /> Exporter WAV
+          <button className="btn" disabled={!!busy || total === 0} title={total === 0 ? 'Aucune section à exporter pour l’instant' : undefined} onClick={() => void run('wav', 'Rendu du morceau…', () => exportWav(project, 'song', undefined, 24, (m) => useStore.getState().toast(m, 'error'), (m) => useStore.getState().toast(m)))}>
+            <Icon name="download" /> {busyKind === 'wav' ? busy : 'Exporter WAV'}
           </button>
-          <button className="btn" disabled={!!busy} onClick={() => void run('Rendu et encodage MP3…', () => exportMp3(project, 'song', undefined, (m) => useStore.getState().toast(m, 'error'), (m) => useStore.getState().toast(m)))}>
-            <Icon name="download" /> Exporter MP3
+          <button className="btn" disabled={!!busy || total === 0} title={total === 0 ? 'Aucune section à exporter pour l’instant' : undefined} onClick={() => void run('mp3', 'Rendu et encodage MP3…', () => exportMp3(project, 'song', undefined, (m) => useStore.getState().toast(m, 'error'), (m) => useStore.getState().toast(m)))}>
+            <Icon name="download" /> {busyKind === 'mp3' ? busy : 'Exporter MP3'}
           </button>
           <button className="btn" onClick={() => {
             // Écouter (coquille unifiée) : BeatCrewApp n'est pas monté,
@@ -191,7 +218,6 @@ export function PlayerB({ compact = false }: { compact?: boolean }) {
           }}>
             <Icon name="folder" /> Projet / exports
           </button>
-          {busy && <span className="row small"><span className="spinner" /> {busy}</span>}
         </div>
       </div>
     </section>

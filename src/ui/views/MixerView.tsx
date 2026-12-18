@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { errorFr, frNum } from '../../core/util';
 import type { Track } from '../../core/types';
 import { engine } from '../../audio/engine/engine';
 import { renderProject } from '../../audio/engine/render';
@@ -105,9 +106,9 @@ function MasterPanel() {
       const audio = await renderProject(st.project, { mode: st.playMode, patternId: st.patternId, loops: 2, tail: 0.5 });
       const l = measureLoudness(audio);
       const scope = st.playMode === 'song' ? 'morceau entier' : 'pattern courant ×2';
-      setLufs(`${l.lufs.toFixed(1).replace('.', ',')} LUFS intégrés (${scope}) · max court terme ${l.shortTermMax.toFixed(1).replace('.', ',')} · crête vraie ${l.truePeakDb.toFixed(1).replace('.', ',')} dBTP`);
+      setLufs(`${frNum(l.lufs, 1)} LUFS intégrés (${scope}) · max court terme ${frNum(l.shortTermMax, 1)} · crête vraie ${frNum(l.truePeakDb, 1)} dBTP`);
     } catch (e) {
-      setLufs(`Mesure impossible : ${e instanceof Error ? e.message : 'rendu refusé par le navigateur'}. Ton mix n’a pas été modifié.`);
+      setLufs(`Mesure impossible : ${errorFr(e)}. Ton mix n’a pas été modifié.`);
     } finally {
       setMeasuring(false);
     }
@@ -148,7 +149,7 @@ function MasterPanel() {
       </div>
       <div className="card col sb-card">
         <h2 className="h3">Retours d’effets</h2>
-        <Slider label="Taille reverb" value={fx.reverbSize} min={0.3} max={8} step={0.1} fmt={(v) => `${v.toFixed(1)} s`} onChange={(v) => up('rsize', (p) => { p.fx.reverbSize = v; })} />
+        <Slider label="Taille reverb" value={fx.reverbSize} min={0.3} max={8} step={0.1} fmt={(v) => `${frNum(v, 1)} s`} onChange={(v) => up('rsize', (p) => { p.fx.reverbSize = v; })} />
         <Slider label="Couleur reverb" value={fx.reverbTone} min={0} max={1} fmt={pct} onChange={(v) => up('rtone', (p) => { p.fx.reverbTone = v; })} />
         <div className="slider">
           <span>Delay</span>

@@ -12,6 +12,7 @@ import { pickFile, platform, confirmAction } from '../../platform';
 import { Icon } from '../Icon';
 import { StudioHero } from '../StudioHero';
 import { formatBytesFr } from '../format';
+import { errorFr } from '../../core/util';
 
 
 export function ProjectView() {
@@ -59,7 +60,7 @@ export function ProjectView() {
       const where = await fn();
       if (where) toast(`Fichier ${where}.`);
     } catch (e) {
-      toast((e as Error).message, 'error');
+      toast(errorFr(e), 'error');
     } finally {
       busyRef.current = '';
       setBusy('');
@@ -79,7 +80,9 @@ export function ProjectView() {
       <div className="grid2 sb-project-grid">
         <div className="card col sb-card sb-proj-info">
           <h2 className="h3">Ce projet</h2>
-          <input className="input" value={project.name} onChange={(e) => useStore.getState().update((p) => { p.name = e.target.value; }, { coalesce: 'pname' })} aria-label="Nom du projet" />
+          <input className="input" value={project.name} onChange={(e) => useStore.getState().update((p) => { p.name = e.target.value; }, { coalesce: 'pname' })}
+            onBlur={() => { if (!project.name.trim()) useStore.getState().update((p) => { p.name = 'Morceau sans titre'; }); }}
+            aria-label="Nom du projet" />
           <dl className="kv">
             <dt>Style</dt><dd>{project.crew?.free?.label ?? genre?.name ?? 'libre'}{project.crew?.free ? '' : project.mood ? ` · ${project.mood}` : ''}</dd>
             {project.crew?.vision && <><dt>Direction</dt><dd>{project.crew.vision.lane} · {project.crew.vision.color.join(', ')}</dd></>}
@@ -91,7 +94,7 @@ export function ProjectView() {
           </dl>
           {project.crew?.vision && <p className="small muted">Signature : {project.crew.vision.signature}.</p>}
           <div className="row wrap">
-            <button className="btn small" onClick={() => void run('Nouveau projet…', async () => { await saveNow(); await newEmptyProject(); })}><Icon name="plus" /> Nouveau projet vide</button>
+            <button className="btn small" disabled={!!busy} onClick={() => void run('Nouveau projet…', async () => { await saveNow(); await newEmptyProject(); })}><Icon name="plus" /> Nouveau projet vide</button>
           </div>
         </div>
 
@@ -189,7 +192,7 @@ export function ProjectView() {
         <div className="card col sb-card sb-proj-import">
           <h2 className="h3">Importer</h2>
           <div className="row wrap">
-            <button className="btn small" onClick={() => void pickFile('.beatcrew,application/zip').then((f) => f[0] && run('Ouverture…', async () => {
+            <button className="btn small" disabled={!!busy} onClick={() => void pickFile('.beatcrew,application/zip').then((f) => f[0] && run('Ouverture…', async () => {
               assertImportSize(f[0], MAX_PROJECT_FILE_BYTES, 'un projet');
               await saveNow();
               await importProject(new Uint8Array(await f[0].arrayBuffer()));
@@ -197,13 +200,13 @@ export function ProjectView() {
             }))}>
               <Icon name="upload" /> Ouvrir un .beatcrew
             </button>
-            <button className="btn small" onClick={() => void pickFile('audio/*,.wav,.mp3,.ogg,.flac,.m4a', true).then((f) => void (f.length > 0 && run('Import…', async () => {
+            <button className="btn small" disabled={!!busy} onClick={() => void pickFile('audio/*,.wav,.mp3,.ogg,.flac,.m4a', true).then((f) => void (f.length > 0 && run('Import…', async () => {
               const m = await importAudio(f);
               useStore.getState().toast(`${m.length} son${m.length > 1 ? 's' : ''} ajouté${m.length > 1 ? 's' : ''} au sampler.`);
             })))}>
               <Icon name="wave" /> Importer des sons
             </button>
-            <button className="btn small" onClick={() => void pickFile('.mid,.midi,audio/midi,audio/x-midi').then((f) => void (f[0] && run('Import MIDI…', async () => {
+            <button className="btn small" disabled={!!busy} onClick={() => void pickFile('.mid,.midi,audio/midi,audio/x-midi').then((f) => void (f[0] && run('Import MIDI…', async () => {
               assertImportSize(f[0], MAX_PROJECT_FILE_BYTES, 'un fichier MIDI');
               const { project: imported, report } = importMidiToProject(new Uint8Array(await f[0].arrayBuffer()), f[0].name);
               await saveNow();
@@ -237,9 +240,11 @@ export function ProjectView() {
           <span className="small muted">enregistrés automatiquement sur cet appareil</span>
         </div>
         {list === null && <div className="empty small" role="status">Lecture des projets enregistrés…</div>}
-        {list !== null && list.length === 0 && (listError
-          ? <div className="empty small" role="alert">Lecture des projets impossible pour l’instant — ils ne sont pas perdus. <button className="btn small" onClick={refresh}>Réessayer</button></div>
-          : <div className="empty small">Aucun projet enregistré pour l’instant.</div>)}
+        {list !== null && list.length === 0 && (!db.available()
+          ? <div className="empty small" role="alert">Stockage local indisponible sur cet appareil/navigateur : les projets ne peuvent pas être listés ni sauvegardés ici. Ton projet en cours reste utilisable pour cette session.</div>
+          : listError
+            ? <div className="empty small" role="alert">Lecture des projets impossible pour l’instant — ils ne sont pas perdus. <button className="btn small" onClick={refresh}>Réessayer</button></div>
+            : <div className="empty small">Aucun projet enregistré pour l’instant.</div>)}
         {(list ?? []).map((p) => (
           <div key={p.id} className="lib-item" style={{ cursor: 'default' }}>
             <Icon name="folder" size={18} />
@@ -254,31 +259,31 @@ export function ProjectView() {
               )}
             </div>
             {p.conflict && (
-              <button className="btn small" aria-label={`Récupérer la version en conflit de ${p.name} en copie`}
+              <button className="btn small" disabled={!!busy} aria-label={`Récupérer la version en conflit de ${p.name} en copie`}
                 onClick={() => void run('Récupération…', async () => { await recoverProjectConflict(p.id); refresh(); })}>
                 Récupérer la version en conflit
               </button>
             )}
             {p.id !== project.id && !p.conflictOnly && (
               <>
-                <button className="btn small" aria-label={`Ouvrir le projet ${p.name}`} onClick={() => void run('Ouverture…', async () => { await openStoredProject(p.id); })}>Ouvrir</button>
-                <button className="btn icon small danger" aria-label={`Supprimer le projet ${p.name}`} onClick={() => {
+                <button className="btn small" disabled={!!busy} aria-label={`Ouvrir le projet ${p.name}`} onClick={() => void run('Ouverture…', async () => { await openStoredProject(p.id); })}>Ouvrir</button>
+                <button className="btn icon small danger" disabled={!!busy} aria-label={`Supprimer le projet ${p.name}`} onClick={() => {
                   // Supprime le projet puis purge ses samples orphelins
                   // (audit R7) ; ceux partagés avec un autre projet survivent.
                   if (confirmAction(`Supprimer « ${p.name} » ?`)) {
                     void deleteStoredProject(p.id)
                       .then(refresh)
-                      .catch((e: unknown) => toast(e instanceof Error ? e.message : 'Suppression impossible', 'error'));
+                      .catch((e: unknown) => toast(errorFr(e), 'error'));
                   }
                 }}><Icon name="trash" /></button>
               </>
             )}
             {p.conflictOnly && p.id !== project.id && (
-              <button className="btn icon small danger" aria-label={`Supprimer définitivement la version en conflit de ${p.name}`} onClick={() => {
+              <button className="btn icon small danger" disabled={!!busy} aria-label={`Supprimer définitivement la version en conflit de ${p.name}`} onClick={() => {
                 if (confirmAction(`Supprimer définitivement la version en conflit de « ${p.name} » ?`)) {
                   void deleteStoredProject(p.id)
                     .then(refresh)
-                    .catch((e: unknown) => toast(e instanceof Error ? e.message : 'Suppression impossible', 'error'));
+                    .catch((e: unknown) => toast(errorFr(e), 'error'));
                 }
               }}><Icon name="trash" /></button>
             )}
