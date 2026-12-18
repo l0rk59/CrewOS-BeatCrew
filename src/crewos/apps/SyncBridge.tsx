@@ -601,7 +601,9 @@ export default function SyncBridge() {
         <p>
           Un seul fichier chiffré (AES-256-GCM, passphrase PBKDF2) pour tout :
           historique complet des projets BeatCrew (toutes les versions, conflits
-          compris), samples, et workspace CrewOS avec audio. La restauration
+          compris), samples, et workspace CrewOS avec audio. Tes verdicts,
+          ton goût appris et la mémoire du cerveau restent sur cet appareil :
+          ils ne sont pas dans cette sauvegarde. La restauration
           fusionne l’historique sans rien écraser et conserve un snapshot du
           workspace actuel. La passphrase n’est stockée nulle part : perdue,
           le fichier est irrécupérable.
