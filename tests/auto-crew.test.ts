@@ -95,7 +95,8 @@ describe('crew autonome : activée par défaut, décision honnête', () => {
     expect(brief.free).toBe(true);
     expect(brief.genre).toBe('');
     expect(brief.taste?.free?.liked).toBeTruthy();
-    expect(brief.taste?.free?.avoid).toContain('rap-drill');
+    expect(brief.taste?.free?.recent).toContain('rap-drill');
+    expect(brief.taste?.free?.avoid ?? []).not.toContain('rap-drill');
     expect(label).not.toContain('Drill');
   });
 

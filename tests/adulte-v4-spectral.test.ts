@@ -270,17 +270,17 @@ describe('coût du garde-fou (v4)', () => {
     return guardrailRenders;
   };
 
-  it('petit écart : 1 passe, 3 rendus de 4 mesures (avant : 6 rendus de 8 mesures)', async () => {
+  it('petit écart : 1 passe, 6 rendus bornés (v13 : + patterns true-peak)', async () => {
     const renders = await countingMaster(
       shares({ sub: 0.58, low: 0.17, lowMid: 0.13, mid: 0.07, presence: 0.04, air: 0.008, sideMid: 0.06 }));
-    expect(renders.length).toBe(3);
+    expect(renders.length).toBe(6); // 3 garde-fou + 3 patterns TP v13
     for (const r of renders) expect(r.toStep).toBeLessThanOrEqual(64);
   });
 
   it('gros écart : 2 passes conservées, rendus toujours bornés à 4 mesures', async () => {
     const renders = await countingMaster(
       shares({ sub: 0.72, low: 0.08, lowMid: 0.1, mid: 0.05, presence: 0.03, air: 0.02, sideMid: 0.02 }));
-    expect(renders.length).toBe(6);
+    expect(renders.length).toBe(9); // 6 garde-fou + 3 patterns TP v13
     for (const r of renders) expect(r.toStep).toBeLessThanOrEqual(64);
   });
 });
