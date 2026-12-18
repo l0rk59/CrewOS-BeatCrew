@@ -46,7 +46,9 @@ import type { MasterReport } from './mixing';
 import { analyzeInstrumentRealism } from './instrument';
 import { clamp } from '../../core/util';
 
-export const SCORING_VERSION = 'scorecard-v1';
+// v2 (libre2) : métrique accents-temps (batterie non-monde) —
+// le mutant dynamique-inversée ne coûtait rien en v1.
+export const SCORING_VERSION = 'scorecard-v2';
 
 /** Les 12 rôles, dans l'ordre de l'équipe. */
 export const AGENT_IDS: AgentId[] = [
@@ -1405,6 +1407,23 @@ function scoreDrumsRole(ctx: Ctx): MetricScore[] {
     : 0;
   out.push(metric('dynamique', 'Dynamique des frappes (écart-type des vélocités)', velSpread,
     bandScore(velSpread, 0.08, 0.3, 0.12, 0.25), 0.6, 'notes', { target: [0.08, 0.3] }));
+  // Accents sur les temps (libre2) : l'écart-type seul est invariant
+  // par miroir des vélocités — le mutant dynamique-inversée (accents
+  // sur les contretemps, ghost notes devenues frappes principales)
+  // ne coûtait 0,0 pt médian. Lift mesuré sur morceaux réels du
+  // pipeline : +0,03 à +0,29 (pas pairs vs impairs en doubles-croches).
+  const onBeat = drumNotes.filter((n) => Math.round(n.step) % 2 === 0);
+  const offBeat = drumNotes.filter((n) => Math.round(n.step) % 2 === 1);
+  if (onBeat.length >= 4 && offBeat.length >= 4) {
+    const meanVel = (ns: Note[]) => ns.reduce((a, n) => a + n.vel, 0) / ns.length;
+    const lift = meanVel(onBeat) - meanVel(offBeat);
+    out.push(metric('accents-temps', 'Accents plus forts sur les temps que sur les contretemps', lift,
+      bandScore(lift, 0.01, 0.35, 0.09, 0.3), 0.8, 'notes',
+      { target: [0.01, 0.35], detail: `${onBeat.length} frappes sur temps, ${offBeat.length} en contretemps` }));
+  } else {
+    out.push(missingMetric('accents-temps', 'Accents plus forts sur les temps que sur les contretemps', 0.8,
+      'notes', 'pas assez de frappes sur et hors temps pour comparer'));
+  }
   return out;
 }
 
