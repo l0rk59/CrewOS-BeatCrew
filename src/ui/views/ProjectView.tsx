@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { GENRES } from '../../agents/genres';
 import { keyLabel } from '../../core/theory';
 import { formatClock, songDurationSeconds } from '../../core/project';
@@ -11,13 +11,15 @@ import { deleteStoredProject, importProject, newEmptyProject, openStoredProject,
 import { pickFile, platform, confirmAction } from '../../platform';
 import { Icon } from '../Icon';
 import { StudioHero } from '../StudioHero';
+import { formatBytesFr } from '../format';
 
 
 export function ProjectView() {
   const project = useStore((s) => s.project);
   const playMode = useStore((s) => s.playMode);
   const patternId = useStore((s) => s.patternId);
-  const [list, setList] = useState<ProjectInfo[]>([]);
+  const [list, setList] = useState<ProjectInfo[] | null>(() => (db.available() ? null : []));
+  const [listError, setListError] = useState(false);
   const [busy, setBusy] = useState('');
   const [progress, setProgress] = useState<number | null>(null);
   const [loudness, setLoudness] = useState<LoudnessPresetId | ''>('streaming');
@@ -25,13 +27,33 @@ export function ProjectView() {
   const [oneTapReport, setOneTapReport] = useState<string[]>([]);
   const [midiReport, setMidiReport] = useState<string[]>([]);
   const toast = useStore.getState().toast;
+  const onErr = (m: string) => toast(m, 'error');
+  const onOk = (m: string) => toast(m);
+  // Une seule action à la fois (lot fiab3) : exporter + importer en
+  // parallèle écrasaient busy/progress et le premier finally éteignait
+  // l'indicateur du second, encore en cours.
+  const busyRef = useRef('');
+  const refreshToken = useRef(0);
 
   const refresh = () => {
-    if (db.available()) void db.listProjects().then(setList).catch(() => setList([]));
+    // Vide ≠ erreur ≠ chargement (ent-fiab) : avant, un échec de
+    // lecture affichait « Aucun projet enregistré », faux et alarmant.
+    if (!db.available()) return;
+    // Jeton anti-course : une lecture lente d'avant un changement de
+    // projet ne doit pas réafficher l'ancienne liste par-dessus.
+    const token = ++refreshToken.current;
+    void db.listProjects()
+      .then((l) => { if (refreshToken.current === token) { setList(l); setListError(false); } })
+      .catch(() => { if (refreshToken.current === token) { setList([]); setListError(true); } });
   };
   useEffect(refresh, [project.id]);
 
   const run = async (label: string, fn: () => Promise<string | null | void>) => {
+    if (busyRef.current) {
+      toast(`Déjà en cours : ${busyRef.current} Attends sa fin, rien n’a été lancé en double.`, 'error');
+      return;
+    }
+    busyRef.current = label;
     setBusy(label);
     try {
       const where = await fn();
@@ -39,6 +61,7 @@ export function ProjectView() {
     } catch (e) {
       toast((e as Error).message, 'error');
     } finally {
+      busyRef.current = '';
       setBusy('');
       setProgress(null);
     }
@@ -51,16 +74,16 @@ export function ProjectView() {
     <div className="view sb-view sb-project">
       <StudioHero eyebrow="Projet · Exporter et partager" title="Projet"
         guide="Le WAV du morceau est l’action principale ; MP3, stems, MIDI et fichier projet sont juste en dessous, rendus sur l’appareil." crew={['master', 'producer']}>
-        <span className="sb-stats">{project.name} · {formatClock(seconds)} · {project.bpm} BPM</span>
+        <span className="sb-stats">{project.name} · {formatClock(seconds)} · {Math.round(project.bpm)} BPM</span>
       </StudioHero>
       <div className="grid2 sb-project-grid">
         <div className="card col sb-card sb-proj-info">
           <h2 className="h3">Ce projet</h2>
           <input className="input" value={project.name} onChange={(e) => useStore.getState().update((p) => { p.name = e.target.value; }, { coalesce: 'pname' })} aria-label="Nom du projet" />
           <dl className="kv">
-            <dt>Style</dt><dd>{genre?.name ?? 'libre'}{project.mood ? ` · ${project.mood}` : ''}</dd>
+            <dt>Style</dt><dd>{project.crew?.free?.label ?? genre?.name ?? 'libre'}{project.crew?.free ? '' : project.mood ? ` · ${project.mood}` : ''}</dd>
             {project.crew?.vision && <><dt>Direction</dt><dd>{project.crew.vision.lane} · {project.crew.vision.color.join(', ')}</dd></>}
-            <dt>Tempo</dt><dd>{project.bpm} BPM · swing {project.swing}{project.swingUnit === 2 ? ' (croches)' : ''}</dd>
+            <dt>Tempo</dt><dd>{Math.round(project.bpm)} BPM · swing {Math.round(project.swing)} %{project.swingUnit === 2 ? ' (croches)' : ''}</dd>
             <dt>Tonalité</dt><dd>{keyLabel(project.key)}</dd>
             <dt>Pistes</dt><dd>{project.tracks.length} · {project.patterns.length} patterns · {project.sections.length} sections</dd>
             <dt>Durée</dt><dd>{formatClock(seconds)}</dd>
@@ -77,32 +100,42 @@ export function ProjectView() {
           <p className="small muted">Le rendu se fait sur l’appareil{platform.isAndroid ? ', puis Android propose de l’enregistrer ou de l’envoyer' : ''}.</p>
           <div className="row wrap sb-export-grid" style={{ gap: 8 }}>
             <button id="sortie-pro-projet" className="btn primary" style={{ flex: '1 1 100%', minHeight: 56 }} disabled={!!busy} onClick={() => void run('Export un tap vérifié…', async () => {
-              const { where, report } = await exportOneTap(project, platformPreset, (m) => toast(m, 'error'), (m) => toast(m));
+              const { where, report } = await exportOneTap(project, platformPreset, onErr, onOk);
               setOneTapReport([
                 report.message,
                 report.sourceNote,
-                ...report.files.map((f) => `${f.name} (${Math.round(f.bytes / 1024)} Ko) : ${f.checks.join(' · ')}`),
+                ...report.files.map((f) => `${f.name} (${formatBytesFr(f.bytes)}) : ${f.checks.join(' · ')}`),
               ]);
               return where;
             })}><Icon name="download" /> Export un tap : WAV + MP3 + FLAC + pochette (vérifié)</button>
             <button className="btn primary" style={{ flex: '1 1 100%', minHeight: 56 }} disabled={!!busy} onClick={() => void run('Sortie pro prête à publier…', async () => {
-              const { where, bundle } = await exportProRelease(project, platformPreset, (m) => toast(m, 'error'), (m) => toast(m));
+              const { where, bundle } = await exportProRelease(project, platformPreset, onErr, onOk);
               setOneTapReport([
                 bundle.message,
                 ...bundle.readiness.checks.map((c) => `${c.status === 'ok' ? '✅' : c.status === 'warning' ? '⚠️' : '⛔'} ${c.label} : ${c.detail}`),
               ]);
               return where;
             })}><Icon name="download" /> Sortie pro : prêt à publier (pochette 3000, promo, droits, checklist)</button>
-            <button className="btn" style={{ flex: '1 1 160px', minHeight: 48 }} disabled={!!busy} onClick={() => void run('Rendu du morceau…', () => exportWav(project, 'song', undefined, 24, (m) => toast(m, 'error'), (m) => toast(m)))}><Icon name="download" /> WAV du morceau</button>
-            <button className="btn" style={{ flex: '1 1 160px', minHeight: 48 }} disabled={!!busy} onClick={() => void run('Rendu et encodage MP3…', () => exportMp3(project, 'song', undefined, (m) => toast(m, 'error'), (m) => toast(m)))}><Icon name="download" /> MP3 du morceau</button>
-            <button className="btn" style={{ flex: '1 1 160px', minHeight: 48 }} disabled={!!busy} onClick={() => void run('Rendu du pattern (×2 + queue)…', () => exportWav(project, 'pattern', patternId, 24, (m) => toast(m, 'error'), (m) => toast(m)))}><Icon name="download" /> WAV pattern ×2 + queue</button>
-            <button className="btn" style={{ flex: '1 1 160px', minHeight: 48 }} disabled={!!busy} onClick={() => void run('Rendu des stems…', () => exportStems(project, playMode, patternId, (d, t) => setProgress(t ? d / t : 0), (m) => toast(m, 'error')))}><Icon name="layers" /> Stems (ZIP)</button>
-            <button className="btn" style={{ flex: '1 1 160px', minHeight: 48 }} disabled={!!busy} onClick={() => void run('MIDI…', () => exportMidi(project, playMode, patternId))}><Icon name="piano" /> MIDI</button>
-            <button className="btn" style={{ flex: '1 1 160px', minHeight: 48 }} disabled={!!busy} onClick={() => void run('Partition…', () => exportMusicXml(project, playMode, patternId))}><Icon name="piano" /> Partition (MusicXML)</button>
-            <button className="btn primary" style={{ flex: '1 1 100%', minHeight: 52 }} disabled={!!busy} onClick={() => void run('Bundle DAW pro (stems + MIDI + partition)…', () => exportDawBundle(project, playMode, patternId, (d, t) => setProgress(t ? d / t : 0), (m) => toast(m, 'error')))}><Icon name="layers" /> Mode studio pro : bundle DAW (stems + MIDI global/par piste + partition + projet)</button>
-            <button className="btn" style={{ flex: '1 1 160px', minHeight: 48 }} disabled={!!busy} onClick={() => void run('Rendu et encodage FLAC…', () => exportLossless(project, 'song', 'flac', undefined, { loudness: loudness || null }, (m) => toast(m, 'error'), (m) => toast(m)))}><Icon name="download" /> FLAC du morceau</button>
-            <button className="btn" style={{ flex: '1 1 160px', minHeight: 48 }} disabled={!!busy} onClick={() => void run('Rendu et encodage Ogg FLAC…', () => exportLossless(project, 'song', 'ogg', undefined, { loudness: loudness || null }, (m) => toast(m, 'error'), (m) => toast(m)))}><Icon name="download" /> Ogg (FLAC) du morceau</button>
-            <button className="btn" style={{ flex: '1 1 160px', minHeight: 48 }} disabled={!!busy} onClick={() => void run('Projet…', () => exportProjectFile(project))}><Icon name="folder" /> Fichier projet (.beatcrew)</button>
+            {/* Exports secondaires factorisés (lot fiab3, budget bundle) :
+                même bouton, même garde busy, seules l'action et l'icône changent. */}
+            {([
+              ['WAV du morceau', 'Rendu du morceau…', 'download', () => exportWav(project, 'song', undefined, 24, onErr, onOk)],
+              ['MP3 du morceau', 'Rendu et encodage MP3…', 'download', () => exportMp3(project, 'song', undefined, onErr, onOk)],
+              ['WAV pattern ×2 + queue', 'Rendu du pattern (×2 + queue)…', 'download', () => exportWav(project, 'pattern', patternId, 24, onErr, onOk)],
+              ['Stems (ZIP)', 'Rendu des stems…', 'layers', () => exportStems(project, playMode, patternId, (d, t) => setProgress(t ? d / t : 0), onErr)],
+              ['MIDI', 'MIDI…', 'piano', () => exportMidi(project, playMode, patternId)],
+              ['Partition (MusicXML)', 'Partition…', 'piano', () => exportMusicXml(project, playMode, patternId)],
+              ['Mode studio pro : bundle DAW (stems + MIDI global/par piste + partition + projet)', 'Bundle DAW pro (stems + MIDI + partition)…', 'layers', () => exportDawBundle(project, playMode, patternId, (d, t) => setProgress(t ? d / t : 0), onErr), true],
+              ['FLAC du morceau', 'Rendu et encodage FLAC…', 'download', () => exportLossless(project, 'song', 'flac', undefined, { loudness: loudness || null }, onErr, onOk)],
+              ['Ogg (FLAC) du morceau', 'Rendu et encodage Ogg FLAC…', 'download', () => exportLossless(project, 'song', 'ogg', undefined, { loudness: loudness || null }, onErr, onOk)],
+              ['Fichier projet (.beatcrew)', 'Projet…', 'folder', () => exportProjectFile(project)],
+            ] as Array<[string, string, string, () => Promise<string | null | void>, boolean?]>).map(([label, busyLabel, icon, fn, primary]) => (
+              <button key={label} className={primary ? 'btn primary' : 'btn'}
+                style={primary ? { flex: '1 1 100%', minHeight: 52 } : { flex: '1 1 160px', minHeight: 48 }}
+                disabled={!!busy} onClick={() => void run(busyLabel, fn)}>
+                <Icon name={icon} /> {label}
+              </button>
+            ))}
           </div>
           <div className="field">
             <label htmlFor="platform-preset">Plateforme (export un tap)</label>
@@ -140,7 +173,7 @@ export function ProjectView() {
           {busy && (
             <div className="col">
               <div className="row small"><span className="spinner" /> {busy}</div>
-              {progress !== null && <div className="progress"><i style={{ width: `${Math.round(progress * 100)}%` }} /></div>}
+              {progress !== null && <div className="progress" role="progressbar" aria-label="Progression" aria-valuemin={0} aria-valuemax={100} aria-valuenow={Math.min(100, Math.max(0, Math.round(progress * 100)))}><i style={{ width: `${Math.min(100, Math.max(0, Math.round(progress * 100)))}%` }} /></div>}
             </div>
           )}
           <p className="tiny muted">Stems, MIDI, partition et bundle DAW suivent le mode de lecture choisi en haut ({playMode === 'song' ? 'morceau' : 'pattern'}). MP3 à 320 kbit/s (encodeur LAME). L’export pattern joue le pattern 2 fois puis laisse 2 s de queue d’effets : ce n’est pas une boucle seamless à reboucler telle quelle dans un DAW. {STEMS_EXPORT_NOTE}</p>
@@ -203,16 +236,19 @@ export function ProjectView() {
           <h2 className="h3 grow">Mes projets</h2>
           <span className="small muted">enregistrés automatiquement sur cet appareil</span>
         </div>
-        {list.length === 0 && <div className="empty small">Aucun projet enregistré pour l’instant.</div>}
-        {list.map((p) => (
+        {list === null && <div className="empty small" role="status">Lecture des projets enregistrés…</div>}
+        {list !== null && list.length === 0 && (listError
+          ? <div className="empty small" role="alert">Lecture des projets impossible pour l’instant — ils ne sont pas perdus. <button className="btn small" onClick={refresh}>Réessayer</button></div>
+          : <div className="empty small">Aucun projet enregistré pour l’instant.</div>)}
+        {(list ?? []).map((p) => (
           <div key={p.id} className="lib-item" style={{ cursor: 'default' }}>
             <Icon name="folder" size={18} />
             <div className="meta">
               <b>{p.name}{p.id === project.id ? ' (ouvert)' : ''}</b>
-              <span className="tiny muted">{GENRES.find((g) => g.id === p.genre)?.name ?? 'libre'} · {Math.round(p.bpm)} BPM · {new Date(p.updatedAt).toLocaleString('fr-FR', { dateStyle: 'short', timeStyle: 'short' })}</span>
+              <span className="tiny muted">{p.freeLabel ?? GENRES.find((g) => g.id === p.genre)?.name ?? 'libre'} · {Number.isFinite(p.bpm) && p.bpm > 0 ? `${Math.round(p.bpm)} BPM · ` : ''} {Number.isFinite(p.updatedAt) && p.updatedAt > 0 ? new Date(p.updatedAt).toLocaleString('fr-FR', { dateStyle: 'short', timeStyle: 'short' }) : 'date inconnue'}</span>
               {p.conflict && (
                 <span className="tiny" role="alert">
-                  ⚠️ Version d’un autre onglet conservée en conflit ({new Date(p.conflict.savedAt).toLocaleString('fr-FR', { dateStyle: 'short', timeStyle: 'short' })})
+                  ⚠️ Version d’un autre onglet conservée en conflit ({Number.isFinite(p.conflict.savedAt) && p.conflict.savedAt > 0 ? new Date(p.conflict.savedAt).toLocaleString('fr-FR', { dateStyle: 'short', timeStyle: 'short' }) : 'date inconnue'})
                   {p.conflictOnly ? ' — le projet a été supprimé ailleurs, seule cette version subsiste.' : ' — la version la plus récente ci-dessus n’a pas été écrasée.'}
                 </span>
               )}

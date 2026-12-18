@@ -32,7 +32,7 @@ import { enableMidi, onMidiMessage } from '../../audio/midi-input';
 import { StudioHero } from '../StudioHero';
 import { PlayerB } from './PlayerB';
 import { RoutingPanel } from '../Vague6Panel';
-import { Chip, Tgl } from '../Chip';
+import { Chip, Tgl, dbLabel, pctLabel as pct, signedDbLabel } from '../Chip';
 
 
 const DELAYS: Array<{ v: number; label: string }> = [
@@ -65,7 +65,7 @@ function Strip({ track, selected, meterRef }: { track: Track; selected: boolean;
         <input type="range" min={-40} max={6} step={0.5} value={m.volume} onChange={(e) => setMix(track.id, 'vol', (t) => { t.mixer.volume = +e.target.value; })} aria-label={`Volume ${track.name}`} />
         <div className="meter"><i ref={registerMeter} style={{ height: 0 }} /></div>
       </div>
-      <div className="db">{m.volume > 0 ? '+' : ''}{m.volume.toFixed(1)} dB</div>
+      <div className="db">{signedDbLabel(m.volume)}</div>
       <label>Pan</label>
       <input type="range" min={-1} max={1} step={0.01} value={m.pan} onChange={(e) => setMix(track.id, 'pan', (t) => { t.mixer.pan = +e.target.value; })} onDoubleClick={() => setMix(track.id, 'pan', (t) => { t.mixer.pan = 0; })} aria-label={`Panoramique ${track.name}`} />
       <label>Reverb {Math.round(m.reverb * 100)} %</label>
@@ -98,7 +98,6 @@ function MasterPanel() {
   }, playing);
   const up = (key: string, fn: (p: ReturnType<typeof useStore.getState>['project']) => void) =>
     useStore.getState().update((p) => fn(p as never), { coalesce: `master:${key}` });
-  const pct = (v: number) => `${Math.round(v * 100)} %`;
   const measure = async () => {
     setMeasuring(true);
     try {
@@ -106,7 +105,7 @@ function MasterPanel() {
       const audio = await renderProject(st.project, { mode: st.playMode, patternId: st.patternId, loops: 2, tail: 0.5 });
       const l = measureLoudness(audio);
       const scope = st.playMode === 'song' ? 'morceau entier' : 'pattern courant ×2';
-      setLufs(`${l.lufs.toFixed(1)} LUFS intégrés (${scope}) · max court terme ${l.shortTermMax.toFixed(1)} · crête vraie ${l.truePeakDb.toFixed(1)} dBTP`);
+      setLufs(`${l.lufs.toFixed(1).replace('.', ',')} LUFS intégrés (${scope}) · max court terme ${l.shortTermMax.toFixed(1).replace('.', ',')} · crête vraie ${l.truePeakDb.toFixed(1).replace('.', ',')} dBTP`);
     } catch (e) {
       setLufs(`Mesure impossible : ${e instanceof Error ? e.message : 'rendu refusé par le navigateur'}. Ton mix n’a pas été modifié.`);
     } finally {
@@ -120,17 +119,18 @@ function MasterPanel() {
           <h2 className="h3 grow">Master</h2>
           <div className="meter" style={{ height: 40, width: 10 }}><i ref={meter} style={{ height: 0 }} /></div>
         </div>
-        <Slider label="Volume" value={master.volume} min={-24} max={6} step={0.5} fmt={(v) => `${v.toFixed(1)} dB`} onChange={(v) => up('vol', (p) => { p.master.volume = v; })} />
-        <Slider label="Gain limiteur" value={master.drive} min={-20} max={18} step={0.5} fmt={(v) => `${v > 0 ? '+' : ''}${v.toFixed(1)} dB`} onChange={(v) => up('drive', (p) => { p.master.drive = v; })} />
-        <Slider label="Plafond" value={master.ceiling} min={-6} max={0} step={0.1} fmt={(v) => `${v.toFixed(1)} dB`} onChange={(v) => up('ceil', (p) => { p.master.ceiling = v; })} />
+        <Slider label="Volume" value={master.volume} min={-24} max={6} step={0.5} fmt={dbLabel} onChange={(v) => up('vol', (p) => { p.master.volume = v; })} />
+        <Slider label="Gain limiteur" value={master.drive} min={-20} max={18} step={0.5} fmt={signedDbLabel} onChange={(v) => up('drive', (p) => { p.master.drive = v; })} />
+        <Slider label="Plafond" value={master.ceiling} min={-6} max={0} step={0.1} fmt={dbLabel} onChange={(v) => up('ceil', (p) => { p.master.ceiling = v; })} />
         <Slider label="Glue" value={master.glue} min={0} max={1} fmt={pct} onChange={(v) => up('glue', (p) => { p.master.glue = v; })} />
         <Slider label="Saturation" value={master.saturation} min={0} max={1} fmt={pct} onChange={(v) => up('sat', (p) => { p.master.saturation = v; })} />
         <Slider label="Vinyle" value={master.lofi} min={0} max={1} fmt={pct} onChange={(v) => up('lofi', (p) => { p.master.lofi = v; })} />
         <Slider label="Largeur" value={master.width} min={0} max={2} fmt={pct} onChange={(v) => up('width', (p) => { p.master.width = v; })} />
-        <Slider label="Graves" value={master.eqLow} min={-12} max={12} step={0.5} fmt={(v) => `${v.toFixed(1)} dB`} onChange={(v) => up('eql', (p) => { p.master.eqLow = v; })} />
-        <Slider label="Bas-médium" value={master.eqLowMid ?? 0} min={-8} max={8} step={0.5} fmt={(v) => `${v.toFixed(1)} dB`} onChange={(v) => up('eqlm', (p) => { p.master.eqLowMid = v; })} />
-        <Slider label="Présence" value={master.eqPresence ?? 0} min={-8} max={8} step={0.5} fmt={(v) => `${v.toFixed(1)} dB`} onChange={(v) => up('eqp', (p) => { p.master.eqPresence = v; })} />
-        <Slider label="Aigus" value={master.eqHigh} min={-12} max={12} step={0.5} fmt={(v) => `${v.toFixed(1)} dB`} onChange={(v) => up('eqh', (p) => { p.master.eqHigh = v; })} />
+        <Slider label="Graves" value={master.eqLow} min={-12} max={12} step={0.5} fmt={dbLabel} onChange={(v) => up('eql', (p) => { p.master.eqLow = v; })} />
+        <Slider label="Bas-médium" value={master.eqLowMid ?? 0} min={-8} max={8} step={0.5} fmt={dbLabel} onChange={(v) => up('eqlm', (p) => { p.master.eqLowMid = v; })} />
+        <Slider label="Bas-médium Hz" value={master.eqLowMidFreq ?? 350} min={160} max={500} step={10} fmt={(v) => `${Math.round(v)} Hz`} onChange={(v) => up('eqlmf', (p) => { p.master.eqLowMidFreq = v; })} />
+        <Slider label="Présence" value={master.eqPresence ?? 0} min={-8} max={8} step={0.5} fmt={dbLabel} onChange={(v) => up('eqp', (p) => { p.master.eqPresence = v; })} />
+        <Slider label="Aigus" value={master.eqHigh} min={-12} max={12} step={0.5} fmt={dbLabel} onChange={(v) => up('eqh', (p) => { p.master.eqHigh = v; })} />
         <div className="field">
           <label>Volume visé par le master auto</label>
           <div className="seg" role="group" aria-label="Volume visé">
@@ -287,22 +287,23 @@ function EffectsRackPanel({ track }: { track: Track }) {
     persist(next);
     setMessage(`Snapshot effets ${label} enregistré.`);
   };
-  const pct = (v: number) => `${Math.round(v * 100)} %`;
-  const sliders: Array<{ effect: EffectId; param: keyof ChannelSettings; label: string; min: number; max: number; step?: number; fmt?: (v: number) => string }> = [
-    { effect: 'reverb', param: 'reverb', label: 'Reverb send', min: 0, max: 1, fmt: pct },
-    { effect: 'delay', param: 'delay', label: 'Delay send', min: 0, max: 1, fmt: pct },
-    { effect: 'eq', param: 'eqLow', label: 'EQ graves', min: -12, max: 12, step: 0.5, fmt: (v) => `${v.toFixed(1)} dB` },
-    { effect: 'eq', param: 'eqMid', label: 'EQ médiums', min: -12, max: 12, step: 0.5, fmt: (v) => `${v.toFixed(1)} dB` },
-    { effect: 'eq', param: 'eqHigh', label: 'EQ aigus', min: -12, max: 12, step: 0.5, fmt: (v) => `${v.toFixed(1)} dB` },
-    { effect: 'compression', param: 'comp', label: 'Compression', min: 0, max: 1, fmt: pct },
-    { effect: 'saturation', param: 'drive', label: 'Saturation', min: 0, max: 1, fmt: pct },
-    { effect: 'transient', param: 'transient', label: 'Transient', min: -1, max: 1, fmt: pct },
-    { effect: 'sidechain', param: 'sidechain', label: 'Sidechain', min: 0, max: 1, fmt: pct },
-    { effect: 'crush', param: 'crush', label: 'Crush', min: 0, max: 1, fmt: pct },
-    { effect: 'chorus', param: 'chorus', label: 'Chorus', min: 0, max: 1, fmt: pct },
-    { effect: 'phaser', param: 'phaser', label: 'Phaser', min: 0, max: 1, fmt: pct },
-    { effect: 'flanger', param: 'flanger', label: 'Flanger', min: 0, max: 1, fmt: pct },
-    { effect: 'width', param: 'width', label: 'Largeur', min: 0, max: 1, fmt: pct },
+  // Tuples positionnels [effet, param, libellé, min?, max?, step?, fmt?]
+  // (lot fiab3, budget bundle) : défauts 0/1/pct, valeurs inchangées.
+  const sliders: Array<[EffectId, keyof ChannelSettings, string, number?, number?, number?, ((v: number) => string)?]> = [
+    ['reverb', 'reverb', 'Reverb send'],
+    ['delay', 'delay', 'Delay send'],
+    ['eq', 'eqLow', 'EQ graves', -12, 12, 0.5, dbLabel],
+    ['eq', 'eqMid', 'EQ médiums', -12, 12, 0.5, dbLabel],
+    ['eq', 'eqHigh', 'EQ aigus', -12, 12, 0.5, dbLabel],
+    ['compression', 'comp', 'Compression'],
+    ['saturation', 'drive', 'Saturation'],
+    ['transient', 'transient', 'Transient', -1, 1],
+    ['sidechain', 'sidechain', 'Sidechain'],
+    ['crush', 'crush', 'Crush'],
+    ['chorus', 'chorus', 'Chorus'],
+    ['phaser', 'phaser', 'Phaser'],
+    ['flanger', 'flanger', 'Flanger'],
+    ['width', 'width', 'Largeur'],
   ];
   // Familles repliables (lot C) : Sends/retours en premier et toujours
   // ouverts ; en mobile les autres familles démarrent repliées.
@@ -386,33 +387,33 @@ function EffectsRackPanel({ track }: { track: Track }) {
           >
             <summary>{family.label}</summary>
             <div className="col" style={{ gap: 8 }}>
-          {sliders.filter((slider) => family.params.includes(slider.param)).map((slider) => (
-            <div key={String(slider.param)} className="row" style={{ alignItems: 'center', gap: 8 }}>
+          {sliders.filter(([, param]) => family.params.includes(param)).map(([effect, param, label, min = 0, max = 1, step = 0.01, fmt = pct]) => (
+            <div key={String(param)} className="row" style={{ alignItems: 'center', gap: 8 }}>
               <div className="grow">
                 <Slider
-                  label={slider.label}
-                  value={Number(track.mixer[slider.param] ?? 0)}
-                  min={slider.min}
-                  max={slider.max}
-                  step={slider.step ?? 0.01}
-                  fmt={slider.fmt ?? pct}
-                  onChange={(v) => manualParam(slider.effect, slider.param, v)}
+                  label={label}
+                  value={Number(track.mixer[param] ?? 0)}
+                  min={min}
+                  max={max}
+                  step={step}
+                  fmt={fmt}
+                  onChange={(v) => manualParam(effect, param, v)}
                 />
               </div>
               <Chip
-                on={locked.has(String(slider.param))}
-                aria-label={`${locked.has(String(slider.param)) ? 'Déverrouiller' : 'Verrouiller'} ${slider.label} contre les agents`}
+                on={locked.has(String(param))}
+                aria-label={`${locked.has(String(param)) ? 'Déverrouiller' : 'Verrouiller'} ${label} contre les agents`}
                 title="Verrouiller contre les agents"
-                onClick={() => toggleLock(String(slider.param))}
+                onClick={() => toggleLock(String(param))}
               >🔒</Chip>
               <Chip
-                on={midiLearn === slider.param}
-                aria-label={`MIDI Learn pour ${slider.label}`}
+                on={midiLearn === param}
+                aria-label={`MIDI Learn pour ${label}`}
                 title="MIDI Learn : bouge ensuite un contrôleur CC"
                 onClick={() => {
-                  setMidiLearn(slider.param);
+                  setMidiLearn(param);
                   void enableMidi();
-                  setMessage(`MIDI Learn armé pour ${slider.label} : bouge un CC.`);
+                  setMessage(`MIDI Learn armé pour ${label} : bouge un CC.`);
                 }}
               >MIDI</Chip>
             </div>

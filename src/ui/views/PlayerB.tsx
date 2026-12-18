@@ -10,6 +10,7 @@ import { Icon } from '../Icon';
 import { seekSong, stopPlayback, switchPlayMode, togglePlay } from '../Transport';
 import './player-b.css';
 import { Tgl } from '../Chip';
+import { requestUnifiedNavigate } from '../../unified/navigate-event';
 
 /**
  * Lecteur musical direction B (premium, pièce centrale).
@@ -47,14 +48,20 @@ export function PlayerB({ compact = false }: { compact?: boolean }) {
     return acc + sectionSteps(s, project.patterns.find((p) => p.id === s.patternId));
   }, 0);
   // Position affichée : scrub en cours, sinon playhead morceau, sinon cue.
-  const shown = scrub ?? (playing && playMode === 'song' && pos >= 0
-    ? Math.min(pos, total)
-    : !playing && cueMode === 'song' && cueStep >= 0 ? cueStep : 0);
+  // Bornée au morceau (lot fiab3) : un cue posé sur un projet plus long
+  // puis un morceau raccourci affichait « 3:12 sur 1:04 », curseur hors max.
+  const shown = Math.min(Math.max(0, scrub ?? (playing && playMode === 'song' && pos >= 0
+    ? pos
+    : !playing && cueMode === 'song' && cueStep >= 0 ? cueStep : 0)), total);
   const curIdx = (playing && playMode === 'song') || scrub !== null || (!playing && cueMode === 'song')
     ? starts.reduce((acc, st, i) => (shown >= st ? i : acc), 0)
     : -1;
   const elapsed = shown;
-  const genre = GENRES.find((g) => g.id === project.genre)?.name ?? project.genre;
+  // Libre par défaut (ux3) : l'étiquette descriptive du mélange
+  // remplace le nom de genre d'ancre — l'ancre est interne, pas une
+  // étiquette imposée sur le lecteur d'Écouter.
+  const genre = project.crew?.free?.label
+    ?? GENRES.find((g) => g.id === project.genre)?.name ?? 'libre';
 
   const seek = (step: number) => seekSong(Math.max(0, Math.min(step, Math.max(0, total - 1))), true);
   const scrubTo = (step: number) => {
@@ -77,6 +84,7 @@ export function PlayerB({ compact = false }: { compact?: boolean }) {
     setScrub(null);
   };
   const jumpSection = (dir: -1 | 1) => {
+    if (!project.sections.length) return;
     const base = curIdx >= 0 ? curIdx : 0;
     const next = Math.max(0, Math.min(project.sections.length - 1, base + dir));
     seek(starts[next]);
@@ -104,13 +112,13 @@ export function PlayerB({ compact = false }: { compact?: boolean }) {
         <span className="pb-eyebrow">Lecteur · {paused ? 'En pause' : playMode === 'song' ? 'Morceau entier' : 'Pattern en boucle'}</span>
         <h2 className="pb-title">{project.name}</h2>
         <p className="pb-meta">
-          {[genre, project.mood, `${Math.round(project.bpm)} BPM`, keyLabel(project.key), fmt(project, total), `${project.sections.length} sections`].filter(Boolean).join(' · ')}
+          {[genre, project.crew?.free ? null : project.mood, `${Math.round(project.bpm)} BPM`, keyLabel(project.key), fmt(project, total), `${project.sections.length} section${project.sections.length > 1 ? 's' : ''}`].filter(Boolean).join(' · ')}
         </p>
 
         <div className="pb-progress" role="group" aria-label="Progression du morceau, touche une section pour y aller">
           {project.sections.map((s, i) => {
             const len = sectionSteps(s, project.patterns.find((p) => p.id === s.patternId));
-            const fill = Math.max(0, Math.min(1, (shown - starts[i]) / len));
+            const fill = Math.max(0, Math.min(1, (shown - starts[i]) / Math.max(1, len)));
             return (
               <button key={s.id} className={`pb-seg ${i === curIdx ? 'on' : ''}`} style={{ flexGrow: len }}
                 aria-label={`Aller à la section ${s.name}, à ${fmt(project, starts[i])}`}
@@ -131,17 +139,21 @@ export function PlayerB({ compact = false }: { compact?: boolean }) {
         <div className="pb-times" aria-live="off">
           <span>{fmt(project, elapsed)}</span>
           <span>{paused ? 'En pause' : curIdx >= 0 && (playing || scrub !== null || cueStep > 0) ? project.sections[curIdx].name : 'Prêt'}</span>
-          <span>-{fmt(project, total - elapsed)}</span>
+          <span>{total - elapsed > 0 ? `-${fmt(project, total - elapsed)}` : fmt(project, 0)}</span>
         </div>
 
         <div className="pb-controls">
-          <button className="pb-skip" aria-label="Section précédente" onClick={() => jumpSection(-1)}><Icon name="prev" size={26} /></button>
+          <button className="pb-skip" disabled={curIdx <= 0}
+            aria-label={curIdx <= 0 ? 'Section précédente (déjà la première)' : 'Section précédente'}
+            onClick={() => jumpSection(-1)}><Icon name="prev" size={26} /></button>
           <Tgl cls="pb-play" on={playing && !paused}
             aria-label={starting && !playing ? 'Préparation… Annuler le démarrage de la lecture' : paused ? 'Reprendre la lecture' : playing ? 'Mettre en pause' : cueStep > 0 && cueMode === 'song' ? `Écouter à partir de ${fmt(project, cueStep)}` : 'Écouter le morceau'} onClick={() => togglePlay()}>
             <Icon name={playing && !paused ? 'pause' : 'play'} size={34} />
             <span>{starting && !playing ? 'Préparation…' : paused ? 'Reprendre' : playing ? 'Pause' : 'Écouter'}</span>
           </Tgl>
-          <button className="pb-skip" aria-label="Section suivante" onClick={() => jumpSection(1)}><Icon name="next" size={26} /></button>
+          <button className="pb-skip" disabled={curIdx >= project.sections.length - 1}
+            aria-label={curIdx >= project.sections.length - 1 ? 'Section suivante (déjà la dernière)' : 'Section suivante'}
+            onClick={() => jumpSection(1)}><Icon name="next" size={26} /></button>
           {(playing || cueStep > 0) && (
             <button className="pb-skip pb-stop" aria-label="Arrêter et revenir au début" onClick={() => stopPlayback()}>
               <Icon name="stop" size={22} />
@@ -159,7 +171,7 @@ export function PlayerB({ compact = false }: { compact?: boolean }) {
             <input type="range" min={-24} max={6} step={0.5} value={project.master.volume}
               aria-label="Volume du morceau"
               onChange={(e) => useStore.getState().update((p) => { p.master.volume = +e.target.value; }, { coalesce: 'master:vol' })} />
-            <span>{project.master.volume.toFixed(1)} dB</span>
+            <span>{project.master.volume.toFixed(1).replace('.', ',')} dB</span>
           </label>
         </div>
 
@@ -170,7 +182,13 @@ export function PlayerB({ compact = false }: { compact?: boolean }) {
           <button className="btn" disabled={!!busy} onClick={() => void run('Rendu et encodage MP3…', () => exportMp3(project, 'song', undefined, (m) => useStore.getState().toast(m, 'error'), (m) => useStore.getState().toast(m)))}>
             <Icon name="download" /> Exporter MP3
           </button>
-          <button className="btn" onClick={() => useStore.getState().setView('project')}>
+          <button className="btn" onClick={() => {
+            // Écouter (coquille unifiée) : BeatCrewApp n'est pas monté,
+            // setView seul = clic mort. La coquille change de surface ;
+            // setView couvre le BeatCrew autonome sans coquille.
+            useStore.getState().setView('project');
+            requestUnifiedNavigate({ beatView: 'project' });
+          }}>
             <Icon name="folder" /> Projet / exports
           </button>
           {busy && <span className="row small"><span className="spinner" /> {busy}</span>}

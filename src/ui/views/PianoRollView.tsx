@@ -6,7 +6,7 @@ import { useStore, currentPattern } from '../../state/store';
 import { useFrame } from '../hooks';
 import { Icon } from '../Icon';
 import { StudioHero } from '../StudioHero';
-import { clampRollCursor, cycleNote, moveRollCursor, noteAtCursor, noteFromCursor, type RollBounds, type RollCursor } from '../a11y';
+import { clampRollCursor, cycleNote, moveRollCursor, noteAtCursor, noteFromCursor, type RollBounds, type RollCursor } from '../a11y-roll';
 import { ORNAMENT_CHOICES } from '../../audio/engine/ornaments';
 import { Chip, Tgl } from '../Chip';
 
