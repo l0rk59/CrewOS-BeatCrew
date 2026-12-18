@@ -6,6 +6,7 @@
 // Chunk paresseux (chargé depuis PhaseModules), mobile + PC.
 
 import { useEffect, useMemo, useRef, useState } from 'react';
+import { errorFr } from '../../core/util';
 import { useStore as useBeatStore } from '../../state/store';
 import type { Project } from '../../core/types';
 import { playDemo, playMidi } from '../core/audio';
@@ -349,7 +350,7 @@ export function PromoClipPanel({ saveData }: { saveData: SaveData }) {
       downloadFile(`promo-${format}.gif`, new Blob([gif as BlobPart], { type: 'image/gif' }), 'image/gif');
       setMsg(`GIF promo ${format} exporté : ${Math.min(15, plan.durationSec)} s animées${plan.durationSec > 15 ? ` (plafond GIF, ton plan fait ${plan.durationSec} s)` : ''}, sans audio — le WebM ci-dessous porte le son et la durée pleine.`);
     } catch (e) {
-      setMsg(`GIF impossible : ${e instanceof Error ? e.message : String(e)}`);
+      setMsg(`GIF impossible : ${errorFr(e)}`);
     } finally { setBusy(''); }
   };
 
@@ -379,7 +380,7 @@ export function PromoClipPanel({ saveData }: { saveData: SaveData }) {
       downloadFile(`promo-${format}.webm`, blob, 'video/webm');
       setMsg(`WebM promo ${format} exporté avec l’audio de l’extrait ${plan.excerpt.sectionName} (${plan.durationSec} s, ${dims.w}×${dims.h} ramené au côté court 720).`);
     } catch (e) {
-      setMsg(`WebM impossible : ${e instanceof Error ? e.message : String(e)}`);
+      setMsg(`WebM impossible : ${errorFr(e)}`);
     } finally { setBusy(''); }
   };
 
@@ -494,7 +495,7 @@ export function VisualLabPanel({ saveData }: { saveData: SaveData }) {
       recorder = new MediaRecorder(canvas.captureStream(30), { mimeType });
     } catch (e) {
       setPlaying(wasPlaying);
-      setMsg(`WebM non supporté sur cet appareil (${e instanceof Error ? e.message : String(e)}) : le PNG reste la sortie visuelle, dit franchement.`);
+      setMsg(`WebM non supporté sur cet appareil (${errorFr(e)}) : le PNG reste la sortie visuelle, dit franchement.`);
       return;
     }
     setRecordingWebm(true);
