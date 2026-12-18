@@ -57,9 +57,12 @@ describe('a11y dialogue agent + perf entrée', () => {
 
   it('AiProvider en chunk paresseux, protégé par une boundary', () => {
     const src = read('../src/unified/UnifiedApp.tsx');
-    expect(src).toContain("lazy(() => import('../crewos/core/aiStore')");
+    expect(src).toContain("lazyNamed(() => import('../crewos/core/aiStore'), 'AiProvider')");
     expect(src).not.toContain("import { AiProvider } from '../crewos/core/aiStore'");
-    expect(src).toContain('<SurfaceBoundary onRetry={() => {}}>');
+    // Lot fiab2 : retry réel (lazy recréé), plus de onRetry noop qui
+    // rejouait la promesse rejetée mise en cache par React.lazy.
+    expect(src).toContain('onRetry={() => setAiProvider(makeAiProvider())}');
+    expect(src).not.toContain('onRetry={() => {}}');
   });
 
   it('e2e cœur couvre lecteur pause/scrub/stop avec libellés FR actuels', () => {

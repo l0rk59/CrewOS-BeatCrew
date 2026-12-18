@@ -26,17 +26,20 @@ function fakeCard(global: number, roles: Partial<Record<string, number>> = {}): 
 }
 
 describe('moteur de tournoi borné', () => {
-  it('seuil atteint : aucun candidat supplémentaire', async () => {
+  it('seuil atteint : une sonde diversité, puis arrêt (libre2)', async () => {
     let generated = 0;
     const result = await runTournament<number>({
       initial: { seed: 's', value: 95 },
-      generateVariant: () => { generated++; return 96; },
+      generateVariant: () => { generated++; return 94; },
       repair: () => 97,
       score: (v) => fakeCard(v),
     });
-    expect(generated).toBe(0);
+    // Qualité-diversité : la variante Pareto pour l'A/B vaut une
+    // sonde même au seuil ; le gagnant ne descend jamais.
+    expect(generated).toBe(1);
     expect(result.stopReason).toBe('seuil');
-    expect(result.evaluated).toBe(1);
+    expect(result.evaluated).toBe(2);
+    expect(result.winner.value).toBe(95);
   });
 
   it('budget temps : arrêt borné, jamais de boucle infinie', async () => {

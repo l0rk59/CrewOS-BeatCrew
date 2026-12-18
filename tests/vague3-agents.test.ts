@@ -126,7 +126,12 @@ describe('vague 3 — goût : retouches et verrous influencent la suite (avant/a
   it('correctionLeans ne devine rien hors vocabulaire directionnel', () => {
     expect(correctionLeans('refais la batterie').labels).toEqual([]);
     expect(correctionLeans('plus chargé et plus énergique').complexity).toBe(1);
-    expect(correctionLeans('moins de rolls').labels).toEqual([]);
+    // Suite 3 : antonymes/négations appris dans le bon sens, jamais à l'envers.
+    expect(correctionLeans('moins de rolls').complexity).toBe(-1);
+    expect(correctionLeans('pas de rolls').complexity).toBe(-1);
+    expect(correctionLeans('pas plus simple').labels).toEqual([]);
+    expect(correctionLeans('moins énergique').energy).toBe(-1);
+    expect(correctionLeans('trop chargé').complexity).toBe(-1);
   });
 
   it('verrous manuels reverb/delay : le mix du prochain beat tend vers les valeurs verrouillées', async () => {
