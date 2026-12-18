@@ -149,7 +149,9 @@ function rowOf(brief: EvalBrief, card: ScoreCard): EvalRow {
     id: brief.id,
     group: brief.group,
     label: brief.label,
-    genre: brief.brief.genre,
+    // Libre : pas de genre imposé — l'ancre du mélange journalisée
+    // par le scorer (profil effectif) rend la ligne lisible.
+    genre: brief.brief.genre || card.provenance.genreId || '',
     subgenre: brief.brief.subgenre ?? null,
     fusion: brief.brief.fusion
       ? `${brief.brief.genre}x${brief.brief.fusion.genreB ?? brief.brief.fusion.worldBlueprintId ?? '?'}@${brief.brief.fusion.mix}`
