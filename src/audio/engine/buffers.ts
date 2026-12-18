@@ -42,6 +42,10 @@ const MODEL_VARIANTS_BY_MODEL: Partial<Record<InstrumentModel, number>> = {
   // d'abord). Les longues (gender/handpan/tubular/vibraphone) restent
   // à 4 : mémoire du pool avant tout.
   musicbox: 8, mbira: 8, saron: 8, glockenspiel: 8, celesta: 8, steelpan: 8,
+  // lot inst6 : ngoni court (1,6 s) mais famille la plus clone des
+  // cordes du monde (0,60 mesuré, buzz qui verrouille la forme
+  // d'onde) — 8 prises allongent le cycle de répétition
+  ngoni: 8,
 };
 export function modelVariants(model: InstrumentModel): number {
   return MODEL_VARIANTS_BY_MODEL[model] ?? MODEL_VARIANTS;
