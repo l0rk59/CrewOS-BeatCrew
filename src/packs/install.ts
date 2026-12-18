@@ -13,7 +13,7 @@
 import { Unzip, UnzipInflate, UnzipPassThrough } from 'fflate';
 import type { SfPreset } from '../audio/soundfont';
 import {
-  articulationScore, guessGmProgramDetailed, joinPackPath, kitContentConfidence,
+  articulationScore, guessGmProgramDetailed, joinPackPath, kitContentConfidence, roleOfProgram,
   normalizePackPath, parseSfz, SFZ_CALIBRATION_DB, sfzPresetName,
   type SfzRole, type SfzZone,
 } from '../audio/sfz';
@@ -52,6 +52,9 @@ export interface InstallOptions {
   quotas?: Partial<InstallQuotas>;
   /** mapping par chemin .sfz, prioritaire sur la déduction automatique */
   presetOverrides?: Record<string, PresetOverride>;
+  /** instrument connu du pack (catalogue vérifié) : programme GM pour
+   * les presets au nom muet, jamais pour les presets de bruits/synthé */
+  gmHint?: { program: number; bank?: number; label: string };
   /** mesure + calibration des niveaux à l'installation (défaut : oui) */
   calibrate?: boolean;
 }
@@ -184,16 +187,28 @@ async function finishInstall(opts: InstallOptions, session: WriteSession): Promi
   // verrous manuels de l'installation précédente : une réinstallation
   // (reprise, mise à jour du pack) ne doit jamais écraser un niveau
   // réglé à la main par Lorenzo
-  const previous = (await listPackManifests(opts.store).catch(() => []))
-    .find((m) => m.packId === opts.packId);
-  if (previous) {
-    const locks = new Map(
-      previous.presets.filter((p) => p.manualGainDb !== undefined).map((p) => [p.path, p.manualGainDb!]),
-    );
-    for (const preset of presets) {
-      const locked = locks.get(preset.path);
-      if (locked !== undefined) preset.manualGainDb = locked;
+  const manifests = await listPackManifests(opts.store).catch(() => []);
+  // même pack d'abord ; à défaut, tout autre pack installé contenant
+  // le même chemin de preset (lot inst-suite : les lames VCSL
+  // arrivent en sous-ensemble Essentiel puis dans VCSL complet —
+  // un verrou posé sur le marimba du sous-ensemble doit survivre à
+  // l'installation du pack complet, pas repartir en calibration auto)
+  const locks = new Map<string, number>();
+  for (const m of manifests) {
+    if (m.packId === opts.packId) continue;
+    for (const p of m.presets) {
+      if (p.manualGainDb !== undefined && !locks.has(p.path)) locks.set(p.path, p.manualGainDb);
     }
+  }
+  const previous = manifests.find((m) => m.packId === opts.packId);
+  if (previous) {
+    for (const p of previous.presets) {
+      if (p.manualGainDb !== undefined) locks.set(p.path, p.manualGainDb);
+    }
+  }
+  for (const preset of presets) {
+    const locked = locks.get(preset.path);
+    if (locked !== undefined) preset.manualGainDb = locked;
   }
   if (!report.sfzFiles) {
     throw new Error('Aucun fichier .sfz dans ce pack : ce n’est pas une banque SFZ. Rien n’a été installé.');
@@ -526,7 +541,7 @@ async function measurePreset(
 
 async function indexPack(
   store: PackStore, dataDir: string, files: string[],
-  opts: Pick<InstallOptions, 'onProgress' | 'signal' | 'presetOverrides' | 'calibrate'>,
+  opts: Pick<InstallOptions, 'onProgress' | 'signal' | 'presetOverrides' | 'calibrate' | 'gmHint'>,
   totalBytes = 0,
 ): Promise<{ presets: PackManifest['presets']; report: PackManifest['report'] }> {
   const index = fileIndex(files);
@@ -562,19 +577,37 @@ async function indexPack(
     // contenu kit au nom obscur : les zones parlent quand le nom se tait
     const kitConf = guess.kit ? 0 : kitContentConfidence(instrument.zones);
     const fromContent = kitConf > 0 && guess.confidence < 0.8;
+    // contenu à keyswitches multiples (lot inst5) : même pénalité
+    // que le nom « keyswitch/switched », même si le nom se tait —
+    // seule l'articulation par défaut jouera
+    const keyswitches = new Set(
+      instrument.zones.map((z) => z.keyswitch).filter((k) => k != null),
+    );
+    const articulation = keyswitches.size > 1
+      ? Math.max(articulationScore(sfzPath), 45)
+      : articulationScore(sfzPath);
+    // nom muet mais pack connu du catalogue vérifié (« 1-solo-mono.sfz »
+    // = Bear Sax) : le hint donne le programme, confiance 0,85. Jamais
+    // pour les presets de bruits/synthé démotionnés (articulation ≥ 60) :
+    // un preset de souffle ne doit pas hériter du programme du sax.
+    const fromHint = !override && !fromContent && guess.confidence < 0.5
+      && !!opts.gmHint && articulation < 60;
+    const hint = fromHint ? opts.gmHint! : null;
     const preset: ManifestPreset = {
       name: override?.name ?? sfzPresetName(sfzPath),
-      bank: override?.bank ?? (fromContent ? 128 : guess.bank),
-      program: override?.program ?? (fromContent ? 0 : guess.program),
+      bank: override?.bank ?? (fromContent ? 128 : hint ? (hint.bank ?? 1) : guess.bank),
+      program: override?.program ?? (fromContent ? 0 : hint ? hint.program : guess.program),
       path: sfzPath,
       zones: playableZones,
       missing,
-      articulation: articulationScore(sfzPath),
-      confidence: override?.confidence ?? (fromContent ? kitConf : guess.confidence),
-      role: override?.role ?? (fromContent ? 'batterie' : guess.role),
+      articulation,
+      confidence: override?.confidence ?? (fromContent ? kitConf : hint ? 0.85 : guess.confidence),
+      role: override?.role ?? (fromContent ? 'batterie' : hint ? roleOfProgram(hint.program, (hint.bank ?? 1) === 128) : guess.role),
       mappingReason: override?.reason ?? (fromContent
         ? 'kit reconnu au contenu (une touche par zone, tessiture batterie)'
-        : guess.reason),
+        : hint
+          ? `instrument du pack connu du catalogue vérifié (${hint.label}), nom de preset muet`
+          : guess.reason),
       calibration: null,
     };
     if (opts.calibrate !== false) {
