@@ -23,7 +23,24 @@ const peerCreds: PairingCredentials = {
   nodeId: 'xiaomi-15t-pro', peerNodeId: 'pc-lorenzo', pairingCode: '123-456', sharedSecret: SECRET,
 };
 
-const tick = async (n = 6) => { for (let i = 0; i < n; i++) await new Promise((r) => setTimeout(r, 0)); };
+// Fiabilité (lot fiab2) : plus aucun comptage de macrotâches.
+// L'ancien tick() attendait 6 setTimeout(0) en espérant que la chaîne
+// WebCrypto (importKey -> sign/verify, threadpool libuv) ait fini :
+// sous charge parallèle (suite complète, CI), 6 tours ne bornent rien
+// — c'est la cause racine du flaky inf5, déjà colmatée sur un seul
+// site par waitUntil. Ici chaque attente nomme l'état attendu et
+// poll jusqu'à lui, bornée par une échéance large (10 s < testTimeout
+// 30 s) : rapide quand c'est prêt, patiente quand la machine rame,
+// et l'échec dit ce qui n'est jamais arrivé. Les assertions
+// négatives (« toujours pas appairé ») ne sont lues qu'après l'état
+// positif qui prouve que le traitement a eu lieu (rejectedCount).
+const waitUntil = async (cond: () => boolean, label: string) => {
+  const deadline = Date.now() + 10_000;
+  while (!cond()) {
+    if (Date.now() > deadline) throw new Error(`waitUntil timeout (10 s): ${label}`);
+    await new Promise((r) => setTimeout(r, 2));
+  }
+};
 
 class MockSocket implements MeshSocket {
   readyState = 0;
@@ -42,15 +59,27 @@ class MockSocket implements MeshSocket {
   sentTypes(): string[] { return this.sent.map((s) => (JSON.parse(s) as { type: string }).type); }
 }
 
+// Scheduler manuel fidèle : clearTimeout/clearInterval annulent
+// vraiment. L'ancienne version les ignorait — un heartbeat « arrêté »
+// ou une reconnexion « annulée » restait déclenchable par le test,
+// ce qui pouvait masquer un bug prod ou en inventer un.
 class ManualScheduler implements MeshScheduler {
-  timeouts: Array<{ fn: () => void; ms: number }> = [];
-  intervals: Array<{ fn: () => void; ms: number }> = [];
-  setTimeout(fn: () => void, ms: number): unknown { this.timeouts.push({ fn, ms }); return this.timeouts.length; }
-  clearTimeout(): void { /* les tests déclenchent manuellement */ }
-  setInterval(fn: () => void, ms: number): unknown { this.intervals.push({ fn, ms }); return this.intervals.length; }
-  clearInterval(): void { /* idem */ }
-  runNextTimeout(): void { this.timeouts.shift()?.fn(); }
-  runIntervals(): void { for (const i of [...this.intervals]) i.fn(); }
+  private nextId = 1;
+  private timeoutMap = new Map<number, { fn: () => void; ms: number }>();
+  private intervalMap = new Map<number, { fn: () => void; ms: number }>();
+  get timeouts(): Array<{ fn: () => void; ms: number }> { return [...this.timeoutMap.values()]; }
+  get intervals(): Array<{ fn: () => void; ms: number }> { return [...this.intervalMap.values()]; }
+  setTimeout(fn: () => void, ms: number): unknown { const id = this.nextId++; this.timeoutMap.set(id, { fn, ms }); return id; }
+  clearTimeout(handle: unknown): void { this.timeoutMap.delete(handle as number); }
+  setInterval(fn: () => void, ms: number): unknown { const id = this.nextId++; this.intervalMap.set(id, { fn, ms }); return id; }
+  clearInterval(handle: unknown): void { this.intervalMap.delete(handle as number); }
+  runNextTimeout(): void {
+    const first = this.timeoutMap.entries().next().value as [number, { fn: () => void }] | undefined;
+    if (!first) return;
+    this.timeoutMap.delete(first[0]);
+    first[1].fn();
+  }
+  runIntervals(): void { for (const i of [...this.intervalMap.values()]) i.fn(); }
 }
 
 function makeClient(overrides: Partial<ConstructorParameters<typeof CrewMeshLanClient>[0]> = {}) {
@@ -73,16 +102,21 @@ function makeClient(overrides: Partial<ConstructorParameters<typeof CrewMeshLanC
   return { client, sockets, scheduler, advance: (ms: number) => { now += ms; }, now: () => now };
 }
 
-let peerSeq = 0;
-async function peerMessage(
-  type: 'hello' | 'heartbeat' | 'ack' | 'checkpoint',
-  payload: Record<string, unknown>,
-  nowMs: number,
-): Promise<string> {
-  const env = await signMeshEnvelope({
-    credentials: peerCreds, sessionId: 'peer-session', seq: peerSeq++, type, payload, nowMs,
-  });
-  return JSON.stringify(env);
+// Pair isolé par test : seq propre à chaque instance, aucun état
+// global partagé entre tests (l'ancien peerSeq global dépendait de
+// l'ordre d'exécution et des resets manuels).
+function makePeer() {
+  let seq = 0;
+  return async (
+    type: 'hello' | 'heartbeat' | 'ack' | 'checkpoint',
+    payload: Record<string, unknown>,
+    nowMs: number,
+  ): Promise<string> => {
+    const env = await signMeshEnvelope({
+      credentials: peerCreds, sessionId: 'peer-session', seq: seq++, type, payload, nowMs,
+    });
+    return JSON.stringify(env);
+  };
 }
 
 describe('URL LAN', () => {
@@ -185,46 +219,48 @@ describe('file et checkpoints bornés', () => {
 
 describe('client WebSocket LAN (mock)', () => {
   it('socket ouverte ≠ appairé ; file flushée après hello signé, ack suivi', async () => {
-    peerSeq = 0;
+    const peerMessage = makePeer();
     const { client, sockets, now } = makeClient();
     expect(client.enqueue('task', { taskId: 't1', title: 'candidats' }, { id: 'task-1' }).accepted).toBe(true);
     client.connect();
     const socket = sockets[0]!;
     socket.open();
-    await tick();
+    await waitUntil(() => socket.sentTypes().includes('hello'), 'hello signé émis');
     expect(client.snapshot().state).toBe('awaiting-peer');
     expect(socket.sentTypes()).toEqual(['hello']); // la tâche attend l'appairage
     socket.receive(JSON.stringify({ kind: 'crewmesh', type: 'hello' })); // non signé
-    await tick();
+    await waitUntil(() => client.snapshot().rejectedCount === 1, 'hello non signé rejeté');
     expect(client.snapshot().state).toBe('awaiting-peer');
-    expect(client.snapshot().rejectedCount).toBe(1);
     socket.receive(await peerMessage('hello', { capabilities: [] }, now()));
-    await tick();
+    await waitUntil(
+      () => client.snapshot().state === 'paired-online' && client.snapshot().unackedSize === 1,
+      'appairé + tâche flushée en attente d’ack',
+    );
     expect(client.snapshot()).toMatchObject({ state: 'paired-online', simulated: false, queueSize: 0, unackedSize: 1 });
     expect(socket.sentTypes()).toContain('task');
     socket.receive(await peerMessage('ack', { ackId: 'task-1' }, now()));
-    await tick();
-    expect(client.snapshot().unackedSize).toBe(0);
+    await waitUntil(() => client.snapshot().unackedSize === 0, 'ack consommé');
     client.disconnect();
     expect(client.snapshot().state).toBe('closed');
   });
 
   it('heartbeat envoyé, checkpoint reçu stocké et acké', async () => {
-    peerSeq = 100;
+    const peerMessage = makePeer();
     const { client, sockets, scheduler, now } = makeClient();
     client.connect();
     const socket = sockets[0]!;
     socket.open();
-    await tick();
     socket.receive(await peerMessage('hello', {}, now()));
-    await tick();
+    await waitUntil(() => client.snapshot().state === 'paired-online', 'appairé');
     scheduler.runIntervals();
-    await tick();
-    expect(socket.sentTypes()).toContain('heartbeat');
+    await waitUntil(() => socket.sentTypes().includes('heartbeat'), 'heartbeat émis');
     socket.receive(await peerMessage('checkpoint', {
       taskId: 't9', stage: 'rendu', progress: 0.5, dataHash: 'hash-9',
     }, now()));
-    await tick();
+    await waitUntil(
+      () => client.listCheckpoints().length === 1 && socket.sentTypes().includes('ack'),
+      'checkpoint stocké + ack émis',
+    );
     expect(client.listCheckpoints()).toHaveLength(1);
     expect(socket.sentTypes()).toContain('ack');
     client.disconnect();
@@ -245,35 +281,35 @@ describe('client WebSocket LAN (mock)', () => {
     expect(client.snapshot()).toMatchObject({ state: 'failed', queueSize: 1, reconnectAttempts: 2 });
   });
 
-  it('déconnexion manuelle : aucune reconnexion', async () => {
+  it('déconnexion manuelle : aucune reconnexion, timers annulés', async () => {
     const { client, sockets, scheduler } = makeClient();
     client.connect();
     sockets[0]!.open();
-    await tick();
+    await waitUntil(() => sockets[0]!.sentTypes().includes('hello'), 'hello émis');
+    expect(scheduler.intervals).toHaveLength(1); // heartbeat armé
     client.disconnect();
     expect(client.snapshot().state).toBe('closed');
     expect(scheduler.timeouts).toHaveLength(0);
+    expect(scheduler.intervals).toHaveLength(0); // clearInterval réel, pas un no-op
   });
 
   it('tâche non ackée remise en file et renvoyée après ré-appairage', async () => {
-    peerSeq = 200;
+    const peerMessage = makePeer();
     const { client, sockets, scheduler, now } = makeClient();
     client.connect();
     sockets[0]!.open();
-    await tick();
     sockets[0]!.receive(await peerMessage('hello', {}, now()));
-    await tick();
+    await waitUntil(() => client.snapshot().state === 'paired-online', 'appairé');
     client.enqueue('task', { taskId: 't2' }, { id: 'task-2' });
-    await tick();
+    await waitUntil(() => client.snapshot().unackedSize === 1, 'unacked=1');
     expect(client.snapshot().unackedSize).toBe(1);
     sockets[0]!.dropFromPeer();
     expect(client.snapshot()).toMatchObject({ queueSize: 1, unackedSize: 0 });
     scheduler.runNextTimeout();
     const socket2 = sockets[1]!;
     socket2.open();
-    await tick();
     socket2.receive(await peerMessage('hello', {}, now()));
-    await tick();
+    await waitUntil(() => client.snapshot().unackedSize === 1, 'tâche renvoyée après ré-appairage');
     const resent = socket2.sent.map((s) => JSON.parse(s) as { id: string; type: string })
       .filter((e) => e.type === 'task');
     expect(resent.map((e) => e.id)).toEqual(['task-2']);
@@ -281,19 +317,60 @@ describe('client WebSocket LAN (mock)', () => {
   });
 
   it('pair silencieux au-delà du timeout : fermeture + reconnexion bornée', async () => {
-    peerSeq = 300;
+    const peerMessage = makePeer();
     const { client, sockets, scheduler, advance, now } = makeClient();
     client.connect();
     sockets[0]!.open();
-    await tick();
     sockets[0]!.receive(await peerMessage('hello', {}, now()));
-    await tick();
+    await waitUntil(() => client.snapshot().state === 'paired-online', 'appairé');
     expect(client.snapshot().state).toBe('paired-online');
     advance(31_000);
     scheduler.runIntervals();
-    await tick();
     expect(sockets[0]!.closed).toBe(true);
     expect(client.snapshot().state).toBe('reconnecting');
+    client.disconnect();
+    // La reconnexion armée est annulée par disconnect : plus aucun timer.
+    expect(scheduler.timeouts).toHaveLength(0);
+    expect(scheduler.intervals).toHaveLength(0);
+  });
+
+  it('rafale concurrente : ordre seq préservé à l’émission et à la réception', async () => {
+    // Cause racine traitée en prod (chaînes send/receive) : la
+    // signature/vérification WebCrypto concurrente ne garantit pas
+    // son ordre d'achèvement ; sans sérialisation, le ReplayGuard
+    // rejetterait des messages légitimes arrivés « trop tôt ».
+    const peerMessage = makePeer();
+    const { client, sockets, scheduler, now } = makeClient();
+    client.connect();
+    const socket = sockets[0]!;
+    socket.open();
+    // Réception en rafale, sans attendre entre messages : hello puis
+    // 8 checkpoints signés seq croissant, livrés d'un bloc.
+    const inbound = [await peerMessage('hello', {}, now())];
+    for (let i = 0; i < 8; i++) {
+      inbound.push(await peerMessage('checkpoint', {
+        taskId: `rafale-${i}`, stage: 'rendu', progress: 0.5, dataHash: `h-${i}`,
+      }, now()));
+    }
+    for (const raw of inbound) socket.receive(raw);
+    await waitUntil(
+      () => client.snapshot().state === 'paired-online' && client.listCheckpoints().length === 8,
+      'rafale reçue sans rejet anti-replay',
+    );
+    expect(client.snapshot().rejectedCount).toBe(0);
+    // Émission en rafale : tâches + heartbeats concurrents, les seq
+    // sur le fil doivent être strictement croissants.
+    for (let i = 0; i < 6; i++) client.enqueue('task', { taskId: `burst-${i}` }, { id: `burst-${i}` });
+    scheduler.runIntervals();
+    scheduler.runIntervals();
+    await waitUntil(() => client.snapshot().unackedSize === 6, '6 tâches émises');
+    await waitUntil(
+      () => socket.sentTypes().filter((t) => t === 'heartbeat').length >= 2,
+      'heartbeats émis',
+    );
+    const seqs = socket.sent.map((raw) => (JSON.parse(raw) as { seq: number }).seq);
+    expect(seqs).toEqual([...seqs].sort((a, b) => a - b));
+    expect(new Set(seqs).size).toBe(seqs.length);
     client.disconnect();
   });
 });

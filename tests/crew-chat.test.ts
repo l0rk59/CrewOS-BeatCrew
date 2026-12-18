@@ -3,7 +3,7 @@
 import { describe, expect, it } from 'vitest';
 import { newProject, newSection } from '../src/core/project';
 import {
-  crewChatIntent, fallbackCrewReply, isDegenerateText, projectSummary,
+  crewChatIntent, fallbackCrewReply, isDegenerateText, projectSummary, replyContradictsFacts,
 } from '../src/integration/crew-chat';
 
 describe('intention discussion crew', () => {
@@ -89,9 +89,73 @@ describe('garde anti-boucle (bug terrain 2026-12-17)', () => {
   it('repli après boucle : dit comme tel, faits seulement', () => {
     const project = newProject('Orage des bas-fonds');
     const reply = fallbackCrewReply('opinion', project, 'Qwen ✅', true);
-    expect(reply).toContain('Qwen a bouclé');
-    expect(reply).toContain('écartée plutôt qu’affichée');
+    expect(reply).toContain('Réponse du modèle écartée');
+    expect(reply).toContain('plutôt qu’affichée');
     expect(reply).toContain('Orage des bas-fonds');
     expect(isDegenerateText(reply)).toBe(false);
+  });
+});
+
+describe('ancrage Qwen', () => {
+  it('BPM inventé contredisant les faits = écarté ; BPM conforme = gardé', () => {
+    const facts = '« Orage » · trap · 134 BPM · tonalité Ré mineur';
+    expect(replyContradictsFacts('Ton morceau à 92 BPM respire bien.', facts)).toBe(true);
+    expect(replyContradictsFacts('Ton morceau à 134 BPM respire bien.', facts)).toBe(false);
+    expect(replyContradictsFacts('Belle tension sur les sections.', facts)).toBe(false);
+  });
+  it('résumé : énergie/complexité/structure et point faible mesuré', () => {
+    const project = newProject('Test');
+    project.crew = {
+      energy: 0.35, complexity: 0.8, seed: 1, structure: 'loop',
+      review: { groove: 88, melodie: 61 },
+    };
+    const summary = projectSummary(project);
+    expect(summary).toContain('énergie 35 %, complexité 80 %, structure boucle');
+    expect(summary).toContain('point faible mesuré : melodie 61/100');
+    const reply = fallbackCrewReply('opinion', project, 'Qwen absent');
+    expect(reply).toContain('refais la mélodie');
+  });
+});
+
+describe('ancrage Qwen suite : chiffres tracés, fausse action, verdict inventé', () => {
+  const facts = '« Orage » · 134 BPM · énergie 35 %, complexité 80 % · 9 pistes · 6 sections · durée 2:41 · scores : groove 88/100';
+  it('chiffres conformes gardés, chiffres inventés écartés', () => {
+    expect(replyContradictsFacts('Énergie 35 %, groove 88/100, 9 pistes : ça tient.', facts)).toBe(false);
+    expect(replyContradictsFacts('Énergie 72 %, ça pousse fort.', facts)).toBe(true);
+    expect(replyContradictsFacts('Groove 97/100, excellent.', facts)).toBe(true);
+    expect(replyContradictsFacts('Tes 14 pistes respirent.', facts)).toBe(true);
+    expect(replyContradictsFacts('En 3:58, la tension monte.', facts)).toBe(true);
+    expect(replyContradictsFacts('Belle tension, aucun chiffre.', facts)).toBe(false);
+  });
+  it('fausse action, paroles et verdict inventé écartés', () => {
+    expect(replyContradictsFacts("J'ai modifié le mix pour toi.", facts)).toBe(true);
+    expect(replyContradictsFacts('Voici des paroles pour le refrain.', facts)).toBe(true);
+    expect(replyContradictsFacts("Tu l'as gardé, donc on continue dans ce sens.", facts)).toBe(true);
+    expect(replyContradictsFacts("Tu l'as gardé, on continue.",
+      `${facts} · verdict de Lorenzo : gardé`)).toBe(false);
+  });
+});
+
+describe('ancrage Qwen suite 3 : lettres, décimales, conversions, polarité', () => {
+  const facts = '« Orage » · 134 BPM · énergie 35 % · 9 pistes · 6 sections · durée 2:41 · groove 88/100';
+  it('chiffres en lettres et décimales tracés comme les digits', () => {
+    expect(replyContradictsFacts('Neuf pistes, six sections.', facts)).toBe(false);
+    expect(replyContradictsFacts('Quatorze pistes, ça respire.', facts)).toBe(true);
+    expect(replyContradictsFacts('À cent trente-quatre BPM.', facts)).toBe(false);
+    expect(replyContradictsFacts('À quatre-vingt-douze BPM.', facts)).toBe(true);
+    expect(replyContradictsFacts('À 92,5 BPM.', facts)).toBe(true);
+    expect(replyContradictsFacts('Énergie 0,35, groove 8,8/10.', facts)).toBe(false);
+    expect(replyContradictsFacts('Énergie 0,72, groove 97 sur 100.', facts)).toBe(true);
+    expect(replyContradictsFacts('Durée 161 secondes.', facts)).toBe(false);
+    expect(replyContradictsFacts('Durée 4 minutes.', facts)).toBe(true);
+  });
+  it('verdict inversé, fausse action passive/promesse, couplet écartés', () => {
+    expect(replyContradictsFacts("Tu l'as jeté, on repart.",
+      `${facts} · verdict de Lorenzo : gardé`)).toBe(true);
+    expect(replyContradictsFacts('Tu détestes ce morceau.', facts)).toBe(true);
+    expect(replyContradictsFacts('Le mix a été modifié.', facts)).toBe(true);
+    expect(replyContradictsFacts('Je vais modifier le mix.', facts)).toBe(true);
+    expect(replyContradictsFacts('Je te propose un couplet.', facts)).toBe(true);
+    expect(replyContradictsFacts('Tu peux demander « plus simple » aux agents.', facts)).toBe(false);
   });
 });
