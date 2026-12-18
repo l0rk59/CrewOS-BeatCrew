@@ -1076,6 +1076,9 @@ function makeDouble(melody: InstrumentTrack, mood: string, rng: Rng, ctx: AgentC
   void melody;
   const inst = makeInstrument('arp', preset, mood, rng, ctx.samples);
   inst.track.name = `Doublure (${inst.track.name.toLowerCase()})`;
+  // Enregistré aussi pour la doublure (lot pcfix) : piano/nylon/
+  // cloches installés ne doivent pas rester en synthèse ici.
+  recordedInstrument(inst, preset, ctx.banks, rng);
   return inst;
 }
 
@@ -1088,6 +1091,8 @@ function makeAmbience(mood: string, rng: Rng, ctx: AgentContext): InstrumentTrac
       : rng.pick(['glasspad', 'pad', 'choiroo']);
   const inst = makeInstrument('pad', preset, mood, rng, ctx.samples);
   inst.track.name = `Ambiance (${inst.track.name.toLowerCase()})`;
+  // Idem ambiance (lot pcfix) : cordes/chœur enregistrés si installés.
+  recordedInstrument(inst, preset, ctx.banks, rng);
   return inst;
 }
 
