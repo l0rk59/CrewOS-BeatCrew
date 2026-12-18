@@ -90,8 +90,11 @@ describe('interprétation humaine', () => {
     const p = fixture();
     const events = collectEvents(p, { mode: 'song', from: 0, to: 32 * 4 });
     const melody = p.tracks.find((t) => t.role === 'melody')!;
-    const loop0 = events.filter((e) => e.track.id === melody.id && e.step < 32);
-    const loop1 = events.filter((e) => e.track.id === melody.id && e.step >= 32 && e.step < 64);
+    // v12 : graines de boucle sur clés stables (plus les ids) — la
+    // phase déterministe pousse la note du pas 0 de la 2e boucle à
+    // 31,98 ; frontière à mi-pas pour compter par boucle écrite.
+    const loop0 = events.filter((e) => e.track.id === melody.id && e.step < 31.5);
+    const loop1 = events.filter((e) => e.track.id === melody.id && e.step >= 31.5 && e.step < 63.5);
     expect(loop0.length).toBeGreaterThanOrEqual(7);
     expect(loop1.length).toBeGreaterThanOrEqual(7);
     const byPitch = (evts: typeof loop0) => new Map(evts.map((e) => [e.pitch, e]));

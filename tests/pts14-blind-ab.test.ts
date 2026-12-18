@@ -45,7 +45,7 @@ describe('point 1 : A/B aveugle intégré', () => {
     expect(() => createBlindBattle(a, a, 3)).toThrow(/identiques/);
   });
 
-  it('le choix apprend : verdicts, préférences par paire, penchants de génération', () => {
+  it('le choix apprend en comparatif : préférences par paire, aucun verdict garder/jeter inventé', () => {
     const energetic = fake('a', 0.85, 0.3, 60, 148);
     const calm = fake('b', 0.35, 0.75, 50, 130);
     let taste = emptyTaste();
@@ -60,8 +60,10 @@ describe('point 1 : A/B aveugle intégré', () => {
     expect(taste.blind?.energy).toBeGreaterThan(0);
     expect(taste.blind?.complexity).toBeLessThan(0);
     expect(taste.blind?.swing).toBeGreaterThan(0);
-    expect(taste.genres.trap.likes).toBe(4);
-    expect(taste.genres.trap.dislikes).toBe(4);
+    // Comparatif pur (cerveau4) : choisir ne garde/jette rien en absolu.
+    expect(taste.genres.trap?.likes ?? 0).toBe(0);
+    expect(taste.genres.trap?.dislikes ?? 0).toBe(0);
+    expect(Object.keys(taste.verdicts ?? {})).toHaveLength(0);
     const bias = biasFor(taste, 'trap');
     expect(bias?.energyLean).toBeGreaterThan(0);
     expect(bias?.complexityLean).toBeLessThan(0);

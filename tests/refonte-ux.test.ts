@@ -23,8 +23,12 @@ describe('coquille refonte A', () => {
   it('un seul scroller de contenu, bannières dans le flux', () => {
     expect(css).toContain('.unified-main{flex:1;min-height:0;overflow-y:auto;overflow-x:hidden');
     const main = shell.slice(shell.indexOf('<main id="unified-main"'), shell.indexOf('</main>'));
+    // inf5 : les 3 bannières vivent dans ShellBanners (chunk MobileChrome),
+    // rendu DANS le main — même flux, même position.
+    expect(main).toContain('<ShellBanners />');
+    const banners = chrome.slice(chrome.indexOf('export function ShellBanners'));
     for (const b of ['AutoDownloadBanner', 'HearingBanner', 'UpdateBanner']) {
-      expect(main, b).toContain(b);
+      expect(banners, b).toContain(b);
     }
     expect(css).toContain('.dl-banner{position:static');
     expect(css).not.toMatch(/\.dl-banner\{position:fixed/);
@@ -40,7 +44,7 @@ describe('coquille refonte A', () => {
     expect(css).not.toMatch(/\.tab-(list|group)[^{]*\{[^}]*overflow-x:auto/);
   });
   it('tactile ≥ 40px dans la coquille', () => {
-    expect(css).toContain('.unified-shell button{min-height:40px}');
+    expect(css).toContain(':where(.unified-shell button,'); // lot fiab3 : spécificité nulle, les cibles 44/48px gagnent
     expect(css).toMatch(/\.unified-bottom-nav button\{[^}]*min-height:56px/);
     expect(read('src/ui/styles.css')).toContain('.btn.small { height: 40px');
     expect(read('src/crewos/styles.css')).toContain('min-height: 40px');
