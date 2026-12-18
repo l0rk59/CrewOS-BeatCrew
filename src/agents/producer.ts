@@ -5,6 +5,7 @@
 
 import type { ChordInfo, DrumType, KeySignature, Note, PartKind, Pattern, Project, ScaleName, Track } from '../core/types';
 import { Rng } from '../core/random';
+import { hash32 } from '../core/util';
 import { DEFAULT_FX, DEFAULT_MASTER, SYNTH_PRESETS } from '../core/presets';
 import { makeSamplerTrack, newSection } from '../core/project';
 import { NOTE_NAMES_FR, chordName, clamp, keyLabel, mod, transposeInterval } from '../core/theory';
@@ -473,7 +474,7 @@ export async function produceBeat(rawBrief: Brief, ctx: AgentContext): Promise<P
       brief.taste.complexityLean ? `complexité ${brief.taste.complexityLean > 0 ? '+' : ''}${Math.round(brief.taste.complexityLean * 100)} %` : '',
       brief.taste.energyLean ? `énergie ${brief.taste.energyLean > 0 ? '+' : ''}${Math.round(brief.taste.energyLean * 100)} %` : '',
     ].filter(Boolean).join(', ');
-    log('director', 'info', `Tes retouches précédentes penchent ce beat : ${bits}.`);
+    log('director', 'info', `${freePlan ? 'Tes verdicts garder/jeter penchent' : 'Tes retouches précédentes penchent'} ce beat : ${bits}.`);
   }
   // a reference track lends its tempo, key, swing and mix colour; nothing of it is copied
   const ref = brief.reference?.profile;
@@ -505,7 +506,10 @@ export async function produceBeat(rawBrief: Brief, ctx: AgentContext): Promise<P
     keyWish = { root: ref.key.root, scale: scales[0]?.[0] ?? (ref.key.minor ? 'minor' : 'major') };
     taken.push('la tonalité');
   }
-  const key = chooseKey(genre, mood, rng, keyWish, applied && applied.intensity >= 0.2 ? applied.subgenre.grammar.scaleFamily : undefined);
+  const key = chooseKey(genre, mood, rng, keyWish,
+    applied && applied.intensity >= 0.2 ? applied.subgenre.grammar.scaleFamily : undefined,
+    freePlan && brief.taste?.free?.scales
+      ? { scores: brief.taste.free.scales, seen: brief.taste.free.seenScales } : undefined);
   if (ref && brief.reference) {
     const keyName = ref.key.confidence >= 0.25 ? `${NOTE_NAMES_FR[ref.key.root]} ${ref.key.minor ? 'mineur' : 'majeur'}` : 'tonalité incertaine';
     log(
@@ -741,11 +745,7 @@ export async function produceBeat(rawBrief: Brief, ctx: AgentContext): Promise<P
   // dans le pipeline mesuré, inchangés.
   const lockExpected = ['808', 'dembow'].includes(genre.bass.style) && !worldBp;
   if (brief.tournament !== false) {
-    const childRng = (seedKey: string) => {
-      let h = 2166136261;
-      for (let i = 0; i < seedKey.length; i++) { h ^= seedKey.charCodeAt(i); h = Math.imul(h, 16777619); }
-      return new Rng((h >>> 0) || 1);
-    };
+    const childRng = (seedKey: string) => new Rng(hash32(seedKey) || 1);
     const worldVariant = (seedKey: string): Project => worldProject(seedKey).project;
     const repairArrangement = (p: Project, rng: Rng): Project => ({
       ...p,
@@ -824,13 +824,21 @@ export async function produceBeat(rawBrief: Brief, ctx: AgentContext): Promise<P
       tasteBonus: brief.taste?.reward
         ? (value) => (predictReward(brief.taste!.reward!, candidateFeatures(value)) - 0.5) * 1.6
         : undefined,
+      // Descripteur musical pour la variante Pareto (libre2).
+      descriptor: (value) => {
+        const f = candidateFeatures(value);
+        return [f.energy, f.complexity, f.bpm / 120, f.density / 60, (f.swing - 50) / 25];
+      },
       // Motifs veto mesurés (review) : jamais échangés contre du global.
       penalty: (value) => {
         const review = reviewProject(value, {
           lockExpected, expectedPocket: pocketExpected(dir.feel, worldBp?.rhythm.humanizeMs),
         });
         const harmonie = review.scores.harmonie ?? 100;
-        let p = harmonie < 50 ? 12 : Math.max(0, 85 - harmonie) * 0.12;
+        // Plancher harmonie 85 (robustesse mesurée) : 0,12 pt/pt laissait
+        // un candidat globalement fort mais harmonie 78 gagner la prise
+        // (reggaeton seed 1040, fusion inf5) ; pente 0,6 = veto réel.
+        let p = harmonie < 50 ? 12 : Math.max(0, 85 - harmonie) * 0.6;
         if ((review.scores.arrangement ?? 100) < 35) p += 8;
         if ((review.scores.groove ?? 100) < 35) p += 6;
         // Pénalité jouet renforcée (audit v3) : un arpège/doublure en
