@@ -4,6 +4,7 @@
 // les agents préparent, Lorenzo écoute et tranche.
 
 import { useEffect, useState } from 'react';
+import { errorFr } from '../../core/util';
 import { useStore } from '../../state/store';
 import {
   applySignatureToCurrent, blindBattleState, cancelBlindBattle, chooseBlindSide,
@@ -269,7 +270,7 @@ function StemsRemixSection() {
     setProgress(0);
     void fn()
       .then((where) => toast(where ? `${label} exportés (${where}).` : 'Export annulé.'))
-      .catch((e: unknown) => toast(`${label} : ${e instanceof Error ? e.message : String(e)}`, 'error'))
+      .catch((e: unknown) => toast(`${label} : ${errorFr(e)}`, 'error'))
       .finally(() => setProgress(null));
   };
 
