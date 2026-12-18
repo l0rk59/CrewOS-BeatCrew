@@ -42,16 +42,26 @@ export interface ModuleFlow {
   crewLink: 'lecture+écriture' | 'métadonnées' | 'contrat à valider BeatCrew' | 'local';
 }
 
+// Fabriques positionnelles des registres (lot E marge bundle), valeurs
+// inchangées : MF(app, family, inputs, outputs, events, agentTools,
+// crewLink), WT(id, title, description, collections),
+// BC(area, crewosPayload, beatcrewAction, validation).
+const MF = (app: AppId, family: string, inputs: string[], outputs: string[], events: string[], agentTools: string[], crewLink: ModuleFlow['crewLink']): ModuleFlow =>
+  ({ app, family, inputs, outputs, events, agentTools, crewLink });
+const WT = (id: string, title: string, description: string, collections: ModuleCollection[]): WorkflowTemplate =>
+  ({ id, title, description, collections });
+const BC = (area: BeatCrewContract['area'], crewosPayload: string, beatcrewAction: string, validation: string): BeatCrewContract =>
+  ({ area, crewosPayload, beatcrewAction, validation });
 const CORE_FLOWS: ModuleFlow[] = [
-  { app: 'hub', family: 'Système', inputs: ['inbox', 'activité', 'recherche'], outputs: ['navigation', 'diagnostics'], events: ['inbox/read'], agentTools: ['search'], crewLink: 'local' },
-  { app: 'samplevault', family: 'Capture', inputs: ['audio', 'FieldRecorder', 'ResourceHunter', 'CrewLink'], outputs: ['samples', 'idées', 'agents', 'BeatCrew'], events: ['sample-added'], agentTools: ['search', 'chops', 'kit'], crewLink: 'lecture+écriture' },
-  { app: 'ideacatcher', family: 'Création', inputs: ['samples', 'micro', 'agents', 'JamRoom'], outputs: ['notes', 'releases', 'missions', 'BeatCrew'], events: ['idea-created'], agentTools: ['create-idea'], crewLink: 'lecture+écriture' },
-  { app: 'mindcrew', family: 'Intelligence', inputs: ['fiches cross-app', 'missions', 'notes'], outputs: ['briefs agents', 'contexte BeatCrew'], events: ['note-created'], agentTools: ['create-note', 'search'], crewLink: 'lecture+écriture' },
-  { app: 'agenthub', family: 'Intelligence', inputs: ['contexte entités', 'AI Gateway', 'goût'], outputs: ['tâches', 'idées', 'notes', 'feedback'], events: ['task-completed'], agentTools: ['search', 'create-task'], crewLink: 'lecture+écriture' },
-  { app: 'releasedeck', family: 'Business', inputs: ['idées', 'projets BeatCrew', 'droits', 'mix'], outputs: ['checklist', 'promo', 'store', 'sync'], events: ['release-ready'], agentTools: ['release', 'rights', 'metadata'], crewLink: 'lecture+écriture' },
-  { app: 'earlab', family: 'Système', inputs: ['quiz intervalles'], outputs: ['erreurs adaptatives', 'apprentissage'], events: ['ear-recorded'], agentTools: [], crewLink: 'local' },
-  { app: 'syncbridge', family: 'Système', inputs: ['bundle', 'CrewLink', '.beatcrew'], outputs: ['fusion workspace', 'fichiers'], events: ['workspace-imported'], agentTools: ['snapshot'], crewLink: 'lecture+écriture' },
-  { app: 'aigateway', family: 'Intelligence', inputs: ['fournisseurs', 'clés session', 'budget'], outputs: ['chat/embeddings', 'provenance', 'fallback'], events: ['cloud-call'], agentTools: ['search'], crewLink: 'local' },
+  MF('hub', 'Système', ['inbox', 'activité', 'recherche'], ['navigation', 'diagnostics'], ['inbox/read'], ['search'], 'local'),
+  MF('samplevault', 'Capture', ['audio', 'FieldRecorder', 'ResourceHunter', 'CrewLink'], ['samples', 'idées', 'agents', 'BeatCrew'], ['sample-added'], ['search', 'chops', 'kit'], 'lecture+écriture'),
+  MF('ideacatcher', 'Création', ['samples', 'micro', 'agents', 'JamRoom'], ['notes', 'releases', 'missions', 'BeatCrew'], ['idea-created'], ['create-idea'], 'lecture+écriture'),
+  MF('mindcrew', 'Intelligence', ['fiches cross-app', 'missions', 'notes'], ['briefs agents', 'contexte BeatCrew'], ['note-created'], ['create-note', 'search'], 'lecture+écriture'),
+  MF('agenthub', 'Intelligence', ['contexte entités', 'AI Gateway', 'goût'], ['tâches', 'idées', 'notes', 'feedback'], ['task-completed'], ['search', 'create-task'], 'lecture+écriture'),
+  MF('releasedeck', 'Business', ['idées', 'projets BeatCrew', 'droits', 'mix'], ['checklist', 'promo', 'store', 'sync'], ['release-ready'], ['release', 'rights', 'metadata'], 'lecture+écriture'),
+  MF('earlab', 'Système', ['quiz intervalles'], ['erreurs adaptatives', 'apprentissage'], ['ear-recorded'], [], 'local'),
+  MF('syncbridge', 'Système', ['bundle', 'CrewLink', '.beatcrew'], ['fusion workspace', 'fichiers'], ['workspace-imported'], ['snapshot'], 'lecture+écriture'),
+  MF('aigateway', 'Intelligence', ['fournisseurs', 'clés session', 'budget'], ['chat/embeddings', 'provenance', 'fallback'], ['cloud-call'], ['search'], 'local'),
 ];
 
 const FLOW_HINTS: Partial<Record<AppId, Partial<ModuleFlow>>> = {
@@ -120,15 +130,7 @@ export const MODULE_FLOWS: ModuleFlow[] = [
   ...CORE_FLOWS,
   ...PHASE_MODULES.map((m) => {
     const hint = FLOW_HINTS[m.id] ?? {};
-    return {
-      app: m.id,
-      family: m.family,
-      inputs: hint.inputs ?? ['workspace', 'agents'],
-      outputs: hint.outputs ?? ['fiche module', 'MindCrew', 'BeatCrew'],
-      events: hint.events ?? ['module-created'],
-      agentTools: hint.agentTools ?? ['search'],
-      crewLink: hint.crewLink ?? 'lecture+écriture',
-    } satisfies ModuleFlow;
+    return MF(m.id, m.family, hint.inputs ?? ['workspace', 'agents'], hint.outputs ?? ['fiche module', 'MindCrew', 'BeatCrew'], hint.events ?? ['module-created'], hint.agentTools ?? ['search'], hint.crewLink ?? 'lecture+écriture') satisfies ModuleFlow;
   }),
 ];
 
@@ -261,12 +263,12 @@ export interface WorkflowTemplate {
   collections: ModuleCollection[];
 }
 export const WORKFLOW_TEMPLATES: WorkflowTemplate[] = [
-  { id: 'rap-melancolique', title: 'Beat rap mélancolique', description: 'Pad sombre, 808 accordée, drums secs, mix propre.', collections: ['kits', 'progressions', 'basses', 'arrangements', 'mixChecks', 'rights'] },
-  { id: 'drill', title: 'Beat drill', description: 'Basse glissante, hats syncopés, énergie sombre.', collections: ['kits', 'grooves', 'basses', 'transitions', 'mixChecks', 'rights'] },
-  { id: 'cloud', title: 'Beat cloud', description: 'Arpèges cristallins, textures larges, espace.', collections: ['progressions', 'melodies', 'textures', 'arrangements', 'mixChecks'] },
-  { id: 'sync-placement', title: 'Placement sync', description: 'Catalogue, droits, métadonnées, versions.', collections: ['syncPitches', 'rights', 'metadata', 'stems', 'covers'] },
-  { id: 'beatstore-pack', title: 'Pack BeatStore', description: 'Licences, visuel, métadonnées, promo.', collections: ['listings', 'rights', 'metadata', 'covers', 'promoClips'] },
-  { id: 'session-client', title: 'Session client', description: 'Brief, collab, stems, droits, livraison.', collections: ['career', 'collab', 'stems', 'rights', 'metadata'] },
+  WT('rap-melancolique', 'Beat rap mélancolique', 'Pad sombre, 808 accordée, drums secs, mix propre.', ['kits', 'progressions', 'basses', 'arrangements', 'mixChecks', 'rights']),
+  WT('drill', 'Beat drill', 'Basse glissante, hats syncopés, énergie sombre.', ['kits', 'grooves', 'basses', 'transitions', 'mixChecks', 'rights']),
+  WT('cloud', 'Beat cloud', 'Arpèges cristallins, textures larges, espace.', ['progressions', 'melodies', 'textures', 'arrangements', 'mixChecks']),
+  WT('sync-placement', 'Placement sync', 'Catalogue, droits, métadonnées, versions.', ['syncPitches', 'rights', 'metadata', 'stems', 'covers']),
+  WT('beatstore-pack', 'Pack BeatStore', 'Licences, visuel, métadonnées, promo.', ['listings', 'rights', 'metadata', 'covers', 'promoClips']),
+  WT('session-client', 'Session client', 'Brief, collab, stems, droits, livraison.', ['career', 'collab', 'stems', 'rights', 'metadata']),
 ];
 
 function moduleRecord(collection: ModuleCollection, title: string, notes: string, linkedIds: string[], data: Record<string, unknown> = {}): ModuleRecord {
@@ -432,13 +434,13 @@ export interface BeatCrewContract {
   validation: string;
 }
 export const BEATCREW_CONTRACTS: BeatCrewContract[] = [
-  { area: 'séquenceur', crewosPayload: 'grooves/kits/midiPatterns CrewLink + steps/bpm/swing', beatcrewAction: 'appliquer grille, probabilités, ratchets, humanisation avec confirmation/undo', validation: 'import fixture + lecture + export retour' },
-  { area: 'piano-roll', crewosPayload: 'progressions/melodies/basses MIDI + MusicXML', beatcrewAction: 'créer notes, voicings, arpèges, courbes expression', validation: 'notes identiques après aller-retour' },
-  { area: 'mixer', crewosPayload: 'mixChecks/stems/listeningWorlds métriques', beatcrewAction: 'bus/sends/sidechain/snapshots A/B', validation: 'métriques avant/après + mono' },
-  { area: 'synthèse', crewosPayload: 'patches/basses/textures/signature', beatcrewAction: 'charger presets drums/808/pads/leads sans écraser projet', validation: 'audition + rendu déterministe' },
-  { area: 'rendu', crewosPayload: 'releases/stems/metadata/rights', beatcrewAction: 'stems, instrumental, preview, pack DAW', validation: 'fichiers relus par CrewOS' },
-  { area: 'control-surface', crewosPayload: 'controlSurfaces/midiMappings WebSocket', beatcrewAction: 'pads/mixer/transport/macros agents', validation: 'Xiaomi + PC même Wi-Fi, latence mesurée' },
-  { area: 'lan', crewosPayload: 'lanSync ops + conflits updatedAt', beatcrewAction: 'appairage, chiffrement, file offline', validation: 'deux appareils réels, reprise coupure' },
+  BC('séquenceur', 'grooves/kits/midiPatterns CrewLink + steps/bpm/swing', 'appliquer grille, probabilités, ratchets, humanisation avec confirmation/undo', 'import fixture + lecture + export retour'),
+  BC('piano-roll', 'progressions/melodies/basses MIDI + MusicXML', 'créer notes, voicings, arpèges, courbes expression', 'notes identiques après aller-retour'),
+  BC('mixer', 'mixChecks/stems/listeningWorlds métriques', 'bus/sends/sidechain/snapshots A/B', 'métriques avant/après + mono'),
+  BC('synthèse', 'patches/basses/textures/signature', 'charger presets drums/808/pads/leads sans écraser projet', 'audition + rendu déterministe'),
+  BC('rendu', 'releases/stems/metadata/rights', 'stems, instrumental, preview, pack DAW', 'fichiers relus par CrewOS'),
+  BC('control-surface', 'controlSurfaces/midiMappings WebSocket', 'pads/mixer/transport/macros agents', 'Xiaomi + PC même Wi-Fi, latence mesurée'),
+  BC('lan', 'lanSync ops + conflits updatedAt', 'appairage, chiffrement, file offline', 'deux appareils réels, reprise coupure'),
 ];
 
 export function beatcrewContractDoc(): string {
