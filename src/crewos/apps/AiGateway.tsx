@@ -1,6 +1,7 @@
 /** Intelligence (AI Gateway) — fournisseurs IA gratuits, politique hybride,
  *  consentements, budget, apprentissage local. Aucune clé codée en dur. */
 import { useState } from 'react';
+import { errorFr } from '../../core/util';
 import {
   CAPABILITY_LABELS, FREE_PROVIDER_PURPOSE_LABELS, PRIVACY_LABELS, PROVIDERS,
   buildDataset, providerById, testConnection,
@@ -57,7 +58,7 @@ export default function AiGateway() {
       );
       setTestMsg((m) => ({ ...m, [key]: `✅ ${result}` }));
     } catch (err) {
-      setTestMsg((m) => ({ ...m, [key]: `❌ ${err instanceof Error ? err.message : 'Erreur inconnue.'}` }));
+      setTestMsg((m) => ({ ...m, [key]: `❌ ${errorFr(err)}` }));
     }
   };
 

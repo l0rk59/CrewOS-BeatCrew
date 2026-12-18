@@ -1,4 +1,7 @@
 /** CrewOS — coquille commune : navigation entre modules de l'écosystème. */
+// Styles scopés .crewos-scope, chargés avec cette surface paresseuse
+// (avant : dans le CSS d'entrée, payés dès l'écran Écouter, lot fiab4).
+import './styles.css';
 import { useStore } from './core/store';
 import type { AppId } from './core/types';
 import Hub from './apps/Hub';

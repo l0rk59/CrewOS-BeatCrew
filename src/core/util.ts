@@ -100,3 +100,73 @@ export function percentile(sorted: number[], p: number): number {
   if (!sorted.length) return 0;
   return sorted[clamp(Math.floor(p * (sorted.length - 1)), 0, sorted.length - 1)]!;
 }
+
+/** Nombre en décimale FR (« 1,5 »), jamais NaN/Infinity affiché. */
+export const frNum = (v: number, decimals = 1): string =>
+  (Number.isFinite(v) ? v : 0).toFixed(decimals).replace('.', ',');
+
+/**
+ * Erreur dite en français (lot fiab4) : les messages navigateur/
+ * WebView (« Failed to fetch dynamically imported module… »,
+ * QuotaExceededError, NotAllowedError…) arrivaient tels quels dans
+ * les toasts et écrans d'erreur. Les messages déjà français (nos
+ * erreurs métier) passent inchangés ; les familles connues sont
+ * traduites avec la conduite à tenir, le reste est encadré en
+ * français sans inventer de cause.
+ */
+export function errorFr(e: unknown): string {
+  const raw = e instanceof Error ? e.message
+    : typeof e === 'string' ? e : '';
+  const msg = raw.trim();
+  if (!msg) return 'erreur inconnue';
+  const known: Array<[RegExp, string]> = [
+    [/dynamically imported module|chunk|loading (css|module)|import\(\)/i,
+      'module non chargé : réessaie, tes projets sont intacts'],
+    [/quota|storage.*(full|exceeded)|exceeded.*quota/i,
+      'stockage local plein : libère de l’espace puis réessaie'],
+    [/notallowed|permission denied|denied permission|user denied/i,
+      'permission refusée : autorise-la dans les réglages système'],
+    [/abort/i, 'opération annulée'],
+    [/notfound|not found|no such file/i, 'élément introuvable'],
+    [/decode|encodingerror|unable to decode|invalid.*audio/i,
+      'audio illisible par l’appareil'],
+    [/failed to fetch|networkerror|load failed|network request failed/i,
+      'réseau injoignable : vérifie la connexion'],
+    [/securityerror|insecure|not secure/i,
+      'bloqué par la sécurité du navigateur'],
+    [/invalidstate|invalid state/i,
+      'état incompatible : réessaie dans un instant'],
+  ];
+  for (const [re, fr] of known) {
+    if (!re.test(msg)) continue;
+    // « Lecture impossible : Failed to fetch… » : garder le préfixe
+    // français de l'appelant, traduire seulement la cause technique.
+    const cut = msg.indexOf(' : ');
+    const head = cut > 0 ? msg.slice(0, cut) : '';
+    return head && /[àâäéèêëîïôöùûüç]|(\b(le|la|les|des|ton|tes|pas|pour|avec|dans|impossible)\b)/i.test(head)
+      ? `${head} : ${fr}` : fr;
+  }
+  // Déjà français (accents ou mots-outils) : inchangé, c'est notre texte.
+  if (/[àâäéèêëîïôöùûüç]|(\b(le|la|les|des|ton|tes|pas|pour|avec|dans|impossible|réessaie)\b)/i.test(msg)) {
+    return msg;
+  }
+  return `erreur technique : ${msg}`;
+}
+
+/**
+ * Échéance sur une promesse qui peut pendre sans jamais rejeter
+ * (IndexedDB bloqué par un autre onglet, decodeAudioData muet,
+ * lecture OPFS figée — lot pcfix : « Lecture des projets locaux… »
+ * et Salamander à 100 % pour toujours). Rejette avec `message`
+ * après `ms` ; la promesse d'origine continue en arrière-plan, son
+ * résultat tardif est ignoré par l'appelant.
+ */
+export function withDeadline<T>(promise: Promise<T>, ms: number, message: string): Promise<T> {
+  return new Promise<T>((resolve, reject) => {
+    const timer = setTimeout(() => reject(new Error(message)), ms);
+    promise.then(
+      (v) => { clearTimeout(timer); resolve(v); },
+      (e: unknown) => { clearTimeout(timer); reject(e instanceof Error ? e : new Error(String(e))); },
+    );
+  });
+}

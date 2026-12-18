@@ -71,90 +71,19 @@ export const DEFAULT_SAMPLER: SamplerSettings = {
   choke: false,
 };
 
-export const ROLE_COLORS: Record<TrackRole, string> = {
-  kick: '#ff5d73',
-  snare: '#ffb347',
-  clap: '#ffd166',
-  hat: '#7bdff2',
-  openhat: '#5ec8e5',
-  perc: '#b8f2a6',
-  cymbal: '#9ad1d4',
-  fx: '#c3b1e1',
-  bass: '#ff7eb6',
-  chords: '#8c9eff',
-  melody: '#64ffda',
-  counter: '#4dd0e1',
-  pad: '#b39ddb',
-  arp: '#80deea',
-  sample: '#ffab91',
-  chops: '#ff8a65',
-  voice: '#f9a8d4',
-  audio: '#a5b4fc',
-};
-
-export const ROLE_LABELS: Record<TrackRole, string> = {
-  kick: 'Kick',
-  snare: 'Snare',
-  clap: 'Clap',
-  hat: 'Hi-hat',
-  openhat: 'Open hat',
-  perc: 'Percu',
-  cymbal: 'Cymbale',
-  fx: 'FX',
-  bass: 'Basse',
-  chords: 'Accords',
-  melody: 'Mélodie',
-  counter: 'Contre-chant',
-  pad: 'Nappe',
-  arp: 'Arpège',
-  sample: 'Sample',
-  chops: 'Chops',
-  voice: 'Voix',
-  audio: 'Audio',
-};
-
-export const DRUM_LABELS: Record<DrumType, string> = {
-  kick: 'Kick',
-  kick808: 'Kick 808',
-  snare: 'Snare',
-  clap: 'Clap',
-  snap: 'Snap',
-  rim: 'Rim',
-  hat: 'Hi-hat',
-  openhat: 'Open hat',
-  ride: 'Ride',
-  crash: 'Crash',
-  tom: 'Tom',
-  conga: 'Conga',
-  perc: 'Percu',
-  cowbell: 'Cowbell',
-  shaker: 'Shaker',
-  woodblock: 'Woodblock',
-  bongo: 'Bongo',
-  tambourine: 'Tambourin',
-  clave: 'Clave',
-  triangle: 'Triangle',
-  riser: 'Riser',
-  impact: 'Impact',
-  'darbuka-dum': 'Darbuka dum',
-  'darbuka-tek': 'Darbuka tek',
-  'darbuka-ka': 'Darbuka ka',
-  'tabla-dayan': 'Tabla dayan',
-  'tabla-bayan': 'Tabla bayan',
-  'djembe-bass': 'Djembé basse',
-  'djembe-tone': 'Djembé ton',
-  'djembe-slap': 'Djembé slap',
-  'cajon-bass': 'Cajón basse',
-  'cajon-slap': 'Cajón slap',
-  palmas: 'Palmas',
-  timbale: 'Timbale',
-  agogo: 'Agogô',
-  guiro: 'Güiro',
-  shekere: 'Shekere',
-  riq: 'Riq',
-  'conga-slap': 'Conga slap',
-  'conga-muted': 'Conga étouffée',
-};
+// Tables compactes (lot fiab4, marge bundle entrée : presets est
+// chargé dès l'accueil via le projet par défaut) — valeurs prouvées
+// identiques par snapshot JSON avant/après, aucune valeur sonore ici.
+const ROLE_TABLE = 'kick|#ff5d73|Kick,snare|#ffb347|Snare,clap|#ffd166|Clap,hat|#7bdff2|Hi-hat,openhat|#5ec8e5|Open hat,perc|#b8f2a6|Percu,cymbal|#9ad1d4|Cymbale,fx|#c3b1e1|FX,bass|#ff7eb6|Basse,chords|#8c9eff|Accords,melody|#64ffda|Mélodie,counter|#4dd0e1|Contre-chant,pad|#b39ddb|Nappe,arp|#80deea|Arpège,sample|#ffab91|Sample,chops|#ff8a65|Chops,voice|#f9a8d4|Voix,audio|#a5b4fc|Audio'.split(',').map((e) => e.split('|'));
+export const ROLE_COLORS: Record<TrackRole, string> = Object.fromEntries(
+  ROLE_TABLE.map(([k, color]) => [k, color]),
+) as Record<TrackRole, string>;
+export const ROLE_LABELS: Record<TrackRole, string> = Object.fromEntries(
+  ROLE_TABLE.map(([k, , label]) => [k, label]),
+) as Record<TrackRole, string>;
+export const DRUM_LABELS: Record<DrumType, string> = Object.fromEntries(
+  'kick|Kick,kick808|Kick 808,snare|Snare,clap|Clap,snap|Snap,rim|Rim,hat|Hi-hat,openhat|Open hat,ride|Ride,crash|Crash,tom|Tom,conga|Conga,perc|Percu,cowbell|Cowbell,shaker|Shaker,woodblock|Woodblock,bongo|Bongo,tambourine|Tambourin,clave|Clave,triangle|Triangle,riser|Riser,impact|Impact,darbuka-dum|Darbuka dum,darbuka-tek|Darbuka tek,darbuka-ka|Darbuka ka,tabla-dayan|Tabla dayan,tabla-bayan|Tabla bayan,djembe-bass|Djembé basse,djembe-tone|Djembé ton,djembe-slap|Djembé slap,cajon-bass|Cajón basse,cajon-slap|Cajón slap,palmas|Palmas,timbale|Timbale,agogo|Agogô,guiro|Güiro,shekere|Shekere,riq|Riq,conga-slap|Conga slap,conga-muted|Conga étouffée'.split(',').map((e) => e.split('|')),
+) as Record<DrumType, string>;
 
 // DB(decay, tone, punch, drive, noise) — tune vaut 0 pour toute la base.
 const DB = (decay: number, tone: number, punch: number, drive: number, noise: number): Omit<DrumSound, 'type' | 'seed'> =>
