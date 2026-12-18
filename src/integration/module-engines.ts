@@ -24,7 +24,7 @@ import type {
   AudioData, DrumType, Note, Pattern, Project, SynthPatch, TrackRole,
 } from '../core/types';
 import { LISTENING_WORLDS, barsOf, clone, ensureTrack, pickPattern, type ExecutorResult } from './module-executors';
-import { foldText as fold } from '../core/util';
+import { foldText as fold, hash32 } from '../core/util';
 
 export { LISTENING_WORLDS };
 
@@ -622,9 +622,7 @@ const COVER_PALETTES: Array<CoverSpec['palette']> = [
  * en PNG carré exportable.
  */
 export function coverForgeSpec(project: Project): CoverSpec {
-  let hash = 2166136261;
-  const key = `${project.name}|${project.genre ?? ''}|${project.bpm}`;
-  for (let i = 0; i < key.length; i++) { hash ^= key.charCodeAt(i); hash = Math.imul(hash, 16777619); }
+  const hash = hash32(`${project.name}|${project.genre ?? ''}|${project.bpm}`) | 0;
   const palette = COVER_PALETTES[Math.abs(hash) % COVER_PALETTES.length]!;
   const density = (pattern: Pattern, muted: string[]) => {
     const audible = project.tracks.filter((t) => !muted.includes(t.id));

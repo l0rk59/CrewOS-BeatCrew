@@ -68,15 +68,6 @@ export function checkFreeQuota(
  * Chemin historique : les appels passent désormais par
  * reserveSharedFreeQuota (dès la tentative) ; conservé pour compatibilité.
  */
-export function consumeSharedFreeQuota(providerId: string, now = new Date()): string {
-  const consumed = consumeFreeQuota(loadFreeQuotaLedger(), providerId, now);
-  if (!consumed.allowed) {
-    return `Réponse reçue mais registre partagé non décrémenté : ${consumed.reason}`;
-  }
-  saveFreeQuotaLedger(consumed.ledger);
-  return consumed.reason;
-}
-
 export interface FreeQuotaReservation {
   allowed: boolean;
   /** Appels restants après réservation (si autorisée). */

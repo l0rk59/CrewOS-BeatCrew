@@ -114,11 +114,6 @@ export function parseLanEnvelope(raw: unknown, expectedPairingCode?: string): La
   });
 }
 
-/** Conflit LAN : plus récent gagne, égalité = local conservé (pas d'écrasement). */
-export function lanConflictWinner(localUpdatedAt: string, remoteUpdatedAt: string): 'local' | 'remote' {
-  return Date.parse(remoteUpdatedAt) > Date.parse(localUpdatedAt) ? 'remote' : 'local';
-}
-
 /* ------------------------------------------------------------ DAW bridge */
 
 export interface DawPackManifest {
@@ -205,27 +200,6 @@ export function projectToMusicXml(project: Project): string {
 
 /* --------------------------------------------------------- MIDI / control */
 
-export interface MidiLearnBinding {
-  id: string;
-  label: string;
-  channel: number;
-  kind: 'cc' | 'note';
-  number: number;
-  target: string;
-  min: number;
-  max: number;
-}
-
-export function applyMidiLearn(bindings: MidiLearnBinding[], message: { channel: number; kind: 'cc' | 'note'; number: number; value: number }): Array<{ target: string; value: number; label: string }> {
-  return bindings
-    .filter((b) => b.channel === message.channel && b.kind === message.kind && b.number === message.number)
-    .map((b) => ({
-      target: b.target,
-      label: b.label,
-      value: b.min + clamp(message.value / 127, 0, 1) * (b.max - b.min),
-    }));
-}
-
 export type ControlCommand =
   | { type: 'play' } | { type: 'stop' } | { type: 'tempo'; bpm: number }
   | { type: 'track-volume'; trackId: string; volumeDb: number }
@@ -265,10 +239,6 @@ export interface AutomationRule {
   action: 'analyze' | 'tag' | 'mixcheck' | 'rights-check' | 'backup' | 'mission';
   enabled: boolean;
   requiresApproval: boolean;
-}
-
-export function evaluateAutomation(rules: AutomationRule[], event: AutomationRule['trigger']): AutomationRule[] {
-  return rules.filter((r) => r.enabled && r.trigger === event).slice(0, 24);
 }
 
 export const DEFAULT_AUTOMATION_RULES: AutomationRule[] = [
@@ -460,13 +430,6 @@ export function visualSpec(project: Project): { format: string; palette: string[
   };
 }
 
-export interface RenderJob { id: string; kind: string; priority: number; device: 'pc' | 'xiaomi' | 'any'; status: 'queued' | 'running' | 'done' | 'failed'; attempts: number }
-export function nextRenderJob(jobs: RenderJob[], device: 'pc' | 'xiaomi'): RenderJob | null {
-  return jobs
-    .filter((j) => j.status === 'queued' && (j.device === device || j.device === 'any') && j.attempts < 3)
-    .sort((a, b) => b.priority - a.priority)[0] ?? null;
-}
-
 /** Bandmate déterministe : réponse basse/accords simple, bornée et musicale. */
 export function bandmateNotes(project: Project, role: 'bass' | 'chords' | 'arp', bars = 4): Note[] {
   const root = 36 + project.key.root;
@@ -490,12 +453,18 @@ export function bandmateNotes(project: Project, role: 'bass' | 'chords' | 'arp',
   return notes;
 }
 
+// LW(label, eqLow, eqMid, eqHigh, width, note) / RS(id, label, kinds,
+// license, attribution, access, notes) — lot E marge bundle.
+const LW = (label: string, eqLow: number, eqMid: number, eqHigh: number, width: number, note: string) =>
+  ({ label, eqLow, eqMid, eqHigh, width, note });
+const RS = (id: string, label: string, kinds: string[], license: FreeResourceSource['license'], attribution: string, access: FreeResourceSource['access'], notes: string): FreeResourceSource =>
+  ({ id, label, kinds, license, attribution, access, notes });
 export const LISTENING_WORLDS = {
-  studio: { label: 'Studio', eqLow: 0, eqMid: 0, eqHigh: 0, width: 1, note: 'Référence neutre.' },
-  phone: { label: 'Téléphone', eqLow: -6, eqMid: 2, eqHigh: 1, width: 0.2, note: 'Simulation approximative : bas coupé, médiums en avant, quasi mono.' },
-  car: { label: 'Voiture', eqLow: 3, eqMid: -1, eqHigh: -1, width: 0.8, note: 'Simulation approximative : bas renforcé, aigus adoucis.' },
-  club: { label: 'Club', eqLow: 4, eqMid: -2, eqHigh: 1, width: 0.7, note: 'Simulation approximative : impact bas, centre dominant.' },
-  earbuds: { label: 'Écouteurs', eqLow: -2, eqMid: 0, eqHigh: 2, width: 1.1, note: 'Simulation approximative : aigus présents, fatigue à surveiller.' },
+  studio: LW('Studio', 0, 0, 0, 1, 'Référence neutre.'),
+  phone: LW('Téléphone', -6, 2, 1, 0.2, 'Simulation approximative : bas coupé, médiums en avant, quasi mono.'),
+  car: LW('Voiture', 3, -1, -1, 0.8, 'Simulation approximative : bas renforcé, aigus adoucis.'),
+  club: LW('Club', 4, -2, 1, 0.7, 'Simulation approximative : impact bas, centre dominant.'),
+  earbuds: LW('Écouteurs', -2, 0, 2, 1.1, 'Simulation approximative : aigus présents, fatigue à surveiller.'),
 } as const;
 
 export function legacyArchiveManifest(project: Project, sampleIds: string[]): Record<string, unknown> {
@@ -643,21 +612,21 @@ export interface FreeResourceSource {
 }
 
 export const FREE_RESOURCE_SOURCES: FreeResourceSource[] = [
-  { id: 'freesound', label: 'Freesound', kinds: ['samples', 'field', 'textures'], license: 'ambiguous', attribution: 'Selon chaque son : CC0, CC BY ou CC BY-NC.', access: 'api', notes: 'Vérifier la licence par item ; CC BY-NC bloqué pour release monétisée.' },
-  { id: 'internet-archive', label: 'Internet Archive', kinds: ['samples', 'vinyle', 'datasets'], license: 'ambiguous', attribution: 'Selon collection et item.', access: 'api', notes: 'Provenance et droits à vérifier avant tout usage commercial.' },
-  { id: 'wikimedia', label: 'Wikimedia Commons', kinds: ['instruments', 'field', 'samples'], license: 'ambiguous', attribution: 'Selon fichier, souvent CC BY/CC0.', access: 'api', notes: 'Attribution conservée dans RightsLedger.' },
-  { id: 'openverse', label: 'Openverse', kinds: ['samples', 'images'], license: 'ambiguous', attribution: 'Selon licence Creative Commons de l’item.', access: 'api', notes: 'Filtrer CC0/CC BY pour usage commercial.' },
-  { id: 'musicbrainz', label: 'MusicBrainz', kinds: ['métadonnées', 'genres'], license: 'cc0', attribution: 'Base de métadonnées ouverte.', access: 'api', notes: 'Métadonnées seulement, pas d’audio.' },
-  { id: 'jamendo', label: 'Jamendo', kinds: ['références', 'licences'], license: 'ambiguous', attribution: 'Selon artiste/licence.', access: 'web-manual', notes: 'Ne pas confondre écoute gratuite et droit de sample.' },
-  { id: 'pianobook', label: 'Pianobook / Decent Sampler', kinds: ['instruments'], license: 'royalty-free-commercial', attribution: 'Selon instrument.', access: 'download-manual', notes: 'Vérifier chaque instrument avant redistribution.' },
-  { id: 'vsco2', label: 'VSCO 2 Community Edition', kinds: ['orchestre', 'instruments'], license: 'cc0', attribution: 'CC0.', access: 'download-manual', notes: 'Orchestre libre, gros téléchargement manuel.' },
-  { id: 'philharmonia', label: 'Philharmonia Orchestra samples', kinds: ['orchestre'], license: 'royalty-free-commercial', attribution: 'Usage musical autorisé selon conditions, pas de revente brute.', access: 'download-manual', notes: 'Ne pas redistribuer les samples tels quels.' },
-  { id: 'sampleradar', label: 'MusicRadar SampleRadar', kinds: ['samples', 'loops', 'one-shots'], license: 'royalty-free-commercial', attribution: 'Selon pack.', access: 'download-manual', notes: 'Royalty-free dans ses productions, pas de revente de pack.' },
-  { id: 'looperman', label: 'Looperman', kinds: ['loops', 'patterns'], license: 'royalty-free-commercial', attribution: 'Loops selon conditions ; acapellas différentes.', access: 'web-manual', notes: 'Éviter acapellas/paroles ; vérifier Content ID et conditions par item.' },
-  { id: 'bandlab', label: 'BandLab Sounds', kinds: ['loops', 'one-shots'], license: 'royalty-free-commercial', attribution: 'Selon conditions BandLab.', access: 'web-manual', notes: 'Compte et conditions à respecter, pas de contournement.' },
-  { id: '99sounds', label: '99Sounds', kinds: ['samples', 'textures', 'percussions'], license: 'royalty-free-commercial', attribution: 'Selon bibliothèque.', access: 'download-manual', notes: 'Vérifier la licence du pack exact.' },
-  { id: 'free-packs', label: 'Packs gratuits Ghosthack/Cymatics', kinds: ['drums', 'midi', 'presets'], license: 'royalty-free-commercial', attribution: 'Selon pack et inscription.', access: 'download-manual', notes: 'Téléchargement manuel consenti, licence archivée.' },
-  { id: 'midi-datasets', label: 'Datasets MIDI ouverts', kinds: ['midi', 'patterns'], license: 'ambiguous', attribution: 'Selon dataset.', access: 'download-manual', notes: 'Ne pas entraîner sur des compositions protégées sans droit.' },
+  RS('freesound', 'Freesound', ['samples', 'field', 'textures'], 'ambiguous', 'Selon chaque son : CC0, CC BY ou CC BY-NC.', 'api', 'Vérifier la licence par item ; CC BY-NC bloqué pour release monétisée.'),
+  RS('internet-archive', 'Internet Archive', ['samples', 'vinyle', 'datasets'], 'ambiguous', 'Selon collection et item.', 'api', 'Provenance et droits à vérifier avant tout usage commercial.'),
+  RS('wikimedia', 'Wikimedia Commons', ['instruments', 'field', 'samples'], 'ambiguous', 'Selon fichier, souvent CC BY/CC0.', 'api', 'Attribution conservée dans RightsLedger.'),
+  RS('openverse', 'Openverse', ['samples', 'images'], 'ambiguous', 'Selon licence Creative Commons de l’item.', 'api', 'Filtrer CC0/CC BY pour usage commercial.'),
+  RS('musicbrainz', 'MusicBrainz', ['métadonnées', 'genres'], 'cc0', 'Base de métadonnées ouverte.', 'api', 'Métadonnées seulement, pas d’audio.'),
+  RS('jamendo', 'Jamendo', ['références', 'licences'], 'ambiguous', 'Selon artiste/licence.', 'web-manual', 'Ne pas confondre écoute gratuite et droit de sample.'),
+  RS('pianobook', 'Pianobook / Decent Sampler', ['instruments'], 'royalty-free-commercial', 'Selon instrument.', 'download-manual', 'Vérifier chaque instrument avant redistribution.'),
+  RS('vsco2', 'VSCO 2 Community Edition', ['orchestre', 'instruments'], 'cc0', 'CC0.', 'download-manual', 'Orchestre libre, gros téléchargement manuel.'),
+  RS('philharmonia', 'Philharmonia Orchestra samples', ['orchestre'], 'royalty-free-commercial', 'Usage musical autorisé selon conditions, pas de revente brute.', 'download-manual', 'Ne pas redistribuer les samples tels quels.'),
+  RS('sampleradar', 'MusicRadar SampleRadar', ['samples', 'loops', 'one-shots'], 'royalty-free-commercial', 'Selon pack.', 'download-manual', 'Royalty-free dans ses productions, pas de revente de pack.'),
+  RS('looperman', 'Looperman', ['loops', 'patterns'], 'royalty-free-commercial', 'Loops selon conditions ; acapellas différentes.', 'web-manual', 'Éviter acapellas/paroles ; vérifier Content ID et conditions par item.'),
+  RS('bandlab', 'BandLab Sounds', ['loops', 'one-shots'], 'royalty-free-commercial', 'Selon conditions BandLab.', 'web-manual', 'Compte et conditions à respecter, pas de contournement.'),
+  RS('99sounds', '99Sounds', ['samples', 'textures', 'percussions'], 'royalty-free-commercial', 'Selon bibliothèque.', 'download-manual', 'Vérifier la licence du pack exact.'),
+  RS('free-packs', 'Packs gratuits Ghosthack/Cymatics', ['drums', 'midi', 'presets'], 'royalty-free-commercial', 'Selon pack et inscription.', 'download-manual', 'Téléchargement manuel consenti, licence archivée.'),
+  RS('midi-datasets', 'Datasets MIDI ouverts', ['midi', 'patterns'], 'ambiguous', 'Selon dataset.', 'download-manual', 'Ne pas entraîner sur des compositions protégées sans droit.'),
 ];
 
 export function resourceDecision(input: { license: ResourceLicense; commercialRelease: boolean; attributionReady: boolean }): { allowed: boolean; quarantine: boolean; reason: string } {
@@ -733,27 +702,6 @@ export function ratchetNotes(notes: Note[], divisions: 2 | 3 | 4 = 2): Note[] {
     len: Math.max(0.1, note.len / divisions * 0.9),
     vel: clamp(note.vel * (1 - i * 0.12), 0.05, 1),
   }))).sort((a, b) => a.step - b.step);
-}
-
-export function probabilityFilter(notes: Note[], probability: number, seed = 7): Note[] {
-  let state = seed >>> 0 || 1;
-  return notes.filter((note, index) => {
-    state = (Math.imul(state ^ (index + 1), 1664525) + 1013904223) >>> 0;
-    const roll = state / 4294967296;
-    return note.step % 16 === 0 || roll <= clamp(probability, 0, 1);
-  });
-}
-
-export function snapNotesToScale(notes: Note[], root: number, scale: number[]): Note[] {
-  const pcs = new Set(scale.map((x) => ((root + x) % 12 + 12) % 12));
-  return notes.map((note) => {
-    let pitch = Math.round(note.pitch);
-    for (let d = 0; d <= 6; d++) {
-      if (pcs.has(((pitch - d) % 12 + 12) % 12)) { pitch -= d; break; }
-      if (pcs.has(((pitch + d) % 12 + 12) % 12)) { pitch += d; break; }
-    }
-    return { ...note, pitch };
-  });
 }
 
 export interface MixerSnapshot {

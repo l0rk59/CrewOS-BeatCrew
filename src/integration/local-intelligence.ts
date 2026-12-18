@@ -17,6 +17,7 @@
 
 import type { AgentId } from '../agents/types';
 import { CREW } from '../agents/types';
+import { hash32 } from '../core/util';
 
 export interface HardwareProfile {
   cores: number;
@@ -82,14 +83,17 @@ export interface EmbeddedComponent {
   budget: string;
 }
 
+// EC(id, label, kind, defaultEnabled, externalAppRequired, budget) — lot E.
+const EC = (id: string, label: string, kind: EmbeddedComponent['kind'], defaultEnabled: boolean, externalAppRequired: false, budget: string): EmbeddedComponent =>
+  ({ id, label, kind, defaultEnabled, externalAppRequired, budget });
 export const EMBEDDED_COMPONENTS: EmbeddedComponent[] = [
-  { id: 'symbolic-composition', label: 'Composition/arrangement symboliques', kind: 'symbolic', defaultEnabled: true, externalAppRequired: false, budget: 'CPU par tranches ≤ 8 ms, aucun modèle' },
-  { id: 'expert-12-agents', label: 'Règles expertes des 12 agents + critique', kind: 'expert-rules', defaultEnabled: true, externalAppRequired: false, budget: 'séquentiel, budgets missions/itérations' },
-  { id: 'personal-learning', label: 'Apprentissage goût/feedback/statistiques', kind: 'personal-statistics', defaultEnabled: true, externalAppRequired: false, budget: 'agrégats compacts, pas de dataset brut en RAM' },
-  { id: 'light-rag', label: 'Mémoire/RAG lexical léger', kind: 'rag', defaultEnabled: true, externalAppRequired: false, budget: '≤ 2 000 docs indexés, recherche bornée' },
-  { id: 'cloud-distillation-cache', label: 'Cache + distillation cloud gratuit', kind: 'distillation', defaultEnabled: true, externalAppRequired: false, budget: '≤ 512 entrées, réutilisation locale' },
-  { id: 'tiny-embedded-models', label: 'Modèles téléchargés automatiquement (runtime ONNX embarqué)', kind: 'tiny-model', defaultEnabled: false, externalAppRequired: false, budget: 'aucun poids livré (≤ 25 Mo bundle) ; e5/Qwen téléchargés automatiquement en arrière-plan vers OPFS (pausable, jamais sur données mobiles détectées), fallback lexical/règles' },
-  { id: 'wasm-webgpu', label: 'WebAssembly/WebGPU optionnel', kind: 'wasm-webgpu', defaultEnabled: false, externalAppRequired: false, budget: 'fallback CPU obligatoire, jamais requis' },
+  EC('symbolic-composition', 'Composition/arrangement symboliques', 'symbolic', true, false, 'CPU par tranches ≤ 8 ms, aucun modèle'),
+  EC('expert-12-agents', 'Règles expertes des 12 agents + critique', 'expert-rules', true, false, 'séquentiel, budgets missions/itérations'),
+  EC('personal-learning', 'Apprentissage goût/feedback/statistiques', 'personal-statistics', true, false, 'agrégats compacts, pas de dataset brut en RAM'),
+  EC('light-rag', 'Mémoire/RAG lexical léger', 'rag', true, false, '≤ 2 000 docs indexés, recherche bornée'),
+  EC('cloud-distillation-cache', 'Cache + distillation cloud gratuit', 'distillation', true, false, '≤ 512 entrées, réutilisation locale'),
+  EC('tiny-embedded-models', 'Modèles téléchargés automatiquement (runtime ONNX embarqué)', 'tiny-model', false, false, 'aucun poids livré (≤ 25 Mo bundle) ; e5/Qwen téléchargés automatiquement en arrière-plan vers OPFS (pausable, jamais sur données mobiles détectées), fallback lexical/règles'),
+  EC('wasm-webgpu', 'WebAssembly/WebGPU optionnel', 'wasm-webgpu', false, false, 'fallback CPU obligatoire, jamais requis'),
 ];
 
 export async function detectHardware(nav?: NavigatorLike): Promise<HardwareProfile> {
@@ -269,13 +273,7 @@ const ragEmbeddingCache = new Map<string, number[]>();
 const RAG_EMBEDDING_CACHE_MAX = 512;
 
 function ragDocKey(doc: RagDocument): string {
-  const text = `${doc.title}\n${doc.text}\n${doc.tags.join(' ')}`;
-  let hash = 2166136261;
-  for (let i = 0; i < text.length; i++) {
-    hash ^= text.charCodeAt(i);
-    hash = Math.imul(hash, 16777619);
-  }
-  return `${doc.id}:${(hash >>> 0).toString(16)}`;
+  return `${doc.id}:${hash32(`${doc.title}\n${doc.text}\n${doc.tags.join(' ')}`).toString(16)}`;
 }
 
 async function defaultRagEmbedder(texts: string[], kind: 'query' | 'passage'): Promise<number[][]> {
@@ -562,11 +560,7 @@ export function tinyHashEmbedding(text: string, dimensions = 64): number[] {
   const dims = Math.max(16, Math.min(256, Math.floor(dimensions)));
   const vector = new Array<number>(dims).fill(0);
   for (const token of ragTokens(text)) {
-    let hash = 2166136261;
-    for (let i = 0; i < token.length; i++) {
-      hash ^= token.charCodeAt(i);
-      hash = Math.imul(hash, 16777619);
-    }
+    const hash = hash32(token) | 0;
     const index = Math.abs(hash) % dims;
     vector[index] += (hash & 1) === 0 ? 1 : -1;
   }
@@ -640,12 +634,7 @@ export function planIncrementalPrecompute(
 
 export function cloudDistillationCacheKey(input: { brief: string; agent: AgentId; contextTags: string[] }): string {
   const normalized = `${input.agent}|${ragTokens(input.brief).join(' ')}|${[...input.contextTags].sort().join(',')}`;
-  let hash = 2166136261;
-  for (let i = 0; i < normalized.length; i++) {
-    hash ^= normalized.charCodeAt(i);
-    hash = Math.imul(hash, 16777619);
-  }
-  return `distilled:${input.agent}:${(hash >>> 0).toString(16)}`;
+  return `distilled:${input.agent}:${hash32(normalized).toString(16)}`;
 }
 
 export interface EmbeddedPerformanceSample {
