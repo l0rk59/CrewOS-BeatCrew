@@ -13,7 +13,7 @@ import { createBlindBattle, excerptPatternOf, learnBlindChoice, revealSide, type
 import { Rng } from '../core/random';
 import { remixProject } from '../agents/remix';
 import { applySignature, deriveSignature, describeSignature, normalizeSignature, signatureFromBlindWin, type SignatureProfile } from '../agents/signature';
-import { biasFor, crewTastePrompt, emptyTaste, feedbackFor, freeBiasFor, mergeTaste, normalizeTaste, recordCorrection, recordFeedback, recordManualLocks, tasteRecap, verdictFor, type Taste } from '../agents/taste';
+import { biasFor, candidateFeatures, crewTastePrompt, emptyTaste, feedbackFor, freeBiasFor, mergeTaste, normalizeTaste, recordCorrection, recordFeedback, recordManualLocks, tasteRecap, verdictFor, type Taste } from '../agents/taste';
 import { abortable, type AgentContext, type Brief } from '../agents/types';
 import type { ClaudeCrew } from '../agents/claude/crew';
 import type { Workspace } from '../agents/claude/tools';
@@ -34,7 +34,7 @@ import {
   type RadioHistoryEntry, type RadioState,
 } from '../integration/radio';
 import { subgenreById } from '../agents/subgenres';
-import { readAutonomyFlags, writeAutonomyFlags } from '../integration/autonomy-source';
+import { KILL_SWITCH_MESSAGE, readAutonomyFlags, writeAutonomyFlags } from '../integration/autonomy-source';
 import { genreById } from '../agents/genres';
 import {
   applyTasteBridge, isVirginTaste, mapLearningTaste, seedMappedTaste,
@@ -43,14 +43,24 @@ import {
 import { autoMaster } from '../agents/music/mixing';
 import { reviewProject } from '../agents/music/critic';
 import { quarantineRaw } from './quarantine';
+import {
+  applyMemoryCorrection, BRAIN_MEMORY_KEY, brainContextSummary, brainRecapLines,
+  emptyBrainMemory, normalizeBrainMemoryState, parseMemoryCommand, recordBlindChoiceEpisode, recordCorrectionEpisode, recordEpisode,
+  resolveOutcome, type BrainMemoryState, type EpisodeFeatures,
+} from '../integration/brain-memory';
+import { deliberate, diagnoseProjectNotes, reflectOnTake } from '../integration/brain-deliberation';
+import {
+  ANTICIPATION_IDLE_DELAY_MS, anticipationBrief, decideAnticipation,
+  type AnticipationKind,
+} from '../integration/brain-anticipation';
 
 let saveTimer: ReturnType<typeof setTimeout> | null = null;
 const savedSampleVersions = new Map<string, number>();
 let run: AbortController | null = null;
 let crew: ClaudeCrew | null = null;
 /**
- * Le module de la crew Claude (SDK Anthropic + zod, plusieurs centaines de
- * Ko) n'est chargé qu'au premier usage du mode Claude : en mode 100 % local,
+ * Le module de la crew Claude (client Anthropic interne + outils) n'est
+ * chargé qu'au premier usage du mode Claude : en mode 100 % local,
  * il n'est ni téléchargé ni parsé. Le chunk reste un fichier local de
  * dist/, donc chargeable hors ligne (Android, Electron en file://).
  */
@@ -63,48 +73,6 @@ async function loadCrewModule(): Promise<typeof import('../agents/claude/crew')>
 let crewProjectId = '';
 /** Variante Pareto-diverse du dernier tournoi (stade notes), pour A/B. */
 let paretoVariant: { project: Project; seed: string; global: number | null; strengths: string[] } | null = null;
-
-export function lastParetoVariant(): { seed: string; global: number | null; strengths: string[] } | null {
-  return paretoVariant
-    ? { seed: paretoVariant.seed, global: paretoVariant.global, strengths: paretoVariant.strengths }
-    : null;
-}
-
-/**
- * A/B : échange le projet ouvert avec la variante Pareto du tournoi.
- * La variante (stade notes) passe par le même pipeline mesuré
- * (rack + verrous -> mix -> master) avant d'être livrée ; l'ancien
- * projet devient la variante, l'échange est réversible.
- */
-export async function swapParetoVariant(): Promise<boolean> {
-  if (!paretoVariant) return false;
-  const st = useStore.getState();
-  const current = st.project;
-  const variant = paretoVariant;
-  const genre = genreById(variant.project.genre);
-  const finished = await mixMasterMeasured(variant.project, genre, agentContext(undefined), {
-    patternId: variant.project.patterns[0]?.id,
-  });
-  const review = reviewProject(finished.project, {
-    lockExpected: ['808', 'dembow'].includes(genre.bass.style) && !finished.project.crew?.worldDeep,
-  });
-  const installed = {
-    ...finished.project,
-    crew: finished.project.crew
-      ? { ...finished.project.crew, review: review.scores }
-      : finished.project.crew,
-  };
-  paretoVariant = {
-    project: current, seed: 'prise-precedente',
-    global: current.crew?.tournament?.winnerGlobal ?? null, strengths: [],
-  };
-  st.replaceProject(installed);
-  st.pushLog({
-    agent: 'producer', kind: 'done',
-    text: `Variante A/B installée (global notes ${variant.global ?? '—'}/100${variant.strengths.length ? `, points forts : ${variant.strengths.join(' ; ')}` : ''}), mix/master remesurés. Ré-échange pour revenir à la prise gagnante.`,
-  });
-  return true;
-}
 
 // ---------------------------------------------------------- A/B aveugle (point 1)
 //
@@ -216,15 +184,21 @@ export function chooseBlindSide(index: 0 | 1): string[] {
   const st = useStore.getState();
   if (!blindBattle) return [];
   const battle = blindBattle;
-  const { taste: learnedTaste, learned } = learnBlindChoice(loadTaste(), battle, index);
-  // Récursif 1 → 2 : le gagnant nourrit la signature (jamais si verrouillée).
-  const fedSignature = signatureFromBlindWin(learnedTaste.signature, battle.sides[index].project);
+  const { taste: learnedTaste, learned, alreadyCounted } = learnBlindChoice(loadTaste(), battle, index);
+  // Récursif 1 → 2 : le gagnant nourrit la signature (jamais si
+  // verrouillée, jamais deux fois pour la même paire déjà tranchée).
+  const fedSignature = alreadyCounted ? null
+    : signatureFromBlindWin(learnedTaste.signature, battle.sides[index].project);
   const taste = fedSignature ? { ...learnedTaste, signature: fedSignature } : learnedTaste;
-  if (!saveTaste(taste)) {
-    st.toast('⚠️ Stockage plein : ton choix A/B n’a pas pu être appris sur l’appareil.', 'error');
+  if (!alreadyCounted && !saveTaste(taste)) {
+    // Duel conservé : réessayer le même choix réapprendra, rien perdu
+    // ni compté à moitié (cerveau pas encore noté).
+    st.toast('⚠️ Stockage plein : ton choix A/B n’a pas pu être appris — le duel reste ouvert, réessaie après avoir libéré de l’espace.', 'error');
+    return ['Choix non enregistré (stockage plein) : le duel reste ouvert, rien n’a été compté.'];
   }
   const winner = battle.sides[index].project;
   const loser = battle.sides[1 - index].project;
+  if (!alreadyCounted) brainNoteBlindChoice(winner, loser);
   // La perdante reste récupérable en variante Pareto (ré-échange possible).
   paretoVariant = { project: loser, seed: 'blind-loser', global: null, strengths: [] };
   blindBattle = null;
@@ -631,6 +605,10 @@ export async function boot(): Promise<void> {
   const current = useStore.getState().project;
   void maybeAutoCreateOnBoot(current.id === bootProject.id && current.updatedAt === bootProject.updatedAt)
     .catch((e: unknown) => console.warn('crew autonome au démarrage impossible', e));
+  // Cerveau : album ouvert incomplet → suite préparée en idle borné
+  // (re-vérifiée au tir : proposition en attente/batterie/pause = report).
+  const bootAlbum = current.crew?.album;
+  if (bootAlbum && bootAlbum.index < bootAlbum.total) scheduleAnticipation('album-open');
   // Contenu + modèles IA locale en automatique (demande de Lorenzo
   // 2026-12-17) : arrière-plan non bloquant dès l'ouverture,
   // Essentiel d'abord, jamais sur données mobiles détectées,
@@ -991,6 +969,144 @@ async function withRun(
   }
 }
 
+// ---------------------------------------------------------------- cerveau
+//
+// Mémoire épisodique décision → résultat + profil explicite de Lorenzo
+// (integration/brain-memory.ts), délibération avant production et
+// auto-réflexion après mesure (brain-deliberation.ts), anticipation
+// bornée (brain-anticipation.ts). Le goût (ci-dessous) reste maître des
+// pondérations par caractéristiques ; le cerveau coordonne par
+// interfaces, sans réécrire goût/tournoi/scorer.
+
+export function loadBrainMemory(): BrainMemoryState {
+  let raw: string | null = null;
+  try {
+    raw = localStorage.getItem(BRAIN_MEMORY_KEY);
+    if (!raw) return emptyBrainMemory();
+    const parsed = JSON.parse(raw) as unknown;
+    const normalized = normalizeBrainMemoryState(parsed);
+    // JSON valide mais forme méconnaissable avec du contenu : quarantaine
+    // avant que la prochaine sauvegarde n'écrase l'original (comme le goût).
+    const hadEpisodes = typeof parsed === 'object' && parsed !== null
+      && Array.isArray((parsed as { episodes?: unknown }).episodes)
+      && ((parsed as { episodes: unknown[] }).episodes.length > 0);
+    if (hadEpisodes && normalized.episodes.length === 0) {
+      quarantineRaw(BRAIN_MEMORY_KEY, raw, 'Mémoire du cerveau illisible (forme inattendue), repartie à zéro.');
+    }
+    return normalized;
+  } catch {
+    if (raw) quarantineRaw(BRAIN_MEMORY_KEY, raw, 'Mémoire du cerveau illisible (JSON corrompu), repartie à zéro.');
+    return emptyBrainMemory();
+  }
+}
+
+/** false = quota plein : l'appelant le dit, jamais avalé. */
+export function saveBrainMemory(state: BrainMemoryState): boolean {
+  try {
+    localStorage.setItem(BRAIN_MEMORY_KEY, JSON.stringify(state));
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/** Récap visible/corrigeable pour la discussion (faits, calibration). */
+export function brainRecap(): string[] {
+  return brainRecapLines(loadBrainMemory());
+}
+
+/** « Ce que la crew a appris » fidèle : goût ET mémoire cerveau, faits
+ * des deux stocks, sans double ligne d'instruction. */
+export function crewLearnedLines(): string[] {
+  const taste = tasteRecap(loadTaste());
+  const brain = brainRecapLines(loadBrainMemory())
+    .filter((line) => !line.startsWith('Corrige-moi en phrase'));
+  const lines = [...taste, ...brain];
+  return [...new Set(lines)].slice(0, 10);
+}
+
+/** Contexte borné morceau + Lorenzo pour Qwen (provenance étiquetée côté UI). */
+export function brainChatContext(project: Project): string {
+  return brainContextSummary(loadBrainMemory(), {
+    genre: project.genre, mood: project.mood, bpm: project.bpm,
+    energy: project.crew?.energy, complexity: project.crew?.complexity,
+    sources: project.crew?.free?.sources.map((s) => `${s.kind}:${s.id}`),
+  }, Date.now(), 900, project.id);
+}
+
+/**
+ * Commande mémoire dite en phrase (« je préfère… », « plus jamais
+ * de… », « oublie… ») : action réelle sur le profil, ligne de retour
+ * honnête. null = pas une commande mémoire.
+ */
+export function applyBrainMemoryCommand(text: string): string | null {
+  const command = parseMemoryCommand(text);
+  if (!command) return null;
+  const { state, line } = applyMemoryCorrection(loadBrainMemory(), command, Date.now());
+  if (!saveBrainMemory(state)) {
+    return 'Stockage plein : ta correction mémoire n’a pas pu être sauvegardée sur l’appareil.';
+  }
+  useStore.getState().pushLog({ agent: 'director', kind: 'info', text: line });
+  return line;
+}
+
+function episodeFeaturesOf(project: Project): EpisodeFeatures {
+  return {
+    genre: project.genre, mood: project.mood, bpm: project.bpm,
+    energy: project.crew?.energy, complexity: project.crew?.complexity,
+    density: candidateFeatures(project).density,
+    sources: project.crew?.free?.sources.map((s) => `${s.kind}:${s.id}`),
+    structure: project.crew?.structure,
+  };
+}
+
+/** Verdict réel → épisode résolu + anticipation du prochain (bornée). */
+function brainResolveVerdict(project: Project, liked: boolean): void {
+  const next = resolveOutcome(loadBrainMemory(), {
+    projectId: project.id, liked, at: Date.now(),
+    decision: `Verdict sur « ${project.name} »`,
+    features: episodeFeaturesOf(project),
+  });
+  if (!saveBrainMemory(next)) {
+    useStore.getState().toast('⚠️ Stockage plein : ton verdict n’a pas pu nourrir la mémoire du cerveau.', 'error');
+    return;
+  }
+  scheduleAnticipation(liked ? 'kept' : 'discarded');
+}
+
+/** Retouche → épisode correction borné (direction + projet), dédoublonné. */
+function brainNoteCorrection(instruction: string): void {
+  const project = useStore.getState().project;
+  const next = recordCorrectionEpisode(loadBrainMemory(), {
+    projectId: project.id, instruction, at: Date.now(),
+    features: episodeFeaturesOf(project),
+  });
+  if (!saveBrainMemory(next)) {
+    useStore.getState().toast('⚠️ Stockage plein : ta retouche n’a pas pu nourrir la mémoire du cerveau.', 'error');
+  }
+}
+
+/**
+ * Choix aveugle → mémoire du cerveau (signal comparatif borné, en plus
+ * du goût) : sans ça, la délibération ignorait les duels d'oreille.
+ */
+export function brainNoteBlindChoice(winner: Project, loser: Project): void {
+  // Clé de paire stable (versions triées) : re-choisir la même paire
+  // remplace l'épisode au lieu d'en empiler un second, changer d'avis
+  // remplace la direction sans gonfler les habitudes.
+  const pairId = [`${winner.id}@${winner.updatedAt}`, `${loser.id}@${loser.updatedAt}`]
+    .sort().join('|');
+  const next = recordBlindChoiceEpisode(loadBrainMemory(), {
+    id: pairId,
+    at: Date.now(),
+    winner: episodeFeaturesOf(winner),
+    loser: episodeFeaturesOf(loser),
+  });
+  if (!saveBrainMemory(next)) {
+    useStore.getState().toast('⚠️ Stockage plein : ton choix aveugle n’a pas pu nourrir la mémoire du cerveau.', 'error');
+  }
+}
+
 // ---------------------------------------------------------------- taste
 
 const TASTE_KEY = 'beatcrew.taste';
@@ -1084,6 +1200,17 @@ export function rateBeat(liked: boolean): void {
   const before = loadTaste();
   const previous = verdictFor(before, p);
   if (previous === liked) {
+    // Réparation (cerveau4) : goût sauvegardé mais mémoire cerveau
+    // perdue sur un quota plein — re-taper le même avis répare la
+    // mémoire au lieu d'être bloqué par « déjà enregistré ».
+    const brain = loadBrainMemory();
+    const resolved = [...brain.episodes].reverse()
+      .find((e) => e.projectId === p.id && (e.kind === 'decision' || e.kind === 'verdict'));
+    if (resolved?.outcome?.liked !== liked) {
+      brainResolveVerdict(p, liked);
+      st.toast('Avis déjà dans le goût : mémoire du cerveau réparée avec le même verdict, rien compté deux fois.');
+      return;
+    }
     st.toast('Avis déjà enregistré pour cette version du beat : rien n’a été compté deux fois.');
     return;
   }
@@ -1092,6 +1219,7 @@ export function rateBeat(liked: boolean): void {
     st.toast('⚠️ Stockage plein : ton avis de goût n’a pas pu être sauvegardé sur l’appareil.', 'error');
     return;
   }
+  brainResolveVerdict(p, liked);
   const g = t.genres[p.genre ?? ''];
   if (previous !== undefined) {
     st.toast(`Avis remplacé : l’ancien vote est défait, Visio suit maintenant ton nouvel avis (${liked ? 'j’aime' : 'pas pour moi'}).`);
@@ -1118,6 +1246,14 @@ export async function rateStoredProject(id: string, liked: boolean): Promise<boo
   const before = loadTaste();
   const previous = verdictFor(before, project);
   if (previous === liked) {
+    const brain = loadBrainMemory();
+    const resolved = [...brain.episodes].reverse()
+      .find((e) => e.projectId === project.id && (e.kind === 'decision' || e.kind === 'verdict'));
+    if (resolved?.outcome?.liked !== liked) {
+      brainResolveVerdict(project, liked);
+      st.toast(`Avis déjà dans le goût pour « ${project.name} » : mémoire du cerveau réparée.`);
+      return liked;
+    }
     st.toast(`Avis déjà enregistré pour « ${project.name} ».`);
     return liked;
   }
@@ -1125,6 +1261,7 @@ export async function rateStoredProject(id: string, liked: boolean): Promise<boo
     st.toast('⚠️ Stockage plein : verdict non sauvegardé.', 'error');
     return previous;
   }
+  brainResolveVerdict(project, liked);
   st.toast(liked
     ? `« ${project.name} » gardé.`
     : `« ${project.name} » écarté (conservé dans Mes projets).`);
@@ -1137,6 +1274,7 @@ export async function rateStoredProject(id: string, liked: boolean): Promise<boo
  * Échec de stockage dit honnêtement, jamais avalé.
  */
 export function learnFromCorrection(genreId: string, instruction: string): void {
+  brainNoteCorrection(instruction);
   const { taste, labels } = recordCorrection(loadTaste(), genreId, instruction);
   if (!labels.length) return;
   if (!saveTaste(taste)) {
@@ -1145,7 +1283,7 @@ export function learnFromCorrection(genreId: string, instruction: string): void 
   }
   useStore.getState().pushLog({
     agent: 'director', kind: 'info',
-    text: `Noté pour tes prochains beats de ce style : ${labels.join(', ')} (appris de ta retouche, sur l’appareil).`,
+    text: `Noté pour tes prochains beats${genreId ? ' de ce style et en libre' : ' en libre'} : ${labels.join(', ')} (appris de ta retouche, sur l’appareil).`,
   });
 }
 
@@ -1315,7 +1453,125 @@ async function produceProposal(brief: Brief, ctx: AgentContext): Promise<{ proje
   const staged = new SampleStore();
   activeStagedStores.add(staged);
   try {
-    const produced = await produceBeat(brief, agentContext(ctx.signal, staged));
+    // Cerveau : délibération avant production (hypothèses concurrentes,
+    // débat des rôles, prédiction annoncée), brief ajusté borné —
+    // genre/humeur/BPM/clé/verrou jamais touchés, libre par défaut.
+    const memory = loadBrainMemory();
+    const eco = typeof brief.tournament === 'object'
+      && (brief.tournament.budgetMs ?? 3000) <= 1500;
+    const deliberatedAt = Date.now();
+    const deliberation = deliberate(brief, memory, deliberatedAt, {
+      resourceBudget: eco ? 'eco' : 'normal',
+    });
+    const st = useStore.getState();
+    st.pushLog({
+      agent: 'director', kind: 'think', text: deliberation.lines[0]!,
+      detail: [
+        ...deliberation.plan.map((s) => `· ${s.step} (${s.owner}) — vérifie : ${s.verify}`),
+        ...deliberation.debate
+          .filter((v) => v.hypothesisId === deliberation.chosen.id)
+          .map((v) => `${v.agent} [${v.criterion}] ${v.score > 0 ? '+' : ''}${v.score} : ${v.argument}`),
+      ].join('\n'),
+    });
+    st.pushLog({ agent: 'critic', kind: 'think', text: deliberation.lines[1]! });
+    let produced = await produceBeat(deliberation.brief, agentContext(ctx.signal, staged));
+    // Auto-réflexion après mesure : faute dure mesurée (review/notes/
+    // exclusion déclarée) → UNE réparation ciblée, gardée seulement si
+    // la review remesurée est meilleure. Verrous : reviseBeat passe par
+    // le même pipeline mesuré + rack, rien n'écrase un verrou.
+    const reviewScores = produced.crew?.review ?? {};
+    const reflection = reflectOnTake({
+      predictedKeepProb: deliberation.predicted.keepProb,
+      reviewScores,
+      vetoActive: !!produced.crew?.veto?.active,
+    });
+    const noteFaults = diagnoseProjectNotes(produced).filter((f) => f.score < 50);
+    const excludedPreset = memory.exclusions.find((ex) => produced.tracks.some((t) =>
+      (t.synth?.preset ?? '').toLowerCase().includes(ex.toLowerCase())
+      || t.name.toLowerCase().includes(ex.toLowerCase())));
+    const repair = reflection.repair ?? noteFaults[0]
+      ?? (excludedPreset
+        ? { criterion: `exclusion « ${excludedPreset} »`, score: 0, role: 'sound' as const, repairInstruction: 'change les sons, nouveaux timbres' }
+        : null);
+    st.pushLog({ agent: 'critic', kind: 'think', text: reflection.lines.join(' ') });
+    if (repair && !ctx.signal?.aborted) {
+      try {
+        const revised = await reviseBeat(
+          produced, repair.repairInstruction,
+          agentContext(ctx.signal, staged),
+          ((produced.crew?.seed ?? 1) ^ 0x2f6e2b1) >>> 0,
+        );
+        if (!revised.restart) {
+          const beforeMean = reflection.diagnosis.reviewMean;
+          const afterScores = revised.project.crew?.review ?? {};
+          const afterMean = Object.values(afterScores).length
+            ? Object.values(afterScores).reduce((a, v) => a + v, 0) / Object.values(afterScores).length
+            : 0;
+          const stillExcluded = excludedPreset && revised.project.tracks.some((t) =>
+            (t.synth?.preset ?? '').toLowerCase().includes(excludedPreset.toLowerCase()));
+          if (afterMean >= beforeMean && !stillExcluded) {
+            produced = revised.project;
+            st.pushLog({
+              agent: repair.role, kind: 'done',
+              text: `Réparation ciblée gardée (${repair.criterion}) : review ${beforeMean} → ${Math.round(afterMean * 10) / 10}/100 remesurée.`,
+            });
+          } else {
+            st.pushLog({
+              agent: 'critic', kind: 'warn',
+              text: `Réparation ciblée écartée (${repair.criterion}) : remesure ${Math.round(afterMean * 10) / 10} < ${beforeMean}/100, je garde la prise d’origine.`,
+            });
+          }
+        }
+      } catch (e) {
+        if ((e as Error).name === 'AbortError') throw e;
+        st.pushLog({
+          agent: 'critic', kind: 'warn',
+          text: `Réparation ciblée impossible (${(e as Error).message}) : prise d’origine conservée.`,
+        });
+      }
+    }
+    // Épisode décision → résultat : prédiction annoncée AVANT verdict,
+    // review mesurée attachée ; le verdict de Lorenzo résoudra.
+    const finalScores = produced.crew?.review ?? {};
+    const reviewMean = Object.values(finalScores).length
+      ? Math.round((Object.values(finalScores).reduce((a, v) => a + v, 0)
+        / Object.values(finalScores).length) * 10) / 10 : undefined;
+    // Id unique par production : l'id projet est déterministe par
+    // graine, régénérer la même graine remplaçait l'épisode déjà jugé
+    // (calibration perdue, habitudes fantômes). Le verdict résout la
+    // décision la plus récente du projet.
+    const decisionSaved = saveBrainMemory(recordEpisode(loadBrainMemory(), {
+      id: `decision-${produced.id}@${produced.updatedAt}`,
+      at: Date.now(), kind: 'decision', projectId: produced.id,
+      decision: `Hypothèse « ${deliberation.chosen.label} » pour « ${produced.name} » (${deliberation.chosen.rationale})`,
+      features: episodeFeaturesOf(produced),
+      predicted: {
+        keepProb: deliberation.predicted.keepProb,
+        confidence: deliberation.predicted.confidence,
+        at: deliberatedAt,
+        ...(reviewMean !== undefined ? { reviewMean } : {}),
+      },
+      // Snapshot débat (sans arguments) : fiabilité des rôles et UCB
+      // appris sur le verdict réel qui résoudra cet épisode.
+      deliberation: {
+        chosen: deliberation.chosen.id,
+        votes: deliberation.debate.map((v) => ({
+          agent: v.agent, hypothesisId: v.hypothesisId,
+          score: v.score, criterion: v.criterion,
+        })),
+      },
+      outcome: {
+        ...(reviewMean !== undefined ? { reviewMean } : {}),
+        veto: !!produced.crew?.veto?.active, at: Date.now(),
+      },
+      importance: 0.65,
+    }));
+    if (!decisionSaved) {
+      st.pushLog({
+        agent: 'director', kind: 'warn',
+        text: 'Stockage plein : la prédiction de ce morceau n’a pas pu être mémorisée — ton verdict nourrira quand même le goût, mais pas la calibration du cerveau.',
+      });
+    }
     // Ordre vague 2 : le rack auto a été appliqué dans produceBeat, avant
     // le mix mesuré et le mastering. Rien ne change après le master —
     // seule la bibliothèque de samples stagée est attachée ici.
@@ -1624,7 +1880,11 @@ export async function askCrew(text: string, signal?: AbortSignal): Promise<void>
       engine.stop();
       let project: Project;
       try {
-        project = await produceStaged({ ...r.restart, taste: r.restart.taste ?? biasFor(loadTaste(), r.restart.genre), feedback: r.restart.feedback ?? feedbackFor(loadTaste(), r.restart.genre), recentProgressions: r.restart.recentProgressions ?? recentProgressions(r.restart.genre) }, ctx);
+        // Restart = retouche réussie aussi : goût libre si libre (avant :
+        // biais du genre d'ancre seulement) et apprentissage de la
+        // direction demandée (avant : return avant learnFromCorrection,
+        // « plus simple, refais » n'apprenait rien).
+        project = await produceStaged({ ...r.restart, ...tasteForBrief(r.restart, r.restart.genre, !!r.restart.free || !r.restart.genre) }, ctx);
       } catch (e) {
         if (wasPlaying && !engine.playing && !engine.starting) startPlayback(resumeMode, resumePattern);
         throw e;
@@ -1632,6 +1892,7 @@ export async function askCrew(text: string, signal?: AbortSignal): Promise<void>
       rememberProgression(project);
       st.replaceProject(project);
       useStore.setState({ patternId: project.patterns[0].id, selectedTrackId: project.tracks[0]?.id ?? null, page: 0 });
+      learnFromCorrection(project.genre ?? '', text);
       if (wasPlaying) startPlayback(useStore.getState().playMode, project.patterns[0].id);
       return;
     }
@@ -1682,6 +1943,10 @@ interface AutoCrewRecord {
   lastRunAt: number;
   proposalId: string | null;
   proposalName: string | null;
+  /** dernière anticipation cerveau (fenêtre 6 h, brain-anticipation) */
+  lastAnticipationAt?: number;
+  /** tentatives de création autonome (variante de graine, libre3) */
+  attempts?: number;
 }
 
 function loadAutoCrewRecord(): AutoCrewRecord {
@@ -1693,6 +1958,10 @@ function loadAutoCrewRecord(): AutoCrewRecord {
       lastRunAt: typeof parsed.lastRunAt === 'number' && Number.isFinite(parsed.lastRunAt) ? parsed.lastRunAt : 0,
       proposalId: typeof parsed.proposalId === 'string' && parsed.proposalId ? parsed.proposalId : null,
       proposalName: typeof parsed.proposalName === 'string' && parsed.proposalName ? parsed.proposalName : null,
+      lastAnticipationAt: typeof parsed.lastAnticipationAt === 'number' && Number.isFinite(parsed.lastAnticipationAt)
+        ? parsed.lastAnticipationAt : 0,
+      attempts: typeof parsed.attempts === 'number' && Number.isFinite(parsed.attempts)
+        ? Math.max(0, Math.floor(parsed.attempts)) : 0,
     };
   } catch {
     return { lastRunAt: 0, proposalId: null, proposalName: null };
@@ -1701,7 +1970,12 @@ function loadAutoCrewRecord(): AutoCrewRecord {
 
 function saveAutoCrewRecord(record: AutoCrewRecord): void {
   try {
-    localStorage.setItem(AUTO_CREW_KEY, JSON.stringify(record));
+    // Le compteur de tentatives survit aux enregistrements partiels
+    // (garder/jeter/proposition) : sinon la variante de graine
+    // repartait à 0 et le même morceau revenait le même jour.
+    const merged = record.attempts === undefined
+      ? { ...record, attempts: loadAutoCrewRecord().attempts ?? 0 } : record;
+    localStorage.setItem(AUTO_CREW_KEY, JSON.stringify(merged));
   } catch {
     // Stockage plein : la proposition reste dans Mes projets, seul le
     // pointeur de bannière est perdu — jamais bloquant.
@@ -1779,7 +2053,10 @@ async function showPendingAutoProposal(record: AutoCrewRecord): Promise<void> {
 }
 
 /** Création autonome complète (pipeline entier, zéro geste). */
-async function runAutoCreation(asCurrent: boolean): Promise<void> {
+async function runAutoCreation(
+  asCurrent: boolean,
+  preset?: { brief: Brief; label: string; anticipation?: AnticipationKind },
+): Promise<void> {
   const st = useStore.getState();
   if (st.busy) {
     st.setAutoCrew({
@@ -1788,7 +2065,13 @@ async function runAutoCreation(asCurrent: boolean): Promise<void> {
     });
     return;
   }
-  const { brief, label } = chooseAutoBrief(loadTaste(), Date.now(), useStore.getState().settings.styleLock);
+  // Variante persistée AVANT la création : un échec ou un Jeter
+  // suivi d'une demande donne une autre graine, pas un rejeu.
+  const recordBefore = loadAutoCrewRecord();
+  const variant = recordBefore.attempts ?? 0;
+  if (!preset) saveAutoCrewRecord({ ...recordBefore, attempts: variant + 1 });
+  const { brief, label } = preset
+    ?? chooseAutoBrief(loadTaste(), Date.now(), useStore.getState().settings.styleLock, variant);
   st.setAutoCrew({
     status: 'working',
     message: `La crew crée un morceau toute seule (${label}) : composition, arrangement, effets, mix et mastering automatiques…`,
@@ -1816,7 +2099,7 @@ async function runAutoCreation(asCurrent: boolean): Promise<void> {
       }
       st.replaceProject(project);
       useStore.setState({ patternId: project.patterns[0].id, selectedTrackId: project.tracks[0]?.id ?? null, page: 0, playMode: 'song' });
-      saveAutoCrewRecord({ lastRunAt: now, proposalId: null, proposalName: null });
+      saveAutoCrewRecord({ lastRunAt: now, proposalId: null, proposalName: null, lastAnticipationAt: preset?.anticipation ? now : loadAutoCrewRecord().lastAnticipationAt });
       st.setAutoCrew({
         status: 'current',
         message: `La crew a créé « ${project.name} » toute seule, effets et mix compris. Appuie sur Écouter — ou demande une retouche.`,
@@ -1835,7 +2118,7 @@ async function runAutoCreation(asCurrent: boolean): Promise<void> {
           { force: true },
         ).catch((e: unknown) => console.warn('proposition autonome non sauvegardée', e));
       }
-      saveAutoCrewRecord({ lastRunAt: now, proposalId: project.id, proposalName: project.name });
+      saveAutoCrewRecord({ lastRunAt: now, proposalId: project.id, proposalName: project.name, lastAnticipationAt: preset?.anticipation ? now : loadAutoCrewRecord().lastAnticipationAt });
       st.setAutoCrew({
         status: 'ready',
         message: `La crew a créé « ${project.name} » toute seule. Écoute-la, garde-la ou jette-la — ton projet en cours n’a pas été touché.`,
@@ -1865,7 +2148,7 @@ export async function requestAutoProposal(): Promise<void> {
   const st = useStore.getState();
   if (readAutonomyFlags().killSwitch) {
     st.toast('Kill switch actif : désactive-le (Réglages ou Studio OS) pour relancer la crew autonome.', 'error');
-    setAutoCrewOff('Kill switch actif : toute autonomie est arrêtée, y compris la crew à l’ouverture.');
+    setAutoCrewOff(KILL_SWITCH_MESSAGE);
     return;
   }
   if (st.busy) {
@@ -1931,6 +2214,7 @@ export async function returnFromAutoPreview(): Promise<void> {
  * par version) : chaque verdict de Lorenzo apprend aux agents.
  */
 function recordProposalVerdict(project: Project, liked: boolean): void {
+  brainResolveVerdict(project, liked);
   const before = loadTaste();
   if (verdictFor(before, project) === liked) return;
   if (!saveTaste(recordFeedback(before, project, liked))) {
@@ -1999,7 +2283,10 @@ export async function discardAutoProposal(): Promise<void> {
     activeStagedStores.delete(autoProposal.staged);
     autoProposal = null;
   }
-  saveAutoCrewRecord({ lastRunAt: 0, proposalId: null, proposalName: null });
+  saveAutoCrewRecord({
+    lastRunAt: 0, proposalId: null, proposalName: null,
+    lastAnticipationAt: loadAutoCrewRecord().lastAnticipationAt,
+  });
   st.setAutoCrew({
     status: 'idle',
     message: 'Proposition écartée (elle reste retrouvable dans Mes projets). La crew en créera une autre à la prochaine ouverture — ou tout de suite si tu lui demandes.',
@@ -2008,6 +2295,7 @@ export async function discardAutoProposal(): Promise<void> {
 
 /** Pause facile : plus aucune création automatique jusqu'à réactivation. */
 export function pauseAutoCrew(): void {
+  cancelAnticipation('Crew autonome en pause : anticipation annulée.');
   const st = useStore.getState();
   writeAutonomyFlags({ paused: true });
   st.setSettings({ autoCrew: false });
@@ -2031,6 +2319,109 @@ export async function resumeAutoCrew(): Promise<void> {
     status: st.autoCrew.status === 'off' ? 'idle' : st.autoCrew.status,
     message: 'Crew autonome réactivée : elle créera un morceau à la prochaine ouverture — ou tout de suite si tu lui demandes.',
   });
+}
+
+// ---------------------------------------------------------- anticipation cerveau
+//
+// Après un verdict (garder/jeter), un album ouvert incomplet ou une
+// prise forte, le cerveau prépare la suite en idle borné : proposition
+// séparée sauvegardée (même slot/bannière que la crew autonome),
+// projet ouvert et verrous intacts, annulable, batterie respectée.
+
+let anticipationTimer: ReturnType<typeof setTimeout> | null = null;
+let anticipationTrigger: 'kept' | 'discarded' | 'album-open' | 'strong-take' = 'kept';
+let anticipationState: { status: 'idle' | 'scheduled' | 'working'; message: string } = {
+  status: 'idle', message: 'Anticipation : rien en préparation. Après ton prochain verdict, je préparerai la suite tout seul.',
+};
+
+export function anticipationStatus(): { status: string; message: string } {
+  return { ...anticipationState };
+}
+
+export function cancelAnticipation(reason = 'Anticipation annulée à ta demande. Rien n’a été préparé ni écrasé.'): void {
+  if (anticipationTimer) { clearTimeout(anticipationTimer); anticipationTimer = null; }
+  if (anticipationState.status === 'working' && useStore.getState().busy) stopCrew();
+  anticipationState = { status: 'idle', message: reason };
+}
+
+async function batteryState(): Promise<{ level: number | null; charging: boolean | null }> {
+  try {
+    const nav = navigator as Navigator & {
+      getBattery?: () => Promise<{ level: number; charging: boolean }>;
+    };
+    if (!nav.getBattery) return { level: null, charging: null };
+    const battery = await nav.getBattery();
+    return { level: battery.level, charging: battery.charging };
+  } catch {
+    return { level: null, charging: null };
+  }
+}
+
+/** Programme une anticipation idle (décision pure re-vérifiée au tir). */
+export function scheduleAnticipation(
+  trigger: 'kept' | 'discarded' | 'album-open' | 'strong-take',
+): void {
+  // Dernier verdict prime : un timer déjà armé par un garder ne doit
+  // pas préparer « la suite » d'un morceau ensuite jeté (et inverse).
+  anticipationTrigger = trigger;
+  if (anticipationTimer || anticipationState.status === 'working') return;
+  anticipationState = {
+    status: 'scheduled',
+    message: 'Anticipation programmée en arrière-plan (idle, bornée, annulable) : je préparerai la suite sans toucher ton projet.',
+  };
+  anticipationTimer = setTimeout(() => {
+    anticipationTimer = null;
+    void runAnticipation(anticipationTrigger).catch((e: unknown) =>
+      console.warn('anticipation impossible', e));
+  }, ANTICIPATION_IDLE_DELAY_MS);
+}
+
+async function runAnticipation(
+  trigger: 'kept' | 'discarded' | 'album-open' | 'strong-take',
+): Promise<void> {
+  const st = useStore.getState();
+  const flags = readAutonomyFlags();
+  const battery = await batteryState();
+  const record = loadAutoCrewRecord();
+  const decision = decideAnticipation({
+    enabled: st.settings.autoCrew,
+    autonomyLevel: st.settings.autonomyLevel,
+    killSwitch: flags.killSwitch, paused: flags.paused,
+    demo: DEMO, busy: st.busy,
+    hasPendingProposal: !!autoProposal || !!record.proposalId,
+    lastAnticipationAt: record.lastAnticipationAt ?? 0,
+    now: Date.now(),
+    batteryLevel: battery.level, charging: battery.charging,
+    trigger, currentProject: st.project,
+  });
+  if (decision.action === 'skip') {
+    anticipationState = { status: 'idle', message: `Anticipation reportée : ${decision.reason}` };
+    return;
+  }
+  const { brief, label } = anticipationBrief(
+    decision.kind, st.project, loadBrainMemory(), Date.now(), trigger,
+  );
+  anticipationState = { status: 'working', message: `${decision.reason} (${label})` };
+  st.pushLog({ agent: 'director', kind: 'info', text: decision.reason });
+  if (!saveBrainMemory(recordEpisode(loadBrainMemory(), {
+    id: `anticipation-${Date.now()}`, at: Date.now(), kind: 'anticipation',
+    decision: decision.reason, features: episodeFeaturesOf(st.project), importance: 0.5,
+  }))) {
+    st.pushLog({
+      agent: 'director', kind: 'warn',
+      text: 'Stockage plein : cette anticipation n’a pas pu être journalisée dans la mémoire du cerveau (la proposition, elle, suit le chemin habituel).',
+    });
+  }
+  await runAutoCreation(false, {
+    brief: { ...brief, ...tasteForBrief(brief, brief.genre, !!brief.free) },
+    label, anticipation: decision.kind,
+  });
+  anticipationState = {
+    status: 'idle',
+    message: useStore.getState().autoCrew.status === 'ready'
+      ? 'Anticipation prête : la suite t’attend en proposition, écoute/garde/jette quand tu veux.'
+      : 'Anticipation terminée sans proposition (voir le fil d’activité) : rien n’a été écrasé.',
+  };
 }
 
 // ---------------------------------------------------------- radio personnelle
