@@ -1,5 +1,6 @@
 /** Modules phases 2–4 : outils fonctionnels interconnectés, sans paroles. */
 import { Suspense, lazy, useEffect, useMemo, useRef, useState } from 'react';
+import { errorFr } from '../../core/util';
 import { analyzeAudioFile, audioCtx, playMidi } from '../core/audio';
 import { encodeWav } from '../../audio/dsp/wav';
 import { getBlob, putBlob } from '../core/idb';
@@ -184,7 +185,7 @@ function ToolPanel({def,records,create,update:_update}:{def:ModuleDef;records:Mo
       const result=await finalizeSpotifyOAuth();
       try{history.replaceState(null,'',location.pathname);}catch{/* deep link packagé */}
       applySpotifyImport(result.profile,result.message);
-    }catch(e){setMsg(`Spotify : ${e instanceof Error?e.message:'erreur inconnue'}`);}
+    }catch(e){setMsg(`Spotify : ${errorFr(e)}`);}
     finally{spotifyFinalizing.current=false;}
   };
   // Retour OAuth = finalisation automatique (zéro geste) dès l'ouverture
@@ -258,7 +259,7 @@ function ToolPanel({def,records,create,update:_update}:{def:ModuleDef;records:Mo
       <button className="btn" disabled={pass.length<8} onClick={async()=>{try{const b=await createEncryptedFullBackup(state,getBlob,pass);
         downloadFile('crewos-backup-complet.encrypted.json',b.encryptedJson);
         setMsg(`Backup chiffré complet exporté : workspace + ${b.includedBlobKeys.length} fichier(s) audio${b.missingBlobKeys.length?` — ⚠️ ${b.missingBlobKeys.length} audio référencé(s) introuvable(s), listés dans le backup`:''}.`);}
-        catch(err){setMsg(`Export chiffré impossible : ${err instanceof Error?err.message:String(err)}`);}}}>Exporter chiffré complet (audio inclus) AES-GCM</button>
+        catch(err){setMsg(`Export chiffré impossible : ${errorFr(err)}`);}}}>Exporter chiffré complet (audio inclus) AES-GCM</button>
       <label>Importer chiffré<input type="file" accept=".json" onChange={async e=>{const f=e.target.files?.[0];if(!f||!pass)return;
         if(f.size>384*1024*1024){setMsg('Backup chiffré trop volumineux (>384 Mo) : lecture refusée.');return;}
         const r=await decryptBackupForRestore(await f.text(),pass);
@@ -278,7 +279,7 @@ function ToolPanel({def,records,create,update:_update}:{def:ModuleDef;records:Mo
         if(!r.ok){setMsg(`Snapshot refusé, rien n’a été modifié : ${r.error}`);return;}
         if(!persistence){setMsg('Persistance non prête : restauration refusée plutôt que risquer une perte sans snapshot préalable.');return;}
         try{await persistence.snapshotPreRestore(state);}
-        catch(err){setMsg(`Snapshot préalable impossible, restauration annulée : ${err instanceof Error?err.message:String(err)}`);return;}
+        catch(err){setMsg(`Snapshot préalable impossible, restauration annulée : ${errorFr(err)}`);return;}
         dispatch({type:'workspace/replace',state:r.state,message:'Snapshot restauré.'});
         setMsg('Snapshot restauré. L’état précédent est conservé dans le slot pré-restauration (SyncBridge).');}}>Comparer / restaurer le dernier</button>}
       <p className="muted">Appairage LAN : protocole documenté, transport natif non prétendu. Transfert fichier chiffré réel.</p></>;break;
@@ -404,10 +405,10 @@ function ToolPanel({def,records,create,update:_update}:{def:ModuleDef;records:Mo
         try{
           const redirect=await startSpotifyOAuth(clientId,spotifySettings.spotifyRedirectUri);
           setMsg(`Autorisation Spotify ouverte dans le navigateur (PKCE, scopes minimaux). Redirect déclaré : ${redirect}. Au retour, l’import se finalise tout seul ici.`);
-        }catch(e){setMsg(`Spotify non démarré : ${e instanceof Error?e.message:'erreur'}`);}}}>Connecter Spotify (PKCE)</button>
+        }catch(e){setMsg(`Spotify non démarré : ${errorFr(e)}`);}}}>Connecter Spotify (PKCE)</button>
       <button className="btn" disabled={!clientId||DEMO} onClick={async()=>{
         try{const result=await resyncSpotify(clientId);applySpotifyImport(result.profile,result.message);}
-        catch(e){setMsg(`Resync Spotify : ${e instanceof Error?e.message:'erreur'}`);}}}>Resynchroniser (coffre)</button>
+        catch(e){setMsg(`Resync Spotify : ${errorFr(e)}`);}}}>Resynchroniser (coffre)</button>
       <button className="btn" disabled={DEMO} onClick={()=>void finalizeSpotify()}>Finaliser retour OAuth</button>
       <button className="btn" onClick={async()=>{await disconnectSpotify();setMsg('Déconnecté localement : flux en attente et refresh token du coffre effacés. Le goût déjà importé reste, corrigeable ; supprime les fiches importées pour effacer les métadonnées.');}}>Déconnecter</button>
       <button className="btn" onClick={()=>{
