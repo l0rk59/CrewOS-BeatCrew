@@ -133,6 +133,10 @@ export function legacyCrewosLevel(storage: StorageLike | null = defaultStorage()
   }
 }
 
+/** Message unique du kill switch (source unique, affiché partout). */
+export const KILL_SWITCH_MESSAGE =
+  'Kill switch actif : toute autonomie est arrêtée, y compris la crew à l’ouverture.';
+
 /** Photo complète et verdict unique pour la création automatique. */
 export function autonomySnapshot(input: {
   level: number;
@@ -142,7 +146,7 @@ export function autonomySnapshot(input: {
 }): AutonomySnapshot {
   const flags = input.flags ?? readAutonomyFlags(input.storage === undefined ? undefined : input.storage);
   const blockedReason = flags.killSwitch
-    ? 'Kill switch actif : toute autonomie est arrêtée, y compris la crew à l’ouverture.'
+    ? KILL_SWITCH_MESSAGE
     : flags.paused
       ? 'Autonomie en pause : les agents attendent ta demande.'
       : !input.autoCrew

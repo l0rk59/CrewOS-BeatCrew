@@ -12,6 +12,7 @@ import type { Brief } from '../agents/types';
 import { freeBiasFor, type Taste } from '../agents/taste';
 import { subgenreById } from '../agents/subgenres';
 import { planFree } from '../agents/music/free';
+import { KILL_SWITCH_MESSAGE } from './autonomy-source';
 
 export { AUTO_CREW_IDLE, type AutoCrewState, type AutoCrewStatus } from './auto-crew-state';
 
@@ -48,7 +49,7 @@ export interface AutoCrewContext {
 
 export function decideAutoCrew(ctx: AutoCrewContext): AutoCrewDecision {
   const skip = (reason: string): AutoCrewDecision => ({ action: 'skip', reason });
-  if (ctx.killSwitch) return skip('Kill switch actif : toute autonomie est arrêtée, y compris la crew à l’ouverture.');
+  if (ctx.killSwitch) return skip(KILL_SWITCH_MESSAGE);
   if (ctx.paused) return skip('Autonomie en pause : les agents attendent ta demande.');
   if (!ctx.enabled) return skip('Crew autonome en pause (réglage).');
   if (ctx.autonomyLevel < 2) {
@@ -88,9 +89,17 @@ const COMPLEXITY_ROTATION = [0.4, 0.55, 0.7, 0.85, 0.5, 0.65, 0.35, 0.75];
 export function chooseAutoBrief(
   taste: Taste, now: number,
   styleLock?: { subgenre: string; intensity: number },
+  variant = 0,
 ): { brief: Brief; label: string } {
   const day = Math.floor(now / 86400000);
-  const seed = day * 7919 + 17;
+  // Variante = numéro de tentative persisté (libre3) : avant, la
+  // graine du jour seule faisait régénérer quasi le même morceau
+  // après un Jeter + « Demander un morceau », et un échec
+  // déterministe se répétait à l'identique au Réessayer. Même
+  // (jour, variante) = même proposition ; tentative suivante =
+  // autre graine et autre point de rotation énergie/complexité.
+  const v = Math.max(0, Math.floor(variant) || 0);
+  const seed = day * 7919 + 17 + v * 104729;
   const base = { structure: 'song' as const, sampling: 'auto' as const, seed };
   const lockedSub = styleLock ? subgenreById(styleLock.subgenre) : undefined;
   if (lockedSub && styleLock) {
@@ -103,8 +112,8 @@ export function chooseAutoBrief(
       },
     };
   }
-  const energy = ENERGY_ROTATION[day % 8]!;
-  const complexity = COMPLEXITY_ROTATION[(day * 3) % 8]!;
+  const energy = ENERGY_ROTATION[(day + v) % 8]!;
+  const complexity = COMPLEXITY_ROTATION[(day * 3 + v * 5) % 8]!;
   const bias = freeBiasFor(taste);
   const plan = planFree(seed, { energy, complexity, taste: bias?.free });
   return {
