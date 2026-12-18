@@ -36,12 +36,12 @@ describe('plan automatique : Essentiel d’abord, pas de doublon VSCO2/VCSL', ()
   };
   it('palier essentiel : SF3, e-pianos/steelpan enregistrés, puis e5', () => {
     const plan = planAutoDownloads({ ...base, tier: 'essentiel' });
-    expect(plan.map((i) => i.id)).toEqual(['musescore-general-sf3', 'freepats-spanish-nylon', 'greg-sullivan-epianos', 'jlearman-steeldrum', 'vcsl-lames', 'vcsl-lames2', 'e5-small']);
+    expect(plan.map((i) => i.id)).toEqual(['musescore-general-sf3', 'freepats-spanish-nylon', 'freepats-button-accordion-hn', 'greg-sullivan-epianos', 'jlearman-steeldrum', 'vcsl-lames', 'vcsl-lames2', 'freepats-upright-piano-kw', 'e5-small']);
   });
   it('palier complet : ordre anti-faux (SF3, piano, kit, basses, guitare, e5, VCSL, Qwen)', () => {
     const plan = planAutoDownloads({ ...base, tier: 'complet' });
     expect(plan.map((i) => i.id)).toEqual([
-      'musescore-general-sf3', 'freepats-spanish-nylon', 'greg-sullivan-epianos', 'jlearman-steeldrum', 'vcsl-lames', 'vcsl-lames2', 'salamander-grand-piano', 'big-rusty-drums',
+      'musescore-general-sf3', 'freepats-spanish-nylon', 'freepats-button-accordion-hn', 'greg-sullivan-epianos', 'jlearman-steeldrum', 'vcsl-lames', 'vcsl-lames2', 'freepats-upright-piano-kw', 'salamander-grand-piano', 'big-rusty-drums',
       'karoryfer-meatbass', 'karoryfer-growlybass', 'karoryfer-shinyguitar',
       'karoryfer-bigcat-cello', 'karoryfer-weresax', 'karoryfer-emilyguitar',
       'e5-small',
@@ -55,7 +55,7 @@ describe('plan automatique : Essentiel d’abord, pas de doublon VSCO2/VCSL', ()
   it('palier monde : cœur de beat enregistré, pas les ~6 Go de VCSL', () => {
     const plan = planAutoDownloads({ ...base, tier: 'monde' });
     expect(plan.map((i) => i.id)).toEqual([
-      'musescore-general-sf3', 'freepats-spanish-nylon', 'greg-sullivan-epianos', 'jlearman-steeldrum', 'vcsl-lames', 'vcsl-lames2', 'salamander-grand-piano', 'big-rusty-drums',
+      'musescore-general-sf3', 'freepats-spanish-nylon', 'freepats-button-accordion-hn', 'greg-sullivan-epianos', 'jlearman-steeldrum', 'vcsl-lames', 'vcsl-lames2', 'freepats-upright-piano-kw', 'salamander-grand-piano', 'big-rusty-drums',
       'karoryfer-meatbass', 'karoryfer-growlybass', 'karoryfer-shinyguitar',
       'karoryfer-bigcat-cello', 'karoryfer-weresax', 'karoryfer-emilyguitar',
       'e5-small',

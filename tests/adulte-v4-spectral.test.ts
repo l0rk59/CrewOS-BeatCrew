@@ -277,10 +277,10 @@ describe('coût du garde-fou (v4)', () => {
     for (const r of renders) expect(r.toStep).toBeLessThanOrEqual(64);
   });
 
-  it('gros écart : 2 passes conservées, rendus toujours bornés à 4 mesures', async () => {
+  it('gros écart : jusqu’à 4 passes (écart app/preuves), rendus toujours bornés à 4 mesures', async () => {
     const renders = await countingMaster(
       shares({ sub: 0.72, low: 0.08, lowMid: 0.1, mid: 0.05, presence: 0.03, air: 0.02, sideMid: 0.02 }));
-    expect(renders.length).toBe(9); // 6 garde-fou + 3 patterns TP v13
+    expect(renders.length).toBe(15); // 4 passes x 3 reps garde-fou + 3 patterns TP v13
     for (const r of renders) expect(r.toStep).toBeLessThanOrEqual(64);
   });
 });

@@ -55,7 +55,9 @@ describe('contraste WCAG (X1)', () => {
     const accent = /\.btn\.accent \{ background: (#[0-9a-f]{6});[^}]*color: (#[0-9a-f]{6})/i.exec(css);
     expect(accent, 'fond plein du bouton accent').not.toBeNull();
     expect(contrastRatio(accent![2], accent![1]), 'texte accent sur fond accent').toBeGreaterThanOrEqual(4.5);
-    expect(css).not.toMatch(/\.pad \{[^}]*gradient/);
+    const studioCss = readFileSync(new URL('../src/ui/studio.css', import.meta.url), 'utf8');
+    expect(studioCss).toMatch(/\.pad \{/);
+    expect(studioCss).not.toMatch(/\.pad \{[^}]*gradient/);
     for (const panel of ['--panel2', '--panel3']) {
       expect(contrastRatio(variable('--text'), variable(panel)), `texte des pads sur ${panel}`).toBeGreaterThanOrEqual(4.5);
     }
@@ -129,7 +131,9 @@ describe('contraste WCAG (X1)', () => {
     pairs('label moteur sur carte', [muted], [panel]);
 
     // Fil d'activité (.msg .done.bubble p, bulles tool/warn/error).
-    expect(rule(styles, '.bubble.tool')).toContain('background: var(--panel)');
+    // Règles déplacées dans studio.css (lot fiab5, graphe initial).
+    const studio = readFileSync(new URL('../src/ui/studio.css', import.meta.url), 'utf8');
+    expect(rule(studio, '.bubble.tool')).toContain('background: var(--panel)');
     pairs('bubble done (texte/qui)', [text, muted], [panel2]);
     pairs('bubble tool', [muted], [panel]);
     pairs('bubble error', [text, muted], ['#2a141a']);
