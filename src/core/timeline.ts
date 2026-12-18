@@ -2,8 +2,9 @@
 // playback, offline rendering and MIDI export, so they always agree.
 
 import type { Note, Pattern, Project, Section, Track } from './types';
-import { audibleTracks, sectionSteps, stepSeconds } from './project';
+import { audibleTracks, sectionSteps, stablePatternKey, stableTrackKey, stepSeconds } from './project';
 import { resolveClipSegments, type ClipSegment } from './audio-track';
+import { hash01 } from './util';
 
 export type PlayMode = 'pattern' | 'song';
 
@@ -25,23 +26,26 @@ export type PlayMode = 'pattern' | 'song';
 export const LOOP_VEL_MAX = 0.1;
 export const LOOP_OFFSET_MAX = 0.032;
 
-function loopHash(seed: string): number {
-  let h = 2166136261;
-  for (let i = 0; i < seed.length; i++) { h ^= seed.charCodeAt(i); h = Math.imul(h, 16777619); }
-  return ((h >>> 0) % 10000) / 10000;
-}
+const loopHash = hash01;
 
 export function loopVariation(
   pattern: Pattern, track: Track, loop: number, index: number, note: Note,
+  // v12 : clés stables (stableTrackKey/stablePatternKey) — les ids sont
+  // des uids aléatoires recréés à chaque génération, les hasher rendait
+  // l'humanisation différente à graine égale. Défaut : identité musicale
+  // sans rang (appelants hors projet, tests).
+  keys?: { track: string; pattern: string },
 ): { vel: number; offset: number; drop: boolean } {
   if (loop < 1) return { vel: note.vel, offset: 0, drop: false };
-  const r1 = loopHash(`${pattern.id}|${track.id}|${loop}|${index}|${note.pitch}|${note.step}`);
-  const r2 = loopHash(`${track.id}|${loop}|${index}|${note.step}|vel`);
+  const trackKey = keys?.track ?? `${track.role}|${track.kind}`;
+  const patternKey = keys?.pattern ?? `${pattern.part ?? ''}|${pattern.name}|${pattern.length}`;
+  const r1 = loopHash(`${patternKey}|${trackKey}|${loop}|${index}|${note.pitch}|${note.step}`);
+  const r2 = loopHash(`${trackKey}|${loop}|${index}|${note.step}|vel`);
   const anchor = Math.round(note.step) % 16 === 0 && (track.role === 'kick' || track.role === 'bass');
   const ghost = ['hat', 'openhat', 'perc', 'counter', 'arp'].includes(track.role) && note.vel < 0.45;
   // Dérive corrélée de la boucle : une phase par piste et par boucle,
   // un arc complet sur la longueur du pattern.
-  const phase = loopHash(`${pattern.id}|${track.id}|${loop}|drift`) * Math.PI * 2;
+  const phase = loopHash(`${patternKey}|${trackKey}|${loop}|drift`) * Math.PI * 2;
   const arc = Math.sin(phase + (note.step / Math.max(16, pattern.length)) * Math.PI * 2);
   // Arc positif = segment porté : un cheveu devant ET plus dynamique
   // (signe opposé placement/dynamique, corrélation négative mesurée).
@@ -190,6 +194,7 @@ function emitPattern(
     const notes = pattern.notes[track.id];
     if (!notes || notes.length === 0) continue;
     const chains = !flat && usesChains(track) ? chainInfo(notes) : null;
+    const keys = { track: stableTrackKey(project, track), pattern: stablePatternKey(project, pattern) };
     const list = chains ? chains.sorted : notes;
     // Index stable de chaque note pour la variation de boucle des
     // notes en slide (même variation qu'en export plat/MIDI).
@@ -207,7 +212,7 @@ function emitPattern(
         if (local < localFrom || local >= localTo || local >= limit) continue;
         if (local >= dropFrom && track.role !== 'fx') continue;
         if (chains?.continuation.has(i)) continue;
-        const variation = loopVariation(pattern, track, k, i, n);
+        const variation = loopVariation(pattern, track, k, i, n, keys);
         if (variation.drop) continue;
         const start = offset + k * L + swingStep(n.step, project.swing, project.swingUnit) + variation.offset;
         const endLocal = Math.min(local + n.len, limit);
@@ -228,7 +233,7 @@ function emitPattern(
               // Même variation de boucle qu'en plat : avant, la note en
               // slide gardait vélocité/placement bruts en lecture alors
               // que le MIDI exporté la variait (live ≠ MIDI).
-              const v = loopVariation(pattern, track, k, indexOf?.get(f) ?? i, f);
+              const v = loopVariation(pattern, track, k, indexOf?.get(f) ?? i, f, keys);
               if (v.drop) return [];
               return [{
                 step: offset + k * L + swingStep(f.step, project.swing, project.swingUnit) + v.offset,

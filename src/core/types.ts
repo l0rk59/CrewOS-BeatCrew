@@ -567,6 +567,10 @@ export interface MasterSettings {
   eqLow: number;
   /** peaking cut or boost around 350 Hz (mud / warmth), dB */
   eqLowMid?: number;
+  /** centre du peaking bas-médium en Hz (défaut moteur 350) : le
+   * garde-fou le descend à 240 en traditions à bourdon quand la
+   * boue mesurée vit en 120-200 Hz, là où 350 ne la touche pas */
+  eqLowMidFreq?: number;
   /** peaking cut or boost around 3 kHz (presence / harshness), dB */
   eqPresence?: number;
   eqHigh: number;
@@ -599,6 +603,11 @@ export interface FxReturns {
   delayPingPong?: boolean;
   /** ducking du delay 0..1 */
   delayDucking?: number;
+  /** coupe-bas du retour reverb en Hz (défaut moteur 220) : le
+   * garde-fou spectral le relève quand la boue 120-500 domine (v10) */
+  reverbLowCut?: number;
+  /** coupe-bas du retour delay en Hz (défaut moteur 280, v10) */
+  delayLowCut?: number;
   /** mode retours/master */
   fxMode?: 'auto' | 'assisted' | 'manual';
 }

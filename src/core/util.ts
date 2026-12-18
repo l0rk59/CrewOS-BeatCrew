@@ -17,11 +17,16 @@ export function isRecord(x: unknown): x is Record<string, unknown> {
 export const foldText = (s: string): string =>
   s.normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase();
 
-/** Hash déterministe FNV-1a ramené à 0..1 (graines filles reproductibles). */
-export function hash01(key: string): number {
+/** Hash déterministe FNV-1a 32 bits non signé (graines filles reproductibles).
+ *  `hash32(x) | 0` redonne la valeur signée des anciennes copies locales. */
+export function hash32(key: string): number {
   let h = 2166136261;
   for (let i = 0; i < key.length; i++) { h ^= key.charCodeAt(i); h = Math.imul(h, 16777619); }
-  return ((h >>> 0) % 10000) / 10000;
+  return h >>> 0;
+}
+
+export function hash01(key: string): number {
+  return (hash32(key) % 10000) / 10000;
 }
 
 /** Nom de fichier sûr : caractères interdits retirés, 60 caractères max. */
