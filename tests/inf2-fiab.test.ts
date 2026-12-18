@@ -24,7 +24,7 @@ describe('chiffres affichés vrais', () => {
 
   it('pattern live : mesures exactes, pas arrondies', () => {
     expect(barsLabel(16)).toBe('1 mes.');
-    expect(barsLabel(8)).toBe('0,5 mes.');
+    expect(barsLabel(8)).toBe('8 pas'); // fiab3 : pas exacts sous une mesure
     expect(barsLabel(24)).toBe('1,5 mes.');
     expect(barsLabel(64)).toBe('4 mes.');
     expect(read('../src/ui/views/VersionsLiveView.tsx')).toContain('barsLabel(pt.length)');
