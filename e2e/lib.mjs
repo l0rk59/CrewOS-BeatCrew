@@ -112,10 +112,26 @@ export async function goUnified(page, destination, sub) {
   if (sub) {
     const label = SUB_ALIASES[sub] ?? sub;
     const row = page.locator('.tab-list button:visible, .unified-subnav-rail button:visible', { hasText: label }).first();
-    if (!(await row.isVisible().catch(() => false))) {
-      // Onglet à écran d'accueil (Écouter/Créer) : re-tap = liste groupée.
-      await tabBtn.click();
-      await page.waitForTimeout(250);
+    // Attendre la ligne sans re-taper à l'aveugle : la liste groupée est un
+    // chunk paresseux, son absence à 250 ms peut être un simple chargement
+    // (fallback « Chargement de la liste… ») — re-taper alors refermait la
+    // liste et la ligne n'apparaissait jamais (timeout 30 s mobile, run
+    // #21 « Vue d'ensemble »). Re-tap seulement si aucune liste ni
+    // chargement en cours : onglet à écran d'accueil (Écouter/Créer).
+    let retapped = false;
+    const deadline = Date.now() + 15000;
+    for (;;) {
+      if (await row.isVisible().catch(() => false)) break;
+      const state = await page.evaluate(() => ({
+        list: Boolean(document.querySelector('.tab-list')),
+        loading: [...document.querySelectorAll('.unified-state')].some((e) => e.textContent.includes('Chargement')),
+      })).catch(() => ({ list: false, loading: false }));
+      if (!state.list && !state.loading && !retapped) {
+        retapped = true;
+        await tabBtn.click();
+      }
+      if (Date.now() > deadline) break; // row.click() produira l'erreur nommée
+      await page.waitForTimeout(200);
     }
     await row.click();
     await page.waitForFunction(
@@ -127,6 +143,20 @@ export async function goUnified(page, destination, sub) {
     );
   }
   await page.waitForTimeout(350);
+}
+
+/**
+ * Genre imposé = option avancée depuis « libre par défaut » : les boutons
+ * button.genre vivent dans un <details> fermé (AgentsView
+ * .cv-advanced-genre), waitForSelector visible expirait à 30 s (run #21
+ * desktop). Parcours réel : ouvrir le summary, puis les mêmes clics.
+ */
+export async function openAdvancedGenre(page) {
+  const summary = page.locator('details.cv-advanced-genre > summary').first();
+  await summary.waitFor({ state: 'visible', timeout: 30000 });
+  const open = await page.evaluate(() => document.querySelector('details.cv-advanced-genre')?.open ?? false);
+  if (!open) await summary.click();
+  await page.waitForSelector('button.genre', { timeout: 30000 });
 }
 
 export const waitIdle = (page, timeout = 120000, label = 'équipe au repos') =>

@@ -200,6 +200,29 @@ const INITIAL_MAX = 485_000, INITIAL_GZIP_MAX = 148_000;
 // initial inchangés. Marges : total 21 519 -> 423 675 o, gzip 3 341 ->
 // 88 673 o. Plafonds inchangés ; ratchet ensuite : la marge regagnée est
 // pour les vagues suivantes, pas un blanc-seing.
+// Lot fiab4 (2026-12-18) : marge du graphe initial RECONSTITUÉE sans
+// relever les plafonds — CSS CrewOS chargé avec sa surface paresseuse
+// (avant : payé dès l'écran Écouter), capture express dans le chunk
+// chrome, navigation/APP_LABELS/tables rôles factorisées (snapshots
+// JSON identiques), zones lazy factorisées. Mesuré base 5ced69e ->
+// fiab4 : graphe initial 463 577 -> 447 220 o (-16 357), gzip initial
+// 141 603 -> 139 589 o (-2 014), CSS d'entrée 70 507 -> 54 128 o,
+// entrée JS 393 070 -> 393 092 o (+22 : errorFr central, erreurs en
+// français), total 3 776 665 -> 3 779 608 o (+2 943 : chunk CSS
+// séparé + messages FR), 101 -> 102 fichiers. Marges : entrée
+// 11 908 o, graphe initial 37 780 o, total 365 394 o. Ratchet ensuite.
+// Lot fiab5 (2026-12-18) : marge du graphe initial RECONSTITUÉE sans
+// relever les plafonds — CSS Studio/Créer (layout, agents, séquenceur,
+// pads, sampler, mixeur, morceau, lot C Studio) chargé avec
+// BeatCrewApp paresseux (src/ui/studio.css, zéro règle perdue prouvé
+// par comparaison multi-ensemble, cascade coarse réaffirmée en fin de
+// fichier), erreurs d’écran factorisées sur errorFr (59 sites).
+// Mesuré base ed047a3 -> fiab5 : graphe initial 437 -> 423 Ko
+// (432 826 o), gzip initial 136 -> 134 Ko, CSS d’entrée 53 -> 39 Ko
+// (39 441 o), entrée JS 393 273 -> 393 385 o (+112 : correctifs
+// fiabilité), total 3 803 527 -> 3 803 352 o, 102 fichiers. Marges :
+// entrée 11 615 o, graphe initial 52 174 o, total 341 648 o.
+// Plafonds inchangés ; ratchet ensuite.
 const TOTAL_MAX = 4_145_000, TOTAL_GZIP_MAX = 1_345_000;
 // WASM ONNX assumé et affiché : +~27 Mo dans l'APK/installateur
 // (ort-wasm-simd-threaded.asyncify.wasm 26,86 Mo + factory .mjs

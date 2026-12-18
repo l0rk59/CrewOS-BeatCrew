@@ -68,17 +68,42 @@ async function open(ctxOpts) {
 const WHERE = { 'Séquenceur': ['Studio', 'Séquenceur'], 'Piano roll': ['Studio', 'Piano roll'], Pads: ['Studio', 'Pads'], Sampler: ['Studio', 'Sampler'], Mixeur: ['Studio', 'Mixeur'], Morceau: ['Studio', 'Morceau'], Projet: ['Écouter', 'Projet et exports'], 'Réglages': ['Plus', "Réglages de l’app"], Agents: ['Créer', 'Créer avec la crew'] };
 async function go(page, screen) {
   const [group, sub] = WHERE[screen];
-  await page.locator('.unified-nav > .unified-rail-group > button', { hasText: group }).first().click();
+  // Rail PC ou bottom nav mobile (le rail est masqué ≤ 820 px : le parcours
+  // mobile cliquait un bouton invisible).
+  const railBtn = page.locator('.unified-nav > .unified-rail-group > button:visible', { hasText: group }).first();
+  const bottomBtn = page.locator('.unified-bottom-nav button:visible', { hasText: group }).first();
+  const tabBtn = (await railBtn.isVisible().catch(() => false)) ? railBtn : bottomBtn;
+  await tabBtn.click();
   await page.waitForTimeout(250);
   if (sub) {
     const row = page.locator('.tab-list button:visible, .unified-subnav-rail button:visible', { hasText: sub }).first();
-    if (!(await row.isVisible().catch(() => false))) {
-      await page.locator('.unified-nav > .unified-rail-group > button', { hasText: group }).first().click();
-      await page.waitForTimeout(250);
+    // Même garde que e2e/lib.mjs : ne re-taper que si aucune liste ni
+    // chargement de liste en cours (sinon on referme la liste qui charge).
+    let retapped = false;
+    const deadline = Date.now() + 15000;
+    for (;;) {
+      if (await row.isVisible().catch(() => false)) break;
+      const state = await page.evaluate(() => ({
+        list: Boolean(document.querySelector('.tab-list')),
+        loading: [...document.querySelectorAll('.unified-state')].some((e) => e.textContent.includes('Chargement')),
+      })).catch(() => ({ list: false, loading: false }));
+      if (!state.list && !state.loading && !retapped) { retapped = true; await tabBtn.click(); }
+      if (Date.now() > deadline) break;
+      await page.waitForTimeout(200);
     }
     await row.click();
   }
   await page.waitForTimeout(350);
+}
+
+// Libre par défaut : button.genre vit dans l'option avancée fermée
+// (details.cv-advanced-genre) — l'ouvrir comme l'utilisateur, mêmes clics ensuite.
+async function openAdvancedGenre(page) {
+  const summary = page.locator('details.cv-advanced-genre > summary').first();
+  await summary.waitFor({ state: 'visible', timeout: 30000 });
+  const open = await page.evaluate(() => document.querySelector('details.cv-advanced-genre')?.open ?? false);
+  if (!open) await summary.click();
+  await page.waitForSelector('button.genre', { timeout: 30000 });
 }
 
 const waitIdle = (page, timeout = 120000) =>
@@ -116,7 +141,7 @@ const audioStats = (page, mode = 'pattern') =>
 
   // a trap beat through the UI, local agents
   await go(page, 'Agents');
-  await page.waitForSelector('button.genre');
+  await openAdvancedGenre(page);
   await page.click('button.genre:has-text("Trap")');
   await page.click('button.chip:has-text("Sombre")');
   await waitAutoCrew(page); // crew autonome du boot terminée avant le geste manuel
@@ -225,8 +250,8 @@ const audioStats = (page, mode = 'pattern') =>
   check(stats.nan === 0 && stats.peak > 0.05 && stats.peak <= 1.01, `trap audio renders (peak ${stats.peak.toFixed(3)}, rms ${stats.rms.toFixed(3)})`);
 
   // a revision in plain French
-  await page.fill('.chatbar textarea', 'refais la batterie avec plus de rolls');
-  await page.click('.chatbar button');
+  await page.fill('.cv-chatbar textarea', 'refais la batterie avec plus de rolls');
+  await page.click('.cv-chatbar button');
   await waitIdle(page);
   const rev = await page.evaluate(() => window.__beatcrew.useStore.getState().log.slice(-1)[0]?.text ?? '');
   check(/Fait/.test(rev), `revision applied (${rev})`);
@@ -350,10 +375,10 @@ const audioStats = (page, mode = 'pattern') =>
     await page.waitForTimeout(400);
     await page.locator('input[aria-label="Début de la sélection (secondes)"]').fill('0.50');
     await page.locator('input[aria-label="Fin de la sélection (secondes)"]').fill('1.50');
-    const selText = await page.locator('text=sélection 0.50–1.50 s').count();
+    const selText = await page.locator('text=sélection 0,50–1,50 s').count();
     check(selText === 1, 'numeric fields set the waveform selection');
     await page.click('button:has-text("Effacer la sélection")');
-    const cleared = await page.locator('text=sélection 0.50–1.50 s').count();
+    const cleared = await page.locator('text=sélection 0,50–1,50 s').count();
     check(cleared === 0, 'numeric selection can be cleared');
   }
 
@@ -383,7 +408,7 @@ const audioStats = (page, mode = 'pattern') =>
 {
   const { context, page, errors } = await open({ ...devices['Pixel 7'] });
   await go(page, 'Agents');
-  await page.waitForSelector('button.genre');
+  await openAdvancedGenre(page);
   await page.click('button.genre:has-text("Drill")');
   await waitAutoCrew(page);
   await page.click('button:has-text("Lancer l’équipe")');

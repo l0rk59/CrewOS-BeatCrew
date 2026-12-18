@@ -478,9 +478,11 @@ async function boucleVerdictsComplete() {
   for (let i = 0; i < 12; i++) {
     const level = i % 2 === 0 ? 0.35 : 0.85;
     const brief: Brief = { ...baseBrief(500 + i), energy: level, complexity: level };
-    const deliberation = deliberate(brief, memory, now + i * 86400000);
-    const project = await produceBeat(
-      { ...deliberation.brief, taste: freeBiasFor(taste) }, ctx());
+    // Chemin réel session (cerveau5) : le goût est dans le brief AVANT
+    // délibération, plafond commun anti double comptage mesuré ici.
+    const deliberation = deliberate(
+      { ...brief, taste: freeBiasFor(taste) }, memory, now + i * 86400000);
+    const project = await produceBeat(deliberation.brief, ctx());
     const liked = rule(project);
     predictions.push({ p: deliberation.predicted.keepProb, y: liked ? 1 : 0 });
     memory = recordEpisode(memory, {
@@ -525,9 +527,9 @@ async function boucleVerdictsComplete() {
   for (const seed of [11, 42, 137, 2024, 777, 9001]) {
     const brief = baseBrief(seed);
     const sans = await produceBeat(brief, ctx());
-    const deliberation = deliberate(brief, memory, now + 14 * 86400000);
-    const avec = await produceBeat(
-      { ...deliberation.brief, taste: freeBiasFor(taste) }, ctx());
+    const deliberation = deliberate(
+      { ...brief, taste: freeBiasFor(taste) }, memory, now + 14 * 86400000);
+    const avec = await produceBeat(deliberation.brief, ctx());
     rows.push({
       seed, chosen: deliberation.chosen.id, keepProb: deliberation.predicted.keepProb,
       sansAdherence: r2(adherence(sans)), avecAdherence: r2(adherence(avec)),
