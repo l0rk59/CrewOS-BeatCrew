@@ -22,6 +22,33 @@ import {
   measureWavLevel, type WavLevel, type ZoneMeasurement,
 } from './calibrate';
 import type { ManifestPreset, PackManifest, PackStore } from './store';
+import { withDeadline } from '../core/util';
+
+/**
+ * Couverture clavier d'un preset (lot inst7, finder strict) : touches
+ * couvertes par les zones d'attaque jouables fournies. Pur et testé.
+ * Un instrument à gamme fixe (hang ré mineur : 10 touches trouées sur
+ * 57-74, densité 0,56) ne doit jamais répondre à une piste
+ * chromatique : le reste de la piste serait silencieux, plus faux
+ * que la synthèse de la bonne famille.
+ */
+export function keyCoverageOf(
+  zones: Array<{ lo: number; hi: number }>,
+): { lo: number; hi: number; covered: number; density: number } | undefined {
+  if (!zones.length) return undefined;
+  const covered = new Set<number>();
+  let lo = 127;
+  let hi = 0;
+  for (const z of zones) {
+    const a = Math.max(0, Math.min(127, Math.round(z.lo)));
+    const b = Math.max(0, Math.min(127, Math.round(z.hi)));
+    lo = Math.min(lo, a);
+    hi = Math.max(hi, b);
+    for (let k = a; k <= b; k++) covered.add(k);
+  }
+  const span = hi - lo + 1;
+  return { lo, hi, covered: covered.size, density: covered.size / span };
+}
 
 export interface InstallProgress {
   phase: 'extraction' | 'indexation' | 'verification' | 'calibration' | 'termine';
@@ -230,6 +257,12 @@ async function finishInstall(opts: InstallOptions, session: WriteSession): Promi
     presets,
     report,
   };
+  // Étape dite (lot pcfix) : manifeste + ménage des anciennes
+  // données peuvent durer sur un gros pack, pas de silence à 100 %.
+  opts.onProgress?.({
+    phase: 'indexation', files: files.length, bytes: session.totalBytes,
+    current: 'écriture du manifeste et ménage',
+  });
   // point de commit : le manifeste, en dernier, en .part puis bascule
   const bytes = new TextEncoder().encode(JSON.stringify(manifest));
   await opts.store.write(`${opts.packId}/manifest.json`, (async function* () { yield bytes; })());
@@ -468,7 +501,14 @@ async function measureDecodedLevel(
   if (!bytes || bytes.byteLength > MEASURE_DECODE_MAX_BYTES) return null;
   try {
     const ctx = new OfflineAudioContext(1, 1, 44100);
-    const buf = await ctx.decodeAudioData(bytes.slice().buffer as ArrayBuffer);
+    // Échéance (lot pcfix) : un decodeAudioData qui ne répond jamais
+    // (codec FLAC absent/bloqué) pendait la calibration — donc toute
+    // la file — à 100 %. Passé le délai : non mesuré, dit comme tel.
+    const buf = await withDeadline(
+      ctx.decodeAudioData(bytes.slice().buffer as ArrayBuffer),
+      20_000,
+      'décodage de calibration sans réponse',
+    );
     const from = Math.max(0, Math.min(buf.length, zone.start));
     const to = zone.end > from ? Math.min(buf.length, zone.end) : buf.length;
     const channels: Float32Array[] = [];
@@ -608,6 +648,11 @@ async function indexPack(
         : hint
           ? `instrument du pack connu du catalogue vérifié (${hint.label}), nom de preset muet`
           : guess.reason),
+      // couverture clavier mesurée (lot inst7) : zones d'attaque dont
+      // le sample existe — le finder strict exclut les presets troués
+      keyCoverage: keyCoverageOf(instrument.zones.filter(
+        (z) => z.trigger === 'attack' && index.resolve(z.samplePath),
+      )),
       calibration: null,
     };
     if (opts.calibrate !== false) {

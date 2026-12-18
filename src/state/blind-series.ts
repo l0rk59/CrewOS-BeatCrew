@@ -29,6 +29,7 @@ import { samples } from '../audio/samples';
 import { Rng } from '../core/random';
 import type { AudioData, Project } from '../core/types';
 import { brainNoteBlindChoice, loadTaste, saveTaste } from './session';
+import { BLIND_AXIS_HISTORY_KEY } from '../integration/taste-keys';
 import { useStore } from './store';
 
 interface SeriesRuntime {
@@ -61,7 +62,7 @@ let sessionRounds = 0;
 // Historique d'axes entre séries (inf3) : seuls axe + issue par round,
 // borné à 12 séries, local — l'apprentissage par axe ne repart plus de
 // zéro à chaque série. Aucune identité de version n'est conservée.
-const AXIS_HISTORY_KEY = 'beatcrew.blind-axis-history';
+const AXIS_HISTORY_KEY = BLIND_AXIS_HISTORY_KEY;
 const AXES = ['batterie', 'mélodie', 'basse', 'harmonie', 'tout'];
 function loadAxisHistory(): BlindSeriesState[] {
   try {
@@ -295,7 +296,9 @@ export async function chooseSeriesSide(index: 0 | 1): Promise<string[]> {
     st.toast('⚠️ Stockage plein : ce choix A/B n’a pas pu être appris — le round reste ouvert, réessaie après avoir libéré de l’espace.', 'error');
     return ['Choix non enregistré (stockage plein) : le round reste ouvert, rien n’a été compté.'];
   }
-  if (!alreadyCounted) brainNoteBlindChoice(winner, battle.sides[1 - index].project);
+  // Toujours noter côté cerveau (idempotent) : répare une mémoire
+  // perdue sur quota quand le goût, lui, avait été sauvegardé.
+  brainNoteBlindChoice(winner, battle.sides[1 - index].project);
   rt.champion = winner;
   sessionRounds++;
   rt.state = recordRound(rt.state, {

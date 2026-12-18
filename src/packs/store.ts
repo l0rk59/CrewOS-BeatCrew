@@ -29,6 +29,16 @@ export interface ManifestPreset {
   /** raison lisible du mapping, affichée dans le rapport d'import */
   mappingReason?: string;
   /**
+   * Couverture clavier mesurée à l'installation (lot inst7) : touches
+   * couvertes par au moins une zone d'attaque jouable, bornes et
+   * densité (couvertes / étendue). Un hang accordé en ré mineur ne
+   * couvre que 10 touches trouées : assigné à une piste handpan, le
+   * reste serait silencieux — le finder strict l'exclut du choix
+   * automatique mélodique. Absent = pack installé avant ce lot,
+   * couverture inconnue (pas prétendue pleine).
+   */
+  keyCoverage?: { lo: number; hi: number; covered: number; density: number };
+  /**
    * Calibration mesurée à l'installation (voir calibrate.ts).
    * null/absent = non mesurable (FLAC/Ogg, samples absents) :
    * l'offset générique -2 dB s'applique, dit dans le rapport.
@@ -121,6 +131,21 @@ export interface PackStore {
 // on ré-estime, on avertit honnêtement si ça semble bas, et on
 // continue fichier par fichier avec reprise. Seule une vraie
 // QuotaExceededError en écriture arrête, proprement et reprenable.
+
+/**
+ * Content-Range d'une réponse 206 : « bytes début-fin/total »
+ * (total peut être *). Null si absent/illisible — une reprise non
+ * prouvée n'est jamais crue (lot inst5 ; déplacé ici lot inst6 pour
+ * que le téléchargeur direct et GitHub partagent la même preuve
+ * sans import circulaire).
+ */
+export function parseContentRange(
+  header: string | null,
+): { start: number; end: number; total: number | null } | null {
+  const m = /^bytes (\d+)-(\d+)\/(\d+|\*)$/.exec(header?.trim() ?? '');
+  if (!m) return null;
+  return { start: Number(m[1]), end: Number(m[2]), total: m[3] === '*' ? null : Number(m[3]) };
+}
 
 /** Message unique OPFS absent (factorisé : packs, GitHub, modèles). */
 export const OPFS_UNAVAILABLE =
