@@ -186,6 +186,9 @@ export interface ProjectInfo {
   id: string;
   name: string;
   genre?: string;
+  /** étiquette descriptive libre (« libre — sombre, lent ») : prime
+   *  sur le genre d'ancre interne dans toutes les listes */
+  freeLabel?: string;
   bpm: number;
   updatedAt: number;
   /** Version d'un onglet périmé conservée dans le slot conflit (récupérable). */
@@ -994,6 +997,7 @@ export const db = {
         if (p && typeof p.id === 'string') {
           infos.push({
             id: p.id, name: p.name, genre: p.genre, bpm: p.bpm, updatedAt: p.updatedAt,
+            ...(p.crew?.free?.label ? { freeLabel: p.crew.free.label } : {}),
             ...(stored.kind === 'ok' && stored.conflict
               ? { conflict: { savedAt: stored.conflict.savedAt, writerId: stored.conflict.writerId } }
               : {}),
@@ -1004,7 +1008,7 @@ export const db = {
       };
       return undefined;
     });
-    return infos.sort((a, b) => b.updatedAt - a.updatedAt);
+    return infos.sort((a, b) => (Number.isFinite(b.updatedAt) ? b.updatedAt : 0) - (Number.isFinite(a.updatedAt) ? a.updatedAt : 0));
   },
   /**
    * Tous les projets enregistrés, déballés de leur enveloppe : la purge des

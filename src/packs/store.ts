@@ -84,8 +84,25 @@ export interface PackStore {
    * l'appelant lit le fichier entier.
    */
   readHead?(path: string, maxBytes: number): Promise<Uint8Array | null>;
+  /**
+   * Lecture en flux (lot inst5) : l'installation depuis le cache de
+   * téléchargement ne charge plus chaque sample entier en RAM.
+   * Optionnel : sans lui, l'appelant retombe sur read().
+   */
+  readChunks?(path: string): AsyncIterable<Uint8Array>;
   /** Taille d'un fichier sans le charger, null si absent (reprise de téléchargement). */
   size?(path: string): Promise<number | null>;
+  /**
+   * Reprise intra-fichier (lot inst3) : un gros FLAC/WAV coupé à
+   * 90 % repartait de zéro (le .part était supprimé en cas d'erreur).
+   * partSize = octets déjà reçus du fichier partiel, writePart écrit
+   * à partir de `offset` dans le partiel (0 = repart de zéro) et rend
+   * la taille totale du partiel, commitPart bascule partiel -> final.
+   * Optionnel : sans ces méthodes, l'appelant retélécharge le fichier.
+   */
+  partSize?(path: string): Promise<number | null>;
+  writePart?(path: string, chunks: AsyncIterable<Uint8Array>, offset: number): Promise<number>;
+  commitPart?(path: string): Promise<void>;
   /** Chemins de fichiers sous un préfixe (récursif), relatifs à la racine packs/. */
   list(prefix: string): Promise<string[]>;
   /** Supprime un fichier ou un dossier entier (récursif). */
@@ -214,9 +231,55 @@ export class MemoryPackStore implements PackStore {
     return all ? all.subarray(0, Math.max(0, maxBytes)) : null;
   }
 
+  async *readChunks(path: string): AsyncGenerator<Uint8Array> {
+    const all = this.files.get(path);
+    if (!all) throw new Error(`fichier absent : ${path}`);
+    const step = 4 * 1024 * 1024;
+    for (let i = 0; i < all.byteLength; i += step) yield all.subarray(i, i + step);
+  }
+
   async size(path: string): Promise<number | null> {
     const all = this.files.get(path);
     return all ? all.byteLength : null;
+  }
+
+  async partSize(path: string): Promise<number | null> {
+    const all = this.files.get(`${path}.part`);
+    return all ? all.byteLength : null;
+  }
+
+  async writePart(path: string, chunks: AsyncIterable<Uint8Array>, offset: number): Promise<number> {
+    const prev = offset > 0 ? this.files.get(`${path}.part`)?.subarray(0, offset) : undefined;
+    const parts: Uint8Array[] = prev ? [new Uint8Array(prev)] : [];
+    let total = prev?.byteLength ?? 0;
+    const save = () => {
+      const all = new Uint8Array(total);
+      let at = 0;
+      for (const part of parts) {
+        all.set(part, at);
+        at += part.byteLength;
+      }
+      this.files.set(`${path}.part`, all);
+    };
+    try {
+      for await (const c of chunks) {
+        parts.push(c);
+        total += c.byteLength;
+      }
+    } catch (e) {
+      // comme OPFS : ce qui est arrivé reste dans le partiel
+      save();
+      throw e;
+    }
+    save();
+    return total;
+  }
+
+  async commitPart(path: string): Promise<void> {
+    const all = this.files.get(`${path}.part`);
+    if (!all) throw new Error(`partiel absent pour ${path}`);
+    this.files.set(path, all);
+    this.files.delete(`${path}.part`);
   }
 
   async list(prefix: string): Promise<string[]> {
@@ -242,8 +305,10 @@ type DirHandle = FileSystemDirectoryHandle & {
   move?: (name: string) => Promise<void>;
 };
 type FileHandle = FileSystemFileHandle & {
-  createWritable: () => Promise<{
+  createWritable: (opts?: { keepExistingData?: boolean }) => Promise<{
     write: (c: BufferSource) => Promise<void>;
+    seek?: (position: number) => Promise<void>;
+    truncate?: (size: number) => Promise<void>;
     close: () => Promise<void>;
     abort?: () => Promise<void>;
   }>;
@@ -269,6 +334,47 @@ async function dirAt(root: DirHandle, segments: string[], create: boolean): Prom
     }
   }
   return dir;
+}
+
+/**
+ * Bascule .part -> final sans fenêtre de perte (lot inst5) : avant,
+ * l'ancien final était supprimé AVANT move() — un crash ou un échec
+ * entre les deux perdait l'ancien fichier (manifeste compris) sans
+ * avoir le nouveau. On tente d'abord move() direct (remplacement
+ * atomique quand la plateforme le permet) ; suppression préalable
+ * seulement en repli si move() refuse une cible existante ; copie en
+ * flux en dernier recours (pas de move du tout).
+ */
+async function movePart(dir: DirHandle, part: FileHandle, name: string): Promise<void> {
+  if (part.move) {
+    try {
+      await part.move(name);
+      return;
+    } catch {
+      // cible existante refusée par cette implémentation : repli
+      // suppression + move (fenêtre courte, mais seulement là où
+      // le remplacement atomique n'existe pas)
+      await dir.removeEntry(name).catch(() => undefined);
+      await part.move(name);
+      return;
+    }
+  }
+  const file = await part.getFile();
+  const final = (await dir.getFileHandle(name, { create: true })) as FileHandle;
+  const w = await final.createWritable();
+  try {
+    const reader = file.stream().getReader();
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      if (value) await w.write(value as BufferSource);
+    }
+    await w.close();
+  } catch (e) {
+    await w.abort?.().catch(() => undefined);
+    throw e;
+  }
+  await dir.removeEntry(`${name}.part`).catch(() => undefined);
 }
 
 /**
@@ -304,29 +410,80 @@ export async function opfsPackStore(): Promise<PackStore | null> {
         await dir.removeEntry(`${name}.part`).catch(() => undefined);
         throw e;
       }
-      // bascule .part -> final : move() quand l'API le permet
-      // (Chrome/WebView récents), sinon copie en flux puis suppression
+      // bascule .part -> final sans supprimer l'ancien d'abord
       try {
-        await dir.removeEntry(name).catch(() => undefined);
-        if (part.move) {
-          await part.move(name);
-        } else {
-          const file = await part.getFile();
-          const final = (await dir.getFileHandle(name, { create: true })) as FileHandle;
-          const w = await final.createWritable();
-          const reader = file.stream().getReader();
-          for (;;) {
-            const { done, value } = await reader.read();
-            if (done) break;
-            if (value) await w.write(value as BufferSource);
-          }
-          await w.close();
-          await dir.removeEntry(`${name}.part`).catch(() => undefined);
-        }
+        await movePart(dir, part, name);
       } catch (e) {
         throw new Error(`bascule du fichier ${name} impossible sur cet appareil : ${e instanceof Error ? e.message : String(e)}`, { cause: e });
       }
       return total;
+    },
+    async partSize(path) {
+      const segments = path.split('/').filter(Boolean);
+      const name = segments.pop()!;
+      const dir = await dirAt(root, segments, false);
+      if (!dir) return null;
+      try {
+        const handle = await dir.getFileHandle(`${name}.part`, { create: false });
+        return (await handle.getFile()).size;
+      } catch {
+        return null;
+      }
+    },
+    async writePart(path, chunks, offset) {
+      const segments = path.split('/').filter(Boolean);
+      const name = segments.pop()!;
+      const dir = await dirAt(root, segments, true);
+      if (!dir) throw new Error(`stockage du pack impossible (dossier ${segments.join('/')})`);
+      const part = (await dir.getFileHandle(`${name}.part`, { create: true })) as FileHandle;
+      // keepExistingData + seek : on prolonge le partiel reçu, on ne
+      // le réécrit pas. En cas d'erreur le .part RESTE (reprise
+      // intra-fichier), contrairement à write() qui le supprime.
+      const writable = await part.createWritable({ keepExistingData: offset > 0 });
+      let total = offset;
+      try {
+        if (offset > 0) {
+          // sans seek, écrire la suite écraserait la tête du partiel
+          // en gardant sa queue : corruption silencieuse. Refuser
+          // proprement plutôt que produire un fichier faux.
+          if (!writable.seek) {
+            await writable.abort?.().catch(() => undefined);
+            throw new Error('reprise intra-fichier impossible sur cet appareil (seek OPFS absent) : relance le téléchargement');
+          }
+          // queue périmée au-delà d'offset supprimée : partSize ne
+          // doit jamais annoncer plus que ce qui est vraiment reçu
+          await writable.truncate?.(offset);
+          await writable.seek(offset);
+        }
+        for await (const chunk of chunks) {
+          await writable.write(chunk as BufferSource);
+          total += chunk.byteLength;
+        }
+        await writable.close();
+      } catch (e) {
+        // Bug inst5 : abort() JETTAIT tout ce qui venait d'être écrit
+        // (sémantique OPFS : annule les changements depuis
+        // createWritable) — le commentaire promettait l'inverse et
+        // la reprise Range repartait de l'ancien offset. close()
+        // committe le partiel reçu : la reprise repart de là.
+        await writable.close().catch(async () => {
+          await writable.abort?.().catch(() => undefined);
+        });
+        throw e;
+      }
+      return total;
+    },
+    async commitPart(path) {
+      const segments = path.split('/').filter(Boolean);
+      const name = segments.pop()!;
+      const dir = await dirAt(root, segments, false);
+      if (!dir) throw new Error(`bascule du fichier ${name} impossible : dossier absent`);
+      const part = (await dir.getFileHandle(`${name}.part`, { create: false })) as FileHandle;
+      try {
+        await movePart(dir, part, name);
+      } catch (e) {
+        throw new Error(`bascule du fichier ${name} impossible sur cet appareil : ${e instanceof Error ? e.message : String(e)}`, { cause: e });
+      }
     },
     async read(path) {
       const segments = path.split('/').filter(Boolean);
@@ -353,6 +510,20 @@ export async function opfsPackStore(): Promise<PackStore | null> {
         return new Uint8Array(await file.slice(0, Math.max(0, maxBytes)).arrayBuffer());
       } catch {
         return null;
+      }
+    },
+    async *readChunks(path) {
+      const segments = path.split('/').filter(Boolean);
+      const name = segments.pop()!;
+      const dir = await dirAt(root, segments, false);
+      if (!dir) throw new Error(`fichier absent : ${path}`);
+      const handle = await dir.getFileHandle(name, { create: false });
+      const file = await handle.getFile();
+      const reader = file.stream().getReader();
+      for (;;) {
+        const { done, value } = await reader.read();
+        if (done) return;
+        if (value?.byteLength) yield value;
       }
     },
     async size(path) {

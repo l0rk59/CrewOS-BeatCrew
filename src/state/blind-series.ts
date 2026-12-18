@@ -28,7 +28,7 @@ import { renderProject } from '../audio/engine/render';
 import { samples } from '../audio/samples';
 import { Rng } from '../core/random';
 import type { AudioData, Project } from '../core/types';
-import { loadTaste, saveTaste } from './session';
+import { brainNoteBlindChoice, loadTaste, saveTaste } from './session';
 import { useStore } from './store';
 
 interface SeriesRuntime {
@@ -287,12 +287,15 @@ export async function chooseSeriesSide(index: 0 | 1): Promise<string[]> {
   const battle = rt.battle!;
   const championWon = index === rt.championSide;
   const winner = battle.sides[index].project;
-  const { taste: learnedTaste } = learnBlindChoice(loadTaste(), battle, index);
-  const fed = signatureFromBlindWin(learnedTaste.signature, winner);
+  const { taste: learnedTaste, alreadyCounted } = learnBlindChoice(loadTaste(), battle, index);
+  const fed = alreadyCounted ? null : signatureFromBlindWin(learnedTaste.signature, winner);
   const taste = fed ? { ...learnedTaste, signature: fed } : learnedTaste;
-  if (!saveTaste(taste)) {
-    st.toast('⚠️ Stockage plein : ce choix A/B n’a pas pu être appris sur l’appareil.', 'error');
+  if (!alreadyCounted && !saveTaste(taste)) {
+    // Round conservé tel quel : réessayer réapprend, rien à moitié compté.
+    st.toast('⚠️ Stockage plein : ce choix A/B n’a pas pu être appris — le round reste ouvert, réessaie après avoir libéré de l’espace.', 'error');
+    return ['Choix non enregistré (stockage plein) : le round reste ouvert, rien n’a été compté.'];
   }
+  if (!alreadyCounted) brainNoteBlindChoice(winner, battle.sides[1 - index].project);
   rt.champion = winner;
   sessionRounds++;
   rt.state = recordRound(rt.state, {
