@@ -23,10 +23,14 @@ import { banks } from '../audio/banks';
 import type { ContentPack } from './catalog';
 import { resultOfManifest, type PackInstallResult, type PackProgress } from './download';
 import {
-  asQuotaError, OPFS_UNAVAILABLE, warnIfQuotaLow,
+  asQuotaError, OPFS_UNAVAILABLE, parseContentRange, warnIfQuotaLow,
   type PackStore, type StorageLike,
 } from './store';
 import { gitBlobSha1 } from './sha1';
+import {
+  DOWNLOAD_STALL_MS, fetchWithHeaderTimeout, isAbortError,
+  responseChunksWithStall, sleepAbortable,
+} from './net';
 
 export interface GithubTreeEntry {
   path: string;
@@ -98,24 +102,60 @@ type FetchFn = typeof fetch;
 
 interface TreeJson { tree?: GithubTreeEntry[]; truncated?: boolean }
 
-async function fetchTreeJson(
+async function fetchTreeJsonOnce(
   repo: string, ref: string, recursive: boolean,
-  signal: AbortSignal | undefined, fetchFn: FetchFn,
+  signal: AbortSignal | undefined, fetchFn: FetchFn, headerMs: number,
 ): Promise<TreeJson> {
   const url = `https://api.github.com/repos/${repo}/git/trees/${encodeURIComponent(ref)}${recursive ? '?recursive=1' : ''}`;
-  const res = await fetchFn(url, {
-    signal,
+  const res = await fetchWithHeaderTimeout(fetchFn, url, {
     headers: { Accept: 'application/vnd.github+json' },
-  });
+  }, { signal, headerMs });
   if (res.status === 403 || res.status === 429) {
+    // quota API anonyme épuisé (60/h/IP, partagé : vérifié en réel le
+    // 2026-12-18 pendant l'audit des tailles) : dire quand ça rouvre
+    // quand l'en-tête le donne, jamais un échec sec sans horizon
+    const reset = Number(res.headers.get('x-ratelimit-reset'));
+    const retryAfter = Number(res.headers.get('retry-after'));
+    const when = Number.isFinite(retryAfter) && retryAfter > 0
+      ? ` dans ~${Math.max(1, Math.round(retryAfter / 60))} min`
+      : Number.isFinite(reset) && reset > 0
+        ? ` vers ${new Date(reset * 1000).toLocaleTimeString('fr-FR', { hour: '2-digit', minute: '2-digit' })}`
+        : '';
     throw new Error(
-      'GitHub limite temporairement les requêtes anonymes (quota API). Le téléchargement reprendra tout seul à la prochaine ouverture ; rien n’est perdu.',
+      `GitHub limite temporairement les requêtes anonymes (quota API${when}). Le téléchargement reprendra tout seul à la prochaine ouverture ; rien n’est perdu.`,
     );
   }
   if (!res.ok) throw new Error(`Liste des fichiers du dépôt officiel refusée (HTTP ${res.status}). Rien n’a été installé.`);
   const json = (await res.json()) as TreeJson;
   if (!Array.isArray(json.tree)) throw new Error('Réponse GitHub illisible : rien n’a été installé.');
   return json;
+}
+
+/**
+ * Liste des fichiers avec reprises (lot dlfix) : avant, UNE coupure
+ * transitoire sur l'appel API tuait tout l'élément de file, sauté
+ * en silence jusqu'à la prochaine ouverture. Réseau/5xx/gel =
+ * retenté ici ; quota API (403/429) et 4xx = dits tels quels, la
+ * file automatique décidera de l'horizon de reprise.
+ */
+async function fetchTreeJson(
+  repo: string, ref: string, recursive: boolean,
+  signal: AbortSignal | undefined, fetchFn: FetchFn,
+  headerMs: number = DOWNLOAD_STALL_MS, retryBaseMs = 800,
+): Promise<TreeJson> {
+  let lastError: unknown = null;
+  for (let attempt = 0; attempt < 3; attempt++) {
+    try {
+      return await fetchTreeJsonOnce(repo, ref, recursive, signal, fetchFn, headerMs);
+    } catch (e) {
+      if (isAbortError(e) || signal?.aborted) throw e;
+      const message = e instanceof Error ? e.message : String(e);
+      if (/quota API/.test(message) || /HTTP 4\d\d/.test(message)) throw e;
+      lastError = e;
+      if (attempt < 2) await sleepAbortable(retryBaseMs * (attempt + 1), signal);
+    }
+  }
+  throw lastError instanceof Error ? lastError : new Error(String(lastError));
 }
 
 /**
@@ -127,8 +167,9 @@ async function fetchTreeJson(
  */
 async function collectTree(
   repo: string, ref: string, signal: AbortSignal | undefined, fetchFn: FetchFn,
+  headerMs?: number, retryBaseMs?: number,
 ): Promise<GithubTreeEntry[]> {
-  const first = await fetchTreeJson(repo, ref, true, signal, fetchFn);
+  const first = await fetchTreeJson(repo, ref, true, signal, fetchFn, headerMs, retryBaseMs);
   if (!first.truncated) return first.tree!;
   const out: GithubTreeEntry[] = [];
   let budget = 2000;
@@ -136,13 +177,13 @@ async function collectTree(
     if (depth > 12 || budget-- <= 0) {
       throw new Error('Dépôt trop gros pour être listé par l’API GitHub, même par sous-dossiers : téléchargement automatique refusé plutôt que partiel en silence. Import guidé du zip possible.');
     }
-    const json = await fetchTreeJson(repo, treeRef, true, signal, fetchFn);
+    const json = await fetchTreeJson(repo, treeRef, true, signal, fetchFn, headerMs, retryBaseMs);
     if (!json.truncated) {
       for (const e of json.tree!) out.push({ ...e, path: prefix + e.path });
       return;
     }
     // tronqué même ici : un niveau à la fois
-    const level = await fetchTreeJson(repo, treeRef, false, signal, fetchFn);
+    const level = await fetchTreeJson(repo, treeRef, false, signal, fetchFn, headerMs, retryBaseMs);
     for (const e of level.tree!) {
       if (e.type === 'blob') out.push({ ...e, path: prefix + e.path });
       else if (e.type === 'tree' && e.sha) await walk(e.sha, `${prefix}${e.path}/`, depth + 1);
@@ -154,9 +195,9 @@ async function collectTree(
 
 async function fetchTree(
   repo: string, ref: string, signal: AbortSignal | undefined, fetchFn: FetchFn,
-  pathPrefixes?: string[],
+  pathPrefixes?: string[], headerMs?: number, retryBaseMs?: number,
 ): Promise<GithubFile[]> {
-  const tree = await collectTree(repo, ref, signal, fetchFn);
+  const tree = await collectTree(repo, ref, signal, fetchFn, headerMs, retryBaseMs);
   const files = filterGithubTree(tree, pathPrefixes);
   if (!files.some((f) => /\.sfz$/i.test(f.path))) {
     throw new Error('Aucun instrument .sfz dans le dépôt officiel à cette révision : rien n’a été installé.');
@@ -164,33 +205,35 @@ async function fetchTree(
   return files;
 }
 
+export { parseContentRange } from './store';
+
+
 /**
- * Content-Range d'une réponse 206 : « bytes début-fin/total »
- * (total peut être *). Null si absent/illisible — une reprise non
- * prouvée n'est jamais crue (lot inst5).
+ * SHA d'un fichier déjà en cache de reprise (lot inst6) : avant, un
+ * fichier complet à la bonne taille — ou un .part arrivé à la taille
+ * officielle — était cru sur parole. Un cache corrompu (crash
+ * pendant une bascule, éviction partielle du navigateur) installait
+ * donc un sample faux en silence, ou faisait échouer l'installation
+ * sans que la reprise puisse réparer. Lecture en flux, bornée.
+ * Rend true si prouvé, false si corrompu, null si non vérifiable
+ * (pas de SHA d'arbre ou pas de lecture en flux : on ne prétend pas).
  */
-export function parseContentRange(
-  header: string | null,
-): { start: number; end: number; total: number | null } | null {
-  const m = /^bytes (\d+)-(\d+)\/(\d+|\*)$/.exec(header?.trim() ?? '');
-  if (!m) return null;
-  return { start: Number(m[1]), end: Number(m[2]), total: m[3] === '*' ? null : Number(m[3]) };
-}
-
-async function* responseChunks(res: Response): AsyncGenerator<Uint8Array> {
-  if (!res.body) {
-    yield new Uint8Array(await res.arrayBuffer());
-    return;
+async function verifyCachedSha(
+  store: PackStore, path: string, size: number, sha: string | undefined,
+): Promise<boolean | null> {
+  if (!sha || !/^[0-9a-f]{40}$/i.test(sha) || !store.readChunks) return null;
+  const hash = gitBlobSha1(size);
+  let seen = 0;
+  try {
+    for await (const chunk of store.readChunks(path)) {
+      hash.update(chunk);
+      seen += chunk.byteLength;
+    }
+  } catch {
+    return false;
   }
-  const reader = res.body.getReader();
-  for (;;) {
-    const { done, value } = await reader.read();
-    if (done) return;
-    if (value?.byteLength) yield value;
-  }
+  return seen === size && hash.hex() === sha.toLowerCase();
 }
-
-const sleep = (ms: number) => new Promise<void>((r) => setTimeout(r, ms));
 
 export interface GithubPackOptions {
   onProgress: (p: PackProgress) => void;
@@ -204,8 +247,12 @@ export interface GithubPackOptions {
   onWarning?: (message: string) => void;
   /** injectable pour les tests (persist/estimate) */
   storage?: StorageLike;
-  /** pause coopérative entre fichiers (bannière / réglages) */
+  /** pause coopérative entre fichiers et entre chunks (bannière) */
   waitIfPaused?: () => Promise<void>;
+  /** délai sans octet avant coupure dite (tests) */
+  stallMs?: number;
+  /** base du backoff entre tentatives d'un fichier (tests) */
+  retryBaseMs?: number;
 }
 
 /**
@@ -254,7 +301,7 @@ export async function downloadGithubPack(
     }
   }
   if (!files) {
-    files = await fetchTree(repo, ref, signal, fetchFn, pack.autoGithub.pathPrefixes);
+    files = await fetchTree(repo, ref, signal, fetchFn, pack.autoGithub.pathPrefixes, opts.stallMs, opts.retryBaseMs);
     if (pinned) {
       const bytes = new TextEncoder().encode(JSON.stringify({
         repo, ref, prefixes: pack.autoGithub.pathPrefixes ?? [], files,
@@ -272,19 +319,63 @@ export async function downloadGithubPack(
   // l'espace réel d'un appareil 1 To (bug Lorenzo 2026-12-17).
   await warnIfQuotaLow(pack.name, total, 2.05, opts.onWarning, opts.storage);
 
-  // Arrêt coordonné des workers (lot inst5) : avant, Promise.all
-  // rejetait au premier échec mais les autres workers continuaient
-  // à télécharger/écrire en arrière-plan — reprise concurrente
-  // possible sur les mêmes .part. Le premier échec avorte les
-  // autres et on attend leur fin réelle avant de rendre la main.
+  // Workers coordonnés : l'annulation externe et le vrai plein
+  // (quota) arrêtent tout le monde proprement et on attend leur
+  // fin réelle (lot inst5, pas d'écriture concurrente sur les
+  // mêmes .part). En revanche un fichier en échec n'avorte plus
+  // tout le pack (lot dlfix) : avant, un seul fichier coupé/404
+  // arrêtait les 4 workers, l'élément était sauté en silence et
+  // la file rebascule sur le pack suivant sans raison dite. Les
+  // autres fichiers arrivent, les échecs sont agrégés et dits,
+  // la reprise ne retélécharge que les manquants.
   const ctl = new AbortController();
   const onExternalAbort = () => ctl.abort();
   if (signal?.aborted) ctl.abort();
   else signal?.addEventListener('abort', onExternalAbort, { once: true });
   const dlSignal = ctl.signal;
 
-  let received = 0;
+  // Progression honnête et conservée (lot dlfix) : avant, le
+  // compteur repartait de 0 à chaque reprise et ne comptait que
+  // les fichiers terminés — après une coupure à 153 Mo, la
+  // bannière réaffichait 0 % pendant que le cache était revérifié
+  // fichier par fichier, d'où « ça repart de zéro ». Maintenant :
+  // scan initial des octets déjà présents (fichiers complets +
+  // partiels), progression intra-fichier chunk par chunk, et
+  // affichage monotone (jamais de recul, même si un partiel
+  // corrompu doit être retéléchargé).
+  let completedBytes = 0;
   let doneFiles = 0;
+  const inFlight = new Map<string, number>();
+  let shownReceived = 0;
+  let lastProgressAt = 0;
+  const emitProgress = (current?: string, force = false) => {
+    const live = completedBytes
+      + [...inFlight.values()].reduce((a, b) => a + b, 0);
+    shownReceived = Math.max(shownReceived, Math.min(live, total));
+    const now = Date.now();
+    if (!force && now - lastProgressAt < 200) return;
+    lastProgressAt = now;
+    onProgress({ received: shownReceived, total, phase: 'telechargement', current });
+  };
+  {
+    let present = 0;
+    // scan borné en parallèle : VCSL compte des milliers de fichiers,
+    // un aller-retour OPFS séquentiel par fichier retarderait la reprise
+    for (let i = 0; i < files.length; i += 32) {
+      const sizes = await Promise.all(files.slice(i, i + 32).map(async (file) => {
+        const cachePath = `${cacheDir}/${file.path}`;
+        const existing = store.size ? await store.size(cachePath).catch(() => null) : null;
+        if (existing === file.size) return file.size;
+        const part = store.partSize ? await store.partSize(cachePath).catch(() => null) : null;
+        return part && part > 0 ? Math.min(part, file.size) : 0;
+      }));
+      present += sizes.reduce((a, b) => a + b, 0);
+    }
+    if (present > 0) {
+      shownReceived = Math.min(present, total);
+      onProgress({ received: shownReceived, total, phase: 'telechargement' });
+    }
+  }
   const queue = [...files];
   const concurrency = Math.max(1, Math.min(6, opts.concurrency ?? 4));
 
@@ -292,10 +383,16 @@ export async function downloadGithubPack(
     const cachePath = `${cacheDir}/${file.path}`;
     const existing = store.size ? await store.size(cachePath).catch(() => null) : null;
     if (existing === file.size) {
-      received += file.size;
-      doneFiles++;
-      onProgress({ received, total, phase: 'telechargement', current: file.path });
-      return;
+      // taille exacte ne suffit plus quand le SHA d'arbre est connu :
+      // un cache corrompu à taille égale est jeté et retéléchargé
+      const proven = await verifyCachedSha(store, cachePath, file.size, file.sha);
+      if (proven !== false) {
+        completedBytes += file.size;
+        doneFiles++;
+        emitProgress(file.path, true);
+        return;
+      }
+      await store.remove(cachePath).catch(() => undefined);
     }
     let lastError: unknown = null;
     for (let attempt = 0; attempt < 3; attempt++) {
@@ -315,11 +412,20 @@ export async function downloadGithubPack(
             // partiel complet ou trop gros : jamais cru sur parole,
             // la taille exacte seule fait foi, sinon on repart
             if (part === file.size) {
-              await store.commitPart!(cachePath);
-              received += file.size;
-              doneFiles++;
-              onProgress({ received, total, phase: 'telechargement', current: file.path });
-              return;
+              // partiel complet : même preuve SHA avant bascule
+              // (lot inst6), sinon il est jeté et on repart de zéro
+              const proven = await verifyCachedSha(
+                store, `${cachePath}.part`, file.size, file.sha,
+              );
+              if (proven !== false) {
+                await store.commitPart!(cachePath);
+                completedBytes += file.size;
+                doneFiles++;
+                emitProgress(file.path, true);
+                return;
+              }
+              await store.remove(`${cachePath}.part`).catch(() => undefined);
+              offset = 0;
             }
             offset = 0;
           }
@@ -331,10 +437,9 @@ export async function downloadGithubPack(
         // la même tentative, une seule fois.
         let res: Response | null = null;
         for (let restart = 0; restart < 2 && !res; restart++) {
-          const r = await fetchFn(githubRawUrl(repo, ref, file.path), {
-            signal: dlSignal,
+          const r = await fetchWithHeaderTimeout(fetchFn, githubRawUrl(repo, ref, file.path), {
             ...(offset > 0 ? { headers: { Range: `bytes=${offset}-` } } : {}),
-          });
+          }, { signal: dlSignal, headerMs: opts.stallMs });
           if (offset > 0 && r.status === 416) {
             await r.body?.cancel().catch(() => undefined);
             await store.remove(`${cachePath}.part`).catch(() => undefined);
@@ -377,9 +482,18 @@ export async function downloadGithubPack(
         }
         const verifySha = !!sha && (offset === 0 || !!store.readChunks);
         let written = offset;
+        inFlight.set(file.path, offset);
+        emitProgress(file.path);
         const counted = (async function* () {
-          for await (const chunk of responseChunks(res)) {
+          for await (const chunk of responseChunksWithStall(res, opts.stallMs)) {
+            // pause réelle entre chunks (avant : seulement entre
+            // fichiers, les 4 flux en cours continuaient pendant
+            // que la bannière disait « En pause »)
+            await opts.waitIfPaused?.();
+            if (dlSignal.aborted) throw new DOMException('Téléchargement annulé', 'AbortError');
             written += chunk.byteLength;
+            inFlight.set(file.path, Math.min(written, file.size));
+            emitProgress(file.path);
             if (verifySha) sha!.update(chunk);
             yield chunk;
           }
@@ -407,9 +521,10 @@ export async function downloadGithubPack(
             throw new Error('intégrité SHA du fichier officiel non prouvée (contenu différent)');
           }
         }
-        received += file.size;
+        inFlight.delete(file.path);
+        completedBytes += file.size;
         doneFiles++;
-        onProgress({ received, total, phase: 'telechargement', current: file.path });
+        emitProgress(file.path, true);
         return;
       } catch (e) {
         if (e instanceof DOMException && e.name === 'AbortError') throw e;
@@ -420,15 +535,17 @@ export async function downloadGithubPack(
         const quota = asQuotaError(e, pack.name);
         if (quota) throw quota;
         lastError = e;
-        if (attempt < 2) await sleep(800 * (attempt + 1));
+        if (attempt < 2) await sleepAbortable((opts.retryBaseMs ?? 800) * (attempt + 1), dlSignal);
       }
     }
+    inFlight.delete(file.path);
     throw new Error(
-      `Fichier « ${file.path} » impossible à télécharger depuis le dépôt officiel (${lastError instanceof Error ? lastError.message : String(lastError)}). Les ${doneFiles} fichiers déjà reçus sont gardés : la reprise repartira de là.`,
+      `« ${file.path} » impossible à télécharger depuis le dépôt officiel (${lastError instanceof Error ? lastError.message : String(lastError)})`,
     );
   };
 
-  let firstError: unknown = null;
+  const failures: Array<{ path: string; message: string }> = [];
+  let quotaError: Error | null = null;
   const workers = Array.from({ length: concurrency }, async () => {
     for (;;) {
       if (dlSignal.aborted) return;
@@ -437,20 +554,45 @@ export async function downloadGithubPack(
       try {
         await downloadOne(file);
       } catch (e) {
-        if (!firstError) firstError = e;
-        ctl.abort(); // les autres workers s'arrêtent vraiment
-        return;
+        if (signal?.aborted || (isAbortError(e) && dlSignal.aborted)) return;
+        const quota = asQuotaError(e, pack.name)
+          ?? (e instanceof Error && /quota dépassé/.test(e.message) ? e : null);
+        if (quota) {
+          quotaError = quota;
+          ctl.abort(); // vrai plein : continuer à écrire est futile
+          return;
+        }
+        failures.push({
+          path: file.path,
+          message: e instanceof Error ? e.message : String(e),
+        });
+        // on continue les autres fichiers : progression conservée
       }
     }
   });
   await Promise.all(workers);
   signal?.removeEventListener('abort', onExternalAbort);
-  if (firstError) throw firstError;
   if (signal?.aborted) throw new DOMException('Téléchargement annulé', 'AbortError');
+  if (quotaError) throw quotaError;
+  if (failures.length) {
+    throw new Error(
+      `${failures.length} fichier(s) en échec sur ${files.length} pour « ${pack.name} » `
+      + `(premier : ${failures[0].message}). Les ${doneFiles} fichiers déjà reçus `
+      + 'sont gardés : reprise automatique de là, sans repartir de zéro.',
+    );
+  }
 
   // Installation réelle depuis le cache (indexation + calibration +
   // manifeste atomique + verrous manuels préservés par install.ts).
   // Lecture en flux (lot inst5) : plus de sample entier en RAM.
+  // Étape dite dès le départ (lot pcfix) : à 100 % téléchargé, la
+  // copie de ~750 Mo vers la bibliothèque prend du temps — sans
+  // phase affichée, Lorenzo voyait un blocage à 100 %.
+  const sfzTotal = files.filter((f) => /\.sfz$/i.test(f.path)).length;
+  onProgress({
+    received: total, total, phase: 'extraction',
+    current: 'copie vers la bibliothèque', filesDone: 0, filesTotal: files.length,
+  });
   const { installFilesPack } = await import('./install');
   const manifest = await installFilesPack(
     files.map((f) => ({
@@ -488,7 +630,17 @@ export async function downloadGithubPack(
       source: `${pack.source} — téléchargé automatiquement depuis ${repo}@${ref}`,
       gmHint: pack.gmHint,
       signal,
-      onProgress: (p) => onProgress({ received: total, total, phase: p.phase, current: p.current }),
+      onProgress: (p) => onProgress({
+        received: total, total, phase: p.phase, current: p.current,
+        // copie : x fichiers sur le total du pack ; vérification /
+        // calibration : x instruments .sfz sur leur total ; les autres
+        // phases (indexation/manifeste) n'ont pas de compteur honnête
+        ...(p.phase === 'extraction'
+          ? { filesDone: p.files, filesTotal: files.length }
+          : p.phase === 'verification' || p.phase === 'calibration'
+            ? { filesDone: p.files, filesTotal: Math.max(1, sfzTotal) }
+            : {}),
+      }),
     },
   ).catch((e: unknown) => {
     // Quota plein à l'installation : échec FR reprenable, cache
@@ -496,6 +648,12 @@ export async function downloadGithubPack(
     throw asQuotaError(e, pack.name) ?? e;
   });
   // Cache de reprise supprimé seulement après installation prouvée.
+  // Suppression récursive de ~750 Mo : étape dite (lot pcfix), sinon
+  // dernier silence à 100 % avant de passer à l'élément suivant.
+  onProgress({
+    received: total, total, phase: 'installation',
+    current: 'nettoyage du cache de téléchargement',
+  });
   await store.remove(cacheDir).catch(() => undefined);
   return resultOfManifest(
     manifest,

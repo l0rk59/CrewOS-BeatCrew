@@ -331,8 +331,10 @@ describe('inst5 secondaire : tailles de paliers honnêtes', () => {
   it('complet ne recompte pas les lames VCSL de l’essentiel', () => {
     // avant : ~14,9 Go avec double comptage ~386 Mo ; bornes larges
     // mais le double comptage ferait repasser au-dessus de 14,7 Go
-    expect(tierBytes('complet')).toBeLessThan(14.7e9);
+    // borne relevée lot inst7 : Black and Blue mesuré (+124 Mo vs forfait)
+    // et 2 packs Essentiel ajoutés — complet mesuré ~14,74 Go
+    expect(tierBytes('complet')).toBeLessThan(14.85e9);
     expect(tierBytes('complet')).toBeGreaterThan(13.5e9);
-    expect(tierBytes('essentiel')).toBeLessThan(520e6);
+    expect(tierBytes('essentiel')).toBeLessThan(560e6); // +piano droit/accordéon lot inst7
   });
 });
