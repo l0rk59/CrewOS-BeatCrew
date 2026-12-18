@@ -386,7 +386,7 @@ const GM_KEYWORDS: Array<[RegExp, number]> = [
   // basses enregistrées des packs libres (noms sans frontière de mot :
   // « meatbass »/« growlybass » ne matchaient pas /\bbass\b/ et finissaient
   // en mélodie inconnue programme 0, jamais choisies comme basses)
-  [/meatbass|sneakybass|acoustic.?bass/, 32],
+  [/meatbass|sneakybass|rubner|acoustic.?bass/, 32],
   [/growlybass|fashionbass|swagbass|pastabass|black.?and.?blue/, 33],
   [/contrabass|double.?bass|upright.?bass/, 43],
   [/electric.?bass|bass.?guitar|fingered.?bass/, 33],
@@ -400,18 +400,29 @@ const GM_KEYWORDS: Array<[RegExp, number]> = [
   [/pizzicato|pizz/, 45],
   [/violin|violins|fiddle/, 40],
   [/viola/, 41],
-  [/cello|violoncell/, 42],
+  [/cello|violoncell|vc.?arco|vc.?pizz/, 42],
   [/harpsichord|cembalo/, 6],
   [/harp/, 46],
   [/timpani/, 47],
   [/strings/, 48],
   [/choir|chorus|voices|vocal/, 52],
+  [/synth.?strings|string.?machine/, 50],
+  [/whistle/, 78],
+  [/mandolin|ukulele/, 25],
+  [/shamisen/, 106],
+  [/shakuhachi/, 77],
+  [/erhu/, 110],
+  [/gamelan|saron|gender/, 112],
+  [/agogo/, 113],
+  [/woodblock/, 115],
+  [/melodic.?tom/, 117],
   [/trumpet/, 56],
   [/trombone/, 57],
   [/tuba/, 58],
   [/english.?horn|cor.?anglais|oboe/, 69],
   [/french.?horn|\bhorns?\b/, 60],
   [/brass/, 56],
+  [/saxcordion|faux.?accordion/, 21],
   [/soprano.?sax|alto.?sax|tenor.?sax|baritone.?sax|weresax|bear.?sax|sax/, 65],
   [/bassoon/, 70],
   [/clarinet/, 71],
@@ -422,7 +433,10 @@ const GM_KEYWORDS: Array<[RegExp, number]> = [
   [/ocarina/, 79],
   // claviers : électrique/FM avant piano acoustique
   [/electric.?piano|fm.?piano|tx81z|rhodes/, 4],
-  [/wurlitzer|wurli/, 5],
+  [/wurlitzer|wurli|pianet/, 5],
+  // CP80 = electric grand (programme 2) ; sans ce mot-clé les presets
+  // « CP80.sfz » de Greg Sullivan tombaient en inconnu programme 0
+  [/cp80|cp70|electric.?grand/, 2],
   [/grand.?piano|upright.?piano|piano|steinway|yamaha.?c/, 0],
   [/clavinet|clavi/, 7],
   [/celesta/, 8],
@@ -431,22 +445,27 @@ const GM_KEYWORDS: Array<[RegExp, number]> = [
   [/vibraphone|vibes/, 11],
   [/marimba|balafon/, 12],
   [/xylophone/, 13],
-  [/tubular|chimes/, 14],
+  [/tubular|chimes|gong|tam.?tam/, 14],
   [/dulcimer|cimbalom/, 15],
   [/organ/, 19],
   [/accordion/, 21],
   [/harmonica/, 22],
   [/nylon|classical.?guitar|spanish.?guitar/, 24],
-  [/electric.?guitar|jazz.?guitar/, 27],
+  [/electric.?guitar|jazz.?guitar|emily.?guitar|emily/, 27],
   [/distortion.?guitar|overdrive.?guitar/, 29],
   [/acoustic.?guitar|steel.?guitar|archtop|guitar/, 25],
   [/oud/, 105],
+  [/qanun|kanun|ngoni|guzheng/, 107],
+  [/kora/, 108],
+  [/tanpura|tambura/, 104],
   [/sitar/, 104],
   [/banjo/, 105],
   [/koto/, 107],
-  [/kalimba|mbira/, 108],
+  [/kalimba|mbira|nyunga/, 108],
   [/bagpipe|uilleann/, 109],
-  [/steel.?pan|steelpan|handpan/, 114],
+  // steel drum avant KIT_RE (/drum/ en faisait un kit batterie) :
+  // jSteelDrum est un instrument mélodique programme 114
+  [/steel.?pan|steelpan|steel.?drum|handpan/, 114],
   [/taiko/, 116],
   [/synth.?drum/, 118],
   [/pad|atmosphere/, 89],
@@ -566,6 +585,14 @@ export function kitContentConfidence(
  */
 export function articulationScore(pathOrName: string): number {
   const s = pathOrName.toLowerCase();
+  // preset combiné à keyswitch (lot inst5, ex. contrebasse
+  // D. Smolken « ..._keyswitch.sfz » / « ..._switched.sfz ») : le
+  // moteur ne joue que l'articulation par défaut, mais ses zones
+  // (toutes articulations confondues) le faisaient passer devant le
+  // preset dédié sustain/pizz du même pack. Pénalisé derrière un
+  // preset simple (10), devant pizz/staccato dédiés quand il est le
+  // seul choix raisonnable ; jamais exclu.
+  if (/keyswitch|switched|\bswitch\b|_ks\b|\bks_/.test(s)) return 45;
   if (/pizz/.test(s)) return 90;
   if (/staccato|spiccato|marcato|short|detache/.test(s)) return 80;
   if (/tremolo|trill/.test(s)) return 70;
@@ -573,6 +600,12 @@ export function articulationScore(pathOrName: string): number {
   // variantes « tous les RR ensemble » (Growlybass Excessive : 9 voix
   // chorus) et presets de bruits de release seuls : jamais le défaut
   if (/excessive|all.?rr|release.?noise|noises?$/.test(s)) return 65;
+  // presets bonus des packs Karoryfer (lot inst2) : synthés dérivés
+  // (bearborg/tubaborg/sxnth), bruits de souffle/doigtés seuls, ghost/
+  // mute seuls — ils partagent le programme de l'instrument et ne
+  // doivent jamais passer devant le vrai solo/sustain du même pack
+  if (/borg|sxnth|wind.?noise|breath.?noise|fingering|key.?noise|ghost|bearcussion/.test(s)) return 72;
+  if (/\bmute\b|muted/.test(s) && !/sustain|normal|long/.test(s)) return 68;
   if (/release/.test(s) && !/sustain|sus\b|normal|long/.test(s)) return 65;
   if (/sustain|\bsus\b|legato|normal|long|arco|vibrato|non.?vib|nv\b/.test(s)) return 0;
   return 10;

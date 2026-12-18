@@ -7,14 +7,11 @@
 
 import type { SfPreset, SfZone } from './soundfont';
 import { zonesFor } from './soundfont';
+import { hash32 } from '../core/util';
 
 /** Hash déterministe 0..1 (FNV-1a) : même graine = même tirage, rendu = export. */
 export function sfzRand01(seedKey: string): number {
-  let h = 2166136261;
-  for (let i = 0; i < seedKey.length; i++) {
-    h ^= seedKey.charCodeAt(i);
-    h = Math.imul(h, 16777619);
-  }
+  let h = hash32(seedKey) | 0;
   // finaliseur murmur3 : sans lui, des graines qui ne diffèrent que par
   // le pas (« track|12 », « track|13 ») tombent toutes du même côté
   h ^= h >>> 16;
