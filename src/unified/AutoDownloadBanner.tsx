@@ -7,6 +7,7 @@ import {
   autoDownloadState, subscribeAutoDownloads, type AutoDownloadState,
 } from '../packs/auto-state';
 import { formatBytesFr } from '../ui/format';
+import { useStore } from '../state/store';
 
 const fmt = formatBytesFr;
 
@@ -22,11 +23,17 @@ export function AutoDownloadBanner() {
   const active = state.phase === 'running' || state.phase === 'paused' || state.phase === 'waiting-network';
   if (!active || hiddenKey === phaseKey) return null;
   const pct = state.total && state.total > 0
-    ? Math.min(100, Math.round((state.received / state.total) * 100))
+    ? Math.min(100, Math.max(0, Math.round((state.received / state.total) * 100)))
     : null;
 
   const act = (fn: (m: typeof import('../packs/auto')) => void) => {
-    void import('../packs/auto').then(fn).catch(() => undefined);
+    // Jamais de clic muet (ux3) : un chunk illisible se dit.
+    void import('../packs/auto').then(fn).catch((e: unknown) => {
+      useStore.getState().toast(
+        `Téléchargement : action impossible (${e instanceof Error ? e.message : 'erreur inconnue'}). Le téléchargement continue en arrière-plan.`,
+        'error',
+      );
+    });
   };
 
   return (
@@ -40,13 +47,14 @@ export function AutoDownloadBanner() {
         {state.phase === 'waiting-network'
           ? state.message
           : state.current
-            ? `${state.phase === 'paused' ? 'En pause' : 'Téléchargement automatique'} : ${state.current}${pct !== null ? ` · ${pct} % (${fmt(state.received)} / ${state.totalApprox ? '≈ ' : ''}${fmt(state.total!)})` : ''}${state.queue.length ? ` · ensuite ${state.queue.length} élément${state.queue.length > 1 ? 's' : ''}` : ''}`
+            ? `${state.phase === 'paused' ? 'En pause' : 'Téléchargement automatique'} : ${state.current}${pct !== null ? ` · ${pct} % (${fmt(Math.min(state.received, state.total!))} / ${state.totalApprox ? '≈ ' : ''}${fmt(state.total!)})` : ''}${state.queue.length ? ` · ensuite ${state.queue.length} élément${state.queue.length > 1 ? 's' : ''}` : ''}`
             : state.message ?? 'Téléchargement automatique…'}
       </span>
       {pct !== null && state.phase !== 'waiting-network' && (
         <span className="dl-progress" role="progressbar"
           aria-label="Progression du téléchargement"
-          aria-valuenow={pct}>
+          aria-valuemin={0} aria-valuemax={100} aria-valuenow={pct}
+          aria-valuetext={`${pct} %`}>
           <span style={{ width: `${pct}%` }} />
         </span>
       )}

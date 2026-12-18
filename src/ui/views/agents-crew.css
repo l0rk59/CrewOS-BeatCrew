@@ -316,13 +316,14 @@
 .cv .slider input[type='range'] { height: 40px; accent-color: var(--accent); cursor: pointer; }
 .cv .bubble summary { min-height: 40px; display: flex; align-items: center; }
 @media (min-width: 1100px) {
-  /* densité pro PC, souris/clavier : cibles 36 px, typo resserrée */
-  .cv .chip { min-height: 36px; padding: 6px 13px; font-size: 0.86rem; }
-  .cv .seg button { min-height: 36px; padding: 6px 12px; }
-  .cv select, .cv .input { min-height: 38px; font-size: 0.92rem; }
-  .cv .btn { min-height: 38px; }
-  .cv .slider input[type='range'] { height: 32px; }
-  .cv .bubble summary { min-height: 32px; }
+  /* densité pro PC, typo resserrée — cibles jamais sous 40 px (ux3 :
+     PC tactile et verdict tactile ≥ 40 ; avant 36/38/32 px) */
+  .cv .chip { min-height: 40px; padding: 6px 13px; font-size: 0.86rem; }
+  .cv .seg button { min-height: 40px; padding: 6px 12px; }
+  .cv select, .cv .input { min-height: 40px; font-size: 0.92rem; }
+  .cv .btn { min-height: 40px; }
+  .cv .slider input[type='range'] { height: 40px; }
+  .cv .bubble summary { min-height: 40px; }
   .cv-prompt { font-size: 0.95rem; }
 }
 
