@@ -127,7 +127,6 @@ export const SUBGENRES: Subgenre[] = [
     genre: 'trap', mood: 'neutre', lane: 'Rap neutre',
     grammar: G({
       tempoBias: -0.35, rolls: 0.8, bassGlide: -0.1, melodyDensity: -0.05,
-      scaleFamily: 'balanced',
       mix: { lufs: -0.5, reverbSize: -0.4, drumDrive: -0.05, bassDrive: -0.1, glue: -0.05 },
     }),
   },
@@ -171,7 +170,7 @@ export const SUBGENRES: Subgenre[] = [
       tempoBias: -0.5, energy: -0.18, complexity: 0.1, swing: 2, rolls: 0.5,
       ghostSnares: -0.05, fills: -0.2, humanize: 0.02, bassGlide: 0.05,
       bassOctaveJumps: -0.15, melodyDensity: -0.3, chordSize: 1,
-      scaleFamily: 'balanced', harmonicRhythm: 0.5,
+      harmonicRhythm: 0.5,
       mix: { lufs: -2, reverbSize: 1.6, delaySteps: 6, sidechain: 0.1, drumDrive: -0.1, bassDrive: -0.15, glue: -0.1 },
     }),
   },
@@ -180,9 +179,8 @@ export const SUBGENRES: Subgenre[] = [
     description: 'Swing MPC, sample soul/jazz découpé, contrebasse qui marche, grain vinyle léger.',
     genre: 'boombap', mood: 'neutre', lane: 'Boom bap soul',
     grammar: G({
-      tempoBias: 0, energy: -0.02, complexity: 0.08, swing: 2, rolls: 1,
+      energy: -0.02, complexity: 0.08, swing: 2, rolls: 1,
       ghostSnares: 0.1, humanize: 0.015, sampling: 0.15,
-      scaleFamily: 'balanced',
       mix: { lufs: -0.5, reverbSize: -0.2, drumDrive: 0.05, lofi: 0.1, glue: 0.05 },
     }),
   },
@@ -243,7 +241,7 @@ export const SUBGENRES: Subgenre[] = [
     id: 'afro-neutre', family: 'afro', label: 'Afro neutre',
     description: 'Groove chaloupé de base, sans couleur forcée.',
     genre: 'afrobeats', mood: 'neutre', lane: 'Afrobeats solaire',
-    grammar: G({ tempoBias: -0.1, melodyDensity: -0.03, scaleFamily: 'balanced', mix: { reverbSize: -0.2, lufs: -0.3 } }),
+    grammar: G({ tempoBias: -0.1, melodyDensity: -0.03, mix: { reverbSize: -0.2, lufs: -0.3 } }),
   },
   {
     id: 'afro-solaire', family: 'afro', label: 'Solaire',
@@ -260,14 +258,14 @@ export const SUBGENRES: Subgenre[] = [
     genre: 'afrobeats', mood: 'romantique', lane: 'Afro-love',
     grammar: G({
       tempoBias: -0.3, energy: -0.1, melodyDensity: -0.05, chordSize: 1,
-      scaleFamily: 'balanced', mix: { lufs: -1, reverbSize: 0.6, delaySteps: 3 },
+      mix: { lufs: -1, reverbSize: 0.6, delaySteps: 3 },
     }),
   },
   {
     id: 'afro-amapiano', family: 'afro', label: 'Amapiano',
     description: 'Log drum qui rebondit, piano jazzy, shakers serrés.',
     genre: 'amapiano', mood: 'neutre', lane: 'Amapiano',
-    grammar: G({ energy: 0.05, bassGlide: 0.08, scaleFamily: 'balanced', mix: { sidechain: 0.05, reverbSize: -0.2 } }),
+    grammar: G({ energy: 0.05, bassGlide: 0.08, mix: { sidechain: 0.05, reverbSize: -0.2 } }),
   },
   {
     id: 'afro-trap', family: 'afro', label: 'Afro-trap',
@@ -285,7 +283,6 @@ export const SUBGENRES: Subgenre[] = [
     grammar: G({
       tempoBias: -0.25, energy: -0.12, complexity: 0.08, bassGlide: -0.08,
       melodyDensity: -0.08, chordSize: 1, harmonicRhythm: 0.5,
-      scaleFamily: 'balanced',
       mix: { lufs: -1.2, reverbSize: 0.8, delaySteps: 3, sidechain: -0.05, glue: -0.05 },
     }),
   },
@@ -294,7 +291,7 @@ export const SUBGENRES: Subgenre[] = [
     id: 'club-neutre', family: 'club', label: 'Club neutre',
     description: 'House de base, kick régulier, sans couleur forcée.',
     genre: 'house', mood: 'neutre', lane: 'House classique',
-    grammar: G({ tempoBias: -0.1, melodyDensity: -0.03, scaleFamily: 'balanced', mix: { reverbSize: -0.2, lufs: -0.3 } }),
+    grammar: G({ tempoBias: -0.1, melodyDensity: -0.03, mix: { reverbSize: -0.2, lufs: -0.3 } }),
   },
   {
     id: 'club-deep', family: 'club', label: 'Deep house',
@@ -302,7 +299,7 @@ export const SUBGENRES: Subgenre[] = [
     genre: 'house', mood: 'planant', lane: 'Deep house',
     grammar: G({
       tempoBias: -0.3, energy: -0.1, chordSize: 1, melodyDensity: -0.08,
-      scaleFamily: 'balanced', mix: { lufs: -1, reverbSize: 0.7, glue: -0.05 },
+      mix: { lufs: -1, reverbSize: 0.7, glue: -0.05 },
     }),
   },
   {
@@ -321,7 +318,7 @@ export const SUBGENRES: Subgenre[] = [
     // relevés, reverb ramenée à une pièce liquid lisible.
     grammar: G({
       energy: -0.02, melodyDensity: 0.14, chordSize: 1, harmonicRhythm: 1,
-      scaleFamily: 'balanced', mix: { lufs: -1, reverbSize: 0.45, bassDrive: -0.1 },
+      mix: { lufs: -1, reverbSize: 0.45, bassDrive: -0.1 },
     }),
   },
   {
@@ -339,8 +336,7 @@ export const SUBGENRES: Subgenre[] = [
     genre: 'jerseyclub', mood: 'neutre', lane: 'Jersey club',
     grammar: G({
       tempoBias: 0.1, energy: 0.08, rolls: 1.15, fills: 0.1,
-      bassGlide: -0.05, melodyDensity: 0.05, scaleFamily: 'balanced',
-      mix: { lufs: 0.3, reverbSize: -0.3, sidechain: 0.05, drumDrive: 0.05 },
+      bassGlide: -0.05, melodyDensity: 0.05,      mix: { lufs: 0.3, reverbSize: -0.3, sidechain: 0.05, drumDrive: 0.05 },
     }),
   },
   // ----------------------------------------------------------- latin
@@ -348,15 +344,14 @@ export const SUBGENRES: Subgenre[] = [
     id: 'latin-neutre', family: 'latin', label: 'Latin neutre',
     description: 'Dembow de base, sans couleur forcée.',
     genre: 'reggaeton', mood: 'neutre', lane: 'Reggaeton romántico',
-    grammar: G({ tempoBias: -0.1, melodyDensity: -0.03, scaleFamily: 'balanced', mix: { reverbSize: -0.2, lufs: -0.3 } }),
+    grammar: G({ tempoBias: -0.1, melodyDensity: -0.03, mix: { reverbSize: -0.2, lufs: -0.3 } }),
   },
   {
     id: 'latin-romantico', family: 'latin', label: 'Romántico',
     description: 'Dembow souple, piano et guitare qui dialoguent.',
     genre: 'reggaeton', mood: 'romantique', lane: 'Reggaeton romántico',
     grammar: G({
-      tempoBias: -0.3, energy: -0.1, chordSize: 1, scaleFamily: 'balanced',
-      mix: { lufs: -1, reverbSize: 0.6, delaySteps: 3 },
+      tempoBias: -0.3, energy: -0.1, chordSize: 1,      mix: { lufs: -1, reverbSize: 0.6, delaySteps: 3 },
     }),
   },
   {
@@ -385,7 +380,6 @@ export const SUBGENRES: Subgenre[] = [
     genre: 'rnb', mood: 'neutre', lane: 'R&B neutre',
     grammar: G({
       tempoBias: -0.15, rolls: 0.85, bassGlide: -0.05, melodyDensity: -0.03,
-      scaleFamily: 'balanced',
       mix: { lufs: -0.5, reverbSize: -0.4, drumDrive: -0.03, bassDrive: -0.05 },
     }),
   },
@@ -396,7 +390,6 @@ export const SUBGENRES: Subgenre[] = [
     grammar: G({
       tempoBias: -0.35, energy: -0.12, complexity: 0.08, rolls: 0.7,
       bassGlide: 0.1, melodyDensity: -0.1, chordSize: 1, harmonicRhythm: 0.5,
-      scaleFamily: 'balanced',
       mix: { lufs: -1.5, reverbSize: 1, delaySteps: 3, drumDrive: -0.05, bassDrive: -0.08 },
     }),
   },
@@ -416,7 +409,6 @@ export const SUBGENRES: Subgenre[] = [
     genre: 'lofi', mood: 'neutre', lane: 'Lo-fi neutre',
     grammar: G({
       tempoBias: -0.1, swing: 1, humanize: 0.01, melodyDensity: -0.03,
-      scaleFamily: 'balanced',
       mix: { lufs: -0.5, reverbSize: -0.3, lofi: -0.05, drumDrive: -0.03 },
     }),
   },
@@ -427,7 +419,6 @@ export const SUBGENRES: Subgenre[] = [
     grammar: G({
       tempoBias: 0.05, energy: -0.05, complexity: 0.12, swing: 2,
       ghostSnares: 0.08, humanize: 0.02, chordSize: 1, sampling: 0.1,
-      scaleFamily: 'balanced',
       mix: { lufs: -0.8, reverbSize: 0.3, lofi: 0.1, glue: 0.05 },
     }),
   },
