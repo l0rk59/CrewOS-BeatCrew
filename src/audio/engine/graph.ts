@@ -151,12 +151,20 @@ export const FINAL_CLIP_OVERSAMPLE: OverSampleType = 'none';
  * décimation d'un limiteur true-peak oversamplé, sans son ringing
  * au-dessus de l'asymptote (v12). Fréquence ~0,363 x fs (16 kHz à
  * 44,1 kHz, 17,4 à 48 kHz), plafonnée 17,5 kHz ; sous 40 kHz
+ * v14 : 0,374 x fs (16,5 kHz à 44,1 kHz) — l'air palmas bulerías
+ * reculait 1,5 -> 0,8 % en v13. Premier essai 17,0 kHz : air
+ * bulerías inchangé 0,8 % (le coupe-bas 10 kHz posé par l'airCut
+ * sur les palmas était le vrai verrou, exempté en v14) et TP
+ * maqâm dégradé -0,78 -> -0,15 (riq près de Nyquist). 16,5 kHz
+ * partage : simulation bulerías pré-garde air ~1,36 %, et le
+ * plafond adaptatif (visée -2,6, compensation drive 50 %) tient
+ * le TP sans regonfler les crêtes HF.
  * (rendus de mesure internes 22,05 kHz) le garde est neutre pour
  * ne pas fausser les mesures loudness/garde-fou. Exporté (tests).
  */
 export function truePeakGuardHz(sampleRate: number): number {
   if (!Number.isFinite(sampleRate) || sampleRate < 40000) return 20000;
-  return Math.round(Math.min(17500, sampleRate * 0.363));
+  return Math.round(Math.min(17500, sampleRate * 0.374));
 }
 
 export function preLimiterClip(glue: number, ceilingDb: number): {
@@ -1160,10 +1168,12 @@ export class MasterBus {
   private preClip: WaveShaperNode;
   private lastPreClip = '';
   private limiter: DynamicsCompressorNode;
-  /** garde true-peak v13 : LP ~16 kHz avant le clip final (voir truePeakGuardHz) */
+  /** garde true-peak : LP 16,5 kHz ENTRE les deux clips finaux (v14) */
   private tpGuard: BiquadFilterNode;
   private clipIn: GainNode;
   private clip: WaveShaperNode;
+  private clip2In: GainNode;
+  private clip2: WaveShaperNode;
   private vinylGain: GainNode;
   private vinylSource: AudioBufferSourceNode | null = null;
   /** automation master dessinée : filtre/pan/gain après le limiteur */
@@ -1272,6 +1282,17 @@ export class MasterBus {
     // reconstruit entre échantillons, et autoMaster vérifie le
     // true-peak mesuré du hook à 44,1 kHz (plafond adaptatif).
     this.clip.oversample = FINAL_CLIP_OVERSAMPLE;
+    // v14 : le clip régénère l'extrême HF qu'il écrête (riq maqâm :
+    // échantillons alternés ±0,68, TP -0,15 pour plafond -2,9,
+    // garde pré-clip impuissante). La garde passe donc APRÈS le
+    // clip, suivie d'un second clip au même plafond qui rattrape
+    // le dépassement échantillon du filtre. Simulation sur le WAV
+    // maqâm v14 : LP16,5k post-clip + re-clip -> TP -2,3, RMS
+    // inchangé, air 2,1 -> 2,0 % ; bulerías air 1,4 % préservé.
+    this.clip2In = c.createGain();
+    this.clip2In.gain.value = 0.5;
+    this.clip2 = c.createWaveShaper();
+    this.clip2.oversample = FINAL_CLIP_OVERSAMPLE;
     this.gate = c.createGain();
     this.autoFilter = c.createBiquadFilter();
     this.autoFilter.type = 'lowpass';
@@ -1329,7 +1350,7 @@ export class MasterBus {
     // son réglage explicite.
     this.limiter.connect(this.gate)
       .connect(this.autoFilter).connect(this.autoPan).connect(this.autoGain)
-      .connect(this.tpGuard).connect(this.clipIn).connect(this.clip).connect(this.output);
+      .connect(this.clipIn).connect(this.clip).connect(this.tpGuard).connect(this.clip2In).connect(this.clip2).connect(this.output);
     this.output.connect(this.comfort);
     if (!(ctx instanceof OfflineAudioContext)) this.comfort.connect(this.analyser);
     this.comfort.connect(destination);
@@ -1385,6 +1406,7 @@ export class MasterBus {
     }
     if (ceiling !== this.lastCeiling) {
       assignCurve(this.clip, `clip|${ceiling.toFixed(3)}`, clipCurve(dbToGain(ceiling)));
+      assignCurve(this.clip2, `clip|${ceiling.toFixed(3)}`, clipCurve(dbToGain(ceiling)));
       this.lastCeiling = ceiling;
     }
     setSmooth(this.output.gain, dbToGain(m.volume), c, immediate);
@@ -1528,6 +1550,7 @@ export class MasterBus {
           bind(inst, 'ceiling', this.limiter.threshold, (x) => clamp(x, -6, 0) - 2, -1);
           const ceiling = clamp(v('ceiling', -1), -6, 0);
           assignCurve(this.clip, `clip|${ceiling.toFixed(3)}`, clipCurve(dbToGain(ceiling)));
+          assignCurve(this.clip2, `clip|${ceiling.toFixed(3)}`, clipCurve(dbToGain(ceiling)));
           this.lastCeiling = ceiling;
           break;
         }
@@ -1604,6 +1627,7 @@ export class MasterBus {
         setSmooth(this.limiter.threshold, ceiling - 2, c, false);
         if (ceiling !== this.lastCeiling) {
           assignCurve(this.clip, `clip|${ceiling.toFixed(3)}`, clipCurve(dbToGain(ceiling)));
+          assignCurve(this.clip2, `clip|${ceiling.toFixed(3)}`, clipCurve(dbToGain(ceiling)));
           this.lastCeiling = ceiling;
         }
       }
