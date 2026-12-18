@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState } from 'react';
-import { UxHead } from './UxHead';
+import { UxHead } from '../StudioHero';
 import { samples, SampleStore } from '../../audio/samples';
 import { encodeWav } from '../../audio/dsp/wav';
 import {
