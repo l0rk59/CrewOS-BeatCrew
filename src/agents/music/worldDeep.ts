@@ -761,9 +761,21 @@ export function applyWorldDeep(
         // v9 : voicing ouvert maqâm/raga — le sommet monte d'une
         // octave (classe et cents intacts), l'énergie tenue quitte
         // le 120-500 pour le 500-2k sans dénaturer le bourdon grave.
+        // v10 (mesuré avant : maqâm morceau 46,4 % en 120-500, raga
+        // 64,4 %, eqLowMid master déjà -4/-4,5) : la racine descend
+        // aussi d'une octave quand elle reste ≥43 — voicing large
+        // type bourdon réel (grave tenu + sommet ouvert, milieu
+        // dégagé), l'énergie quitte l'étage par les deux bouts au
+        // lieu de s'y empiler. Classe/cents intacts, repli clash
+        // ci-dessous inchangé.
         const voicing = droneTradition && !isDrone && baseVoicing.length >= 2
           && baseVoicing[baseVoicing.length - 1]! + 12 <= rootMidi + 19
-          ? [...baseVoicing.slice(0, -1), baseVoicing[baseVoicing.length - 1]! + 12]
+          ? [
+            ...(baseVoicing[0]! - 12 >= 43
+              ? [baseVoicing[0]! - 12] : [baseVoicing[0]!]),
+            ...baseVoicing.slice(1, -1),
+            baseVoicing[baseVoicing.length - 1]! + 12,
+          ]
           : baseVoicing;
         voicing.forEach((p0, vi) => {
           const i = pitches.indexOf(baseVoicing[vi]!);
@@ -795,13 +807,18 @@ export function applyWorldDeep(
         const lo = seq[0]!;
         const hi = seq[seq.length - 1]!;
         const mid = seq[Math.floor(seq.length / 2)]!;
+        // v10 : le Sa d'ouverture descend d'une octave (le tanpura
+        // réel ancre le cycle dans le grave, ~100 Hz, pas dans le
+        // 120-500 où le morceau mesurait 64,4 % de boue) ; sommet
+        // ouvert v9 conservé, vélocité du grave légèrement en retrait.
         const cycleNotes: Array<[number, number, number]> = [
-          [0, lo, 0.42], [0.25, hi + 12 <= rootMidi + 19 ? hi + 12 : hi, 0.36],
+          [0, lo - 12 >= 41 ? lo - 12 : lo, 0.38],
+          [0.25, hi + 12 <= rootMidi + 19 ? hi + 12 : hi, 0.36],
           [0.5, hi, 0.38], [0.75, mid, 0.33],
         ];
         for (const [frac, pitch, vel] of cycleNotes) {
           if (frac > 0 && densityF < 0.3 && frac !== 0.5) continue;
-          const i = pitches.indexOf(pitch > hi ? pitch - 12 : pitch);
+          const i = pitches.indexOf(pitch > hi ? pitch - 12 : pitch < lo ? pitch + 12 : pitch);
           const cents = centsOf(centsList[i] ?? 0);
           chordNotes.push({
             step: cycleStart + frac * cycleSteps,
@@ -858,10 +875,32 @@ export function applyWorldDeep(
       return xs.length ? xs[xs.length >> 1] : rootMidi - 24;
     })();
     const bassShift = !isFlamenco && bassMedian > rootMidi - 12 ? -12 : 0;
+    // v11 (stems mesurés dc26c1f) : la boue maqâm/raga n'est plus
+    // portée par le bourdon (qanun 1,0 %, tanpura 2,4 % de la boue
+    // solo du hook) mais par la BASSE — maqâm 47-59, 82 % de son
+    // énergie en 120-500, 69 % de la boue solo ; raga 44-51, 68 %,
+    // 77 %. Le plafond relatif rootMidi-5 (66/63) laissait les
+    // fondamentales (123-247 Hz) dans l'étage boue. Traditions à
+    // bourdon et amapiano (log drum 39-56, fondamentale documentée
+    // 40-120 Hz, le log possède le sub) : plafond absolu 47
+    // (123 Hz), plancher 35 — la fondamentale vit en corps/sub,
+    // seules les harmoniques touchent le 120-500. Afrobeat et
+    // autres blueprints inchangés (non-régression v10).
+    // Suite v11 (stems base 078c164) : à 47 le compte n'y est
+    // toujours pas — basse mutée maqâm 40-47 = 48 % de son énergie
+    // en 120-500 (harmoniques 2/3 de 164-370 Hz) et 58 % de la
+    // boue solo ; log FM amapiano 36-44 = 96 % en corps 60-120,
+    // 0,1 % en sub (le sub morceau 8,3 % ne vient que du kick).
+    // Plafond 43 (98 Hz), plancher 31 (49 Hz) : les notes 44-47
+    // replient en sub 49-62 Hz, leurs harmoniques 2 retombent en
+    // corps au lieu de la boue, la fondamentale reste dans la
+    // fourchette documentée du log drum (40-120 Hz).
+    const bassCeil = droneTradition || bp.id === 'amapiano' ? 43 : rootMidi - 5;
+    const bassFloor = droneTradition || bp.id === 'amapiano' ? 31 : rootMidi - 29;
     const foldBass = (pitch: number): number => {
       let p = pitch + bassShift;
-      while (p > rootMidi - 5) p -= 12;
-      while (p < rootMidi - 29) p += 12;
+      while (p > bassCeil) p -= 12;
+      while (p < bassFloor) p += 12;
       return p;
     };
     notes[bassTrack.id] = cand.bass
@@ -907,7 +946,15 @@ export function applyWorldDeep(
       const refPitch = bassNotes.length
         ? [...bassNotes].sort((a, b) => a.pitch - b.pitch)[Math.floor(bassNotes.length / 2)].pitch
         : rootMidi - 24;
-      const anchorPitch = refPitch - (((refPitch - rootMidi) % 12) + 12) % 12;
+      // suite v11 : l'ancrage aussi est replié dans le registre
+      // (avant, une médiane basse pouvait poser la tonique sous le
+      // plancher, hors de la fourchette mesurée)
+      const anchorRaw = refPitch - (((refPitch - rootMidi) % 12) + 12) % 12;
+      let anchorPitch = anchorRaw;
+      if (droneTradition || bp.id === 'amapiano') {
+        while (anchorPitch > bassCeil) anchorPitch -= 12;
+        while (anchorPitch < bassFloor) anchorPitch += 12;
+      }
       for (let c = 0; c < patternCycles; c++) {
         const step = c * cycleSteps + firstAccent;
         if (!bassNotes.some((n) => Math.abs(n.step - step) < 0.5)) {
