@@ -237,7 +237,11 @@ describe('décroissances par famille et articulations', () => {
   });
 
   it('tous les modèles : finis, bornés, audibles, rendu raisonnable', () => {
-    const t0 = Date.now();
+    // Temps CPU du processus, pas horloge murale (lot fiab2) : sous
+    // charge parallèle, Date.now() mesure l'ordonnancement des
+    // autres workers, pas le coût de rendu — flaky à 6 118 ms pour
+    // une borne de 6 000. Même borne, grandeur mesurée = le travail.
+    const c0 = process.cpuUsage();
     for (const model of MODELS) {
       const x = renderModelNote(model, 60, 0.66);
       expect(x.length).toBeGreaterThan(SR * 0.3);
@@ -245,7 +249,8 @@ describe('décroissances par famille et articulations', () => {
       expect(rms(x)).toBeGreaterThan(0.004);
       for (let i = 0; i < x.length; i += 997) expect(Number.isFinite(x[i])).toBe(true);
     }
-    expect(Date.now() - t0).toBeLessThan(6000);
+    const cpu = process.cpuUsage(c0);
+    expect((cpu.user + cpu.system) / 1000).toBeLessThan(6000);
   });
 });
 
@@ -362,5 +367,73 @@ describe('realistic : frotté, vents, pincé étendu', () => {
     expect(rms(mute, SR)).toBeLessThan(rms(normal, SR) * 0.6);
     const other = renderPluckedString(57, { seconds: 2, velocity: 0.8, seed: 10 });
     expect(correlation(normal, other)).toBeLessThan(0.999);
+  });
+});
+
+describe('lot inst3 : lames, dynamique de couche, répétitions', () => {
+  it('lames : le fort est nettement plus brillant que le doux (avant ×1,13–1,27)', () => {
+    for (const model of ['marimba', 'kalimba', 'celesta', 'musicbox', 'xylophone'] as const) {
+      const soft = renderModelNote(model, 60, 0, SR, { seed: 42 });
+      const hard = renderModelNote(model, 60, 1, SR, { seed: 42 });
+      expect(centroid(hard, 5, 160), model).toBeGreaterThan(centroid(soft, 5, 160) * 1.18);
+    }
+  });
+
+  it('dynamique de couche homogène entre familles (+2,5 à +6 dB RMS doux→fort)', () => {
+    // avant : +1,5 dB (harpe) à +11,3 dB (qanun) — le fort écrasait
+    // ou ne bougeait pas selon la famille, à vélocité égale
+    for (const model of MODELS) {
+      const soft = renderModelNote(model, 60, 0, SR, { seed: 42 });
+      const hard = renderModelNote(model, 60, 1, SR, { seed: 42 });
+      const db = 20 * Math.log10(rms(hard) / Math.max(1e-9, rms(soft)));
+      expect(db, model).toBeGreaterThan(2.5);
+      expect(db, model).toBeLessThan(6);
+    }
+  });
+
+  it('répétitions modales : autre prise, pas un clone (avant 0,87–0,96)', () => {
+    for (const model of ['epiano', 'bell', 'vibraphone', 'handpan', 'tubular'] as const) {
+      const a = renderModelNote(model, 60, 0.66, SR, { seed: 42 });
+      const b = renderModelNote(model, 60, 0.66, SR, { seed: 43 });
+      expect(correlation(a, b), model).toBeLessThan(0.85);
+      expect(correlation(a, b), model).toBeGreaterThan(0.3);
+    }
+  });
+});
+
+describe('lot inst4 : geste étendu, niveau round-robin stable', () => {
+  // Familles mesurées les plus clones avant (corrélations moyennes
+  // 8 prises 0,76-0,89) : le geste seedé doit les décorréler comme
+  // les lames du lot inst-suite, sans saut de niveau entre prises.
+  it.each(['musicbox', 'mbira', 'saron', 'steelpan', 'celesta', 'glockenspiel', 'epiano', 'wurli'] as const)(
+    '%s : répétitions décorrélées, RMS stable',
+    (model) => {
+      const takes = [0, 1, 2, 3, 4, 5, 6, 7].map((v) =>
+        renderModelNote(model, 60, 0.66, SR, { variant: v }));
+      let sum = 0;
+      let n = 0;
+      for (let i = 0; i < 8; i++) {
+        for (let j = i + 1; j < 8; j++) { sum += correlation(takes[i], takes[j]); n++; }
+      }
+      expect(sum / n).toBeLessThan(0.65);
+      const levels = takes.map((t) => rms(t));
+      expect(Math.max(...levels) / Math.min(...levels)).toBeLessThan(1.35);
+    },
+  );
+
+  it('cordes pincées : le round-robin ne saute plus en volume (×1,5-1,7 avant)', () => {
+    for (const model of ['guitar', 'kora', 'oud', 'qanun'] as const) {
+      const levels = [0, 1, 2, 3, 4, 5, 6, 7].map((v) =>
+        rms(renderModelNote(model, 60, 0.66, SR, { variant: v })));
+      expect(Math.max(...levels) / Math.min(...levels)).toBeLessThan(1.3);
+    }
+  });
+
+  it('vibraphone : moteur seedé, les prises ne partagent pas le trémolo', () => {
+    const takes = [0, 1, 2, 3].map((v) =>
+      renderModelNote('vibraphone', 60, 0.66, SR, { variant: v }));
+    let sum = 0;
+    for (let i = 0; i < 3; i++) sum += correlation(takes[i], takes[i + 1]);
+    expect(sum / 3).toBeLessThan(0.65);
   });
 });
