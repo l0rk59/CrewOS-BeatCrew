@@ -17,6 +17,7 @@
 // moteur de voix peut brancher sans changer les appelants actuels.
 
 import type { Timbre } from '../../core/types';
+import { hash32 } from '../../core/util';
 
 export type { Timbre };
 
@@ -250,10 +251,7 @@ export function timbreWaveform(
   const imag = new Float32Array(amps.length);
   let h = (options.seed ?? 0) >>> 0;
   if (!h) {
-    h = 2166136261;
-    const key = `${timbre}|${Math.round(hz)}`;
-    for (let i = 0; i < key.length; i++) { h ^= key.charCodeAt(i); h = Math.imul(h, 16777619); }
-    h >>>= 0;
+    h = hash32(`${timbre}|${Math.round(hz)}`);
   }
   const coherent = timbre === 'strings' || timbre === 'cello' || timbre === 'brass'
     || timbre === 'sax' || timbre === 'accordion' || timbre === 'harmonica';

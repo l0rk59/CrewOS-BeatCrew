@@ -17,6 +17,7 @@
 
 import type { AudioData } from '../../core/types';
 import { fft } from './analysis';
+import { hash32 } from '../../core/util';
 
 const N = 8192;
 const HOP = N / 2;
@@ -34,9 +35,7 @@ export const WATERMARK_THRESHOLD = 6;
 function pattern(key: string, sampleRate: number): { lo: number; signs: Int8Array } {
   const lo = Math.max(1, Math.round((LO_HZ * N) / sampleRate));
   const hi = Math.min(N / 2 - 1, Math.round((HI_HZ * N) / sampleRate));
-  let h = 2166136261;
-  for (let i = 0; i < key.length; i++) h = Math.imul(h ^ key.charCodeAt(i), 16777619) >>> 0;
-  let s = h || 1;
+  let s = hash32(key) || 1;
   const signs = new Int8Array(hi - lo + 1);
   for (let k = 0; k < signs.length; k++) {
     // xorshift32

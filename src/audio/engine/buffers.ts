@@ -5,6 +5,7 @@ import { renderBowedString, renderWind, type WindKind } from '../dsp/realistic';
 import { samples, type SampleStore } from '../samples';
 import { banks } from '../banks';
 import { LruCache } from '../../core/lru';
+import { hash32 } from '../../core/util';
 
 /** Notes of the modelled instruments, rendered once and shared by every context. */
 // Bornés en LRU (audit P4) : mêmes plafonds qu'avant (500/600), mais une
@@ -25,14 +26,30 @@ const modelData = new LruCache<string, Float32Array>({
  * début retrouve exactement la même séquence (déterminisme projet).
  */
 export const MODEL_VARIANTS = 4;
+/**
+ * Prises par famille (lot inst-suite) : les lames/lamelles courtes et
+ * bon marché à rendre (2,8-6,3 ms/note mesurées, contre ~35 ms pour
+ * le piano) existent en 8 prises — ce sont aussi les plus répétées
+ * en arpège et historiquement les plus « clones » (corrélations
+ * > 0,91 avant geste seedé). Le warm rend les prises 0 d'abord puis
+ * complète en tranches budgétées : le pool élargi ne retarde pas le
+ * premier temps.
+ */
+const MODEL_VARIANTS_BY_MODEL: Partial<Record<InstrumentModel, number>> = {
+  marimba: 8, kalimba: 8, xylophone: 8, balafon: 8,
+  // lot inst4 : familles courtes/bon marché dont le geste seedé vient
+  // d'être étendu — 8 prises comme les lames (warm budgété, prises 0
+  // d'abord). Les longues (gender/handpan/tubular/vibraphone) restent
+  // à 4 : mémoire du pool avant tout.
+  musicbox: 8, mbira: 8, saron: 8, glockenspiel: 8, celesta: 8, steelpan: 8,
+};
+export function modelVariants(model: InstrumentModel): number {
+  return MODEL_VARIANTS_BY_MODEL[model] ?? MODEL_VARIANTS;
+}
 /** Prises par note soutenue (cordes/vents) : notes longues, pool de 2. */
 export const SUSTAINED_VARIANTS = 2;
 
-export function hashKey(key: string): number {
-  let h = 2166136261;
-  for (let i = 0; i < key.length; i++) { h ^= key.charCodeAt(i); h = Math.imul(h, 16777619); }
-  return h >>> 0;
-}
+export const hashKey = hash32;
 
 /** Graine de la prise `variant` d'une note modélisée (clé de cache incluse). */
 export function modelSeed(model: InstrumentModel, root: number, layer: number, variant: number): number {
@@ -102,7 +119,10 @@ export function sustainedSamples(timbre: Timbre, root: number, layer: number, se
   const raw = kind === 'bowed'
     ? renderBowedString(root, {
       seconds, velocity: layer, seed, vibrato: 0.75,
-      bowPressure: 0.42 + layer * 0.32, body: timbre === 'cello' ? 0.75 : 0.55,
+      // pression d'archet recalée (lot inst3) : à 0,53 en doux le modèle
+      // ne verrouillait pas Helmholtz (bruit inter-harmonique -5..-11 dB
+      // selon graine) ; Schelleng : doux = moins de pression
+      bowPressure: 0.28 + layer * 0.38, body: timbre === 'cello' ? 0.75 : 0.55,
     })
     : renderWind(root, kind, {
       seconds, velocity: timbre === 'horn' ? layer * 0.72 : layer, seed, vibrato: 0.65,
@@ -119,19 +139,25 @@ export function sustainedSamples(timbre: Timbre, root: number, layer: number, se
     const a = i / fade;
     data[le - fade + i] = data[le - fade + i] * (1 - a) + data[ls + i] * a;
   }
-  d = { data, loopStart: (ls + fade) / MODEL_SR, loopEnd };
+  // mémoire (lot inst2) : la lecture boucle sur [loopStart, loopEnd] et
+  // ne joue jamais au-delà — on ne garde pas la queue 3,2→4,2 s dans le
+  // cache ni dans l'AudioBuffer (×2 copies). Audio identique au bit près
+  // sur la zone jouée, -25 % de RAM par prise soutenue.
+  d = { data: data.slice(0, le), loopStart: (ls + fade) / MODEL_SR, loopEnd };
   sustainedData.set(key, d);
   return d;
 }
 
-/**
- * Renders ahead every note the project's modelled/sustained instruments
- * will need, toutes prises round-robin comprises (sinon la 2e répétition
- * paierait ~50 ms de rendu dans la fenêtre d'avance). Returns how many
- * buffers were rendered.
- */
-export function warmInstruments(project: Project): number {
-  let n = 0;
+interface WarmJob {
+  key: string;
+  /** 0 = première prise (indispensable avant le premier temps), puis round-robin */
+  priority: number;
+  cached: () => boolean;
+  render: () => void;
+}
+
+function warmPlan(project: Project): WarmJob[] {
+  const jobs: WarmJob[] = [];
   const seen = new Set<string>();
   for (const t of project.tracks) {
     if (t.kind !== 'synth' || !t.synth) continue;
@@ -144,13 +170,16 @@ export function warmInstruments(project: Project): number {
         const root = modelRoot(note.pitch);
         if (model) {
           const layer = modelLayer(note.vel);
-          for (let v = 0; v < MODEL_VARIANTS; v++) {
+          for (let v = 0; v < modelVariants(model); v++) {
             const seed = modelSeed(model, root, layer, v);
             const key = modelKey(model, root, layer, seed);
             if (seen.has(key)) continue;
             seen.add(key);
-            if (!modelData.has(key)) n++;
-            modelSamples(model, root, layer, seed);
+            jobs.push({
+              key, priority: v,
+              cached: () => modelData.has(key),
+              render: () => { modelSamples(model, root, layer, seed); },
+            });
           }
         }
         if (timbre) {
@@ -160,12 +189,52 @@ export function warmInstruments(project: Project): number {
             const key = `sus|${timbre}|${root}|${layer}|${seed}`;
             if (seen.has(key)) continue;
             seen.add(key);
-            if (!sustainedData.has(key.slice(4))) n++;
-            sustainedSamples(timbre, root, layer, seed);
+            jobs.push({
+              key, priority: v,
+              cached: () => sustainedData.has(key.slice(4)),
+              render: () => { sustainedSamples(timbre, root, layer, seed); },
+            });
           }
         }
       }
     }
+  }
+  // premières prises d'abord (ordre d'apparition conservé à priorité égale)
+  return jobs.sort((a, b) => a.priority - b.priority);
+}
+
+/** Combien de buffers du projet ne sont pas encore rendus. */
+export function warmRemaining(project: Project): number {
+  return warmPlan(project).filter((j) => !j.cached()).length;
+}
+
+/**
+ * Renders ahead every note the project's modelled/sustained instruments
+ * will need, toutes prises round-robin comprises (sinon la 2e répétition
+ * paierait le rendu dans la fenêtre d'avance). Returns how many buffers
+ * were rendered.
+ *
+ * Coût rendu/thermique (lot inst2) : avant, tout le pool (notes × couches
+ * × 4 prises, soutenus 4,2 s) était rendu en un bloc synchrone avant le
+ * premier temps — pic CPU/chaleur et démarrage lent sur téléphone.
+ * Maintenant : priorité aux premières prises, budget temps optionnel ;
+ * le moteur rend l'essentiel avant de jouer puis complète le round-robin
+ * en tranches idle pendant la lecture. L'export garde le warm complet
+ * (déterminisme). Une prise pas encore chaude se rend à la demande dans
+ * le scheduler, comme avant : rien ne se perd, ça se répartit.
+ */
+export function warmInstruments(
+  project: Project,
+  budgetMs = Number.POSITIVE_INFINITY,
+  maxPriority = Number.POSITIVE_INFINITY,
+): number {
+  const deadline = performance.now() + budgetMs;
+  let n = 0;
+  for (const job of warmPlan(project)) {
+    if (job.priority > maxPriority || job.cached()) continue;
+    if (n > 0 && performance.now() >= deadline) break;
+    job.render();
+    n++;
   }
   return n;
 }

@@ -260,7 +260,12 @@ export function renderBowedString(midi: number, options: BowedStringOptions = {}
   const period = sr / freq;
   const out = new Float32Array(Math.round(sr * seconds));
   const rand = seededRandom(options.seed ?? (midi * 40503 + 17));
-  const size = Math.ceil(period) + 8;
+  // ligne à retard puissance de deux : masque au lieu de modulo par
+  // échantillon (coût rendu lot inst2, valeurs identiques : le délai
+  // reste < size, seul le tampon grandit)
+  let size = 16;
+  while (size < Math.ceil(period) + 8) size <<= 1;
+  const mask = size - 1;
   const nut = new Float32Array(size);
   const bridge = new Float32Array(size);
   for (let i = 0; i < size; i++) { nut[i] = (rand() * 2 - 1) * 0.002; bridge[i] = (rand() * 2 - 1) * 0.002; }
@@ -269,8 +274,8 @@ export function renderBowedString(midi: number, options: BowedStringOptions = {}
     const pos = write - delay;
     const i0 = Math.floor(pos);
     const fr = pos - i0;
-    const a = line[((i0 % size) + size) % size];
-    const b = line[(((i0 + 1) % size) + size) % size];
+    const a = line[i0 & mask];
+    const b = line[(i0 + 1) & mask];
     return a + (b - a) * fr;
   };
   const bowVelBase = 0.22 + velocity * 0.85;
@@ -278,22 +283,53 @@ export function renderBowedString(midi: number, options: BowedStringOptions = {}
   const releaseStart = Math.max(attack, seconds - (options.articulation === 'staccato' ? 0.35 : 0.18));
   let bridgeLp = 0;
   let outLp = 0;
+  let outLp2 = 0;
   let noiseLp = 0;
-  let noiseHp: number;
+  let noiseLp2 = 0;
   const vibPhase = rand() * Math.PI * 2;
+  // paramètres lents (enveloppe, vibrato 5,35 Hz) recalculés par bloc de
+  // 32 échantillons (0,7 ms) au lieu de sin/pow/exp par échantillon :
+  // écart de hauteur < 0,05 cent, coût rendu divisé (lot inst2)
+  let env = 0;
+  let bowVel = 0;
+  let fMax = 0;
+  let nutDelay = period * (1 - beta);
+  let bridgeDelay = period * beta;
+  let scratch = 1.6;
+  // rayonnement 2 pôles : le signal au chevalet est quasi dent de scie
+  // jusqu'à Nyquist ; la caisse rayonne surtout sous ~4 kHz (bridge
+  // hill ~2,7 kHz puis chute). Un seul pôle laissait le centroïde à
+  // 5,5-6,3 kHz et le doux plus brillant que le fort (mesuré lot inst2 :
+  // 6050 doux > 5413 fort avant, 5524 > 5338 après le 1er correctif).
+  // lot inst3, mesuré : centroïde sustain 2852 Hz en doux vs 2868 en
+  // fort (insensible à la vélocité) et bruit inter-harmonique à
+  // -6,7 dB en doux (plus de bruit que d'harmoniques : le modèle ne
+  // verrouillait pas Helmholtz, crunch d'archet lent trop appuyé —
+  // diagramme de Schelleng : à basse vitesse d'archet, la force max
+  // avant crunch chute). Rayonnement plus fermé en doux, colophane
+  // ∝ vitesse au carré, fMax recalé ci-dessous.
+  const radCoef = 0.14 + velocity * 0.34;
+  const rosinGain = (0.004 + pressure * 0.02) * (0.12 + velocity * velocity * 0.88);
   for (let n = 0; n < out.length; n++) {
-    const t = n / sr;
-    // enveloppe d'archet : capture de Helmholtz progressive, relâchement
-    let env = Math.min(1, t / attack);
-    env = env * env * (3 - 2 * env);
-    if (t > releaseStart) env *= Math.exp(-(t - releaseStart) / 0.09);
-    const bowVel = bowVelBase * env;
-    // vibrato retardé : modulation des délais (hauteur), pas un LFO d'amp
-    const vibRamp = clamp((t - 0.32) / 0.45, 0, 1);
-    const cents = vibratoAmt * 24 * vibRamp * Math.sin(2 * Math.PI * 5.35 * t + vibPhase);
-    const scale = Math.pow(2, -cents / 1200);
-    const nutDelay = Math.max(2, period * (1 - beta) * scale);
-    const bridgeDelay = Math.max(1.5, period * beta * scale);
+    if ((n & 31) === 0) {
+      const t = n / sr;
+      // enveloppe d'archet : capture de Helmholtz progressive, relâchement
+      env = Math.min(1, t / attack);
+      env = env * env * (3 - 2 * env);
+      if (t > releaseStart) env *= Math.exp(-(t - releaseStart) / 0.09);
+      bowVel = bowVelBase * env;
+      // Schelleng : force d'archet admissible ∝ vitesse d'archet ;
+      // à pression égale, le doux doit appuyer moins, sinon
+      // glissements multiples = bruit (mesuré -6,7 dB inter-harm.)
+      fMax = (0.25 + pressure * 1.5) * (0.55 + velocity * 0.45) * Math.max(0.02, env);
+      scratch = t < attack * 1.6 ? 1.6 : 1;
+      // vibrato retardé : modulation des délais (hauteur), pas un LFO d'amp
+      const vibRamp = clamp((t - 0.32) / 0.45, 0, 1);
+      const cents = vibratoAmt * 24 * vibRamp * Math.sin(2 * Math.PI * 5.35 * t + vibPhase);
+      const scale = Math.pow(2, -cents / 1200);
+      nutDelay = Math.max(2, period * (1 - beta) * scale);
+      bridgeDelay = Math.max(1.5, period * beta * scale);
+    }
     const nutOut = read(nut, nutDelay);
     const bridgeOutRaw = read(bridge, bridgeDelay);
     // pertes au chevalet : réflexion inversée + passe-bas (corps qui boit)
@@ -303,26 +339,32 @@ export function renderBowedString(midi: number, options: BowedStringOptions = {}
     // friction stick-slip : résolution implicite approchée (3 itérations)
     // v_corde(point d'archet) = ondes entrantes + force de friction
     const incoming = nutRefl + bridgeOut;
-    const fMax = (0.25 + pressure * 1.5) * Math.max(0.02, env);
     let force = 0;
     let dv = bowVel - incoming;
+    // 3 itérations nécessaires (lot inst3, mesuré : à 2, le bruit
+    // inter-harmonique remonte à -2,5 dB en pression forte)
     for (let it = 0; it < 3; it++) {
       dv = bowVel - (incoming + force);
-      force = fMax * Math.tanh(dv / 0.07) * Math.exp(-0.45 * (dv / 0.4) ** 2);
+      // exp rationnelle : la courbe de friction
+      // bouge de < 1 % près du stick, le coût par échantillon chute
+      const q = (dv / 0.4) ** 2;
+      force = fMax * Math.tanh(dv / 0.07) / (1 + 0.45 * q + 0.101 * q * q + 0.015 * q * q * q);
     }
     const toNut = bridgeOut + force * 0.5;
     const toBridge = nutRefl + force * 0.5;
-    nut[write % size] = clamp(toNut, -2.5, 2.5);
-    bridge[write % size] = clamp(toBridge, -2.5, 2.5);
+    nut[write & mask] = clamp(toNut, -2.5, 2.5);
+    bridge[write & mask] = clamp(toBridge, -2.5, 2.5);
     write++;
-    // bruit de colophane : fort pendant le glissement et la capture
+    // bruit de colophane : bande limitée (avant : différence = souffle
+    // aigu constant qui rendait le doux plus brillant que le fort),
+    // proportionnel à la vitesse d'archet, fort pendant le glissement
     const slip = clamp(Math.abs(dv) * 1.6, 0, 1);
-    const scratch = t < attack * 1.6 ? 1.6 : 1;
     const noise = rand() * 2 - 1;
     noiseLp += 0.24 * (noise - noiseLp);
-    noiseHp = noise - noiseLp;
-    outLp += 0.55 * (bridgeOutRaw - outLp);
-    out[n] = outLp * 1.15 + noiseHp * (0.005 + pressure * 0.026) * slip * scratch * env;
+    noiseLp2 += 0.035 * (noise - noiseLp2);
+    outLp += radCoef * (bridgeOutRaw - outLp);
+    outLp2 += radCoef * (outLp - outLp2);
+    out[n] = outLp2 * 1.5 + (noiseLp - noiseLp2) * rosinGain * slip * scratch * env;
   }
   if (bodyAmt > 0.01) {
     // caisse : modes d'air/bois + bridge hill ~2,7 kHz
@@ -373,42 +415,62 @@ export function renderWind(midi: number, kind: WindKind, options: WindOptions = 
   const rand = seededRandom(options.seed ?? (midi * 65599 + kind.length * 131));
   // longueur du tuyau : clarinette fermée-ouverte = demi-période inversée
   const boreLen = kind === 'clarinet' ? period / 2 : period;
-  const size = Math.ceil(period) + 8;
+  let size = 16;
+  while (size < Math.ceil(period) + 8) size <<= 1;
+  const mask = size - 1;
   const bore = new Float32Array(size);
   let write = 0;
   const read = (delay: number) => {
     const pos = write - delay;
     const i0 = Math.floor(pos);
     const fr = pos - i0;
-    const a = bore[((i0 % size) + size) % size];
-    const b = bore[(((i0 + 1) % size) + size) % size];
+    const a = bore[i0 & mask];
+    const b = bore[(i0 + 1) & mask];
     return a + (b - a) * fr;
   };
   const attack = options.articulation === 'staccato' ? 0.025 : 0.04 + (1 - velocity) * 0.06;
   const releaseStart = Math.max(attack, seconds - (options.articulation === 'staccato' ? 0.3 : 0.16));
   let reflLp = 0;
   let breathLp = 0;
+  let breathLp2 = 0;
   let radLp = 0;
   let phase = rand() * Math.PI * 2;
   const vibPhase = rand() * Math.PI * 2;
   // micro-jitter cycle à cycle (pression humaine, seedé)
   let jitter = 1;
   let jitterTarget = 1;
+  // souffle : il croît plus vite que le ton quand on pousse, et il est
+  // bande-limitée. Avant : bruit aigu ∝ env seul — flûte douce centroïde
+  // 3650 Hz contre 2406 en fort, clarinette/sax/cuivre inversés aussi
+  // (mesuré lot inst2) : le doux sonnait en souffle, le fort en ton.
+  const breathGain = breathAmt * (kind === 'flute' ? 0.11 : 0.04) * Math.pow(velocity, 1.35);
+  // paramètres lents par bloc de 32 (enveloppe, vibrato, pose de hauteur)
+  let env = 0;
+  let pressure = 0;
+  let delay = boreLen * 0.972;
+  let phaseInc = (2 * Math.PI * freq) / sr;
+  let clarK = 1.1;
+  const clarOff = 0.1 * velocity;
   for (let n = 0; n < out.length; n++) {
-    const t = n / sr;
-    let env = Math.min(1, t / attack);
-    env = env * env * (3 - 2 * env);
-    // coup de langue : surpression brève à l'attaque
-    const tongue = 1 + 0.35 * Math.exp(-t / 0.035) * (options.articulation === 'legato' ? 0.3 : 1);
-    if (t > releaseStart) env *= Math.exp(-(t - releaseStart) / 0.07);
-    if (n % 256 === 0) jitterTarget = 1 + (rand() * 2 - 1) * 0.035;
-    jitter += 0.004 * (jitterTarget - jitter);
-    const vibRamp = clamp((t - 0.3) / 0.4, 0, 1);
-    const vib = 1 + vibratoAmt * 0.028 * vibRamp * Math.sin(2 * Math.PI * 5.1 * t + vibPhase);
-    const pressure = (0.3 + velocity * 0.85) * env * tongue * vib * jitter;
-    // hauteur qui se pose : quelques cents de dérive à l'attaque
-    const settleCents = 9 * Math.exp(-t / 0.06) + vibratoAmt * 13 * vibRamp * Math.sin(2 * Math.PI * 5.1 * t + vibPhase);
-    const delay = Math.max(2, boreLen * 0.972 * Math.pow(2, -settleCents / 1200));
+    if ((n & 31) === 0) {
+      const t = n / sr;
+      env = Math.min(1, t / attack);
+      env = env * env * (3 - 2 * env);
+      // coup de langue : surpression brève à l'attaque
+      const tongue = 1 + 0.35 * Math.exp(-t / 0.035) * (options.articulation === 'legato' ? 0.3 : 1);
+      if (t > releaseStart) env *= Math.exp(-(t - releaseStart) / 0.07);
+      if ((n & 255) === 0) jitterTarget = 1 + (rand() * 2 - 1) * 0.035;
+      jitter += 0.128 * (jitterTarget - jitter);
+      const vibRamp = clamp((t - 0.3) / 0.4, 0, 1);
+      const vibSin = Math.sin(2 * Math.PI * 5.1 * t + vibPhase);
+      const vib = 1 + vibratoAmt * 0.028 * vibRamp * vibSin;
+      pressure = (0.3 + velocity * 0.85) * env * tongue * vib * jitter;
+      // hauteur qui se pose : quelques cents de dérive à l'attaque
+      const settleCents = 9 * Math.exp(-t / 0.06) + vibratoAmt * 13 * vibRamp * vibSin;
+      delay = Math.max(2, boreLen * 0.972 * Math.pow(2, -settleCents / 1200));
+      phaseInc = (2 * Math.PI * freq * Math.pow(2, settleCents / 1200)) / sr;
+      clarK = 1.1 + velocity * 2.4 * env;
+    }
     const boreOut = read(delay);
     // réflexion au pavillon : les aigus rayonnent (sortent), les graves reviennent
     reflLp += (kind === 'brass' ? 0.42 : 0.3) * (boreOut - reflLp);
@@ -416,20 +478,19 @@ export function renderWind(midi: number, kind: WindKind, options: WindOptions = 
     // souffle : bruit injecté dans le tuyau, donc coloré par ses modes
     const noise = rand() * 2 - 1;
     breathLp += 0.18 * (noise - breathLp);
-    const breathNoise = (noise - breathLp) * breathAmt * (kind === 'flute' ? 0.16 : 0.055) * env;
+    breathLp2 += 0.03 * (noise - breathLp2);
+    const breathNoise = (breathLp - breathLp2) * breathGain * env;
     // Excitateur forcé + tuyau résonant : l'auto-oscillation anche/jet
     // pure saute de mode ou sature en DC aux extrêmes de vélocité en
     // rendu déterministe (mesuré) ; ici la forme d'onde de l'excitateur
     // (anche, jet, lèvres) nourrit le peigne modal du tuyau, qui impose
     // ses résonances, et le souffle traverse le tuyau comme le vrai.
-    phase += (2 * Math.PI * freq * Math.pow(2, settleCents / 1200)) / sr;
+    phase += phaseInc;
     const sin = Math.sin(phase);
     let exciter: number;
     if (kind === 'clarinet') {
       // anche sur tuyau fermé : quasi-carré doux, paires en fort
-      const k = 1.1 + velocity * 2.4 * env;
-      const off = 0.1 * velocity;
-      exciter = (Math.tanh(k * (sin + off)) - Math.tanh(k * off)) / Math.tanh(k);
+      exciter = (Math.tanh(clarK * (sin + clarOff)) - Math.tanh(clarK * clarOff)) / Math.tanh(clarK);
     } else if (kind === 'sax') {
       // anche conique : dent de scie adoucie, buzz d'anche
       const frac = (phase / (2 * Math.PI)) % 1;
@@ -446,11 +507,13 @@ export function renderWind(midi: number, kind: WindKind, options: WindOptions = 
     }
     const feedback = kind === 'clarinet' ? reflected * 0.7 : -reflected * (kind === 'brass' ? 0.86 - velocity * 0.3 : 0.84);
     const boreIn = feedback + exciter * pressure * 0.55 + breathNoise;
-    bore[write % size] = clamp(boreIn, -2.5, 2.5);
+    bore[write & mask] = clamp(boreIn, -2.5, 2.5);
     write++;
     // rayonnement : ce qui sort au pavillon (passe-bas de pavillon :
     // l'onde dans le tuyau est plus carrée que le son rayonné)
-    const radCoef = kind === 'clarinet' ? 0.16 : kind === 'sax' ? 0.42 : kind === 'brass' ? 0.3 + velocity * 0.45 : 0.52;
+    // rayonnement qui s'ouvre avec la dynamique (doux plus sombre)
+    const radCoef = (kind === 'clarinet' ? 0.16 : kind === 'sax' ? 0.42 : kind === 'brass' ? 0.3 + velocity * 0.45 : 0.52)
+      * (kind === 'brass' ? 1 : 0.55 + velocity * 0.45);
     radLp += radCoef * (boreOut - radLp);
     out[n] = radLp * 1.05 - reflected * 0.18 + breathNoise * 0.5;
   }
