@@ -1,0 +1,1082 @@
+// Mémoire épisodique + profil explicite de Lorenzo (lot cerveau).
+//
+// Ce que le goût (agents/taste.ts, lot libre2) ne porte pas : la trace
+// DÉCISION → RÉSULTAT de chaque prise (hypothèse choisie, prédiction
+// annoncée avant écoute, verdict réel ensuite), le profil explicite
+// corrigeable (préférences déclarées, exclusions, habitudes) et la
+// calibration des prédictions du cerveau contre les verdicts réels.
+// Le goût reste maître des pondérations par caractéristiques ; cette
+// mémoire-ci alimente la délibération (brain-deliberation.ts), la
+// discussion Qwen (contexte borné) et l'anticipation, par interfaces.
+//
+// Architecture inspirée de la recherche agents (voir
+// docs/CERVEAU-QI-MUSICAL.md) : flux de mémoire avec récupération
+// pertinence + récence + importance et réflexion synthétisée
+// (Generative Agents, Park et al. 2023), réflexions verbales stockées
+// en mémoire épisodique pour les essais suivants (Reflexion, Shinn et
+// al. 2023), contexte de travail borné paginé depuis un stock externe
+// (MemGPT, Packer et al. 2023). Implémentation 100 % locale et
+// déterministe : aucun modèle n'est requis pour se souvenir.
+
+import { round3 } from '../core/util';
+import { correctionLeans } from '../agents/taste';
+
+export interface EpisodeFeatures {
+  genre?: string;
+  mood?: string;
+  bpm?: number;
+  energy?: number;
+  complexity?: number;
+  /** attaques/mesure mesurées sur les notes (candidateFeatures) :
+   * c'est souvent la seule différence réelle d'un challenger A/B
+   * refait à énergie/complexité de brief identiques */
+  density?: number;
+  /** sources du mélange libre / étiquettes internes, jamais imposées */
+  sources?: string[];
+  structure?: 'loop' | 'song';
+}
+
+export interface BrainEpisode {
+  id: string;
+  at: number;
+  kind: 'decision' | 'verdict' | 'correction' | 'anticipation' | 'chat';
+  /** projet concerné (clé de résolution décision → verdict) */
+  projectId?: string;
+  /** décision/hypothèse retenue, en français lisible par Lorenzo */
+  decision: string;
+  features: EpisodeFeatures;
+  /** prédiction annoncée AVANT le résultat (calibration honnête) ;
+   * at = instant d'annonce : une prédiction postérieure au verdict
+   * (import/clock) est exclue de la calibration, jamais comptée */
+  predicted?: { keepProb: number; reviewMean?: number; confidence: number; at?: number };
+  /** snapshot de délibération (hypothèse retenue + votes) : permet
+   * d'apprendre la fiabilité des rôles sur les verdicts réels,
+   * borné et sans le texte des arguments (poids bundle/stockage) */
+  deliberation?: {
+    chosen: string;
+    votes: Array<{ agent: string; hypothesisId: string; score: number; criterion?: string }>;
+  };
+  outcome?: {
+    liked?: boolean;
+    reviewMean?: number;
+    veto?: boolean;
+    at: number;
+    note?: string;
+  };
+  /** leçon dérivée du résultat, réutilisée par la délibération */
+  lesson?: string;
+  /** retouche directionnelle de Lorenzo (« plus simple » = -complexité) :
+   * signal de goût borné, jamais un verdict garder/jeter inventé */
+  correction?: { energy: number; complexity: number };
+  importance: number; // 0..1
+}
+
+export interface ExplicitPreference {
+  id: string;
+  label: string;
+  /** -1 (éviter) .. +1 (chercher), 0 = neutralisé par correction */
+  polarity: number;
+  strength: number; // 0..1
+  source: 'declaree' | 'inferee' | 'seed';
+  updatedAt: number;
+}
+
+export interface BrainMemoryState {
+  version: 1;
+  episodes: BrainEpisode[];
+  /** consolidation : agrégats de calibration des épisodes oubliés au
+   * plafond (bins prédiction), pour que l'oubli ne réécrive pas
+   * l'historique de calibration. La recalibration, elle, ne lit que
+   * le vivant récent (dérive du goût). */
+  archive?: {
+    n: number; brierSum: number; logLossSum: number;
+    bins: Array<{ p: number; y: number; n: number }>;
+  };
+  preferences: ExplicitPreference[];
+  /** exclusions déclarées (« plus jamais de cloches »…) — corrigeables */
+  exclusions: string[];
+  habits: {
+    sessions: number;
+    keeps: number;
+    discards: number;
+    corrections: Record<string, number>;
+    /** heure locale des verdicts (0..23), compte borné */
+    verdictHours: number[];
+  };
+}
+
+export const BRAIN_MEMORY_KEY = 'beatcrew.brain-memory.v1';
+const MAX_EPISODES = 400;
+const MAX_PREFERENCES = 64;
+const MAX_EXCLUSIONS = 32;
+
+export function emptyBrainMemory(): BrainMemoryState {
+  return {
+    version: 1, episodes: [], preferences: [], exclusions: [],
+    habits: { sessions: 0, keeps: 0, discards: 0, corrections: {}, verdictHours: new Array(24).fill(0) },
+  };
+}
+
+const num = (v: unknown, fallback: number, lo: number, hi: number): number =>
+  typeof v === 'number' && Number.isFinite(v) ? Math.max(lo, Math.min(hi, v)) : fallback;
+const str = (v: unknown, max: number): string =>
+  // eslint-disable-next-line no-control-regex -- frontière d'import
+  typeof v === 'string' ? v.replace(/[\u0000-\u001f\u007f]/g, ' ').trim().slice(0, max) : '';
+const rec = (v: unknown): Record<string, unknown> | null =>
+  typeof v === 'object' && v !== null && !Array.isArray(v) ? v as Record<string, unknown> : null;
+/** Champ optionnel : présent seulement si la valeur nettoyée est non vide. */
+const opt = <K extends string, V>(k: K, v: V): Partial<Record<K, V>> =>
+  (v ? { [k]: v } as Record<K, V> : {});
+
+/** Frontière de confiance : mémoire relue du stockage/import, tout est borné. */
+export function normalizeBrainMemoryState(raw: unknown): BrainMemoryState {
+  const base = emptyBrainMemory();
+  const r = rec(raw);
+  if (!r) return base;
+  const episodes: BrainEpisode[] = [];
+  if (Array.isArray(r.episodes)) {
+    for (const item of r.episodes.slice(-MAX_EPISODES)) {
+      const e = rec(item);
+      if (!e || !str(e.id, 80) || !str(e.decision, 400)) continue;
+      const f = rec(e.features) ?? {};
+      const p = rec(e.predicted);
+      const o = rec(e.outcome);
+      episodes.push({
+        id: str(e.id, 80),
+        at: num(e.at, 0, 0, 4102444800000),
+        kind: (['decision', 'verdict', 'correction', 'anticipation', 'chat'] as const)
+          .includes(e.kind as BrainEpisode['kind']) ? e.kind as BrainEpisode['kind'] : 'decision',
+        ...opt('projectId', str(e.projectId, 120)),
+        decision: str(e.decision, 400),
+        features: {
+          ...opt('genre', str(f.genre, 60)),
+          ...opt('mood', str(f.mood, 60)),
+          ...(typeof f.bpm === 'number' ? { bpm: num(f.bpm, 120, 30, 300) } : {}),
+          ...(typeof f.energy === 'number' ? { energy: num(f.energy, 0.5, 0, 1) } : {}),
+          ...(typeof f.complexity === 'number' ? { complexity: num(f.complexity, 0.5, 0, 1) } : {}),
+          ...(Array.isArray(f.sources)
+            ? { sources: [...new Set(f.sources.map((s) => str(s, 80)).filter(Boolean))].slice(0, 8) }
+            : {}),
+          ...(f.structure === 'loop' || f.structure === 'song' ? { structure: f.structure } : {}),
+        },
+        ...(p ? {
+          predicted: {
+            keepProb: num(p.keepProb, 0.5, 0.02, 0.98),
+            ...(typeof p.reviewMean === 'number' ? { reviewMean: num(p.reviewMean, 70, 0, 100) } : {}),
+            confidence: num(p.confidence, 0.3, 0, 1),
+            ...(typeof p.at === 'number' ? { at: num(p.at, 0, 0, 4102444800000) } : {}),
+          },
+        } : {}),
+        ...(o ? {
+          outcome: {
+            ...(typeof o.liked === 'boolean' ? { liked: o.liked } : {}),
+            ...(typeof o.reviewMean === 'number' ? { reviewMean: num(o.reviewMean, 70, 0, 100) } : {}),
+            ...(typeof o.veto === 'boolean' ? { veto: o.veto } : {}),
+            at: num(o.at, 0, 0, 4102444800000),
+            ...opt('note', str(o.note, 240)),
+          },
+        } : {}),
+        ...(rec(e.deliberation) && str(rec(e.deliberation)!.chosen, 40) ? {
+          deliberation: {
+            chosen: str(rec(e.deliberation)!.chosen, 40),
+            votes: (Array.isArray(rec(e.deliberation)!.votes) ? rec(e.deliberation)!.votes as unknown[] : [])
+              .slice(0, 60).flatMap((v) => {
+                const vote = rec(v);
+                return vote && str(vote.agent, 40) && str(vote.hypothesisId, 40)
+                  ? [{ agent: str(vote.agent, 40), hypothesisId: str(vote.hypothesisId, 40),
+                      score: num(vote.score, 0, -1, 1), ...opt('criterion', str(vote.criterion, 60)) }]
+                  : [];
+              }),
+          },
+        } : {}),
+        ...opt('lesson', str(e.lesson, 300)),
+        ...(rec(e.correction) ? { correction: {
+          energy: num(rec(e.correction)!.energy, 0, -1, 1),
+          complexity: num(rec(e.correction)!.complexity, 0, -1, 1),
+        } } : {}),
+        importance: num(e.importance, 0.5, 0, 1),
+      });
+    }
+  }
+  const preferences: ExplicitPreference[] = [];
+  if (Array.isArray(r.preferences)) {
+    for (const item of r.preferences.slice(0, MAX_PREFERENCES)) {
+      const p = rec(item);
+      if (!p || !str(p.label, 120)) continue;
+      preferences.push({
+        id: str(p.id, 80) || `pref-${preferences.length + 1}`,
+        label: str(p.label, 120),
+        polarity: num(p.polarity, 0, -1, 1),
+        strength: num(p.strength, 0.5, 0, 1),
+        source: p.source === 'declaree' || p.source === 'seed' ? p.source : 'inferee',
+        updatedAt: num(p.updatedAt, 0, 0, 4102444800000),
+      });
+    }
+  }
+  const h = rec(r.habits) ?? {};
+  const corrections: Record<string, number> = {};
+  const corrRaw = rec(h.corrections);
+  if (corrRaw) {
+    for (const [k, v] of Object.entries(corrRaw).slice(0, 64)) {
+      const key = str(k, 60);
+      if (key && typeof v === 'number' && Number.isFinite(v)) corrections[key] = num(v, 0, 0, 100000);
+    }
+  }
+  const deduped = [...new Map(episodes.map((e) => [e.id, e])).values()];
+  const archRaw = rec(r.archive);
+  const archive = archRaw && typeof archRaw.n === 'number' && archRaw.n > 0 ? {
+    n: Math.floor(num(archRaw.n, 0, 0, 1000000)),
+    brierSum: num(archRaw.brierSum, 0, 0, 1000000),
+    logLossSum: num(archRaw.logLossSum, 0, 0, 10000000),
+    bins: Array.from({ length: 5 }, (_, i) => {
+      const b = rec(Array.isArray(archRaw.bins) ? archRaw.bins[i] : null) ?? {};
+      return { p: num(b.p, 0, 0, 1000000), y: num(b.y, 0, 0, 1000000),
+        n: Math.floor(num(b.n, 0, 0, 1000000)) };
+    }),
+  } : undefined;
+  return {
+    version: 1,
+    episodes: deduped,
+    ...(archive ? { archive } : {}),
+    preferences,
+    exclusions: Array.isArray(r.exclusions)
+      ? [...new Set(r.exclusions.map((x) => str(x, 80)).filter(Boolean))].slice(0, MAX_EXCLUSIONS)
+      : [],
+    habits: {
+      sessions: Math.floor(num(h.sessions, 0, 0, 100000)),
+      keeps: Math.floor(num(h.keeps, 0, 0, 100000)),
+      discards: Math.floor(num(h.discards, 0, 0, 100000)),
+      corrections,
+      verdictHours: Array.from({ length: 24 }, (_, i) =>
+        Math.floor(num(Array.isArray(h.verdictHours) ? h.verdictHours[i] : 0, 0, 0, 100000))),
+    },
+  };
+}
+
+/** Éligible calibration : prédiction annoncée AVANT le verdict réel.
+ * Une prédiction datée après le verdict (import, horloge, bug) est une
+ * fuite d'information : exclue partout (stats, recalibration, archive). */
+export function calibrationEligible(e: BrainEpisode): boolean {
+  return !!e.predicted && e.outcome?.liked !== undefined
+    && e.at <= e.outcome.at && (e.predicted.at === undefined || e.predicted.at <= e.outcome.at);
+}
+
+/** Ajoute un épisode (dédupliqué par id, plafond FIFO sur les moins importants anciens). */
+export function recordEpisode(state: BrainMemoryState, episode: BrainEpisode): BrainMemoryState {
+  const clean = normalizeBrainMemoryState({ ...state, episodes: [episode] }).episodes[0];
+  if (!clean) return state;
+  const rest = state.episodes.filter((e) => e.id !== clean.id);
+  let episodes = [...rest, clean];
+  if (episodes.length > MAX_EPISODES) {
+    // On oublie d'abord les vieux épisodes sans verdict et peu importants :
+    // une décision résolue par un verdict réel vaut plus qu'un brouillon.
+    // Valeur = rang de récence d'abord (jugé = +20 rangs, importance
+    // +5 max) : sinon, au plafond, la NOUVELLE décision non jugée
+    // serait jetée et la mémoire se figerait sur les 400 premiers,
+    // surtout en rafale de productions le même jour.
+    const rank = new Map([...episodes].sort((a, b) => a.at - b.at)
+      .map((e, i) => [e.id, i]));
+    const value = (e: BrainEpisode) => (rank.get(e.id) ?? 0)
+      + (e.outcome?.liked !== undefined ? 20 : 0) + e.importance * 5;
+    const ranked = [...episodes].sort((a, b) => value(a) - value(b));
+    const drop = new Set(ranked.slice(0, episodes.length - MAX_EPISODES).map((e) => e.id));
+    const dropped = episodes.filter((e) => drop.has(e.id));
+    episodes = episodes.filter((e) => !drop.has(e.id));
+    // Consolidation avant oubli : les prédictions jugées oubliées
+    // restent dans les agrégats de calibration (bins), pas dans le vivant.
+    const rows = dropped.filter(calibrationEligible);
+    if (rows.length) {
+      const archive = state.archive
+        ? { ...state.archive, bins: state.archive.bins.map((b) => ({ ...b })) }
+        : { n: 0, brierSum: 0, logLossSum: 0,
+            bins: Array.from({ length: 5 }, () => ({ p: 0, y: 0, n: 0 })) };
+      for (const e of rows) {
+        const p = e.predicted!.keepProb; const y = e.outcome!.liked! ? 1 : 0;
+        archive.n += 1; archive.brierSum += (p - y) ** 2;
+        archive.logLossSum += -(y ? Math.log(Math.max(0.02, p)) : Math.log(Math.max(0.02, 1 - p)));
+        const bin = archive.bins[Math.min(4, Math.floor(p * 5))]!;
+        bin.p += p; bin.y += y; bin.n += 1;
+      }
+      return { ...state, episodes, archive };
+    }
+  }
+  return { ...state, episodes };
+}
+
+function lessonFor(episode: BrainEpisode, liked: boolean): string {
+  const f = episode.features;
+  const bits = [
+    f.mood ? `ambiance ${f.mood}` : '',
+    f.energy !== undefined ? `énergie ${Math.round(f.energy * 100)} %` : '',
+    f.complexity !== undefined ? `complexité ${Math.round(f.complexity * 100)} %` : '',
+    f.bpm ? `${Math.round(f.bpm)} BPM` : '',
+  ].filter(Boolean).join(', ');
+  const surprise = episode.predicted
+    && ((episode.predicted.keepProb >= 0.65 && !liked) || (episode.predicted.keepProb <= 0.35 && liked));
+  return `${liked ? 'Gardé' : 'Jeté'}${bits ? ` (${bits})` : ''}`
+    + `${surprise ? ' — contraire à ma prédiction, je recalibre' : ''}.`;
+}
+
+/**
+ * Résout la décision en attente d'un projet par le verdict réel de
+ * Lorenzo (garder/jeter/j'aime). Sans décision préalable, crée
+ * l'épisode de verdict : aucun résultat n'est perdu, aucune prédiction
+ * n'est inventée après coup (calibration seulement sur prédictions
+ * annoncées avant).
+ */
+export function resolveOutcome(
+  state: BrainMemoryState,
+  input: { projectId: string; liked: boolean; at: number; decision?: string; features?: EpisodeFeatures },
+): BrainMemoryState {
+  // Décision OU verdict antérieur du même projet : un changement d'avis
+  // remplace l'ancien (habitudes décomptées), jamais un second épisode
+  // qui compterait le même morceau deux fois dans goût et calibration.
+  const idx = [...state.episodes].reverse()
+    .findIndex((e) => e.projectId === input.projectId
+      && (e.kind === 'decision' || e.kind === 'verdict'));
+  let episodes: BrainEpisode[];
+  let previous: boolean | undefined;
+  let previousAt: number | undefined;
+  if (idx >= 0) {
+    const at = state.episodes.length - 1 - idx;
+    const ep = state.episodes[at]!;
+    previous = ep.outcome?.liked;
+    previousAt = ep.outcome?.at;
+    if (previous === input.liked) return state; // déjà compté, rien à refaire
+    // Traits de la version réellement jugée (après retouche éventuelle)
+    // par-dessus ceux de la décision : avant, un verdict après
+    // « plus lent / plus simple » était attribué aux anciens traits.
+    const judgedFeatures = input.features ? { ...ep.features, ...input.features } : ep.features;
+    episodes = state.episodes.map((e, i) => i === at ? {
+      ...e, features: judgedFeatures,
+      outcome: { ...e.outcome, liked: input.liked, at: input.at },
+      lesson: lessonFor({ ...e, features: judgedFeatures }, input.liked),
+      importance: Math.min(1, e.importance + (previous === undefined ? 0.25 : 0)),
+    } : e);
+  } else {
+    const ep: BrainEpisode = {
+      id: `verdict-${input.projectId}-${input.at}`,
+      at: input.at, kind: 'verdict', projectId: input.projectId,
+      decision: input.decision ?? 'Verdict sans décision préalable enregistrée',
+      features: input.features ?? {},
+      outcome: { liked: input.liked, at: input.at },
+      importance: 0.7,
+    };
+    ep.lesson = lessonFor(ep, input.liked);
+    episodes = recordEpisode(state, ep).episodes;
+  }
+  const hours = [...state.habits.verdictHours];
+  const bumpHour = (at: number, d: number) => {
+    const h = new Date(at).getHours();
+    hours[h] = Math.max(0, (hours[h] ?? 0) + d);
+  };
+  if (previous !== undefined && previousAt) bumpHour(previousAt, -1);
+  bumpHour(input.at, 1);
+  return {
+    ...state, episodes,
+    habits: {
+      ...state.habits,
+      keeps: Math.max(0, state.habits.keeps + (input.liked ? 1 : 0) - (previous ? 1 : 0)),
+      discards: Math.max(0, state.habits.discards + (input.liked ? 0 : 1) - (previous === false ? 1 : 0)),
+      verdictHours: hours,
+    },
+  };
+}
+
+/** Direction d'une retouche en français : même lecture que le goût
+ * (source unique agents/taste, négations/antonymes compris — avant,
+ * deux lectures divergentes et « pas plus simple » apprise à l'envers
+ * des deux côtés). Aucun import circulaire : taste ne lit pas le cerveau. */
+export function correctionDirection(instruction: string): { energy: number; complexity: number; label: string } | null {
+  const { energy, complexity, labels } = correctionLeans(instruction);
+  if (!labels.length) return null;
+  const cap = (v: number) => Math.max(-1, Math.min(1, v));
+  return { energy: cap(energy), complexity: cap(complexity), label: labels.join(', ') };
+}
+
+/**
+ * Retouche de Lorenzo = signal directionnel borné dans la mémoire
+ * épisodique (le goût par genre apprend en parallèle, plafonds des deux
+ * côtés). Anti double comptage : même projet + même direction = un seul
+ * épisode (id déterministe, recordEpisode déduplique) ; des projets
+ * différents qui demandent la même retouche comptent chacun.
+ */
+export function recordCorrectionEpisode(
+  state: BrainMemoryState,
+  input: { projectId: string; instruction: string; at: number; features?: EpisodeFeatures },
+): BrainMemoryState {
+  const dir = correctionDirection(input.instruction);
+  if (!dir) return state;
+  const next = recordEpisode(state, {
+    id: `correction-${input.projectId}-${dir.label}`,
+    at: input.at, kind: 'correction', projectId: input.projectId,
+    decision: `Retouche demandée : ${dir.label}`,
+    features: input.features ?? {},
+    correction: { energy: dir.energy, complexity: dir.complexity },
+    lesson: `Retouche « ${dir.label} » : pencher les prochains morceaux dans ce sens, borné.`,
+    importance: 0.75,
+  });
+  const theme = dir.label.split(', ')[0]!;
+  const already = state.episodes.some((e) => e.id === `correction-${input.projectId}-${dir.label}`);
+  if (already) return next;
+  return {
+    ...next,
+    habits: {
+      ...next.habits,
+      corrections: { ...next.habits.corrections, [theme]: (next.habits.corrections[theme] ?? 0) + 1 },
+    },
+  };
+}
+
+/**
+ * Choix A/B aveugle de Lorenzo = signal comparatif borné dans la
+ * mémoire (avant : le goût apprenait, le cerveau n'en savait rien).
+ * Direction = gagnante − perdante en énergie/complexité, plafonnée
+ * comme une retouche ; aucun verdict garder/jeter inventé (les deux
+ * versions restent jugeables), dédoublonné par id de duel.
+ */
+export function recordBlindChoiceEpisode(
+  state: BrainMemoryState,
+  input: { id: string; at: number; winner: EpisodeFeatures; loser: EpisodeFeatures },
+): BrainMemoryState {
+  const dE = (input.winner.energy ?? 0.5) - (input.loser.energy ?? 0.5);
+  const dC = (input.winner.complexity ?? 0.5) - (input.loser.complexity ?? 0.5);
+  // Densité mesurée : un challenger refait (batterie/mélodie/basse)
+  // partage l'énergie/complexité de brief du champion — sans la
+  // densité, le cerveau n'apprenait RIEN de la plupart des duels
+  // (mesuré cerveau4 : 0 épisode). Densité → axe complexité, étiqueté.
+  const dDensity = input.winner.density !== undefined && input.loser.density !== undefined
+    ? (input.winner.density - input.loser.density) / 40 : 0;
+  if (Math.abs(dE) < 0.03 && Math.abs(dC) < 0.03 && Math.abs(dDensity) < 0.03) return state;
+  const cap = (v: number) => Math.max(-1, Math.min(1, Math.round(v * 200) / 100));
+  const id = `blind-${input.id}`;
+  const already = state.episodes.some((e) => e.id === id);
+  const densityOnly = Math.abs(dE) < 0.03 && Math.abs(dC) < 0.03;
+  const next = recordEpisode(state, {
+    id, at: input.at, kind: 'correction',
+    decision: densityOnly
+      ? `Choix aveugle : version ${dDensity > 0 ? 'plus dense' : 'plus aérée'}`
+        + ` (${Math.round(input.winner.density!)} attaques/mesure contre ${Math.round(input.loser.density!)}) préférée à l’oreille`
+      : `Choix aveugle : version énergie ${Math.round((input.winner.energy ?? 0.5) * 100)} %`
+        + ` préférée à ${Math.round((input.loser.energy ?? 0.5) * 100)} % à l’oreille`,
+    features: input.winner,
+    correction: { energy: cap(dE), complexity: cap(dC + dDensity) },
+    lesson: 'Choix aveugle appris : pencher borné vers la version préférée.',
+    importance: 0.75,
+  });
+  if (already) return next;
+  return {
+    ...next,
+    habits: {
+      ...next.habits,
+      corrections: {
+        ...next.habits.corrections,
+        'choix aveugle': (next.habits.corrections['choix aveugle'] ?? 0) + 1,
+      },
+    },
+  };
+}
+
+/** Pertinence d'un épisode pour une situation (0..1), traits partagés. */
+export function episodeRelevance(ep: BrainEpisode, q: EpisodeFeatures): number {
+  const f = ep.features;
+  let score = 0; let weight = 0;
+  const add = (w: number, v: number) => { score += w * v; weight += w; };
+  if (q.genre && f.genre) add(2, q.genre === f.genre ? 1 : 0);
+  if (q.mood && f.mood) add(2, q.mood === f.mood ? 1 : 0);
+  if (q.energy !== undefined && f.energy !== undefined) add(1.5, 1 - Math.abs(q.energy - f.energy));
+  if (q.complexity !== undefined && f.complexity !== undefined) {
+    add(1.5, 1 - Math.abs(q.complexity - f.complexity));
+  }
+  if (q.bpm && f.bpm) add(1, Math.max(0, 1 - Math.abs(Math.log2(q.bpm / f.bpm))));
+  if (q.density !== undefined && f.density !== undefined) {
+    add(1, Math.max(0, 1 - Math.abs(q.density - f.density) / 60));
+  }
+  if (q.structure && f.structure) add(1, q.structure === f.structure ? 1 : 0);
+  if (q.sources?.length && f.sources?.length) {
+    const shared = q.sources.filter((s) => f.sources!.includes(s)).length;
+    add(2, shared / Math.max(q.sources.length, f.sources.length));
+  }
+  return weight ? score / weight : 0.3;
+}
+
+/**
+ * Récupération mémoire (Generative Agents) : pertinence + récence
+ * (demi-vie 14 jours) + importance, normalisés. Seuls les épisodes
+ * résolus par un verdict ou porteurs d'une leçon pèsent dans la
+ * délibération ; les brouillons non jugés ne font pas semblant.
+ */
+export function retrieveEpisodes(
+  state: BrainMemoryState, query: EpisodeFeatures, now: number, k = 8,
+  opts: { diverse?: boolean } = {},
+): Array<{ episode: BrainEpisode; score: number }> {
+  const ranked = state.episodes
+    .filter((e) => e.outcome?.liked !== undefined || e.lesson)
+    .map((episode) => {
+      const ageDays = Math.max(0, (now - episode.at) / 86400000);
+      const recency = Math.pow(0.5, ageDays / 14);
+      const score = 0.5 * episodeRelevance(episode, query)
+        + 0.25 * recency + 0.25 * episode.importance;
+      return { episode, score: Math.round(score * 1000) / 1000 };
+    })
+    .sort((a, b) => b.score - a.score);
+  if (!opts.diverse) return ranked.slice(0, Math.max(0, k));
+  // MMR (contexte Qwen) : pertinence - redondance avec déjà retenus,
+  // pour ne pas remplir la page de 4 fois le même épisode. La
+  // prédiction, elle, garde le classement brut (les doublons y sont
+  // de l'évidence, pas du bruit).
+  const picked: typeof ranked = [];
+  const pool = ranked.slice(0, 24);
+  while (picked.length < Math.max(0, k) && pool.length) {
+    let best = 0; let bestScore = -Infinity;
+    pool.forEach((cand, i) => {
+      const redundancy = picked.length
+        ? Math.max(...picked.map(({ episode }) =>
+            episodeRelevance(cand.episode, episode.features)))
+        : 0;
+      const mmr = cand.score - 0.35 * redundancy;
+      if (mmr > bestScore) { bestScore = mmr; best = i; }
+    });
+    picked.push(pool.splice(best, 1)[0]!);
+  }
+  return picked;
+}
+
+/** Poids de récence d'un verdict (demi-vie 45 j) : le goût dérive, un
+ * verdict ancien informe encore mais ne verrouille pas le présent.
+ * Référence = verdict le plus récent par défaut (déterministe en test). */
+export function verdictWeight(ep: BrainEpisode, reference: number): number {
+  const at = ep.outcome?.at ?? ep.at;
+  return Math.pow(0.5, Math.max(0, reference - at) / (45 * 86400000));
+}
+const latestAt = (state: BrainMemoryState) =>
+  state.episodes.reduce((a, e) => Math.max(a, e.outcome?.at ?? e.at), 0);
+
+export interface MemoryInsight {
+  label: string;
+  /** taux de garde observé sur le segment, 0..1 */
+  keepRate: number;
+  n: number;
+  confidence: number;
+}
+
+/**
+ * Réflexion synthétisée (règles, pas de modèle) : segments où Lorenzo
+ * garde/jette nettement, seulement avec évidence suffisante (n ≥ 3) et
+ * confiance croissante avec n — jamais une conclusion sur un cas.
+ */
+export function reflectMemory(state: BrainMemoryState, now?: number): MemoryInsight[] {
+  const judged = state.episodes.filter((e) => e.outcome?.liked !== undefined);
+  const reference = now ?? latestAt(state);
+  const segments = new Map<string, { kept: number; w: number; n: number }>();
+  const add = (label: string, liked: boolean, w: number) => {
+    const seg = segments.get(label) ?? { kept: 0, w: 0, n: 0 };
+    seg.n += 1; seg.w += w; if (liked) seg.kept += w;
+    segments.set(label, seg);
+  };
+  for (const e of judged) {
+    const liked = e.outcome!.liked!;
+    const f = e.features;
+    const w = verdictWeight(e, reference);
+    if (f.mood) add(`ambiance ${f.mood}`, liked, w);
+    if (f.energy !== undefined) add(f.energy < 0.45 ? 'énergie calme' : f.energy > 0.7 ? 'énergie forte' : 'énergie moyenne', liked, w);
+    if (f.complexity !== undefined) add(f.complexity < 0.45 ? 'simple/épuré' : f.complexity > 0.7 ? 'chargé/complexe' : 'complexité moyenne', liked, w);
+    if (f.bpm) add(f.bpm < 95 ? 'tempo lent' : f.bpm > 135 ? 'tempo rapide' : 'tempo moyen', liked, w);
+    if (f.density !== undefined) add(f.density < 22 ? 'texture aérée' : f.density > 42 ? 'texture dense' : 'texture moyenne', liked, w);
+    for (const src of f.sources ?? []) {
+      const [kind, ...rest] = src.split(':');
+      add(rest.length ? `source ${rest.join(':')} (${kind})` : `source ${src}`, liked, w);
+    }
+  }
+  return [...segments.entries()]
+    .filter(([, seg]) => seg.n >= 3)
+    .map(([label, seg]) => ({
+      label,
+      keepRate: Math.round((seg.kept / seg.w) * 100) / 100,
+      n: seg.n,
+      // Confiance sur l'effectif pondéré récence, pas le compte brut :
+      // 3 verdicts vieux de 6 mois ne valent pas 3 verdicts d'hier.
+      confidence: Math.round(Math.min(0.95, seg.w / (seg.w + 4)) * 100) / 100,
+    }))
+    .filter((i) => Math.abs(i.keepRate - 0.5) >= 0.18)
+    .sort((a, b) => Math.abs(b.keepRate - 0.5) * b.confidence - Math.abs(a.keepRate - 0.5) * a.confidence)
+    .slice(0, 8);
+}
+
+export interface CalibrationStats {
+  n: number;
+  /** Brier : erreur quadratique moyenne prédiction vs verdict (0 = parfait) */
+  brier: number | null;
+  /** ECE : écart moyen pondéré confiance annoncée vs fréquence réelle */
+  ece: number | null;
+  /** prédiction moyenne vs taux de garde réel (biais signé) */
+  bias: number | null;
+  /** log-loss (règle propre stricte, punit la surconfiance) */
+  logLoss: number | null;
+  /** taux de garde réel des prédictions jugées (base de comparaison) */
+  baseRate: number | null;
+  /** skill Brier vs prédire toujours le taux de base (>0 = mieux) */
+  brierSkill: number | null;
+  /** prédictions jugées consolidées en archive (épisodes oubliés) */
+  archived: number;
+}
+
+/** Calibration mesurée sur les seules prédictions annoncées avant verdict. */
+export function calibrationStats(state: BrainMemoryState): CalibrationStats {
+  const rows = state.episodes.filter(calibrationEligible)
+    .map((e) => ({ p: e.predicted!.keepProb, y: e.outcome!.liked! ? 1 : 0 }));
+  const arch = state.archive;
+  const n = rows.length + (arch?.n ?? 0);
+  if (!n) {
+    return { n: 0, brier: null, ece: null, bias: null, logLoss: null,
+      baseRate: null, brierSkill: null, archived: 0 };
+  }
+  const bins = Array.from({ length: 5 }, (_, i) =>
+    arch ? { ...arch.bins[i]! } : { p: 0, y: 0, n: 0 });
+  let brierSum = arch?.brierSum ?? 0; let logSum = arch?.logLossSum ?? 0;
+  let pSum = bins.reduce((a, b) => a + b.p, 0); let ySum = bins.reduce((a, b) => a + b.y, 0);
+  for (const r of rows) {
+    brierSum += (r.p - r.y) ** 2;
+    const p = Math.max(0.02, Math.min(0.98, r.p));
+    logSum += -(r.y ? Math.log(p) : Math.log(1 - p));
+    pSum += r.p; ySum += r.y;
+    const bin = bins[Math.min(4, Math.floor(r.p * 5))]!;
+    bin.p += r.p; bin.y += r.y; bin.n += 1;
+  }
+  const baseRate = ySum / n;
+  const brier = brierSum / n;
+  const baseBrier = baseRate * (1 - baseRate);
+  return {
+    n, brier: round3(brier),
+    ece: round3(bins.filter((b) => b.n)
+      .reduce((a, bin) => a + (bin.n / n) * Math.abs(bin.y / bin.n - bin.p / bin.n), 0)),
+    bias: round3(pSum / n - baseRate), logLoss: round3(logSum / n),
+    baseRate: round3(baseRate),
+    brierSkill: baseBrier > 0.01 ? round3(1 - brier / baseBrier) : null,
+    archived: arch?.n ?? 0,
+  };
+}
+
+export interface SegmentCalibration {
+  segment: string; n: number; bias: number; brier: number; keepRate: number;
+}
+
+/** Clé de segment d'une situation (le plus spécifique d'abord). */
+export function calibrationSegmentKey(f: EpisodeFeatures): string | null {
+  if (f.mood) return `ambiance ${f.mood}`;
+  if (f.genre) return `genre ${f.genre}`;
+  if (f.structure) return `forme ${f.structure}`;
+  return null;
+}
+
+/**
+ * Calibration par segment : un biais global nul peut cacher deux
+ * biais opposés (sombre sous-confiant, joyeux sur-confiant — paradoxe
+ * de Simpson). Segments n ≥ 6 seulement, triés par biais absolu.
+ */
+export function calibrationBySegment(state: BrainMemoryState): SegmentCalibration[] {
+  const segs = new Map<string, { n: number; p: number; y: number; brier: number }>();
+  for (const e of state.episodes.filter(calibrationEligible)) {
+    const key = calibrationSegmentKey(e.features);
+    if (!key) continue;
+    const seg = segs.get(key) ?? { n: 0, p: 0, y: 0, brier: 0 };
+    const p = e.predicted!.keepProb; const y = e.outcome!.liked! ? 1 : 0;
+    seg.n += 1; seg.p += p; seg.y += y; seg.brier += (p - y) ** 2;
+    segs.set(key, seg);
+  }
+  return [...segs.entries()].filter(([, seg]) => seg.n >= 6)
+    .map(([segment, seg]) => ({
+      segment, n: seg.n, bias: round3(seg.p / seg.n - seg.y / seg.n),
+      brier: round3(seg.brier / seg.n), keepRate: round3(seg.y / seg.n),
+    }))
+    .sort((a, b) => Math.abs(b.bias) - Math.abs(a.bias));
+}
+
+const logit = (p: number) => Math.log(p / (1 - p));
+const sigmoid = (z: number) => 1 / (1 + Math.exp(-z));
+
+/**
+ * Recalibration bornée des prédictions annoncées (type Platt : logistique
+ * sur le logit, intercept + pente) ajustée sur les seules prédictions
+ * passées déjà jugées, avec prior fort vers l'identité (petit n = presque
+ * aucun effet, jamais d'isotonic qui surajuste à n<100). Caps durs :
+ * intercept ±1,2, pente 0,4..2,2, sortie 0,05..0,95. Sous 8 verdicts
+ * prédits : identité, on ne calibre pas sur du bruit.
+ */
+export function recalibrateKeepProb(
+  state: BrainMemoryState, raw: number, segment?: EpisodeFeatures,
+): number {
+  const eligible = state.episodes.filter(calibrationEligible);
+  const rows = eligible
+    .map((e) => ({ z: logit(Math.max(0.02, Math.min(0.98, e.predicted!.keepProb))), y: e.outcome!.liked! ? 1 : 0 }));
+  if (rows.length < 8) return raw;
+  let alpha = 0; let gamma = 1;
+  // Newton pénalisé : prior alpha~0, gamma~1 (précision 2 chacun).
+  for (let iter = 0; iter < 25; iter++) {
+    let ga = 2 * alpha; let gg = 2 * (gamma - 1);
+    let haa = 2; let hag = 0; let hgg = 2;
+    for (const r of rows) {
+      const p = sigmoid(alpha + gamma * r.z);
+      const d = p - r.y; const w = Math.max(0.01, p * (1 - p));
+      ga += d; gg += d * r.z; haa += w; hag += w * r.z; hgg += w * r.z * r.z;
+    }
+    const det = haa * hgg - hag * hag;
+    if (Math.abs(det) < 1e-9) break;
+    alpha -= (hgg * ga - hag * gg) / det;
+    gamma -= (haa * gg - hag * ga) / det;
+    alpha = Math.max(-1.2, Math.min(1.2, alpha));
+    gamma = Math.max(0.4, Math.min(2.2, gamma));
+  }
+  const globalP = (p0: number) =>
+    sigmoid(alpha + gamma * logit(Math.max(0.02, Math.min(0.98, p0))));
+  let p = globalP(raw);
+  // Résidu de segment (hiérarchique) : après la recalibration globale,
+  // le segment de la situation (ambiance/genre/forme) peut encore être
+  // biaisé en sens opposé au global. Correction = résidu moyen du
+  // segment, rétréci n/(n+12), plafonné ±0,6 logit, n ≥ 6 exigé —
+  // jamais un second Platt complet sur petit n.
+  const key = segment ? calibrationSegmentKey(segment) : null;
+  if (key) {
+    const segRows = eligible.filter((e) => calibrationSegmentKey(e.features) === key);
+    if (segRows.length >= 6) {
+      const residual = segRows.reduce((a, e) =>
+        a + ((e.outcome!.liked! ? 1 : 0) - globalP(e.predicted!.keepProb)), 0) / segRows.length;
+      const shift = Math.max(-0.6, Math.min(0.6,
+        residual * 2.2 * (segRows.length / (segRows.length + 12))));
+      p = sigmoid(logit(Math.max(0.02, Math.min(0.98, p))) + shift);
+    }
+  }
+  return Math.round(Math.max(0.05, Math.min(0.95, p)) * 1000) / 1000;
+}
+
+/**
+ * Penchant énergie/complexité déduit des verdicts + retouches (borné,
+ * évidence-gated, pondéré récence demi-vie 45 j pour suivre la dérive du
+ * goût sans oublier). Retouches : contribution directionnelle plafonnée
+ * ±0,04 par axe au total — le goût par genre apprend en parallèle, le
+ * plafond global de délibération (±0,14) borne la somme des deux.
+ */
+export function episodicLean(
+  state: BrainMemoryState, now?: number,
+): { energy: number; complexity: number; n: number; corrections: number;
+  /** centroïde pondéré des morceaux gardés : cible à approcher sans dépasser */
+  target?: { energy: number; complexity: number };
+  /** deux zones gardées distinctes (goût bimodal) : le centroïde tombe
+   * alors dans la zone rejetée — la cible devient le mode le plus proche */
+  modes?: Array<{ energy: number; complexity: number; weight: number }> } {
+  const judged = state.episodes.filter((e) => e.outcome?.liked !== undefined
+    && e.features.energy !== undefined && e.features.complexity !== undefined);
+  const corrections = state.episodes.filter((e) => e.kind === 'correction' && e.correction);
+  const reference = now ?? latestAt(state);
+  const corrLean = (axis: 'energy' | 'complexity') => {
+    let sum = 0; let w = 0;
+    for (const e of corrections) {
+      const weight = verdictWeight(e, reference);
+      sum += e.correction![axis] * weight; w += weight;
+    }
+    return w ? Math.max(-0.04, Math.min(0.04, (sum / Math.max(1, w)) * 0.04 * Math.min(1, w / 3))) : 0;
+  };
+  if (judged.length < 3) {
+    return {
+      energy: Math.round(corrLean('energy') * 1000) / 1000,
+      complexity: Math.round(corrLean('complexity') * 1000) / 1000,
+      n: judged.length, corrections: corrections.length,
+    };
+  }
+  const mean = (xs: BrainEpisode[], pick: (e: BrainEpisode) => number) => {
+    if (!xs.length) return null;
+    let sum = 0; let w = 0;
+    for (const e of xs) { const weight = verdictWeight(e, reference); sum += pick(e) * weight; w += weight; }
+    return sum / w;
+  };
+  const kept = judged.filter((e) => e.outcome!.liked);
+  const thrown = judged.filter((e) => !e.outcome!.liked);
+  const effectiveN = judged.reduce((a, e) => a + verdictWeight(e, reference), 0);
+  const lean = (pick: (e: BrainEpisode) => number, axis: 'energy' | 'complexity') => {
+    const k = mean(kept, pick); const t = mean(thrown, pick);
+    if (k === null) return corrLean(axis);
+    const raw = t === null ? (k - 0.55) * 0.5 : (k - t) * 0.45;
+    // Force croissante avec l'évidence effective (récence), plafond dur :
+    // la mémoire penche, elle ne pilote jamais à la place de Lorenzo.
+    const strength = Math.min(1, effectiveN / 10);
+    return Math.round(Math.max(-0.12, Math.min(0.12, raw * strength + corrLean(axis))) * 1000) / 1000;
+  };
+  const targetE = mean(kept, (e) => e.features.energy!);
+  const targetC = mean(kept, (e) => e.features.complexity!);
+  // Goût bimodal (mesuré : gardé calme/simple ET fort/chargé, milieu
+  // jeté) : lean ≈ 0 et centroïde = milieu rejeté, la délibération
+  // poussait vers ce milieu. 2-moyennes déterministe pondérée récence
+  // sur les gardés ; modes retenus seulement si séparés, peuplés des
+  // deux côtés et vallée réelle autour du centroïde (pas un goût large
+  // découpé en deux). Même leçon que les exemplaires libre3, côté cerveau.
+  const modes = (() => {
+    if (kept.length < 6 || targetE === null || targetC === null) return undefined;
+    const pts = kept.map((e) => ({
+      e: e.features.energy!, c: e.features.complexity!, w: verdictWeight(e, reference),
+    }));
+    const sorted = [...pts].sort((a, b) => (a.e + a.c) - (b.e + b.c));
+    let centers = [sorted[0]!, sorted[sorted.length - 1]!].map((p) => ({ e: p.e, c: p.c }));
+    let groups: typeof pts[] = [[], []];
+    for (let iter = 0; iter < 8; iter++) {
+      groups = [[], []];
+      for (const pt of pts) {
+        const d = centers.map((ct) => (pt.e - ct.e) ** 2 + (pt.c - ct.c) ** 2);
+        groups[d[0]! <= d[1]! ? 0 : 1]!.push(pt);
+      }
+      centers = groups.map((g, i) => {
+        const w = g.reduce((a, pt) => a + pt.w, 0);
+        return w ? {
+          e: g.reduce((a, pt) => a + pt.e * pt.w, 0) / w,
+          c: g.reduce((a, pt) => a + pt.c * pt.w, 0) / w,
+        } : centers[i]!;
+      });
+    }
+    const weights = groups.map((g) => g.reduce((a, pt) => a + pt.w, 0));
+    const separation = Math.hypot(centers[0]!.e - centers[1]!.e, centers[0]!.c - centers[1]!.c);
+    const totalW = weights[0]! + weights[1]!;
+    const valleyW = pts.filter((pt) =>
+      Math.hypot(pt.e - targetE, pt.c - targetC) < 0.18).reduce((a, pt) => a + pt.w, 0);
+    if (groups.some((g) => g.length < 2) || separation < 0.38
+      || valleyW > totalW * 0.25) return undefined;
+    return centers.map((ct, i) => ({
+      energy: Math.round(ct.e * 1000) / 1000,
+      complexity: Math.round(ct.c * 1000) / 1000,
+      weight: Math.round(weights[i]! * 100) / 100,
+    })).sort((a, b) => a.energy - b.energy);
+  })();
+  return {
+    energy: lean((e) => e.features.energy!, 'energy'),
+    complexity: lean((e) => e.features.complexity!, 'complexity'),
+    n: judged.length, corrections: corrections.length,
+    ...(targetE !== null && targetC !== null && kept.length >= 2
+      ? { target: { energy: Math.round(targetE * 1000) / 1000, complexity: Math.round(targetC * 1000) / 1000 } }
+      : {}),
+    ...(modes ? { modes } : {}),
+  };
+}
+
+// ---------------------------------------------------------- corrections
+
+/** Penchant génération d'une préférence déclarée (mots-clés bornés,
+ * casse/accents insensibles) : source unique délibération + récap —
+ * une préférence hors mots-clés est notée au profil/discussion, elle
+ * ne prétend pas piloter la génération. */
+export function declaredPreferenceLean(
+  label: string, polarity: number, strength = 0.9,
+): { energy: number; complexity: number } {
+  const t = label.toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '');
+  const w = polarity * strength * 0.08;
+  const lean = { energy: 0, complexity: 0 };
+  if (/calme|doux|pose|lent|chill|sombre/.test(t)) lean.energy -= Math.abs(w) * Math.sign(polarity || 1);
+  if (/energ|fort|hype|dansant|rapide|lumineux|joyeux/.test(t)) lean.energy += w;
+  if (/simple|epure|minimal|aere/.test(t)) lean.complexity -= Math.abs(w) * Math.sign(polarity || 1);
+  if (/charge|complexe|riche|dense|rolls/.test(t)) lean.complexity += w;
+  return lean;
+}
+
+export type MemoryCorrection =
+  | { op: 'prefer'; label: string; polarity: number }
+  | { op: 'exclude'; label: string }
+  | { op: 'unexclude'; label: string }
+  | { op: 'forget-last' }
+  | { op: 'forget-all' };
+
+const slug = (label: string) => label.toLowerCase().normalize('NFD')
+  .replace(/[\u0300-\u036f]/g, '').replace(/[^a-z0-9]+/g, '-').slice(0, 60);
+
+/** Correction explicite de Lorenzo : le profil obéit, l'historique de verdicts du goût n'est pas réécrit. */
+export function applyMemoryCorrection(
+  state: BrainMemoryState, correction: MemoryCorrection, now: number,
+): { state: BrainMemoryState; line: string } {
+  switch (correction.op) {
+    case 'prefer': {
+      const label = str(correction.label, 120);
+      if (!label) return { state, line: 'Préférence vide : rien enregistré.' };
+      const id = slug(label);
+      const preferences = [
+        ...state.preferences.filter((p) => p.id !== id),
+        {
+          id, label, polarity: num(correction.polarity, 1, -1, 1),
+          strength: 0.9, source: 'declaree' as const, updatedAt: now,
+        },
+      ].slice(-MAX_PREFERENCES);
+      const lean = declaredPreferenceLean(label, correction.polarity);
+      const steers = lean.energy !== 0 || lean.complexity !== 0;
+      return {
+        state: { ...state, preferences },
+        line: `Noté dans ton profil : ${correction.polarity >= 0 ? 'tu cherches' : 'tu évites'} « ${label} »`
+          + `${steers ? ' — les prochaines générations pencheront dans ce sens, borné' : ' — noté pour la discussion et le profil, sans réglage automatique de génération'}`
+          + ' ; ça ne retouche pas le morceau ouvert (dis la retouche pour ça). Corrigeable en phrase.',
+      };
+    }
+    case 'exclude': {
+      const label = str(correction.label, 80);
+      if (!label) return { state, line: 'Exclusion vide : rien enregistré.' };
+      const exclusions = [...new Set([...state.exclusions, label])].slice(-MAX_EXCLUSIONS);
+      return { state: { ...state, exclusions }, line: `Exclusion notée : plus de « ${label} » sans que tu le redemandes.` };
+    }
+    case 'unexclude': {
+      const label = str(correction.label, 80).toLowerCase();
+      const exclusions = state.exclusions.filter((x) => x.toLowerCase() !== label);
+      return {
+        state: { ...state, exclusions },
+        line: exclusions.length === state.exclusions.length
+          ? `« ${correction.label} » n’était pas dans tes exclusions.`
+          : `Exclusion levée : « ${correction.label} » redevient possible.`,
+      };
+    }
+    case 'forget-last': {
+      if (!state.episodes.length) return { state, line: 'Aucun épisode à oublier.' };
+      const last = state.episodes[state.episodes.length - 1]!;
+      // Cohérence : oublier un épisode jugé décompte aussi habitudes
+      // et heure de verdict (sinon le récap compterait un fantôme).
+      const habits = { ...state.habits, corrections: { ...state.habits.corrections },
+        verdictHours: [...state.habits.verdictHours] };
+      if (last.outcome?.liked !== undefined) {
+        if (last.outcome.liked) habits.keeps = Math.max(0, habits.keeps - 1);
+        else habits.discards = Math.max(0, habits.discards - 1);
+        const h = new Date(last.outcome.at).getHours();
+        habits.verdictHours[h] = Math.max(0, (habits.verdictHours[h] ?? 0) - 1);
+      }
+      if (last.kind === 'correction' && last.correction) {
+        const theme = last.id.startsWith('blind-') ? 'choix aveugle'
+          : Object.keys(habits.corrections).find((k) => last.decision.includes(k));
+        if (theme) habits.corrections[theme] = Math.max(0, habits.corrections[theme]! - 1);
+      }
+      return {
+        state: { ...state, episodes: state.episodes.slice(0, -1), habits },
+        line: `Épisode oublié : « ${last.decision.slice(0, 90)} ». Tes verdicts de goût restent inchangés.`,
+      };
+    }
+    case 'forget-all':
+      return {
+        state: emptyBrainMemory(),
+        line: 'Mémoire du cerveau effacée (épisodes, profil, exclusions). Le goût appris par garder/jeter est conservé : réinitialise-le séparément si tu veux tout repartir.',
+      };
+  }
+}
+
+/**
+ * Commande mémoire dite en phrase dans la discussion (« je préfère… »,
+ * « plus jamais de… », « oublie… »). Pure et testée ; null = pas une
+ * commande mémoire, le routage normal (créer/changer/avis) s'applique.
+ */
+export function parseMemoryCommand(text: string): MemoryCorrection | null {
+  const t = text.trim().replace(/\s+/g, ' ');
+  const clean = (s: string) => s.replace(/[.!?…]+$/, '').trim()
+    .replace(/^(?:de la|de l'|des|du|de|les|la|le|l')\s+/i, '').trim();
+  let m = t.match(/^(?:oublie|efface)\s+(?:tout|toute ta mémoire|ta mémoire)\b/i);
+  if (m) return { op: 'forget-all' };
+  m = t.match(/^(?:oublie|efface)\s+(?:le dernier|mon dernier verdict|le dernier verdict|ça|cela|ce souvenir)\b/i);
+  if (m) return { op: 'forget-last' };
+  m = t.match(/^(?:plus jamais de|plus jamais|jamais de|interdis|exclus)\s+(.+)$/i);
+  if (m) return { op: 'exclude', label: clean(m[1]!) };
+  m = t.match(/^je ne (?:veux|voudrais) plus (?:de\s+|des\s+|du\s+)?(.+)$/i);
+  if (m) return { op: 'exclude', label: clean(m[1]!) };
+  m = t.match(/^(?:autorise à nouveau|réautorise|tu peux remettre)\s+(.+)$/i);
+  if (m) return { op: 'unexclude', label: clean(m[1]!) };
+  m = t.match(/^souviens-toi(?: que)?\s+je (?:n'aime pas|déteste|deteste|veux moins de|évite|evite)\s+(.+)$/i);
+  if (m) return { op: 'prefer', label: clean(m[1]!), polarity: -1 };
+  m = t.match(/^je (?:préfère|prefere|veux plus de|cherche)\s+(.+)$/i);
+  if (m) return { op: 'prefer', label: clean(m[1]!), polarity: 1 };
+  m = t.match(/^je (?:n'aime pas|déteste|deteste|veux moins de|évite|evite)\s+(.+)$/i);
+  if (m) return { op: 'prefer', label: clean(m[1]!), polarity: -1 };
+  m = t.match(/^souviens-toi(?: que)?\s+(.+)$/i);
+  if (m) return { op: 'prefer', label: clean(m[1]!), polarity: 1 };
+  return null;
+}
+
+/** Récap visible et corrigeable : faits de la mémoire, rien d'inventé. */
+export function brainRecapLines(state: BrainMemoryState): string[] {
+  const lines: string[] = [];
+  const judgedEps = state.episodes.filter((e) => e.outcome?.liked !== undefined);
+  const keptEps = judgedEps.filter((e) => e.outcome!.liked).length;
+  // Comptes fidèles (cerveau4) : épisodes conservés d'un côté, total
+  // historique des habitudes de l'autre — au plafond d'oubli ou après
+  // import, les deux divergent et l'ancienne ligne les mélangeait.
+  const habitTotal = state.habits.keeps + state.habits.discards;
+  lines.push(state.episodes.length
+    ? `Mémoire : ${state.episodes.length} épisode(s) conservé(s), dont ${judgedEps.length} jugé(s) par toi (${keptEps} gardé(s), ${judgedEps.length - keptEps} jeté(s))`
+      + `${habitTotal !== judgedEps.length ? ` ; total historique de tes verdicts : ${state.habits.keeps} gardé(s), ${state.habits.discards} jeté(s) (épisodes anciens oubliés au plafond, calibration consolidée en archive)` : ''}.`
+    : 'Mémoire : aucun épisode pour l’instant — chaque morceau créé puis gardé/jeté nourrira les suivants.');
+  for (const insight of reflectMemory(state).slice(0, 4)) {
+    lines.push(`Réflexion : ${insight.label} — gardé ${Math.round(insight.keepRate * 100)} % du temps (n=${insight.n}, confiance ${Math.round(insight.confidence * 100)} %).`);
+  }
+  const prefs = state.preferences.filter((p) => p.polarity !== 0);
+  if (prefs.length) {
+    lines.push(`Profil explicite : ${prefs.map((p) => `${p.polarity > 0 ? 'chercher' : 'éviter'} « ${p.label} »`).join(' · ')}.`);
+  }
+  if (state.exclusions.length) lines.push(`Exclusions : ${state.exclusions.join(', ')}.`);
+  const lean = episodicLean(state);
+  if (lean.n >= 3 || lean.corrections) {
+    const dir = (v: number, lo: string, hi: string) =>
+      Math.abs(v) < 0.015 ? 'neutre' : `${v < 0 ? lo : hi} (${v > 0 ? '+' : ''}${Math.round(v * 100)} pts, borné)`;
+    lines.push(`Ce que tes verdicts m'ont appris : énergie ${dir(lean.energy, 'vers le calme', 'vers le fort')}, `
+      + `complexité ${dir(lean.complexity, 'vers le simple', 'vers le chargé')} `
+      + `(${lean.n} verdict(s) pondérés récence${lean.corrections ? `, ${lean.corrections} signal(s) directionnel(s) retouches/choix aveugles` : ''}).`);
+  }
+  if (lean.modes) {
+    lines.push(`Deux zones gardées mesurées (énergie ${lean.modes.map((m) => `${Math.round(m.energy * 100)} %`).join(' et ')}) : je vise la plus proche, pas le milieu entre les deux.`);
+  }
+  const lastLesson = [...state.episodes].reverse().find((e) => e.lesson);
+  if (lastLesson) lines.push(`Dernière leçon : ${lastLesson.lesson}`);
+  const cal = calibrationStats(state);
+  if (cal.n >= 3) {
+    lines.push(`Calibration : sur ${cal.n} prédictions annoncées avant ton verdict${cal.archived ? ` (dont ${cal.archived} consolidée(s) en archive)` : ''}, Brier ${cal.brier} (0 = parfait), log-loss ${cal.logLoss}, écart moyen ${cal.ece}, biais ${cal.bias! > 0 ? '+' : ''}${cal.bias}${cal.brierSkill !== null ? `, skill vs taux de base ${cal.brierSkill}` : ''}.`);
+    const worstSeg = calibrationBySegment(state)[0];
+    if (worstSeg && Math.abs(worstSeg.bias) >= 0.15) {
+      lines.push(`Calibration par segment : je suis biaisé sur « ${worstSeg.segment} » (biais ${worstSeg.bias > 0 ? '+' : ''}${worstSeg.bias}, n=${worstSeg.n}) — correction segmentée bornée appliquée.`);
+    }
+  } else if (cal.n > 0) {
+    lines.push(`Calibration : ${cal.n} prédiction(s) jugée(s) — trop peu pour un chiffre honnête, je continue de mesurer.`);
+  }
+  const topCorrection = Object.entries(state.habits.corrections).sort((a, b) => b[1] - a[1])[0];
+  if (topCorrection && topCorrection[1] >= 3) {
+    lines.push(`Habitude : tu demandes souvent « ${topCorrection[0]} » (${topCorrection[1]} fois) — j’en tiens compte avant de livrer.`);
+  }
+  lines.push('Corrige-moi en phrase : « je préfère… », « plus jamais de… », « oublie le dernier », « oublie tout ».');
+  return lines;
+}
+
+/**
+ * Contexte borné pour la discussion Qwen et les agents : page de
+ * mémoire de travail (MemGPT) — profil, exclusions, réflexions et
+ * épisodes pertinents seulement, jamais tout l'historique.
+ */
+export function brainContextSummary(
+  state: BrainMemoryState, query: EpisodeFeatures, now: number, maxChars = 900,
+  projectId?: string,
+): string {
+  const parts: string[] = [];
+  // Morceau ouvert d'abord : prédiction annoncée et verdict réel de CE
+  // titre — l'ancre factuelle la plus utile pour Qwen, avant le profil.
+  const own = projectId
+    ? [...state.episodes].reverse().find((e) => e.projectId === projectId && e.kind !== 'correction')
+    : undefined;
+  if (own) {
+    parts.push(`Ce morceau : ${own.decision}`
+      + `${own.predicted ? ` ; garde prédite avant écoute ${Math.round(own.predicted.keepProb * 100)} %` : ''}`
+      + `${own.outcome?.liked !== undefined ? ` ; verdict de Lorenzo : ${own.outcome.liked ? 'gardé' : 'jeté'}` : ' ; pas encore jugé par Lorenzo'}`);
+  }
+  const prefs = state.preferences.filter((p) => p.polarity !== 0);
+  if (prefs.length) {
+    parts.push(`Profil de Lorenzo : ${prefs.slice(0, 6).map((p) => `${p.polarity > 0 ? 'cherche' : 'évite'} ${p.label}`).join(' ; ')}`);
+  }
+  if (state.exclusions.length) parts.push(`Exclusions : ${state.exclusions.slice(0, 8).join(', ')}`);
+  const lean = episodicLean(state, now);
+  if (lean.n >= 3) {
+    parts.push(`Penchant appris de ses verdicts (borné) : énergie ${lean.energy > 0 ? '+' : ''}${Math.round(lean.energy * 100)} pts, complexité ${lean.complexity > 0 ? '+' : ''}${Math.round(lean.complexity * 100)} pts (n=${lean.n})`);
+  }
+  const insights = reflectMemory(state, now).slice(0, 3);
+  if (insights.length) {
+    parts.push(`Réflexions mesurées : ${insights.map((i) => `${i.label} gardé ${Math.round(i.keepRate * 100)} % (n=${i.n})`).join(' ; ')}`);
+  }
+  const episodes = retrieveEpisodes(state, query, now, 4, { diverse: true })
+    .filter(({ episode }) => episode.id !== own?.id);
+  if (episodes.length) {
+    parts.push(`Épisodes proches : ${episodes.map(({ episode }) =>
+      `${episode.lesson ?? episode.decision}`).join(' ')}`);
+  }
+  if (!parts.length) return 'Mémoire de Lorenzo : rien appris encore, aucun goût inventé.';
+  return parts.join('. ').slice(0, maxChars);
+}
