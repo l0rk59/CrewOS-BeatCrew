@@ -306,7 +306,27 @@ export interface InstrumentTrack {
 const RECORDED_FIRST = new Set(('piano epiano wurli harpsichord clav celesta bells musicbox vibraphone marimba '
   + 'organ jazzorgan accordion harmonica nylon guitar eguitar cello pizzicato harp '
   + 'strings choir choiroo brass horns sax clarinet flute koto kalimba steelpan '
-  + 'oud qanun sitar guzheng balafon xylophone glockenspiel tubular organfull').split(' '));
+  + 'oud qanun sitar guzheng balafon xylophone glockenspiel tubular organfull '
+  // lot inst4 : familles monde absentes avant — leur enregistré
+  // installé (mbira VCSL…) n'était jamais choisi, synthèse forcée
+  + 'mbira saron gender gong handpan tanpura kora ngoni').split(' '));
+
+/**
+ * Familles au programme GM seulement approché : l'enregistré n'est
+ * pris que si son nom dit vraiment la famille. Sinon le SF3 servait
+ * un banjo à une piste oud (105), une kalimba à une kora (108) ou
+ * un steelpan à un handpan (114) — un vrai instrument, mais le
+ * mauvais, plus faux que la synthèse du bon. Mieux vaut synthétiser
+ * la bonne famille en attendant un pack qui la couvre vraiment.
+ */
+const STRICT_NAME: Record<string, string[]> = {
+  oud: ['oud'], qanun: ['qanun', 'kanun'], sitar: ['sitar'],
+  guzheng: ['guzheng'], koto: ['koto'], balafon: ['balafon'],
+  mbira: ['mbira', 'nyunga'], saron: ['saron', 'gamelan'],
+  gender: ['gender', 'gamelan'], gong: ['gong', 'tam'],
+  handpan: ['handpan', 'hang'], tanpura: ['tanpura', 'tambura'],
+  kora: ['kora'], ngoni: ['ngoni'],
+};
 
 /** The General MIDI kits each style prefers, best first (0 Standard, 8 Room, 16 Power, 32 Jazz, 40 Brush). */
 const KIT_PROGRAMS: Partial<Record<GenreId, number[]>> = {
@@ -338,8 +358,18 @@ export function recordedInstrument(inst: InstrumentTrack | undefined, preset: st
   if (synth.bank || inst?.track.plugins?.some((pl) => !pl.bypass)) return null;
   const program = GM_PROGRAM[preset];
   if (program === undefined) return null;
-  const ref = banks.program(program);
+  // préférence de nom (lot inst-suite) : marimba/balafon partagent le
+  // programme 12, kalimba/mbira le 108 — sans elle, le pack lames
+  // VCSL pouvait servir un balafon à une piste marimba
+  const prefer = preset === 'bells' ? ['bell', 'tubular', 'chime']
+    : preset === 'organfull' || preset === 'jazzorgan' ? ['organ']
+    : preset === 'choiroo' ? ['choir']
+    : preset === 'horns' ? ['horn', 'brass']
+    : [preset];
+  const ref = banks.program(program, prefer);
   if (!ref) return null;
+  const strict = STRICT_NAME[preset];
+  if (strict && !strict.some((t) => ref.name.toLowerCase().includes(t))) return null;
   synth.bank = ref;
   return ref.name;
 }

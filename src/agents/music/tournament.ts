@@ -81,6 +81,12 @@ export interface TournamentOptions<T> {
    * un motif de veto contre du score global.
    */
   penalty?: (value: T, card: ScoreCard) => number;
+  /**
+   * Descripteur musical du candidat (densité, énergie…) pour la
+   * variante Pareto : la diversité de rôles seule peut conserver un
+   * quasi-doublon musical. Distance normalisée par l'appelant.
+   */
+  descriptor?: (value: T) => number[];
   log?: (line: string) => void;
 }
 
@@ -144,10 +150,13 @@ export async function runTournament<T>(opts: TournamentOptions<T>): Promise<Tour
   });
 
   // Phase 1 : candidats par graines filles déterministes.
-  if (best.effective >= threshold) {
-    stopReason = 'seuil';
-  } else {
+  // Qualité-diversité (libre2) : même si la prise initiale atteint le
+  // seuil, une variante est sondée — avant, 5/12 morceaux libres
+  // s'arrêtaient au seuil sans variante Pareto pour l'A/B (le gagnant
+  // ne peut que s'améliorer, le budget reste borné).
+  {
     for (let i = 1; i < maxCandidates; i++) {
+      if (i >= 2 && best.effective >= threshold) { stopReason = 'seuil'; break; }
       if (overBudget()) { stopReason = 'budget'; break; }
       await opts.checkAborted?.();
       const seed = `${opts.initial.seed}|cand${i}`;
@@ -165,6 +174,10 @@ export async function runTournament<T>(opts: TournamentOptions<T>): Promise<Tour
   }
 
   // Phase 2 : réparation ciblée du rôle le plus faible, bornée.
+  // Plancher cumulé (libre2) : accepter −0,2 par round pouvait
+  // dériver de −0,4 sur 2 rounds ; le gagnant ne descend jamais
+  // sous le meilleur effectif vu moins 0,2.
+  let bestEver = best.effective;
   let plateauRounds = 0;
   for (let round = 1; round <= maxRounds; round++) {
     if (stopReason === 'seuil' || stopReason === 'budget') break;
@@ -182,7 +195,8 @@ export async function runTournament<T>(opts: TournamentOptions<T>): Promise<Tour
     // Accepté si le global monte, ou si le rôle visé progresse nettement
     // sans faire chuter le global (réparation, pas déplacement du problème).
     const accepted = candidate.effective > before + 0.05
-      || (weakestAfter >= weakestBefore + 1.5 && candidate.effective >= before - 0.2);
+      || (weakestAfter >= weakestBefore + 1.5
+        && candidate.effective >= Math.max(before - 0.2, bestEver - 0.2));
     journal.push({
       round, seed, global: candidate.card.global, weakestRole: weakest,
       action: `réparation ciblée ${weakest} (${weakestBefore.toFixed(1)} → ${weakestAfter.toFixed(1)})`,
@@ -191,6 +205,7 @@ export async function runTournament<T>(opts: TournamentOptions<T>): Promise<Tour
     if (accepted) {
       const gain = candidate.effective - before;
       best = candidate.effective >= before - 0.2 ? candidate : best;
+      bestEver = Math.max(bestEver, best.effective);
       if (gain < plateauGain && weakestAfter - weakestBefore < 1.5) plateauRounds++;
       else plateauRounds = 0;
     } else {
@@ -204,15 +219,26 @@ export async function runTournament<T>(opts: TournamentOptions<T>): Promise<Tour
   // Variante Pareto-diverse : non dominée, différente du gagnant,
   // global proche, distance de rôles maximale (diversité réelle).
   const winnerVec = roleVector(best.card);
+  const winnerDesc = opts.descriptor?.(best.value);
+  const descDistance = (c: TournamentCandidate<T>) => {
+    if (!winnerDesc || !opts.descriptor) return 0;
+    const d = opts.descriptor(c.value);
+    return Math.hypot(...d.map((v, i) => v - (winnerDesc[i] ?? 0)));
+  };
   const paretoPool = evaluated
     .filter((c) => c !== best && c.effective >= best.effective - 3.5)
-    .filter((c) => !evaluated.some((other) => other !== c && dominates(other.card, c.card)));
+    // Non dominée sur les rôles, OU musicalement loin du gagnant
+    // (descripteur) : une variante dominée de peu mais vraiment
+    // différente sert l'A/B garder/jeter mieux qu'un doublon.
+    .filter((c) => !evaluated.some((other) => other !== c && dominates(other.card, c.card))
+      || descDistance(c) >= 0.35);
   let pareto: TournamentResult<T>['pareto'];
   if (paretoPool.length) {
     const ranked = paretoPool
       .map((c) => ({
         c,
-        distance: roleVector(c.card).reduce((a, v, i) => a + Math.abs(v - winnerVec[i]), 0),
+        distance: roleVector(c.card).reduce((a, v, i) => a + Math.abs(v - winnerVec[i]), 0) / 10
+          + descDistance(c),
       }))
       .sort((a, b) => b.distance - a.distance || b.c.effective - a.c.effective);
     const chosen = ranked[0].c;
