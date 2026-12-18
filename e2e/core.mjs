@@ -4,7 +4,7 @@
 // Usage : VITE_BEATCREW_E2E=1 npm run build && node e2e/core.mjs
 import { join } from 'node:path';
 import { readFile } from 'node:fs/promises';
-import { chromium, devices, launchOpts, serve, openUnified, goUnified, waitIdle, waitSessionReady, waitAutoCrew, annotate, shots, stateSnapshot } from './lib.mjs';
+import { chromium, devices, launchOpts, serve, openUnified, goUnified, waitIdle, waitSessionReady, waitAutoCrew, openAdvancedGenre, annotate, shots, stateSnapshot } from './lib.mjs';
 
 const { server, url } = await serve();
 const browser = await chromium.launch(launchOpts({ args: ['--autoplay-policy=no-user-gesture-required'] }));
@@ -80,7 +80,8 @@ for (const [label, opts] of [['desktop', { viewport: { width: 1440, height: 900 
 
     // Premier morceau via les agents locaux
     await goUnified(page, 'Agents', 'Agents BeatCrew');
-    await page.waitForSelector('button.genre', { timeout: 30000 });
+    // Libre par défaut : le genre imposé est une option avancée à ouvrir.
+    await openAdvancedGenre(page);
     await page.click('button.genre:has-text("Trap")');
     await page.click('button:has-text("Lancer l’équipe")');
     await waitIdle(page, 120000, `${label}: génération manuelle terminée`);

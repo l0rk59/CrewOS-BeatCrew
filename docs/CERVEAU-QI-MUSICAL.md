@@ -569,3 +569,254 @@ Verdicts/goût/mémoire vivent en stockage local de l'appareil et ne
 sont pas dans la sauvegarde totale chiffrée (dit dans l'UI) : changer
 d'appareil sans autre transfert les perd. Qwen réel et vécu
 Xiaomi/PC toujours à valider sur son matériel.
+
+## Lot cerveau5 (2026-12-18) — sauvegarde totale du cerveau, prêt pour les vrais verdicts
+
+Priorité : aucun verdict de Lorenzo ne doit pouvoir se perdre, et
+aucun n'est inventé. Tous les chiffres ci-dessous sont sur verdicts
+**simulés étiquetés tests** (`tests/cerveau5-sauvegarde.test.ts`, 15
+tests). La limite cerveau4 — « verdicts/goût/mémoire vivent en
+stockage local et ne sont pas dans la sauvegarde totale chiffrée :
+changer d'appareil les perd » — est fermée.
+
+### Audit de bout en bout et ruptures fermées
+
+- **Sauvegarde totale du cerveau** (`integration/brain-backup.ts` +
+  `sync/total-backup.ts` v2) : le fichier chiffré embarque désormais
+  le snapshot cerveau complet — journal des verdicts garder/jeter
+  (datés), goût libre + sous-genres, retouches, duels A/B et
+  historique d'axes, mémoire épisodique + archive de calibration,
+  préférences déclarées, exclusions, habitudes, miroir
+  learning.taste, signature. Hash SHA-256 au manifeste, validation
+  avant toute écriture. Les sauvegardes **v1 restent lisibles** et
+  leur résumé dit que le cerveau n'y est pas. Restauration =
+  **fusion union idempotente** (restaurer deux fois ne change rien,
+  rapport à zéro la 2e fois) : journaux fusionnés par identité
+  stable, conflit d'avis à clé égale = plus récent daté, sinon local
+  conservé et conflit compté ; agrégats sans journal complet en max
+  conservateur + plancher journal (disjoint au-delà des plafonds
+  sous-compté, jamais compté double). Écriture atomique avec
+  rollback sur quota, cerveau restauré avant historique/workspace
+  (échec = rien d'autre appliqué). Appareil neuf : restauration
+  exacte, mesurée (comptes, penchants goût libre et cerveau,
+  exclusions, seed).
+- **Corruption réparable, aucune perte silencieuse** : entrées
+  illisibles écartées et **comptées** (salvage), reste sauvé ;
+  version future refusée franchement ; migration v0 lue et
+  signalée ; cerveau altéré détecté au hash. Au chargement local,
+  perte **partielle** à la normalisation = quarantaine de
+  l'original (avant : seul le vide total était quarantiné, le
+  partiel disparaissait à la sauvegarde suivante) ; quarantaine
+  dédupliquée pour ne pas spammer à chaque lecture. Clé corrompue à
+  l'export : nommée dans le message, pas exportée « vide » en
+  silence.
+- **Pertes à la relecture fermées** : la densité des épisodes
+  (signal A/B et texture) était jetée par la normalisation mémoire ;
+  le penchant « plus sombre » (−0,5) était arrondi à 0 et perdu ;
+  les ids longs (projets importés) tronquaient clés de verdict,
+  duels et épisodes en collisions possibles. Caps de préférences/
+  exclusions alignés « plus récents ».
+- **Quota** : compaction dite avant échec — vieux épisodes non jugés
+  sacrifiés avant le verdict qu'on vient d'enregistrer, journal de
+  goût compacté par les plus anciens (compteurs/penchants intacts) ;
+  seed Spotify : drapeau posé seulement si le goût est sauvegardé ;
+  import CrewLink non sauvegardé = non marqué appliqué, réessayable ;
+  effacement des goûts dit s'il a échoué. Choix A/B déjà compté côté
+  goût mais mémoire perdue sur quota : re-choisir répare la mémoire
+  (idempotent), comme garder/jeter.
+- **Double comptage goût + cerveau** : le penchant délibération et
+  le penchant goût (mêmes verdicts) s'additionnaient sans plafond
+  commun (jusqu'à ±0,38) et pouvaient dépasser la zone gardée.
+  Plafond commun ±0,24/axe, cible jugée sur traits effectifs
+  (brief + goût), prédiction annoncée sur les traits que le
+  producteur livrera réellement. Étiquettes libre : exemplaires XOR
+  centroïde déjà en place, genre/sous-genre hiérarchiques bornés.
+- **Anticipation jamais intrusive** : re-taper « garder » sur un
+  morceau déjà gardé ne relance plus de préparation ; déclencheur
+  « prise forte » décrit depuis le lot F mais jamais branché —
+  branché avec seuil strict mesuré (review ≥ 88, aucun critère
+  < 70 ; typique 81-83), toutes bornes existantes au tir
+  (autonomie, batterie, fenêtre 6 h, proposition en attente,
+  annulable).
+- **Auto-correction mesurée** : une réparation à review moyenne
+  **égale** et fautes inchangées était gardée et présentée comme
+  amélioration — désormais gardée seulement si remesure meilleure
+  ou faute dure résolue sans régression (`repairKeepDecision`,
+  testée) ; exclusion déclarée vérifiée aussi sur le nom de piste.
+- **Qwen, verdicts réels seulement** : toutes les affirmations de
+  verdict de la réponse sont vérifiées (avant : la première), les
+  comptes de verdicts/épisodes/duels doivent se retrouver dans les
+  faits ; contexte mémoire tronqué à une frontière de phrase, pas
+  en plein mot ; épisode du morceau ouvert limité décision/verdict.
+
+### Mesures (simulées étiquetées, harnais existant)
+
+- Tests cerveau5 : 15/15 — aller-retour chiffré v2 exact sur
+  appareil neuf + idempotence, v1 dite sans cerveau, fusion deux
+  appareils disjoints (journal union 12, compteurs 6/6, duels 2,
+  2e fusion à zéro), conflits datés/non datés, corruption comptée,
+  hash altéré refusé, rollback quota, clé corrompue nommée,
+  densité/demi-pas/longs ids, quarantaine dédupliquée, plafond
+  double penchant, réparation mesurée, ancrage Qwen, anticipation.
+- Harnais cerveau (`scripts/eval/cerveau.ts`, boucle alignée sur le
+  chemin réel session : goût dans le brief avant délibération) :
+  adhérence préférence 0,56 → 0,32 tenue, boucle synthétique
+  0,56 → **0,23** (0,21 avant plafond commun : l'arbitrage
+  anti-dépassement coûte 0,02 d'adhérence synthétique, gardés règle
+  0/6 → 6/6 tenus), erreurs plantées 100 %, Brier préquentiel
+  synthétique 0,23, ancrage Qwen 100 %, négations 8/8.
+
+### Recherches consultées pour ce lot (2026-12-18)
+
+- Fusion offline-first par type de donnée : journaux par identité +
+  idempotence des réessais, last-writer-wins seulement daté et pour
+  les champs qui s'y prêtent, horloge d'appareil non fiable d'où
+  conflits non datés conservés localement et comptés plutôt que
+  tranchés par l'horloge. https://www.commonsaltx.com/blog/offline-first-sync-conflicts
+  et https://sysdesignprep.com/guides/offline-first-sync
+- Quota localStorage (~5 Mio/origine, échec par exception, ancienne
+  valeur conservée) : écriture protégée, compaction/éviction bornée
+  puis réessai, échec visible jamais silencieux — d'où compaction
+  dite + rollback de restauration.
+  https://www.browser-storage.com/browser-storage-fundamentals-quotas/understanding-web-storage-apis/how-to-handle-localstorage-quota-exceeded-errors/
+
+### Limites restantes (honnêtes)
+
+La fusion d'agrégats au-delà des plafonds (compteurs, habitudes,
+archive de calibration, penchants de retouche) est conservatrice :
+deux appareils ayant chacun dépassé les plafonds en disjoint
+seront sous-comptés, jamais doubles — les journaux, eux, sont
+exacts jusqu'aux plafonds (500 verdicts, 400 épisodes, 32 duels).
+« Oublie tout » puis restauration d'une ancienne sauvegarde fait
+revenir le cerveau d'alors : c'est le sens d'une restauration, dit
+dans la confirmation (fusion, rien écrasé). L'export reste manuel
+(passphrase + endroit où ranger le fichier, dit dans l'UI) : pas
+d'export automatique possible sans passphrase stockée. Calibration
+réelle, fiabilité des rôles, UCB et qualité sonore attendent
+toujours les vrais verdicts et le vécu Xiaomi/PC de Lorenzo ; rien
+ici ne les simule.
+
+## Lot cerveau6 (2026-12-18) — boucle verdicts réels durcie bout en bout
+
+Contexte : Lorenzo teste en ce moment sur Xiaomi ; ses garder/jeter
+réels alimentent goût + mémoire. Aucun verdict inventé : tout est
+prouvé sur synthétique étiqueté (`tests/cerveau6-boucle-verdicts.test.ts`,
+21 tests, mutants plantés), jamais présenté comme son oreille.
+
+### Ruptures sondées puis fermées
+
+- **Correction en phrase apprise à l'envers** : « je préfère pas les
+  cloches » (négation orale sans « ne ») donnait une préférence +1.
+  Fermé, avec « j'aime pas », « je veux pas de », « je veux plus de X
+  du tout » (exclusion), formes naturelles génériques (« j'aime le
+  sombre », « j'adore les 808 » ; « j'aime ce morceau » reste un avis
+  sur le titre, routage normal), rétractation (« oublie que je
+  préfère… », « je ne préfère plus… » sans « de »), phrases composées
+  (« je préfère le calme mais plus jamais de cloches » = 2 commandes,
+  une seule sauvegarde), et contradiction profil/exclusion résolue
+  « dernière instruction gagne », dite dans la ligne de retour et au
+  récap si héritée d'un import.
+- **« Oublie le dernier » oubliait le mauvais épisode** après fusion/
+  restauration (dernier du tableau ≠ plus récent daté). Corrigé au
+  plus récent daté, habitudes décomptées comme avant.
+- **Divergence goût ↔ cerveau silencieuse** : les deux stocks sont
+  écrits séparément ; un quota entre les deux, une restauration
+  partielle ou un oubli côté cerveau laissaient un verdict d'un seul
+  côté. Nouvel audit de cohérence (`brain-verdict-loop.ts`) : comptes
+  des deux stocks, projets goût-seul / cerveau-seul / conflits /
+  multi-versions (divergence expliquée : journal par version, un
+  épisode cerveau par projet). Réparation automatique au démarrage,
+  idempotente : épisode récupéré depuis le journal de goût (traits
+  mesurés au verdict, date du journal, **aucune prédiction
+  inventée**) ; conflit tranché seulement au daté le plus récent,
+  sinon cerveau conservé et conflit compté. L'inverse (réécrire les
+  scores de goût depuis un épisode) n'est pas fait : compté et dit.
+  Ligne de cohérence au récap seulement quand il y a divergence ;
+  « Dernier verdict capturé : gardé/jeté le … » ajouté au récap pour
+  vérification d'un coup d'œil après un tap sur Xiaomi.
+- **Sauvegarde totale encore incomplète** : le rack d'effets (verrous
+  posés à la main, corrections manuelles apprises) et la mémoire THE
+  Brain Studio OS restaient hors snapshot. Ajoutés en champs
+  optionnels du snapshot v1 (anciens snapshots lisibles, local intact
+  si absents) : normalisation légère bornée
+  (`brain-backup-extras.ts`, sans tirer effects-rack/the-brain dans
+  le chunk sauvegarde), fusion union idempotente (verrous au daté le
+  plus récent, corrections/épisodes par identité, tags aimés/évités
+  en conflit = local gagne et compté, agrégats en max), snapshots A/B
+  du rack préservés localement et hors fichier (déjà dans
+  l'historique projets), rollback quota sur les 7 clés, comptes dans
+  résumé et ligne de fusion.
+- **Garde Qwen anti-invention trouée** (sondée) : verdict inversé au
+  plus-que-parfait (« tu l'avais jeté »), forme nominale (« ton
+  verdict : jeté », « ce morceau est jeté »), négation orale (« tu
+  l'as pas gardé »), comptes en lettres (« douze verdicts »),
+  préférence/exclusion inventées (« tu préfères le fort », « tu as
+  exclu les violons ») passaient. Fermés : l'étiquette affirmée doit
+  se retrouver dans le profil/exclusions des faits fournis ; sans
+  profil dans les faits, toute préférence affirmée = repli factuel.
+- **Anticipation sur le mauvais morceau** : suite d'album/variante
+  préparées après un changement de projet pendant le délai idle
+  héritaient de l'univers du nouveau projet ; un verdict sur titre
+  sauvegardé contrastait sur les traits du projet ouvert. Projet du
+  déclencheur capturé à la programmation : album/variante reportés
+  si projet différent, prochain libre préparé sans contraste sur le
+  mauvais morceau. Bornes existantes inchangées (6 h, batterie,
+  proposition en attente, kill/pause, eco).
+
+### Mesures (synthétique étiqueté)
+
+- Harnais cerveau6 : 21/21. Boucle complète 60 verdicts simulés :
+  capture → persistance JSON → snapshot → restauration appareil neuf
+  → audit 60/60 concordants, récap « 60 jugé(s) (40 gardé(s),
+  20 jeté(s)) » exact.
+- Réparation : 1 verdict goût-seul récupéré, seconde passe strictement
+  identique (idempotence vérifiée par égalité JSON) ; conflit daté
+  résolu, conflit cerveau-plus-récent conservé et compté.
+- Sauvegarde : aller-retour rack+THE Brain exact, seconde restauration
+  rapport à zéro, fusion 2 appareils (verrou daté gagné, union
+  corrections/épisodes, conflit de tag compté), ancien snapshot sans
+  les champs = local intact, quota = rollback complet.
+- Garde Qwen : 7 formes de verdict inversé + 5 inventions
+  profil/comptes plantées toutes détectées ; formes fidèles laissées
+  passer. Correction en phrase : 6 mutants de négation/ambiguïté
+  tranchés dans le bon sens.
+- Non-régression ciblée : cerveau mémoire/délibération/4/5 (66),
+  crew-chat + sauvegarde totale + autonomie (46), typecheck complet,
+  lint des fichiers touchés.
+
+### Recherches consultées pour ce lot (2026-12-18)
+
+- Négation orale française sans « ne » : en corpus parlé, 71 % des
+  négations sans « ne » (Meisner, C-ORAL-ROM, 2 432 négations), 89 %
+  en conversation privée ; rétention moyenne ~12,7 % chez l'adulte
+  (Sankoff & Vincent, cité par Chen & Schuler 2023). D'où la lecture
+  « je préfère pas X » comme négation, pas comme préférence.
+  https://www.frenchee.online/en/blog/where-french-negation-goes et
+  https://par.nsf.gov//servlets/purl/10628088
+- Hallucination intrinsèque (contradiction avec le contexte fourni,
+  Ji et al. 2023) vs extrinsèque : la première se vérifie par
+  contrôles déterministes contre les faits de référence, sans modèle
+  juge — d'où l'extension de la garde Qwen aux affirmations
+  atomiques verdict/profil/comptes plutôt qu'un juge LLM.
+  https://hexproxies.com/blog/llm-hallucination-detection-realtime-web
+  et http://dev.to/shubhampalriwala/llm-hallucination-detection-in-production-what-works-5cgl
+- Fusion offline-first par type de donnée (journaux par identité,
+  LWW seulement daté, idempotence des réessais) : même règle appliquée
+  au rack/THE Brain et à la réparation goût→cerveau.
+  https://sysdesignprep.com/guides/offline-first-sync et
+  https://www.archman.dev/docs/frontend-and-mobile-architecture/mobile-architecture/offline-sync-and-conflict-resolution
+
+### Limites restantes (honnêtes)
+
+La réparation ne reconstruit pas le goût depuis le cerveau (scores
+par genre/lane/preset non déductibles d'un épisode) : ces cas sont
+comptés au récap, pas maquillés. Un verdict de goût sans date
+(ancien journal) récupéré dans le cerveau porte une date inconnue
+(poids récence ~0, dit au récap). La garde Qwen reste lexicale :
+discours sans affirmation structurée (« tu gardes toujours ce
+style ») non jugé, paraphrases exotiques possibles — le repli
+factuel étiqueté reste le filet. Anticipation : pas de signal
+thermique/édition en cours disponible, bornes inchangées par
+ailleurs. Calibration, fiabilité des rôles et qualité sonore
+attendent les vrais verdicts Xiaomi/PC de Lorenzo ; rien ici ne les
+simule ni ne les déclare au niveau.
