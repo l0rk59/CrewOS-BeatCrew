@@ -77,10 +77,11 @@ describe('v8 afro/amapiano : haut du spectre rendu par les pistes', () => {
       { blueprint: 'amapiano' });
     expect(byRole(g.project, 'chords').mixer.eqHigh).toBeGreaterThan(0.5);
     expect(g.project.master.eqPresence ?? 0).toBeGreaterThan(0);
-    // trap : pas de plancher présence (non-régression rap)
+    // trap présence 1 % (< plancher écart app/preuves 1,2 %, MP3
+    // Lorenzo mat) : harmoniques ouvertes aussi hors afro/bourdon
     const rap = spectralGuardrail(projectWith(), genreById('trap'),
       shares({ sub: 0.5, low: 0.26, presence: 0.01, air: 0.01, sideMid: 0.05 }));
-    expect(byRole(rap.project, 'chords').mixer.eqHigh).toBe(0.5);
+    expect(byRole(rap.project, 'chords').mixer.eqHigh).toBe(2);
   });
 
   it('subBoost interdit quand corps ou boue en excès (amapiano/raga v7)', () => {

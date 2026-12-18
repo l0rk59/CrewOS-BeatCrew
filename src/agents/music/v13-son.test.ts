@@ -46,27 +46,27 @@ const byRole = (p: Project, r: string) => p.tracks.find((t) => t.role === r)!;
 
 describe('v13 true-peak : garde HF + plafond adaptatif mesuré', () => {
   it('garde passe-bas ~16 kHz à 44,1 kHz, neutre en mesure 22,05 kHz', () => {
-    expect(truePeakGuardHz(44100)).toBeGreaterThanOrEqual(15500);
-    expect(truePeakGuardHz(44100)).toBeLessThanOrEqual(16500);
-    expect(truePeakGuardHz(48000)).toBeGreaterThan(truePeakGuardHz(44100));
+    // v14 : garde remontée à 16,5 kHz (air palmas), voir v14-son.test.ts
+    expect(truePeakGuardHz(44100)).toBeGreaterThanOrEqual(16300);
+    expect(truePeakGuardHz(44100)).toBeLessThanOrEqual(16700);
+    expect(truePeakGuardHz(48000)).toBeGreaterThanOrEqual(truePeakGuardHz(44100));
     expect(truePeakGuardHz(48000)).toBeLessThanOrEqual(17500);
     expect(truePeakGuardHz(96000)).toBe(17500);
     expect(truePeakGuardHz(22050)).toBe(20000);
   });
 
   it('plafond adaptatif : excès mesuré descend le plafond, drive compense 70 %', () => {
-    // patterns TP -1,0 : delta 0,8 (visée -1,8, marge sous-lecture
-    // patterns->morceau mesurée bulerías -1,41 -> -0,76)
+    // v14 : visée -2,6 patterns, cap 2,6, compensation 50 %
+    // (maqâm patterns -1,32 -> morceau -0,78 mesuré harnais
+    // réparé), voir v14-son.test.ts
     const adj = adaptiveCeiling(-1, -2, 0.4);
-    expect(adj.delta).toBeCloseTo(0.8, 5);
-    expect(adj.ceiling).toBeCloseTo(-2.8, 5);
-    expect(adj.drive).toBeCloseTo(1, 5) // 0,4 + 0,7x0,8 arrondi au dixième;
-    // cap 1,5 dB même si le TP mesuré est très au-dessus
-    expect(adaptiveCeiling(0.88, -2, 0).delta).toBe(1.5);
-    // déjà sous la visée : aucun mouvement (non-régression)
-    expect(adaptiveCeiling(-1.41, -2, 0.6).delta).toBeCloseTo(0.4, 5); // bulerías patterns mesurés
-    expect(adaptiveCeiling(-1.8, -1.4, 0.3).delta).toBe(0);
-    expect(adaptiveCeiling(-2.1, -1.4, 0.3)).toEqual({ ceiling: -1.4, drive: 0.3, delta: 0 });
+    expect(adj.delta).toBeCloseTo(2, 5); // v15 it.2 visée -3,0
+    expect(adj.ceiling).toBeCloseTo(-4, 5);
+    expect(adj.drive).toBeCloseTo(1.4, 5);
+    expect(adaptiveCeiling(0.88, -2, 0).delta).toBe(3);
+    expect(adaptiveCeiling(-1.41, -2, 0.6).delta).toBeCloseTo(1.6, 5); // bulerías patterns mesurés
+    expect(adaptiveCeiling(-3, -1.4, 0.3).delta).toBe(0);
+    expect(adaptiveCeiling(-3, -1.4, 0.3)).toEqual({ ceiling: -1.4, drive: 0.3, delta: 0 });
   });
 });
 
@@ -78,7 +78,7 @@ describe('v13 boue : seuils d’action atteignables, afro/flamenco intacts', () 
     expect(byRole(g.project, 'melody').mixer.lowCut).toBeGreaterThan(110);
     expect(byRole(g.project, 'chords').mixer.reverb).toBeLessThan(0.25);
     expect(g.project.master.eqLowMid ?? 0).toBeLessThan(0);
-    expect(g.project.master.eqLowMidFreq).toBe(240);
+    expect(g.project.master.eqLowMidFreq).toBe(230); // v15 : centre maghreb 240 -> 230 Hz (boue 120-200 mesurée)
     expect(g.project.fx.reverbLowCut ?? 0).toBeGreaterThanOrEqual(320);
   });
 
@@ -95,7 +95,9 @@ describe('v13 boue : seuils d’action atteignables, afro/flamenco intacts', () 
       shares({ sub: 0.27, low: 0.31, lowMid: 0.3, presence: 0.04, air: 0.011 }),
       { blueprint: 'afrobeat', strength: 0.95 });
     expect(byRole(afro.project, 'chords').mixer.lowCut).toBe(110);
-    expect(afro.project.master.eqLowMid ?? 0).toBe(0);
+    // v15 : afrobeat boue morceau 29,5 % eqLowMid resté 0 — la
+    // coupe master part dès 24 % reps (canal inchangé ci-dessus)
+    expect(afro.project.master.eqLowMid ?? 0).toBeLessThan(0);
     const flamenco = spectralGuardrail(projectWith(), genreById('trap'),
       shares({ sub: 0, low: 0.37, lowMid: 0.5, presence: 0.015, air: 0.015 }),
       { blueprint: 'flamenco-celtique-balkan', strength: 0.95 });
@@ -114,8 +116,8 @@ describe('v13 boue : seuils d’action atteignables, afro/flamenco intacts', () 
 
 describe('v13 corps maqâm : plafond bourdon 40 %', () => {
   it('cibles corps bourdon 40 %, autres univers inchangés', () => {
-    expect(spectralTargetsFor('trap', 'maghreb-levant').body).toEqual([0.03, 0.4]);
-    expect(spectralTargetsFor('trap', 'inde').body).toEqual([0.03, 0.4]);
+    expect(spectralTargetsFor('trap', 'maghreb-levant').body).toEqual([0.03, 0.36]);
+    expect(spectralTargetsFor('trap', 'inde').body).toEqual([0.03, 0.36]);
     expect(spectralTargetsFor('amapiano', 'amapiano').body).toEqual([0.14, 0.45]);
     expect(spectralTargetsFor('afrobeats', 'afrobeat').body).toEqual([0.14, 0.32]);
     expect(spectralTargetsFor('trap', 'flamenco-celtique-balkan').body).toEqual([0.05, 0.65]);
