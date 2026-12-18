@@ -87,9 +87,25 @@ export default defineConfig({
     // juste au-dessus du plus gros chunk légitime : si elle se déclenche,
     // c'est qu'un chunk a regrossi, pas qu'il faut la relever en silence.
     chunkSizeWarningLimit: 1200,
+    // Lot E marge bundle (2026-12-17) : lectures de propriétés et accès
+    // aux globaux inconnus sans effet de bord — hypothèse standard
+    // (webpack/terser), mesurée -1,4 Ko total / -0,6 Ko gzip. Aucun
+    // plafond relevé pour autant.
+    rolldownOptions: { treeshake: { propertyReadSideEffects: false, unknownGlobalSideEffects: false } },
   },
   test: {
     environment: 'node',
+    // Lot fiab2 : parallélisme borné à la cause. Par défaut Vitest
+    // lance autant de workers que de cœurs logiques ; sur une
+    // machine à quota CPU inférieur (cellule 1,5 CPU / 4 cœurs
+    // logiques, lots parallèles), les tests DSP lourds se disputent
+    // le CPU et dépassent leurs timeouts muraux sans qu'aucune
+    // assertion échoue (3 runs check:prepush : 3, 1 puis 3 échecs,
+    // tous TestTimeoutError). Mesuré : défaut 18-23 min avec
+    // échecs, maxWorkers=2 -> 1842/1842 verts en 8 min 34. Même
+    // borne que test:coverage, qui la portait déjà pour la même
+    // raison. Les timeouts et assertions ne sont pas relâchés.
+    maxWorkers: 2,
     testTimeout: 30_000,
     hookTimeout: 30_000,
     include: ['tests/**/*.test.ts', 'src/**/*.test.ts'],
