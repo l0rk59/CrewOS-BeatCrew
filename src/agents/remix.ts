@@ -15,7 +15,8 @@ import { newSection } from '../core/project';
 import { Rng } from '../core/random';
 import { genreById, type GenreProfile } from './genres';
 import { redoBass, redoDrums } from './producer';
-import { buildKit, makeBass } from './music/sounds';
+import { buildKit, makeBass, recordedBass, recordedKit } from './music/sounds';
+import type { BankFinder } from './types';
 
 export interface RemixResult {
   project: Project;
@@ -33,7 +34,10 @@ export function remixBpm(bpm: number, genre: GenreProfile): number {
   return Math.round(Math.max(lo, Math.min(hi, best)));
 }
 
-export function remixProject(project: Project, targetGenreId: string, seed: number): RemixResult {
+export function remixProject(
+  project: Project, targetGenreId: string, seed: number,
+  banks?: BankFinder,
+): RemixResult {
   const genre = genreById(targetGenreId);
   const rng = new Rng(seed >>> 0 || 1);
   const mood = project.mood ?? 'sombre';
@@ -54,11 +58,16 @@ export function remixProject(project: Project, targetGenreId: string, seed: numb
     return t;
   });
   const removedDrums = oldDrums.filter((t) => !usedOld.has(t.id));
+  // Banques installées (lot pcfix) : le kit/basse du genre cible
+  // prennent l'enregistré comme une génération normale, sinon un
+  // remix après installation des packs repartait en synthèse.
+  const kitName = recordedKit(newKit, genre.id, banks);
   const nonDrums = project.tracks.filter((t) => t.kind !== 'drum');
 
   // Basse cible : patch du genre, même id, ligne régénérée plus bas.
   const oldBass = nonDrums.find((t) => t.role === 'bass');
   const newBass = makeBass(genre, mood, rng);
+  const bassName = recordedBass(newBass, banks, rng);
   const tracks: Track[] = [
     ...newKit,
     ...nonDrums.map((t) => (oldBass && t.id === oldBass.id
@@ -129,6 +138,9 @@ export function remixProject(project: Project, targetGenreId: string, seed: numb
     + `kit et patterns batterie du genre cible, basse ${genre.bass.style} régénérée sur tes accords, `
     + `tempo ${project.bpm} → ${bpm} BPM, swing ${swing} %, structure réarrangée en ${sections.length} sections (${sections.map((s) => s.name).join(' → ')}).`,
   );
+  if (kitName || bassName) {
+    lines.push(`Enregistré pris dans tes banques : ${[kitName ? `kit « ${kitName} »` : '', bassName ? `basse « ${bassName} »` : ''].filter(Boolean).join(', ')}.`);
+  }
   if (removedDrums.length) {
     lines.push(`Pistes batterie sans équivalent en ${genre.name}, retirées : ${removedDrums.map((t) => t.name).join(', ')} (l’original reste récupérable par undo).`);
   }
