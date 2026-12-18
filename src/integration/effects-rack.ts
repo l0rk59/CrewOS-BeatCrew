@@ -12,6 +12,9 @@ import { applySubgenre, subgenreById } from '../agents/subgenres';
 import { fuseGenreProfiles } from '../agents/music/fusion';
 import { blueprintById, type WorldBlueprint } from '../crewos/core/worldMusic';
 import { clamp01 } from '../core/util';
+import { EFFECTS_RACK_KEY } from './taste-keys';
+
+export { EFFECTS_RACK_KEY };
 
 export type EffectsMode = 'auto' | 'assisted' | 'manual';
 
@@ -878,8 +881,6 @@ export function flanger(channel: Float32Array, sampleRate: number, amount: numbe
   return out;
 }
 
-/** Clé localStorage du rack (partagée Mixer / session / pipeline auto). */
-export const EFFECTS_RACK_KEY = 'beatcrew.effects-rack.v1';
 
 export interface AutoEffectsResult {
   project: Project;
