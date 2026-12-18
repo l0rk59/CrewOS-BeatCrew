@@ -125,6 +125,7 @@ function hypothesesFor(
   brief: Brief,
   lean: { energy: number; complexity: number; target?: { energy: number; complexity: number } },
   judgedPoints: Array<{ energy: number; complexity: number }> = [],
+  tasteShift: { energy: number; complexity: number } = { energy: 0, complexity: 0 },
 ): Hypothesis[] {
   const locked = !!brief.styleLocked;
   const scale = locked ? 0.35 : 1; // verrou Lorenzo : penchants très bornés
@@ -138,8 +139,20 @@ function hypothesesFor(
     target === undefined || (fallback < 0) !== (current <= target) && fallback !== 0
       ? fallback
       : r3(clamp((target - current) * 0.25, -0.04, 0.04));
-  const goutE = toward(brief.energy, lean.target?.energy, lean.energy);
-  const goutC = toward(brief.complexity, lean.target?.complexity, lean.complexity);
+  // Anti double comptage (cerveau5) : le producteur ajoute AUSSI le
+  // penchant goût (brief.taste.energyLean, mêmes verdicts) après la
+  // délibération. Avant, les deux s'additionnaient sans plafond commun
+  // (jusqu'à ±0,38) et pouvaient dépasser la zone gardée quand le
+  // brief y était déjà. Désormais : la cible est jugée sur les traits
+  // EFFECTIFS (brief + goût), et le décalage total goût+cerveau est
+  // plafonné à ±0,24 par axe (le plafond historique du goût seul).
+  const capTotal = (delta: number, taste: number) =>
+    r3(clamp(delta + taste, -0.24, 0.24) - taste);
+  const goutE = capTotal(
+    toward(brief.energy + tasteShift.energy, lean.target?.energy, lean.energy), tasteShift.energy);
+  const goutC = capTotal(
+    toward(brief.complexity + tasteShift.complexity, lean.target?.complexity, lean.complexity),
+    tasteShift.complexity);
   return [
     {
       id: 'fidele', label: 'fidèle au brief',
@@ -250,10 +263,15 @@ export function deliberate(
   const judgedNear = near.filter(({ episode }) => episode.outcome?.liked !== undefined);
   const insights = reflectMemory(memory, now);
   const cal = calibrationStats(memory);
+  const tasteShift = {
+    energy: brief.taste?.energyLean ?? 0,
+    complexity: brief.taste?.complexityLean ?? 0,
+  };
   const hypotheses = hypothesesFor(brief, lean, memory.episodes
     .filter((e) => e.outcome?.liked !== undefined
       && e.features.energy !== undefined && e.features.complexity !== undefined)
-    .map((e) => ({ energy: e.features.energy!, complexity: e.features.complexity! })));
+    .map((e) => ({ energy: e.features.energy!, complexity: e.features.complexity! })),
+  tasteShift);
   const eco = opts.resourceBudget === 'eco';
   if (eco) {
     for (const h of hypotheses) {
@@ -276,8 +294,10 @@ export function deliberate(
   const predictedFor = (h: Hypothesis): { keepProb: number; n: number; effectiveN: number } => {
     const rows = retrieveEpisodes(memory, {
       ...query,
-      energy: clamp(brief.energy + h.energyDelta, 0, 1),
-      complexity: clamp(brief.complexity + h.complexityDelta, 0, 1),
+      // Traits effectifs : le producteur ajoutera le penchant goût
+      // après nous — prédire sans lui jugerait un autre morceau.
+      energy: clamp(brief.energy + h.energyDelta + tasteShift.energy, 0, 1),
+      complexity: clamp(brief.complexity + h.complexityDelta + tasteShift.complexity, 0, 1),
     }, now, 8).filter(({ episode }) => episode.outcome?.liked !== undefined);
     if (!rows.length) return { keepProb: 0.5, n: 0, effectiveN: 0 };
     // Postérieur Beta(1,1) sur les poids de récupération : petit effectif
@@ -343,7 +363,8 @@ export function deliberate(
       `tournoi ${h.tournament.maxCandidates} candidats × ${h.tournament.maxRounds} rounds (${h.tournament.budgetMs} ms max)`);
     // Mélodie/harmonie : complexité vers la zone gardée.
     const complexityFit = lean.n >= 3 || declared.complexity !== 0
-      ? -Math.abs((brief.complexity + h.complexityDelta) - (brief.complexity + lean.complexity)) * 4 + 0.5
+      ? -Math.abs((brief.complexity + h.complexityDelta + tasteShift.complexity)
+        - (brief.complexity + lean.complexity)) * 4 + 0.5
       : 0;
     vote('melody', h, complexityFit, 'complexité gardée',
       lean.n >= 3 || declared.complexity !== 0
@@ -357,7 +378,8 @@ export function deliberate(
         : h.id === 'exploration' ? 'tension à re-prouver hors zone connue' : 'tension standard');
     // Batterie/basse : énergie vers la zone gardée, groove tenu.
     const energyFit = lean.n >= 3 || declared.energy !== 0
-      ? -Math.abs((brief.energy + h.energyDelta) - (brief.energy + lean.energy)) * 4 + 0.5
+      ? -Math.abs((brief.energy + h.energyDelta + tasteShift.energy)
+        - (brief.energy + lean.energy)) * 4 + 0.5
       : 0;
     vote('drums', h, energyFit, 'énergie gardée',
       lean.n >= 3 || declared.energy !== 0
@@ -695,4 +717,37 @@ export function reflectOnTake(input: {
         : 'Aucune faute mesurée sous les seuils : je ne retouche pas ce qui tient.',
   ];
   return { repair, lines, diagnosis };
+}
+
+/**
+ * Garder une réparation ciblée seulement si la remesure la justifie :
+ * review moyenne strictement meilleure, ou faute dure résolue sans
+ * régression de la moyenne. Avant (session), une moyenne ÉGALE avec
+ * les mêmes fautes gardait la réparation — churn sans bénéfice mesuré,
+ * présenté comme une amélioration. Exclusion déclarée toujours
+ * présente = jamais gardée.
+ */
+export function repairKeepDecision(input: {
+  beforeMean: number;
+  afterMean: number;
+  beforeHardFaults: number;
+  afterHardFaults: number;
+  stillExcluded: boolean;
+}): { keep: boolean; reason: string } {
+  if (input.stillExcluded) {
+    return { keep: false, reason: 'exclusion déclarée toujours présente après réparation' };
+  }
+  if (input.afterMean > input.beforeMean) {
+    return { keep: true, reason: `review remesurée meilleure (${input.beforeMean} → ${input.afterMean}/100)` };
+  }
+  if (input.afterMean >= input.beforeMean && input.afterHardFaults < input.beforeHardFaults) {
+    return {
+      keep: true,
+      reason: `faute(s) dure(s) résolue(s) (${input.beforeHardFaults} → ${input.afterHardFaults}) sans régression de review (${input.beforeMean} → ${input.afterMean}/100)`,
+    };
+  }
+  return {
+    keep: false,
+    reason: `remesure non meilleure (${input.beforeMean} → ${input.afterMean}/100, fautes dures ${input.beforeHardFaults} → ${input.afterHardFaults})`,
+  };
 }
