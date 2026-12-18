@@ -118,13 +118,14 @@ describe('parseur SFZ', () => {
   });
 
   it('paliers sans double comptage VSCO2/VCSL', () => {
-    // Essentiel = SF3 seul ; Monde = cœur de beat (~2,3 Go, pas VCSL) ;
+    // Essentiel = SF3 seul ; Monde = cœur de beat (~2,7 Go avec
+    // violoncelle/sax/guitare électrique vérifiés lot inst2, pas VCSL) ;
     // Complet = Monde + VCSL seul (pas VSCO2 + VCSL) + kits restants
-    expect(tierBytes('essentiel')).toBeLessThan(60e6);
-    expect(tierBytes('monde')).toBeGreaterThan(2.0e9);
-    expect(tierBytes('monde')).toBeLessThan(2.6e9);
-    expect(tierBytes('complet')).toBeGreaterThan(11e9);
-    expect(tierBytes('complet')).toBeLessThan(12.5e9);
+    expect(tierBytes('essentiel')).toBeLessThan(520e6); // SF3 + nylon + e-pianos + steelpan + lames VCSL 1+2 ~386 Mo (lot inst4), toujours < 0,5 Go
+    expect(tierBytes('monde')).toBeGreaterThan(2.4e9);
+    expect(tierBytes('monde')).toBeLessThan(3.3e9);
+    expect(tierBytes('complet')).toBeGreaterThan(13.5e9);
+    expect(tierBytes('complet')).toBeLessThan(15.5e9);
   });
 });
 
