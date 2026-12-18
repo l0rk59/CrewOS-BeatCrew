@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
+import { frNum } from '../../core/util';
 import type { AudioData, Note } from '../../core/types';
 import { Rng } from '../../core/random';
 import { makeSamplerTrack } from '../../core/project';
@@ -84,7 +85,7 @@ function Waveform({ data, slices, sel, onSel, onTap }: { data: AudioData; slices
       ref={ref}
       className="wave"
       role="img"
-      aria-label={`Forme d'onde, ${dur.toFixed(2)} secondes${sel ? `, sélection de ${sel[0].toFixed(2)} à ${sel[1].toFixed(2)} secondes` : ', pas de sélection'}. Glisser pour sélectionner, toucher pour écouter ; les champs Début et Fin ci-dessous font la même sélection au clavier.`}
+      aria-label={`Forme d'onde, ${frNum(dur, 2)} secondes${sel ? `, sélection de ${frNum(sel[0], 2)} à ${frNum(sel[1], 2)} secondes` : ', pas de sélection'}. Glisser pour sélectionner, toucher pour écouter ; les champs Début et Fin ci-dessous font la même sélection au clavier.`}
       onPointerDown={(e) => {
         e.currentTarget.setPointerCapture(e.pointerId);
         drag.current = { start: timeAt(e), moved: false };
@@ -258,7 +259,7 @@ export function SamplerView() {
       const key = detectKey(entry.data);
       const loud = measureLoudness(entry.data);
       samples.setInfo(sel.id, { bpm: bpm.bpm, key: key.name });
-      setInfo(`${Math.round(bpm.bpm)} BPM (confiance ${Math.round(bpm.confidence * 100)} %) · tonalité ${key.name} · ${loud.lufs.toFixed(1).replace('.', ',')} LUFS · crête ${loud.peakDb.toFixed(1).replace('.', ',')} dBFS`);
+      setInfo(`${Math.round(bpm.bpm)} BPM (confiance ${Math.round(bpm.confidence * 100)} %) · tonalité ${key.name} · ${frNum(loud.lufs, 1)} LUFS · crête ${frNum(loud.peakDb, 1)} dBFS`);
     });
 
   const chop = (mode: 'transients' | 'equal' | 'beats') => {
@@ -324,7 +325,10 @@ export function SamplerView() {
 
   const dur = entry ? durationOf(entry.data) : 0;
   const sampleBpm = sel?.bpm;
-  const stretchFactor = useMemo(() => (sampleBpm ? sampleBpm / project.bpm : 1), [sampleBpm, project.bpm]);
+  // BPM sample valide seulement 30–300 (lot fiab5) : un BPM négatif ou
+  // énorme tapé à la main partait dans l’étirement temporel.
+  const bpmValid = !!sampleBpm && sampleBpm >= 30 && sampleBpm <= 300;
+  const stretchFactor = useMemo(() => (bpmValid ? sampleBpm / project.bpm : 1), [bpmValid, sampleBpm, project.bpm]);
 
   return (
     <div className="view sb-view sb-sampler-view">
@@ -361,11 +365,11 @@ export function SamplerView() {
           <div className="lib">
             {list.length === 0 && <div className="empty small">Bibliothèque vide : importe un son, enregistre le micro ou digge un disque.</div>}
             {list.map((s) => (
-              <button key={s.id} className={`lib-item ${s.id === sel?.id ? 'sel' : ''}`} aria-pressed={s.id === sel?.id} aria-label={`Sample ${s.name}, ${s.duration.toFixed(1)} secondes`} onClick={() => useStore.getState().selectSample(s.id)}>
+              <button key={s.id} className={`lib-item ${s.id === sel?.id ? 'sel' : ''}`} aria-pressed={s.id === sel?.id} aria-label={`Sample ${s.name}, ${frNum(s.duration, 1)} secondes`} onClick={() => useStore.getState().selectSample(s.id)}>
                 <Icon name={s.source === 'mic' ? 'mic' : s.source === 'digger' ? 'vinyl' : 'wave'} size={18} />
                 <span className="meta">
                   <b>{s.name}</b>
-                  <span className="tiny muted">{s.duration.toFixed(1)} s{s.bpm ? ` · ${Math.round(s.bpm)} BPM` : ''}{s.key ? ` · ${s.key}` : ''}</span>
+                  <span className="tiny muted">{frNum(s.duration, 1)} s{s.bpm ? ` · ${Math.round(s.bpm)} BPM` : ''}{s.key ? ` · ${s.key}` : ''}</span>
                 </span>
               </button>
             ))}
@@ -386,8 +390,8 @@ export function SamplerView() {
               </div>
               <Waveform data={entry.data} slices={slices} sel={range} onSel={setRange} onTap={(t) => void engine.previewAudio(entry.data, t)} />
               <div className="row wrap small muted">
-                <span>{dur.toFixed(2)} s · {entry.data.sampleRate} Hz · {entry.data.channels.length === 2 ? 'stéréo' : 'mono'}</span>
-                {range && <span>· sélection {range[0].toFixed(2)}–{range[1].toFixed(2)} s</span>}
+                <span>{frNum(dur, 2)} s · {entry.data.sampleRate} Hz · {entry.data.channels.length === 2 ? 'stéréo' : 'mono'}</span>
+                {range && <span>· sélection {frNum(range[0], 2)}–{frNum(range[1], 2)} s</span>}
                 {info && <span>· {info}</span>}
               </div>
               {/* alternative numérique à la sélection au pointeur (audit X1),
@@ -406,7 +410,7 @@ export function SamplerView() {
                   label="Fin"
                   ariaLabel="Fin de la sélection (secondes)"
                   value={range ? range[1] : null}
-                  placeholder={dur.toFixed(2)}
+                  placeholder={frNum(dur, 2)}
                   max={dur}
                   onCommit={(v) => setRange(setSelectionBound(range, 'end', v, dur))}
                   onClear={() => setRange(null)}
@@ -469,8 +473,11 @@ export function SamplerView() {
                 </div>
                 <div className="row wrap">
                   <span className="small muted">Tempo du sample</span>
-                  <input className="input" type="number" value={sampleBpm ?? ''} placeholder="BPM ?" onChange={(e) => samples.setInfo(sel.id, { bpm: e.target.value ? +e.target.value : undefined })} style={{ width: 90 }} aria-label="BPM du sample" />
-                  <button className="btn small" disabled={!sampleBpm} onClick={() => apply((a) => timeStretch(a, stretchFactor), 'Étirement…', { bpm: project.bpm })}>Caler sur {Math.round(project.bpm)} BPM</button>
+                  <input className="input" type="number" min={30} max={300} value={sampleBpm ?? ''} placeholder="BPM ?"
+                    onChange={(e) => samples.setInfo(sel.id, { bpm: e.target.value ? +e.target.value : undefined })}
+                    onBlur={() => { if (sampleBpm) samples.setInfo(sel.id, { bpm: Math.min(300, Math.max(30, Math.round(sampleBpm))) }); }}
+                    style={{ width: 90 }} aria-label="BPM du sample (30 à 300)" />
+                  <button className="btn small" disabled={!bpmValid} title={!bpmValid && sampleBpm ? 'BPM du sample hors plage 30 à 300' : undefined} onClick={() => apply((a) => timeStretch(a, stretchFactor), 'Étirement…', { bpm: project.bpm })}>Caler sur {Math.round(project.bpm)} BPM</button>
                 </div>
               </details>
             </>
