@@ -11,7 +11,7 @@ import { NOTE_NAMES, SCALES, chordName, midiToName, mod, nameToMidi } from '../.
 import { measureLoudness, spectralBalance } from '../../audio/dsp/analysis';
 import { genreById } from '../genres';
 import { redoBass, redoDrums, redoHarmony, redoMelody, transposeProject, songFromLoop } from '../producer';
-import { buildKit } from '../music/sounds';
+import { buildKit, recordedKit } from '../music/sounds';
 import { buildSections, describeSections } from '../music/arrange';
 import { autoMaster, autoMix } from '../music/mixing';
 import { digRecord, flipBreak, flipRecord } from '../music/digger';
@@ -727,6 +727,9 @@ const runLocal = {
         break;
       case 'sound': {
         const kit = buildKit(genre, p.mood ?? 'sombre', rng);
+        // Kit enregistré si installé (lot pcfix), comme le producteur
+        // local : l'outil sound ne doit pas repartir en synthèse.
+        recordedKit(kit, genre.id, ws.ctx.banks);
         p = { ...p, tracks: p.tracks.map((t) => {
           const k = kit.find((x) => x.role === t.role && x.drum && t.drum);
           return k && t.kind === 'drum' ? { ...t, drum: k.drum } : t;
