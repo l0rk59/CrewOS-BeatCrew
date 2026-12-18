@@ -466,6 +466,18 @@ function roleSuggestion(track: Track, project: Project): Array<Omit<EffectSugges
       ]);
     case 'snare':
     case 'clap':
+      // Suite v11 : en amapiano, le woodblock (snare, crest 25,3
+      // stems 078c164) mangeait le budget limiteur — comp renforcée
+      // et transient adouci au lieu du claquement générique ; le
+      // niveau solo mesuré compense le LUFS, kick/log gardent le
+      // punch. Verrous manuels toujours prioritaires (suggestEffects).
+      if (blueprint?.id === 'amapiano') {
+        return withPalette([
+          { effect: 'reverb', params: { reverb: send(place.reverb) }, reason: `Queue courte du ${source}, ${track.role} devant la nappe` },
+          { effect: 'compression', params: { comp: 0.61 }, reason: 'Woodblock crest 25,3 : crête contrôlée pour le loudness amapiano (suite v11)' },
+          { effect: 'transient', params: { transient: -0.4 }, reason: 'Attaque woodblock adoucie, le log porte le punch (suite v11)' },
+        ]);
+      }
       return withPalette([
         { effect: 'reverb', params: { reverb: send(place.reverb) }, reason: `Queue courte du ${source}, ${track.role} devant la nappe` },
         { effect: 'compression', params: { comp: r3(Math.max(compMix, 0.3)) }, reason: `Impact contrôlé du ${source}` },
