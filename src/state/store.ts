@@ -9,6 +9,7 @@ import { loadSettings, normalizeSettings, saveSettings, type Settings } from './
 import { onFreeProviderKeyErased, shouldClearAiGatewayKey } from '../integration/free-provider-key-events';
 import { AUTO_CREW_IDLE, type AutoCrewState } from '../integration/auto-crew-state';
 import { RADIO_OFF, type RadioState } from '../integration/radio-state';
+import { errorFr } from '../core/util';
 
 export type View = 'agents' | 'sequencer' | 'pianoroll' | 'pads' | 'sampler' | 'mixer' | 'song' | 'versions' | 'project' | 'crewos' | 'studio' | 'settings';
 
@@ -211,7 +212,9 @@ export const useStore = create<AppState>()((set, get) => {
     setUsage: (usage) => set({ usage: { ...usage } }),
     toast: (text, kind = 'info') => {
       const id = ++toastId;
-      set((s) => ({ toasts: [...s.toasts.slice(-3), { id, text, kind }] }));
+      // Erreurs dites en FR à la source unique : aucun toast ne montre
+      // plus un « Failed to fetch… » brut du navigateur (lot fiab4).
+      set((s) => ({ toasts: [...s.toasts.slice(-3), { id, text: kind === 'error' ? errorFr(text) : text, kind }] }));
       setTimeout(() => get().dismissToast(id), kind === 'error' ? 7000 : 3500);
     },
     dismissToast: (id) => set((s) => ({ toasts: s.toasts.filter((t) => t.id !== id) })),

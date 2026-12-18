@@ -3,6 +3,10 @@ import { useStore, type View } from '../state/store';
 import { stopCrew } from '../state/session';
 import { DEMO, onNativeDeepLink } from '../platform';
 import { togglePlay } from './Transport';
+// Styles Studio/Créer avec cette surface paresseuse (lot fiab5) :
+// avant agents-crew.css/studio-b.css comme quand ils vivaient dans
+// l’entrée, cascade inchangée, graphe initial allégé.
+import './studio.css';
 import { AgentsView } from './views/AgentsView';
 import './views/studio-b.css';
 
@@ -93,7 +97,10 @@ class ViewErrorBoundary extends Component<{ children: ReactNode }, { failed: boo
     return (
       <div className="view" role="alert">
         <p>Cet écran n’a pas pu se charger. Ton projet est enregistré sur l’appareil.</p>
-        <div className="row">
+        <div className="row wrap">
+          {/* Sortie sans tout recharger (lot fiab5) : Créer est dans le
+              chunk principal, il s’ouvre même si un écran paresseux est mort. */}
+          <button className="btn primary" onClick={() => useStore.getState().setView('agents')}>Retour à Créer</button>
           <button className="btn" onClick={() => window.location.reload()}>Recharger l’app</button>
         </div>
       </div>

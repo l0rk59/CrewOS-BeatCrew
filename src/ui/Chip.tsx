@@ -1,4 +1,5 @@
 import type { ButtonHTMLAttributes } from 'react';
+import { frNum } from '../core/util';
 
 /** Bouton toggle factorisé (budget bundle) : classe `on` + aria-pressed
  *  dérivés de `on`, le reste passe tel quel (title, disabled, style…).
@@ -21,11 +22,11 @@ export function Chip(p: ButtonHTMLAttributes<HTMLButtonElement> & { on?: unknown
 }
 
 /** dB en décimale FR partagé des curseurs (lot fiab3). */
-export const dbLabel = (v: number): string => `${v.toFixed(1).replace('.', ',')} dB`;
+export const dbLabel = (v: number): string => `${frNum(v, 1)} dB`;
 export const signedDbLabel = (v: number): string => `${v > 0 ? '+' : ''}${dbLabel(v)}`;
 
 /** Pourcentage FR partagé des curseurs (13 copies avant, lot fiab3). */
-export const pctLabel = (v: number): string => `${Math.round(v * 100)} %`;
+export const pctLabel = (v: number): string => `${Number.isFinite(v) ? Math.round(v * 100) : 0} %`;
 
 /**
  * Curseur étiqueté factorisé (lot fiab3, budget bundle) : remplace les
@@ -38,14 +39,16 @@ export function Slider(props: {
   fmt?: (v: number) => string; onChange: (v: number) => void;
 }) {
   const { label, min, max, step = 0.01, fmt, onChange } = props;
-  const value = Number.isFinite(props.value) ? props.value : min;
+  // Borné à [min, max] : une valeur restaurée hors bornes affichait
+  // « 99900 % » pendant que le pouce restait collé au bout (lot fiab4).
+  const value = Number.isFinite(props.value) ? Math.min(max, Math.max(min, props.value)) : min;
   return (
     <label className="slider">
       <span>{label}</span>
       <input type="range" min={min} max={max} step={step} value={value}
         aria-label={label}
         onChange={(e) => onChange(+e.target.value)} />
-      <span className="val">{fmt ? fmt(value) : Number.isInteger(step) ? value : value.toFixed(2).replace('.', ',')}</span>
+      <span className="val">{fmt ? fmt(value) : Number.isInteger(step) ? value : frNum(value, 2)}</span>
     </label>
   );
 }
