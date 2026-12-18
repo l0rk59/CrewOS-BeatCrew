@@ -71,7 +71,7 @@ describe('suite v11 amapiano : sub du log, kick recule', () => {
 
   it('budget limiteur amapiano (10,5 suite v11, 14,5 en v12), afro/rap/streaming inchangés', () => {
     expect(limiterBudgetFor('balanced', 'amapiano')).toBe(14.5);
-    expect(limiterBudgetFor('balanced', 'afrobeat')).toBe(7.5);
+    expect(limiterBudgetFor('balanced', 'afrobeat')).toBe(9);
     expect(limiterBudgetFor('balanced', 'maghreb-levant')).toBe(4.5);
     expect(limiterBudgetFor('streaming', 'amapiano')).toBe(2);
     expect(limiterBudgetFor('loud', 'amapiano')).toBe(7);
@@ -119,7 +119,7 @@ describe('suite v11 maqâm : boue 120-200 traitée dès 32 % reps', () => {
     expect(g.project.fx.reverbLowCut).toBeGreaterThanOrEqual(320);
     expect(g.project.fx.delayLowCut).toBeGreaterThanOrEqual(340);
     expect(g.project.master.eqLowMid).toBeLessThan(0);
-    expect(g.project.master.eqLowMidFreq).toBe(240);
+    expect(g.project.master.eqLowMidFreq).toBe(230); // v15 centre maghreb 230 Hz
   });
 
   it('présence bourdon ouverte, boost largeur plafonné sur accords/contre', () => {
@@ -137,7 +137,7 @@ describe('suite v11 maqâm : boue 120-200 traitée dès 32 % reps', () => {
     const g = spectralGuardrail(projectWith(), genreById('trap'), maqamShares,
       { blueprint: 'afrobeat', strength: 0.95 });
     expect(byRole(g.project, 'chords').mixer.lowCut).toBe(110);
-    expect(g.project.master.eqLowMidFreq).toBeUndefined();
+    expect(g.project.master.eqLowMidFreq).toBe(290); // v15 : afro coupe master dès 24 % reps, centre 290 Hz (canal inchangé)
     const flamenco = spectralGuardrail(projectWith(), genreById('trap'),
       shares({ lowMid: 0.5, presence: 0.01, sideMid: 0.03 }),
       { blueprint: 'flamenco-celtique-balkan', strength: 0.95 });

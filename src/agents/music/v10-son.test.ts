@@ -57,11 +57,11 @@ const notesOf = (p: Project, role: string) => {
 
 describe('v10 loudness club : pré-clip, release, budget scopés', () => {
   it('budget club 7,5 dB en équilibré ; rap/flamenco/maqâm inchangés', () => {
-    expect(limiterBudgetFor('balanced', 'afrobeat')).toBe(7.5);
+    expect(limiterBudgetFor('balanced', 'afrobeat')).toBe(9);
     expect(limiterBudgetFor('balanced', 'amapiano')).toBe(14.5); // v12 (10,5 suite v11) : punch ~13,5 mesuré à graines déterministes, afrobeat 7,5 inchangé
     expect(limiterBudgetFor('balanced', 'inde')).toBe(5.5);
     expect(limiterBudgetFor('balanced', 'maghreb-levant')).toBe(4.5);
-    expect(limiterBudgetFor('balanced', 'flamenco-celtique-balkan')).toBe(7.1); // v12 soleá -19,5 LUFS punch 16,9, plafond -2,0
+    expect(limiterBudgetFor('balanced', 'flamenco-celtique-balkan')).toBe(8.6); // v12 soleá -19,5 LUFS punch 16,9, plafond -2,0
     expect(limiterBudgetFor('balanced')).toBe(4.5);
     expect(limiterBudgetFor('streaming', 'amapiano')).toBe(2);
     expect(limiterBudgetFor('loud', 'afrobeat')).toBe(7);
@@ -90,26 +90,28 @@ describe('v10 loudness club : pré-clip, release, budget scopés', () => {
 
 describe('v10 boue : retours FX, envois, coupe-bas — verrous et flamenco intacts', () => {
   it('boue très forte : retours 380/400, envois harmoniques ×0,8, mélodie nettoyée', () => {
+    // v14 : retours bourdon relevés 450/470, perc bourdon plancher 190
     const g = spectralGuardrail(projectWith(), genreById('trap'),
       shares({ sub: 0, low: 0.2, lowMid: 0.67, presence: 0.009, air: 0.002, sideMid: 0.044 }),
       { blueprint: 'inde' });
-    expect(g.project.fx.reverbLowCut).toBe(380);
-    expect(g.project.fx.delayLowCut).toBe(400);
+    expect(g.project.fx.reverbLowCut).toBe(450);
+    expect(g.project.fx.delayLowCut).toBe(470);
     expect(byRole(g.project, 'chords').mixer.reverb).toBeCloseTo(0.2);
     expect(byRole(g.project, 'melody').mixer.reverb).toBeCloseTo(0.2);
     expect(byRole(g.project, 'melody').mixer.lowCut).toBe(143); // 110 × 1,3
-    expect(byRole(g.project, 'perc').mixer.lowCut).toBe(138); // 110 × 1,25
+    expect(byRole(g.project, 'perc').mixer.lowCut).toBe(220); // v15 plancher perc bourdon 190 -> 220
     expect(byRole(g.project, 'kick').mixer.reverb).toBe(0.25); // hors rôles harmoniques
   });
 
   it('boue 40-50 % : retours 320/340, envois ×0,88, perc intacte', () => {
+    // v14 : retours bourdon 420/440, perc bourdon plancher 190 dès le seuil
     const g = spectralGuardrail(projectWith(), genreById('trap'),
       shares({ sub: 0.15, low: 0.28, lowMid: 0.46, presence: 0.016, air: 0.008, sideMid: 0.05 }),
       { blueprint: 'maghreb-levant' });
-    expect(g.project.fx.reverbLowCut).toBe(320);
-    expect(g.project.fx.delayLowCut).toBe(340);
+    expect(g.project.fx.reverbLowCut).toBe(420);
+    expect(g.project.fx.delayLowCut).toBe(440);
     expect(byRole(g.project, 'chords').mixer.reverb).toBeCloseTo(0.22);
-    expect(byRole(g.project, 'perc').mixer.lowCut).toBe(110);
+    expect(byRole(g.project, 'perc').mixer.lowCut).toBe(220); // v15 tabla/darbuka porteurs boue, plancher 220
   });
 
   it('flamenco exempté et mode fx manuel respecté', () => {

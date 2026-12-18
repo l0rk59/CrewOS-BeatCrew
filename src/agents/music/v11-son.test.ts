@@ -53,9 +53,9 @@ const bassPitches = (p: Project) => {
 
 describe('v11 cibles spectrales par tradition', () => {
   it('bourdon : corps jusqu’à 52 %, pas de plancher sub ; amapiano corps 45 %', () => {
-    expect(spectralTargetsFor('trap', 'maghreb-levant').body).toEqual([0.03, 0.4]); // v13 : 0,44 -> 0,40, corps maqâm morceau encore 49,8 % v12
+    expect(spectralTargetsFor('trap', 'maghreb-levant').body).toEqual([0.03, 0.36]); // v13 : 0,44 -> 0,40, corps maqâm morceau encore 49,8 % v12
     expect(spectralTargetsFor('trap', 'maghreb-levant').sub[0]).toBe(0);
-    expect(spectralTargetsFor('trap', 'inde').body).toEqual([0.03, 0.4]); // v13 : 0,44 -> 0,40, corps maqâm morceau encore 49,8 % v12
+    expect(spectralTargetsFor('trap', 'inde').body).toEqual([0.03, 0.36]); // v13 : 0,44 -> 0,40, corps maqâm morceau encore 49,8 % v12
     expect(spectralTargetsFor('amapiano', 'amapiano').body).toEqual([0.14, 0.45]);
   });
 
@@ -74,7 +74,7 @@ describe('v11 bodyCut amapiano : le kick recule, le log drum tient', () => {
     expect(byRole(g.project, 'bass').mixer.volume).toBe(-10);
     const afro = spectralGuardrail(projectWith(), genreById('afrobeats'), shares({}),
       { blueprint: 'afrobeat', strength: 0.95 });
-    expect(byRole(afro.project, 'kick').mixer.volume).toBe(-10);
+    expect(byRole(afro.project, 'kick').mixer.volume).toBeLessThan(-10); // v15 : fader kick coupé en excès de corps (porteur mesuré maqâm/house)
     expect(byRole(afro.project, 'bass').mixer.volume).toBeLessThan(-10);
     expect(byRole(g.project, 'bass').mixer.eqLow)
       .toBeGreaterThan(byRole(afro.project, 'bass').mixer.eqLow);

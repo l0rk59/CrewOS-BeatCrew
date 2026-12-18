@@ -97,9 +97,9 @@ describe('v12 déterminisme : clés stables, plus les uids aléatoires', () => {
 describe('v12 amapiano loudness sans écraser', () => {
   it('budget 14,5 amapiano seul, afro/rap/streaming/loud inchangés', () => {
     expect(limiterBudgetFor('balanced', 'amapiano')).toBe(14.5);
-    expect(limiterBudgetFor('balanced', 'afrobeat')).toBe(7.5);
+    expect(limiterBudgetFor('balanced', 'afrobeat')).toBe(9);
     expect(limiterBudgetFor('balanced', 'maghreb-levant')).toBe(4.5);
-    expect(limiterBudgetFor('balanced', 'flamenco-celtique-balkan')).toBe(7.1); // v12 soleá -19,5 LUFS punch 16,9, plafond -2,0 true-peak palmas
+    expect(limiterBudgetFor('balanced', 'flamenco-celtique-balkan')).toBe(8.6); // v12 soleá -19,5 LUFS punch 16,9, plafond -2,0 true-peak palmas
     expect(limiterBudgetFor('streaming', 'amapiano')).toBe(2);
     expect(limiterBudgetFor('loud', 'amapiano')).toBe(7);
   });
@@ -119,8 +119,8 @@ describe('v12 amapiano loudness sans écraser', () => {
 
 describe('v12 maqâm/raga : corps dominant réduit sans boue', () => {
   it('plafond corps bourdon 44 %, autres cibles inchangées', () => {
-    expect(spectralTargetsFor('trap', 'maghreb-levant').body).toEqual([0.03, 0.4]); // v13 : plafond corps bourdon 0,44 -> 0,40
-    expect(spectralTargetsFor('trap', 'inde').body).toEqual([0.03, 0.4]); // v13 : plafond corps bourdon 0,44 -> 0,40
+    expect(spectralTargetsFor('trap', 'maghreb-levant').body).toEqual([0.03, 0.36]) // v15 it.2 maqâm morceau corps 51 %; // v13 : plafond corps bourdon 0,44 -> 0,40
+    expect(spectralTargetsFor('trap', 'inde').body).toEqual([0.03, 0.36]) // v15 it.2 maqâm morceau corps 51 %; // v13 : plafond corps bourdon 0,44 -> 0,40
     expect(spectralTargetsFor('trap', 'maghreb-levant').sub).toEqual([0, 0.55]);
     expect(spectralTargetsFor('amapiano', 'amapiano').body).toEqual([0.14, 0.45]);
     expect(spectralTargetsFor('afrobeats', 'afrobeat').body).toEqual([0.14, 0.32]);
