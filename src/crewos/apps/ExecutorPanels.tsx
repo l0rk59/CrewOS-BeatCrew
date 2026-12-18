@@ -5,6 +5,7 @@
  * Aucune fausse mesure, aucun élément générique « phase 7 ».
  */
 import { useEffect, useRef, useState } from 'react';
+import { errorFr } from '../../core/util';
 import {
   arrangementMapApply, bandmatesCounter, bassLabGenerate, careerSummary,
   chopAudio, chordForgeGenerate, computeSplits, defaultContributors,
@@ -144,7 +145,7 @@ export function MixCheckPanel({ saveData }: { saveData: SaveData }) {
         `LUFS ${r.loudness?.lufs}, true-peak ${r.loudness?.truePeakDb} dBTP. ${r.findings.join(' ')}`);
       setMsg(`Rendu analysé : ${r.loudness?.lufs} LUFS, true-peak ${r.loudness?.truePeakDb} dBTP, LRA ${r.loudness?.lra} LU.`);
     } catch (e) {
-      setMsg(`Rendu impossible : ${e instanceof Error ? e.message : String(e)} — analyse structurelle affichée.`);
+      setMsg(`Rendu impossible : ${errorFr(e)} — analyse structurelle affichée.`);
       setReport(mixCheckProject(current));
     } finally {
       setBusy(false);
@@ -519,7 +520,7 @@ export function Phase7Panel({ appId, records, saveData }: {
             try {
               await renderProcessExport('world', world, useBeatStore.getState().patternId, saveData, setMsg);
             } catch (e) {
-              setMsg(`Rendu impossible : ${e instanceof Error ? e.message : String(e)}`);
+              setMsg(`Rendu impossible : ${errorFr(e)}`);
             }
           }}>🎧 Rendre le projet filtré (WAV + mesures)</button>
           <button className="btn" onClick={previewWorld}>Prévisualiser le filtre (démo)</button>
@@ -714,13 +715,13 @@ export function EnginePanel({ appId, records, saveData }: {
   const run = async (fn: (eng: Awaited<ReturnType<typeof engines>>) => void) => {
     setBusy(true);
     try { fn(await engines()); }
-    catch (e) { setMsg(e instanceof Error ? e.message : String(e)); }
+    catch (e) { setMsg(errorFr(e)); }
     finally { setBusy(false); }
   };
   const renderAndProcess = async (kind: 'vinyl' | 'world', worldId = 'telephone') => {
     setBusy(true);
     try { await renderProcessExport(kind, worldId, patternId, saveData, setMsg); }
-    catch (e) { setMsg(`Rendu impossible : ${e instanceof Error ? e.message : String(e)}`); }
+    catch (e) { setMsg(`Rendu impossible : ${errorFr(e)}`); }
     finally { setBusy(false); }
   };
 
@@ -1004,7 +1005,7 @@ export function ResourceHunterPanel({ saveData }: { saveData: SaveData }) {
         : `Aucun résultat CC0/CC-BY pour « ${q} »${outcome.errors.length ? ` — ${outcome.errors.join(' ')}` : ''}. Essaie un terme plus simple (en anglais souvent : « drum loop », « piano »).`);
     } catch (e) {
       setResults([]);
-      setMsg(e instanceof Error ? e.message : String(e));
+      setMsg(errorFr(e));
     } finally {
       setBusy('');
     }
@@ -1048,7 +1049,7 @@ export function ResourceHunterPanel({ saveData }: { saveData: SaveData }) {
       );
       setMsg(`« ${resource.name} » en quarantaine (${resource.licence}, SHA-256 ${sha256.slice(0, 12)}…). Approuve-la depuis sa fiche ci-dessous.`);
     } catch (e) {
-      setMsg(e instanceof Error ? e.message : String(e));
+      setMsg(errorFr(e));
     } finally {
       setBusy('');
     }
