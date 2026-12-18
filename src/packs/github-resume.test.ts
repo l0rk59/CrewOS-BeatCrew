@@ -147,8 +147,9 @@ describe('mapping GM des nouveaux packs (lot inst3)', () => {
       qwenRunnable: false, e5Runnable: false,
     });
     expect(plan.map((i) => i.id)).toEqual([
-      'musescore-general-sf3', 'freepats-spanish-nylon', 'greg-sullivan-epianos',
-      'jlearman-steeldrum', 'vcsl-lames', 'vcsl-lames2',
+      'musescore-general-sf3', 'freepats-spanish-nylon', 'freepats-button-accordion-hn',
+      'greg-sullivan-epianos', 'jlearman-steeldrum', 'vcsl-lames', 'vcsl-lames2',
+      'freepats-upright-piano-kw',
     ]);
   });
 });
