@@ -279,12 +279,17 @@ describe('learning the user taste', () => {
 });
 
 describe('robustness', () => {
-  it('holds together across styles, moods, energies and structures', async () => {
-    const moods = ['sombre', 'mélancolique', 'énergique', 'chill', 'joyeux', 'épique', 'planant', 'agressif', 'romantique', ''];
-    let minHarmony = 100;
-    let minArrangement = 100;
-    let bad = 0;
-    for (const g of GENRES) {
+  // Lot fiab2 : balayage éclaté par genre. Un seul test de 120 beats
+  // (~30 s isolé) dépassait son timeout de 90 s sous charge
+  // parallèle (cellule 1,5 CPU, 176 fichiers) sans qu'aucune
+  // assertion échoue. Même couverture, mêmes seuils — appliqués par
+  // genre, donc plus stricts — et travail réparti entre workers.
+  const moods = ['sombre', 'mélancolique', 'énergique', 'chill', 'joyeux', 'épique', 'planant', 'agressif', 'romantique', ''];
+  for (const g of GENRES) {
+    it(`holds together: ${g.id} across moods, energies and structures`, async () => {
+      let minHarmony = 100;
+      let minArrangement = 100;
+      let bad = 0;
       for (let s = 0; s < 4; s++) {
         for (const structure of ['song', 'loop'] as const) {
           const p = await produceBeat({ genre: g.id, mood: moods[(s * 3 + g.id.length) % moods.length], structure, sampling: 'off', complexity: [1, 0.6, 0.2, 0][s], energy: [0, 0.3, 0.6, 1][s], seed: 1000 + s * 31 + g.id.length }, ctx());
@@ -295,11 +300,9 @@ describe('robustness', () => {
           minArrangement = Math.min(minArrangement, p.crew?.review?.arrangement ?? 100);
         }
       }
-    }
-    expect(bad).toBe(0);
-    expect(minHarmony).toBeGreaterThanOrEqual(85);
-    expect(minArrangement).toBeGreaterThanOrEqual(50);
-    // 120 beats avec tournoi borné au stade notes (vague 3) : le
-    // balayage prend ~30 s, le délai suit sans relâcher les seuils.
-  }, 90000);
+      expect(bad).toBe(0);
+      expect(minHarmony).toBeGreaterThanOrEqual(85);
+      expect(minArrangement).toBeGreaterThanOrEqual(50);
+    }, 90000);
+  }
 });

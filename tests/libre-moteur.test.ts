@@ -143,11 +143,13 @@ describe('produceBeat libre', () => {
     const p = await produceBeat(brief({ seed: 7 }), ctx());
     const taste = recordFeedback(emptyTaste(), p, true);
     const verdict = Object.values(taste.verdicts ?? {})[0];
-    expect(verdict.freeSources).toEqual(p.crew?.free?.sources.map((s) => s.id));
+    // Sources namespacées par type (libre3 : amapiano genre ≠ monde).
+    expect(verdict.freeSources).toEqual(p.crew?.free?.sources.map((s) => `${s.kind}:${s.id}`));
     const reread = normalizeTaste(JSON.parse(JSON.stringify(taste)));
     expect(Object.values(reread.verdicts ?? {})[0].freeSources).toEqual(verdict.freeSources);
     const bias = freeBiasFor(reread);
-    expect(bias?.free?.avoid).toEqual(expect.arrayContaining(verdict.freeSources ?? []));
+    expect(bias?.free?.recent).toEqual(expect.arrayContaining(verdict.freeSources ?? []));
+    expect(bias?.free?.avoid ?? []).toEqual([]);
     // Le mélange et le sous-genre survivent à la relecture du projet.
     const restored = normalizeProject(JSON.parse(JSON.stringify(p)));
     expect(restored.crew?.free?.sources).toEqual(p.crew?.free?.sources);
