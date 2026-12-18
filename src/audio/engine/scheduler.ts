@@ -4,7 +4,7 @@
 import type { InternalPluginInstance, Project, Track } from '../../core/types';
 import { effectiveParamValue, INSTRUMENT_PLUGIN_FAMILIES } from '../plugins/realtime';
 import { drumSound } from '../../core/presets';
-import { stepSeconds } from '../../core/project';
+import { stableTrackKey, stepSeconds } from '../../core/project';
 import { sectionSpans, type PlayMode, type TimelineEvent } from '../../core/timeline';
 import type { ClipSegment } from '../../core/audio-track';
 import { AUTO_PARAM_LIST, AUTO_PARAMS, autoToAudio, autoValueAt, automatedTracks } from '../../core/automation';
@@ -12,7 +12,7 @@ import { sliceEnd } from '../dsp/edit';
 import { drumVariant, hitVariant } from '../dsp/drums';
 import { dbToGain } from '../../core/theory';
 import {
-  MODEL_VARIANTS, RoundRobin, SUSTAINED_VARIANTS, hashKey, modelSeed, sustainedKind, sustainedLayer,
+  modelVariants, RoundRobin, SUSTAINED_VARIANTS, hashKey, modelSeed, sustainedKind, sustainedLayer,
   type BufferCache,
 } from './buffers';
 import { modelVariantSeed } from '../dsp/instruments';
@@ -148,6 +148,9 @@ export class Scheduler {
     variant?: number,
   ): Voice | null {
     const dest = this.graph.strip(track).input;
+    // v12 déterminisme : graines de variante sur l'identité musicale
+    // stable, pas sur l'uid aléatoire de la piste (voir stableTrackKey).
+    const trackKey = stableTrackKey(project, track);
     const velGain = e.vel * e.vel * 0.55 + e.vel * 0.45;
     let voice: Voice | null;
 
@@ -168,7 +171,7 @@ export class Scheduler {
         }
       }
       // every hit is a little different: round robin and strength
-      const rr = variant ?? hitVariant(track.id, e.step);
+      const rr = variant ?? hitVariant(trackKey, e.step);
       // a drum of a recorded kit (SoundFont): its velocity layers do the rest
       if (!track.sampleId && track.drum?.bank) {
         const v = this.bankDrum(project, track, e, when, dest, rr);
@@ -217,7 +220,7 @@ export class Scheduler {
       // lecture d'un même sample — micro-désaccord, niveau, départ —
       // honnête : ce n'est pas un multisample enregistré différent.
       const rrCount = Math.max(1, Math.min(8, Math.round(sp('rr', 1))));
-      const rrIndex = rrCount > 1 ? hitVariant(track.id, e.step) % rrCount : 0;
+      const rrIndex = rrCount > 1 ? hitVariant(trackKey, e.step) % rrCount : 0;
       const rrCents = [0, 6, -6, 3, -3, 9, -9, 5][rrIndex] * (rrCount / 8);
       const rrGain = [1, 0.97, 0.985, 0.96, 0.99, 0.95, 0.975, 0.965][rrIndex];
       const rrOffset = rrIndex * 0.0015;
@@ -299,7 +302,7 @@ export class Scheduler {
     if (track.kind === 'synth' && track.synth?.bank) {
       const preset = banks.preset(track.synth.bank);
       if (preset) {
-        const zones = this.bankZones(preset, tunedPitch, e.vel, `${track.id}|${e.step}|${variant ?? ''}`);
+        const zones = this.bankZones(preset, tunedPitch, e.vel, `${trackKey}|${e.step}|${variant ?? ''}`);
         this.sfzChoke(zones, when);
         const voices: Voice[] = [];
         const played: SfZone[] = [];
@@ -319,10 +322,10 @@ export class Scheduler {
       const layer = modelLayer(e.vel);
       // round-robin audible : prise suivante à chaque répétition de
       // la même note sur la piste, graine dans la clé de cache
-      const take = this.rr.next(`${track.id}|${track.synth.model}|${root}|${layer}|${Math.round(e.pitch)}`, MODEL_VARIANTS);
+      const take = this.rr.next(`${trackKey}|${track.synth.model}|${root}|${layer}|${Math.round(e.pitch)}`, modelVariants(track.synth.model));
       const seed = modelSeed(track.synth.model, root, layer, take);
       const buf = this.cache.model(track.synth.model, root, layer, seed);
-      return playModel(this.ctx, dest, track.synth, { when, end, pitch: tunedPitch, vel: e.vel, variant: noteVariant(track.id, e.step, e.pitch), ...orn }, buf, root);
+      return playModel(this.ctx, dest, track.synth, { when, end, pitch: tunedPitch, vel: e.vel, variant: noteVariant(trackKey, e.step, e.pitch), ...orn }, buf, root);
     }
     // cordes/vents soutenus : modèle physique pré-rendu bouclé
     // (archet stick-slip, vent waveguide) plutôt que wavetable ;
@@ -333,7 +336,7 @@ export class Scheduler {
       const timbre = track.synth.timbre;
       const root = modelRoot(tunedPitch);
       const layer = sustainedLayer(e.vel);
-      const take = this.rr.next(`${track.id}|${timbre}|${root}|${layer}|${Math.round(e.pitch)}`, SUSTAINED_VARIANTS);
+      const take = this.rr.next(`${trackKey}|${timbre}|${root}|${layer}|${Math.round(e.pitch)}`, SUSTAINED_VARIANTS);
       const count = Math.max(1, Math.min(3, Math.round(track.synth.unison)));
       const spread = Math.max(track.synth.spread, 6);
       const detunes = count === 1 ? [0] : count === 2 ? [-spread / 2, spread / 2] : [-spread, 0, spread];
@@ -344,14 +347,14 @@ export class Scheduler {
       }));
       if (track.synth.mono) this.mono.get(track.id)?.choke(when);
       voice = playSustained(this.ctx, dest, track.synth,
-        { when, end, pitch: tunedPitch, vel: e.vel, chain, variant: noteVariant(track.id, e.step, e.pitch), ...orn },
+        { when, end, pitch: tunedPitch, vel: e.vel, chain, variant: noteVariant(trackKey, e.step, e.pitch), ...orn },
         parts, root);
       if (track.synth.mono) this.mono.set(track.id, voice);
       return voice;
     }
     if (track.kind === 'synth' && track.synth) {
       if (track.synth.mono) this.mono.get(track.id)?.choke(when);
-      voice = playSynth(this.ctx, dest, track.synth, { when, end, pitch: tunedPitch, vel: e.vel, chain, variant: noteVariant(track.id, e.step, e.pitch), ...orn }, this.cache.noise());
+      voice = playSynth(this.ctx, dest, track.synth, { when, end, pitch: tunedPitch, vel: e.vel, chain, variant: noteVariant(trackKey, e.step, e.pitch), ...orn }, this.cache.noise());
       if (track.synth.mono) this.mono.set(track.id, voice);
       return voice;
     }
@@ -363,7 +366,7 @@ export class Scheduler {
       if (track.bass.bank) {
         const preset = banks.preset(track.bass.bank);
         if (preset) {
-          const zones = this.bankZones(preset, tunedPitch, e.vel, `${track.id}|${e.step}|${variant ?? ''}`);
+          const zones = this.bankZones(preset, tunedPitch, e.vel, `${trackKey}|${e.step}|${variant ?? ''}`);
           this.sfzChoke(zones, when);
           const tone: ZoneTone = {
             cutoff: Math.min(18000, 300 * Math.pow(2, track.bass.tone * 5)),
@@ -387,7 +390,7 @@ export class Scheduler {
           }
         } else banks.ensure(project);
       }
-      voice = playBass(this.ctx, dest, track.bass, { when, end, pitch: tunedPitch, vel: e.vel, chain, variant: noteVariant(track.id, e.step, e.pitch), ...orn }, this.cache.noise());
+      voice = playBass(this.ctx, dest, track.bass, { when, end, pitch: tunedPitch, vel: e.vel, chain, variant: noteVariant(trackKey, e.step, e.pitch), ...orn }, this.cache.noise());
       this.mono.set(track.id, voice);
       return voice;
     }
@@ -441,7 +444,7 @@ export class Scheduler {
       banks.ensure(project);
       return null;
     }
-    const zones = this.bankZones(preset, ref.note, e.vel, `${track.id}|${e.step}|${rr}`);
+    const zones = this.bankZones(preset, ref.note, e.vel, `${stableTrackKey(project, track)}|${e.step}|${rr}`);
     const tone: ZoneTone = {
       cutoff: d.tone >= 0.6 ? 20000 : 1200 * Math.pow(2, (d.tone / 0.6) * 4),
       filterType: 'lowpass',
