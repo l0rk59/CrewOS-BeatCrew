@@ -9,6 +9,7 @@
  * au RAG local, à l'ensemble multi-modèles et à la distillation des succès.
  */
 import { explainMemory } from './connectivity';
+import { hash32 } from '../../core/util';
 import type { WorkspaceState } from './types';
 
 export type IntelTask = 'raisonnement' | 'code' | 'embeddings' | 'audio' | 'vision' | 'transcription' | 'musique' | 'agents';
@@ -157,13 +158,7 @@ export const DETERMINISTIC_TOOLS = [
 ] as const;
 
 export function cacheKey(parts: unknown[]): string {
-  const raw = JSON.stringify(parts);
-  let hash = 2166136261;
-  for (let i = 0; i < raw.length; i++) {
-    hash ^= raw.charCodeAt(i);
-    hash = Math.imul(hash, 16777619);
-  }
-  return `crewos-cache-${(hash >>> 0).toString(16)}`;
+  return `crewos-cache-${hash32(JSON.stringify(parts)).toString(16)}`;
 }
 
 export function distillSuccesses(state: WorkspaceState) {
