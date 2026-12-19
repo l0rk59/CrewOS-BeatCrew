@@ -69,7 +69,11 @@ export async function openUnified(browser, url, ctxOpts = {}, { onboarded = true
   const page = await context.newPage();
   const errors = [];
   page.on('pageerror', (e) => errors.push(`pageerror: ${e.message}`));
-  page.on('console', (m) => { if (m.type() === 'error') errors.push(`console: ${m.text()}`); });
+  // URL source incluse : un « Failed to load resource: 404 » muet a coûté
+  // un diagnostic entier (run #23, releases/latest au boot).
+  page.on('console', (m) => {
+    if (m.type() === 'error') errors.push(`console: ${m.text()} @ ${m.location()?.url || '(sans url)'}`);
+  });
   await page.goto(url);
   await page.waitForSelector('.unified-shell', { timeout: 30000 });
   return { context, page, errors };

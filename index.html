@@ -13,10 +13,28 @@
     <meta name="description" content="CrewOS + BeatCrew : studio, bibliothèque, agents, THE Brain, effets, release, runtime et cluster dans une seule application." />
     <link rel="icon" href="./icon.svg" type="image/svg+xml" />
     <title>CrewOS BeatCrew</title>
-    <meta name="claude:search" content="BeatCrew est un studio de beatmaking avec une équipe d'agents qui composent des beats dans 15 styles (trap, drill, boom bap, lo-fi, afro, house...). On choisit un style et une ambiance, l'équipe écrit batterie, 808, accords, mélodie et sample, puis on modifie tout dans un séquenceur pas à pas, un piano roll, des pads façon MPC, un sampler et une table de mixage. Interface sombre de logiciel de musique." />
+    <meta name="claude:search" content="BeatCrew est un studio de beatmaking avec une équipe d'agents qui composent en musique libre par défaut : à l'ouverture, la crew crée un morceau complet toute seule en mélangeant ses grammaires (rap, musiques du monde...), on écoute, on garde, on retouche ou on jette. Genre, sous-genre et templates restent en option avancée. Séquenceur pas à pas, piano roll, pads façon MPC, sampler et table de mixage pour tout modifier. Interface sombre de logiciel de musique." />
   </head>
   <body>
-    <div id="root"></div>
+    <!-- Squelette de boot statique (audit inf14) : avant l'arrivée du
+         JS, l'écran disait le vide (fond blanc/noir muet sur Xiaomi et
+         PC faible). Forme de l'accueil Écouter, texte FR annoncé,
+         aucun faux bouton ; React remplace tout au premier rendu. -->
+    <div id="root">
+      <div role="status" aria-live="polite" aria-busy="true"
+        style="min-height:100dvh;background:#0b0d12;color:#eef1f6;font-family:system-ui,-apple-system,'Segoe UI',sans-serif;padding:1rem;box-sizing:border-box">
+        <p style="margin:0 0 1rem;font-weight:650">CrewOS BeatCrew — chargement de ton studio…</p>
+        <div aria-hidden="true" style="display:flex;flex-direction:column;gap:.7rem;max-width:560px">
+          <span style="display:block;height:34px;width:55%;border-radius:12px;background:#1a1f2d"></span>
+          <span style="display:block;height:120px;border-radius:12px;background:#1a1f2d"></span>
+          <span style="display:block;height:16px;width:85%;border-radius:12px;background:#1a1f2d"></span>
+          <span style="display:block;height:16px;width:45%;border-radius:12px;background:#1a1f2d"></span>
+        </div>
+      </div>
+    </div>
+    <noscript>
+      <p style="font-family:system-ui,sans-serif;padding:1rem">CrewOS BeatCrew a besoin de JavaScript pour créer et jouer ta musique. Active-le, puis recharge la page : tes projets locaux sont intacts.</p>
+    </noscript>
     <script type="module" src="./src/main.tsx"></script>
   </body>
 </html>
