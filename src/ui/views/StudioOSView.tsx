@@ -72,6 +72,7 @@ import {
   WORKFLOW_TEMPLATES,
   type MixerSnapshot,
 } from '../../integration/studio-os';
+import { Btn } from '../Chip';
 import {
   normalizeIndexingState,
   nextIndexingBatch,
@@ -125,7 +126,7 @@ import { APP_VERSION, confirmAction, DEMO, platform, saveFile } from '../../plat
 import { startSpotifyOAuth } from '../../crewos/core/spotify-session';
 import { exportStems, exportWav, safeName } from '../../state/files';
 import { askCrew, generateBeat, loadTaste, quickAction, rateBeat } from '../../state/session';
-import { useStore } from '../../state/store';
+import { toast, useStore } from '../../state/store';
 import { loadLocalJson, persistLocalJson } from '../../state/storage-alerts';
 import {
   missionCompletedEvents, userFeedbackContributions, userFeedbackEventId,
@@ -154,7 +155,6 @@ export function StudioOSView() {
   const settings = useStore((s) => s.settings);
   const patternId = useStore((s) => s.patternId);
   const selectedTrackId = useStore((s) => s.selectedTrackId);
-  const toast = useStore.getState().toast;
   const [autonomous, setAutonomous] = useState<AutonomousState>(() => {
     const loaded = loadAutonomous();
     const flags = readAutonomyFlags();
@@ -773,18 +773,18 @@ export function StudioOSView() {
             Budgets : {autonomous.budget.maxMissionsPerCycle} missions/cycle · {autonomous.budget.maxIterations} itérations · {autonomous.budget.maxAiCalls} appels IA · {autonomous.budget.maxMinutes} min.
           </p>
           <div className="row wrap">
-            <button className="btn small" onClick={plan}>Planifier sans direction</button>
-            <button className="btn small primary" disabled={!!busy} onClick={() => void runCycle()}>
+            <Btn cls="small" onClick={plan}>Planifier sans direction</Btn>
+            <Btn cls="small primary" disabled={!!busy} onClick={() => void runCycle()}>
               {autonomous.level === 4 ? `Lancer la boucle niveau 4 (max ${autonomous.budget.maxIterations} cycles)` : 'Lancer le cycle autonome'}
-            </button>
-            {busy && <button className="btn small danger" onClick={stopCycle}>Arrêter le cycle</button>}
-            <button className="btn small ghost" onClick={() => updateAutonomous({ ...autonomous, paused: !autonomous.paused })}>
+            </Btn>
+            {busy && <Btn cls="small danger" onClick={stopCycle}>Arrêter le cycle</Btn>}
+            <Btn cls="small ghost" onClick={() => updateAutonomous({ ...autonomous, paused: !autonomous.paused })}>
               {autonomous.paused ? 'Reprendre' : 'Pause'}
-            </button>
-            <button className="btn small ghost" onClick={() => updateAutonomous({ ...autonomous, killSwitch: !autonomous.killSwitch })}>
+            </Btn>
+            <Btn cls="small ghost" onClick={() => updateAutonomous({ ...autonomous, killSwitch: !autonomous.killSwitch })}>
               {autonomous.killSwitch ? 'Désactiver kill switch' : 'Kill switch'}
-            </button>
-            <button className="btn small ghost" onClick={rollbackCycle}>Rollback cycle</button>
+            </Btn>
+            <Btn cls="small ghost" onClick={rollbackCycle}>Rollback cycle</Btn>
           </div>
           {busy && <p className="small" role="status"><span className="spinner" /> {busy}</p>}
           {missions.map((mission) => (
@@ -802,8 +802,8 @@ export function StudioOSView() {
             </p>
           ))}
           <div className="row wrap">
-            <button className="btn small ghost" onClick={() => voteBeat(true)}>J’aime : apprendre</button>
-            <button className="btn small ghost" onClick={() => voteBeat(false)}>Pas pour moi : corriger</button>
+            <Btn cls="small ghost" onClick={() => voteBeat(true)}>J’aime : apprendre</Btn>
+            <Btn cls="small ghost" onClick={() => voteBeat(false)}>Pas pour moi : corriger</Btn>
           </div>
           <p className="tiny muted" style={{ margin: 0 }}>
             Ton vote est réparti selon les contributions réelles (notes par rôle, missions terminées au journal),
@@ -854,13 +854,13 @@ export function StudioOSView() {
             Transparence : {transparency.knows.join(' ')} Ne sait pas : {transparency.doesNotKnow.join(' ')}
           </p>
           <div className="row wrap">
-            <button className="btn small ghost" onClick={() => void downloadJson('beatcrew-benchmarks-lorenzo.json', runLorenzoBenchmarks())}>
+            <Btn cls="small ghost" onClick={() => void downloadJson('beatcrew-benchmarks-lorenzo.json', runLorenzoBenchmarks())}>
               Benchmarks tâches Lorenzo
-            </button>
-            <button className="btn small ghost" onClick={() => {
+            </Btn>
+            <Btn cls="small ghost" onClick={() => {
               useStore.getState().setPendingBrief({ prompt: strongBrief, genre: richBrief.genre, mood: richBrief.mood });
               useStore.getState().setView('agents');
-            }}>Envoyer ce brief aux agents</button>
+            }}>Envoyer ce brief aux agents</Btn>
           </div>
           <div>
             <h3 className="h3">Socle embarqué et budgets stricts</h3>
@@ -887,18 +887,18 @@ export function StudioOSView() {
             <p key={result.doc.id} className="small" style={{ margin: 0 }}><b>{result.doc.title}</b> · score {result.score} · {result.why}</p>
           ))}
           <div className="row wrap">
-            <button className="btn small ghost" onClick={() => void downloadJson('beatcrew-benchmarks.json', {
+            <Btn cls="small ghost" onClick={() => void downloadJson('beatcrew-benchmarks.json', {
               tasks: LOCAL_BENCHMARKS,
               comparison: compareBenchmarks([]),
               note: 'Comparer socle intégré léger, cloud gratuit ponctuel distillé et règles sur les mêmes briefs ; mesurer aussi CPU/RAM/batterie.',
-            })}>Exporter benchmarks</button>
-            <button className="btn small ghost" onClick={() => {
+            })}>Exporter benchmarks</Btn>
+            <Btn cls="small ghost" onClick={() => {
               const examples = autonomous.journal.filter((j) => j.outcome === 'done').map((j) => ({
                 brief: j.mission, agent: j.agent, decision: j.detail, outcomeScore: 80, liked: true, contextTags: ['autonomous'],
               }));
               void saveFile('beatcrew-distillation.jsonl', new TextEncoder().encode(distillationJsonl(examples)), 'application/json');
-            }}>Dataset distillation</button>
-            <button className="btn small ghost" onClick={() => void downloadJson('beatcrew-lora-preparation.json', loraPreparationManifest([], settings.aiModel || 'modèle local à choisir'))}>Préparation LoRA</button>
+            }}>Dataset distillation</Btn>
+            <Btn cls="small ghost" onClick={() => void downloadJson('beatcrew-lora-preparation.json', loraPreparationManifest([], settings.aiModel || 'modèle local à choisir'))}>Préparation LoRA</Btn>
           </div>
         </section>
 
@@ -934,15 +934,15 @@ export function StudioOSView() {
             Limites : {brainThought.metacognition.doesNotKnow.join(' ')}
           </p>
           <div className="row wrap">
-            <button className="btn small" onClick={() => learnBrain(true)}>Apprendre : j’aime</button>
-            <button className="btn small ghost" onClick={() => learnBrain(false)}>Apprendre : pas pour moi</button>
-            <button className="btn small ghost" onClick={() => updateAutonomous({ ...autonomous, paused: !autonomous.paused })}>
+            <Btn cls="small" onClick={() => learnBrain(true)}>Apprendre : j’aime</Btn>
+            <Btn cls="small ghost" onClick={() => learnBrain(false)}>Apprendre : pas pour moi</Btn>
+            <Btn cls="small ghost" onClick={() => updateAutonomous({ ...autonomous, paused: !autonomous.paused })}>
               {autonomous.paused ? 'Reprendre le cerveau' : 'Pause cerveau'}
-            </button>
-            <button className="btn small ghost" onClick={() => updateAutonomous({ ...autonomous, killSwitch: !autonomous.killSwitch })}>
+            </Btn>
+            <Btn cls="small ghost" onClick={() => updateAutonomous({ ...autonomous, killSwitch: !autonomous.killSwitch })}>
               {autonomous.killSwitch ? 'Désactiver kill switch' : 'Kill switch cerveau'}
-            </button>
-            <button className="btn small ghost" onClick={() => void downloadJson('beatcrew-the-brain.json', {
+            </Btn>
+            <Btn cls="small ghost" onClick={() => void downloadJson('beatcrew-the-brain.json', {
               thought: {
                 perception: brainThought.perception,
                 memorySummary: brainThought.memorySummary,
@@ -960,7 +960,7 @@ export function StudioOSView() {
                 },
               },
               crewLinkEntity: brainCrewLinkEntity(brainThought),
-            })}>Exporter état THE Brain</button>
+            })}>Exporter état THE Brain</Btn>
           </div>
         </section>
 
@@ -1008,12 +1008,12 @@ export function StudioOSView() {
             Synchro sélective Xiaomi → PC : {syncPlan.send.length} entrée(s) maintenant, {syncPlan.deferred.length} différée(s). {syncPlan.reason}
           </p>
           <div className="row wrap">
-            <button className="btn small ghost" onClick={() => void downloadJson('beatcrew-intelligence-storage.json', {
+            <Btn cls="small ghost" onClick={() => void downloadJson('beatcrew-intelligence-storage.json', {
               dashboard: storage,
               cleanup: { remove: cleanup.remove.map((e) => e.id), reclaimBytes: cleanup.reclaimBytes, reasons: cleanup.reasons },
               sync: { send: syncPlan.send.map((e) => e.id), deferred: syncPlan.deferred.map((e) => e.id), bytes: syncPlan.bytes, reason: syncPlan.reason },
               indexing: indexing.nextState,
-            })}>Exporter plan stockage/synchro</button>
+            })}>Exporter plan stockage/synchro</Btn>
           </div>
         </section>
 
@@ -1024,10 +1024,10 @@ export function StudioOSView() {
             La validation finale reste ton écoute A/B sur casque, enceintes, Xiaomi et PC.
           </p>
           <div className="row wrap">
-            <button className="btn small primary" disabled={!!busy} onClick={() => void runQc()}>QC audio du morceau</button>
-            <button className="btn small" disabled={!!busy} onClick={() => void exportWav(project, 'song', patternId, 32)}>Export WAV 32 float</button>
-            <button className="btn small" disabled={!!busy} onClick={() => void exportWav(project, 'song', patternId, 24)}>Export WAV 24 bits</button>
-            <button className="btn small ghost" disabled={!!busy} onClick={() => void exportStems(project, 'song', patternId)}>Stems ZIP</button>
+            <Btn cls="small primary" disabled={!!busy} onClick={() => void runQc()}>QC audio du morceau</Btn>
+            <Btn cls="small" disabled={!!busy} onClick={() => void exportWav(project, 'song', patternId, 32)}>Export WAV 32 float</Btn>
+            <Btn cls="small" disabled={!!busy} onClick={() => void exportWav(project, 'song', patternId, 24)}>Export WAV 24 bits</Btn>
+            <Btn cls="small ghost" disabled={!!busy} onClick={() => void exportStems(project, 'song', patternId)}>Stems ZIP</Btn>
           </div>
           {qc && (
             <div className="small">
@@ -1056,7 +1056,7 @@ export function StudioOSView() {
             ))}
           </div>
           <div className="row wrap">
-            <button className="btn small" onClick={saveMixSnapshot}>Snapshot mixer A/B</button>
+            <Btn cls="small" onClick={saveMixSnapshot}>Snapshot mixer A/B</Btn>
             {mixSnapshots.slice(0, 4).map((snapshot) => (
               <button key={snapshot.id} className="btn small ghost" onClick={() => {
                 useStore.getState().replaceProject(applyMixerSnapshot(project, snapshot));
@@ -1076,11 +1076,11 @@ export function StudioOSView() {
             {Object.entries(REALISTIC_PRESETS).map(([id, preset]) => (
               <button key={id} className="btn small ghost" title={preset.note} onClick={() => toast(`${preset.label} : ${preset.note}`)}>{preset.label}</button>
             ))}
-            <button className="btn small primary" onClick={() => void exportRealisticPreview()}>Exporter aperçu réaliste WAV</button>
-            <button className="btn small" onClick={() => void downloadJson('beatcrew-hybrid-render-plan.json', {
+            <Btn cls="small primary" onClick={() => void exportRealisticPreview()}>Exporter aperçu réaliste WAV</Btn>
+            <Btn cls="small" onClick={() => void downloadJson('beatcrew-hybrid-render-plan.json', {
               plan: hybridPlan,
               freeze: hybridPlan.map((plan) => freezeBounceManifest({ project, plan })),
-            })}>Plan rendu hybride + freeze</button>
+            })}>Plan rendu hybride + freeze</Btn>
           </div>
           <ul className="small">
             {hybridPlan.slice(0, 8).map((plan) => (
@@ -1104,7 +1104,7 @@ export function StudioOSView() {
             {modelChoice ? ` Candidat langage (non chargé tant que le pont ne le déclare pas) : ${modelChoice.model.label} via ${modelChoice.adapter} (score ${modelChoice.score}). ${modelChoice.warnings.join(' ')}` : ' Aucun modèle langage chargeable sans pont natif sondé prêt ou cluster appairé.'}
           </p>
           <div className="row wrap">
-            <button className="btn small" onClick={() => setDeviceBenchmark(benchmarkDevice())}>Benchmark cet appareil</button>
+            <Btn cls="small" onClick={() => setDeviceBenchmark(benchmarkDevice())}>Benchmark cet appareil</Btn>
             {deviceBenchmark && <span className="small">Tier {deviceBenchmark.tier} · {deviceBenchmark.opsPerSecond.toLocaleString('fr-FR')} ops/s · {deviceBenchmark.recommendation}</span>}
           </div>
           <h4 className="h3">Adaptateurs runtime — état réel</h4>
@@ -1115,7 +1115,7 @@ export function StudioOSView() {
             ))}
           </ul>
           <div className="row wrap">
-            <button className="btn small ghost" onClick={() => void probeCrewModelRuntime().then(setRuntimeProbe)}>Re-sonder le pont runtime natif</button>
+            <Btn cls="small ghost" onClick={() => void probeCrewModelRuntime().then(setRuntimeProbe)}>Re-sonder le pont runtime natif</Btn>
           </div>
           <h3 className="h3">CrewMesh — client LAN appairé/signé (transport non branché en packagé sans pont natif)</h3>
           <p className="small">
@@ -1133,7 +1133,7 @@ export function StudioOSView() {
             )}
           </p>
           <div className="row wrap">
-            <button className="btn small ghost" onClick={() => void discoverCrewMeshPeers().then(setMdnsResult)}>Re-sonder la découverte mDNS (pont natif)</button>
+            <Btn cls="small ghost" onClick={() => void discoverCrewMeshPeers().then(setMdnsResult)}>Re-sonder la découverte mDNS (pont natif)</Btn>
             {mdnsResult?.peers.map((peer) => (
               <button key={peer.url} className="btn small ghost" onClick={() => setTransportUrl(peer.url)}>Utiliser {peer.label}</button>
             ))}
@@ -1162,9 +1162,9 @@ export function StudioOSView() {
             </div>
           </div>
           <div className="row wrap">
-            <button className="btn small primary" onClick={connectTransport}>Connecter le pair LAN</button>
-            <button className="btn small ghost" onClick={disconnectTransport} disabled={!transportSnapshot || transportSnapshot.state === 'closed'}>Déconnecter</button>
-            <button className="btn small" onClick={sendTransportCheckpoint} disabled={!transportPaired}>Envoyer un checkpoint signé de test</button>
+            <Btn cls="small primary" onClick={connectTransport}>Connecter le pair LAN</Btn>
+            <Btn cls="small ghost" onClick={disconnectTransport} disabled={!transportSnapshot || transportSnapshot.state === 'closed'}>Déconnecter</Btn>
+            <Btn cls="small" onClick={sendTransportCheckpoint} disabled={!transportPaired}>Envoyer un checkpoint signé de test</Btn>
           </div>
           <p className="small" aria-live="polite">
             {transportSnapshot
@@ -1186,8 +1186,8 @@ export function StudioOSView() {
             {meshPipeline.map((stage) => <li key={stage.stage}>Pipeline : {stage.stage} → {stage.nodeId ?? 'en attente'} · checkpoint · {stage.note}</li>)}
           </ul>
           <div className="row wrap">
-            <button className="btn small" onClick={runMeshDemo}>Exécuter worker local CrewMesh</button>
-            <button className="btn small ghost" onClick={() => void downloadJson('crewos-beatcrew-crewmesh-simulation.json', { simulation: true, note: 'Nœuds fictifs, aucun cluster réel détecté.', nodes: meshNodes, assignments: meshAssignments, pipeline: meshPipeline })}>Exporter plan cluster (simulation)</button>
+            <Btn cls="small" onClick={runMeshDemo}>Exécuter worker local CrewMesh</Btn>
+            <Btn cls="small ghost" onClick={() => void downloadJson('crewos-beatcrew-crewmesh-simulation.json', { simulation: true, note: 'Nœuds fictifs, aucun cluster réel détecté.', nodes: meshNodes, assignments: meshAssignments, pipeline: meshPipeline })}>Exporter plan cluster (simulation)</Btn>
           </div>
           {meshLog.map((line) => <p key={line} className="tiny muted">{line}</p>)}
           <h3 className="h3">THE Brain v3 — routage</h3>
@@ -1223,12 +1223,12 @@ export function StudioOSView() {
             {HELP_TOPICS_FR.map((topic) => <li key={topic.id}><b>{topic.title}</b> — {topic.body}</li>)}
           </ul>
           <div className="row wrap">
-            <button className="btn small ghost" onClick={() => void downloadJson('beatcrew-diagnostics.json', completenessDiagnostics({
+            <Btn cls="small ghost" onClick={() => void downloadJson('beatcrew-diagnostics.json', completenessDiagnostics({
               project: { id: project.id, bpm: project.bpm, trackCount: project.tracks.length },
               hardware, meshNodes, brainRoute: { route: brainRoute.route, score: brainRoute.score },
               apiKey: 'ne-doit-jamais-sortir',
-            }))}>Diagnostics expurgés</button>
-            <button className="btn small ghost" onClick={() => void downloadJson('beatcrew-backup-manifest.json', backupManifest())}>Manifest backup/rollback</button>
+            }))}>Diagnostics expurgés</Btn>
+            <Btn cls="small ghost" onClick={() => void downloadJson('beatcrew-backup-manifest.json', backupManifest())}>Manifest backup/rollback</Btn>
           </div>
         </section>
       </div>
@@ -1242,11 +1242,11 @@ export function StudioOSView() {
             <input id="deep-link" value={deepLink} onChange={(e) => setDeepLink(e.target.value)} />
           </div>
           <div className="row wrap">
-            <button className="btn small" onClick={() => {
+            <Btn cls="small" onClick={() => {
               const parsed = parseBeatCrewDeepLink(deepLink);
               toast(parsed ? `Deep link valide : ${parsed.action}${parsed.label ? ` · ${parsed.label}` : ''}. Aucune action automatique.` : 'Deep link refusé.', parsed ? 'info' : 'error');
-            }}>Valider le deep link</button>
-            <button className="btn small ghost" onClick={() => void downloadJson(`${safeName(project.name)}-lan-envelope.json`, makeLanEnvelope({
+            }}>Valider le deep link</Btn>
+            <Btn cls="small ghost" onClick={() => void downloadJson(`${safeName(project.name)}-lan-envelope.json`, makeLanEnvelope({
               deviceId: 'beatcrew-local',
               pairingCode: pairingCodeFromSeed(project.id),
               sentAt: new Date().toISOString(),
@@ -1254,14 +1254,14 @@ export function StudioOSView() {
               entityId: project.id,
               updatedAt: new Date(project.updatedAt).toISOString(),
               payload: { title: project.name, bpm: project.bpm, genre: project.genre, trackCount: project.tracks.length },
-            }))}>Enveloppe LAN appairée</button>
-            <button className="btn small ghost" onClick={() => void downloadJson(`${safeName(project.name)}-daw-manifest.json`, dawPackManifest(project))}>Manifest DAW</button>
-            <button className="btn small ghost" onClick={() => void saveFile(`${safeName(project.name)}.musicxml`, new TextEncoder().encode(projectToMusicXml(project)), 'application/vnd.recordare.musicxml+xml')}>MusicXML</button>
+            }))}>Enveloppe LAN appairée</Btn>
+            <Btn cls="small ghost" onClick={() => void downloadJson(`${safeName(project.name)}-daw-manifest.json`, dawPackManifest(project))}>Manifest DAW</Btn>
+            <Btn cls="small ghost" onClick={() => void saveFile(`${safeName(project.name)}.musicxml`, new TextEncoder().encode(projectToMusicXml(project)), 'application/vnd.recordare.musicxml+xml')}>MusicXML</Btn>
           </div>
           <div className="row wrap">
-            <button className="btn small" onClick={() => void enableMidi().then((state) => toast(state.ok ? `MIDI prêt : ${state.inputs.join(', ') || 'aucun contrôleur'}` : state.reason ?? 'MIDI indisponible.', state.ok ? 'info' : 'error'))}>
+            <Btn cls="small" onClick={() => void enableMidi().then((state) => toast(state.ok ? `MIDI prêt : ${state.inputs.join(', ') || 'aucun contrôleur'}` : state.reason ?? 'MIDI indisponible.', state.ok ? 'info' : 'error'))}>
               Activer Web MIDI / MIDI Learn
-            </button>
+            </Btn>
             <span className="tiny muted">Notes, note-off et CC sont écoutés ; Android WebView peut ne pas exposer Web MIDI.</span>
           </div>
           {midiLog.map((line, i) => <p key={`${line}-${i}`} className="tiny muted" style={{ margin: 0 }}>{line}</p>)}
@@ -1269,10 +1269,10 @@ export function StudioOSView() {
             <label htmlFor="voice-command">Assistant vocal / commande studio</label>
             <input id="voice-command" value={voiceText} onChange={(e) => setVoiceText(e.target.value)} placeholder="Ex. : lance la lecture, 142 bpm, refais le mix…" />
           </div>
-          <button className="btn small ghost" onClick={() => {
+          <Btn cls="small ghost" onClick={() => {
             const parsed = parseVoiceCommand(voiceText);
             toast(parsed ? `${parsed.detail}${parsed.needsConfirmation ? ' · confirmation requise' : ''}` : 'Commande non reconnue.', parsed ? 'info' : 'error');
-          }}>Interpréter la commande</button>
+          }}>Interpréter la commande</Btn>
           <p className="small muted" style={{ margin: 0 }}>
             Automation : {DEFAULT_AUTOMATION_RULES.filter((r) => r.enabled).map((r) => r.label).join(' · ')}
           </p>
@@ -1294,13 +1294,13 @@ export function StudioOSView() {
             <label htmlFor="spotify-redirect">Redirect URI Spotify</label>
             <input id="spotify-redirect" value={settings.spotifyRedirectUri} onChange={(e) => useStore.getState().setSettings({ spotifyRedirectUri: e.target.value })} placeholder="Vide = automatique (beatcrew://spotify-callback en app, URL de la page en web)" />
           </div>
-          <button className="btn small" disabled={DEMO} title={DEMO ? 'Démo web : OAuth Spotify désactivé (aucun réseau)' : undefined} onClick={() => void spotifyAuth()}>Connecter Spotify en PKCE</button>
+          <Btn cls="small" disabled={DEMO} title={DEMO ? 'Démo web : OAuth Spotify désactivé (aucun réseau)' : undefined} onClick={() => void spotifyAuth()}>Connecter Spotify en PKCE</Btn>
           <p className="tiny muted">Scopes minimaux : top titres + écoutes récentes seulement. Même flux que CrewOS TasteBridge : finalise le retour OAuth là-bas.{DEMO ? ' Démo web : connexion Spotify désactivée (aucun réseau).' : ''}</p>
           <div className="field">
             <label htmlFor="spotify-json">Importer des métadonnées Spotify JSON</label>
             <textarea id="spotify-json" value={spotifyText} onChange={(e) => setSpotifyText(e.target.value)} rows={4} placeholder='{"items":[{"track":{"id":"…","name":"…","artists":[{"name":"So La Lune"}]}}]}' />
           </div>
-          <button className="btn small ghost" onClick={importSpotifyMetadata}>Construire le profil de goût</button>
+          <Btn cls="small ghost" onClick={importSpotifyMetadata}>Construire le profil de goût</Btn>
           {spotifyProfile && <p className="small">Top artistes importés : {spotifyProfile.artists.map((a) => `${a.name} (${a.count})`).join(' · ')}</p>}
           <div>
             <h3 className="h3">Free Resource Hunter</h3>
@@ -1326,13 +1326,13 @@ export function StudioOSView() {
           <p className="small"><b>Carrière :</b> {career.stage}. {career.nextActions.join(' ')}</p>
           <p className="small"><b>AudienceLab :</b> score exemple {audience.score}/100 — {audience.advice}</p>
           <div className="row wrap">
-            <button className="btn small" onClick={() => addBandmate('bass')}>Bandmate basse</button>
-            <button className="btn small" onClick={() => addBandmate('chords')}>Bandmate accords</button>
-            <button className="btn small" onClick={() => addBandmate('arp')}>Bandmate arpège</button>
-            <button className="btn small ghost" onClick={() => void downloadJson(`${safeName(project.name)}-visual-spec.json`, visualSpec(project))}>VisualLab spec</button>
-            <button className="btn small ghost" onClick={() => void downloadJson(`${safeName(project.name)}-legacy-vault.json`, legacyArchiveManifest(project, library.map((s) => s.id)))}>Legacy Vault</button>
-            <button className="btn small ghost" onClick={() => void downloadJson('beatcrew-controller-design.json', controllerDesign())}>Custom Controller</button>
-            <button className="btn small ghost" onClick={() => void downloadJson(`${safeName(project.name)}-open-crew.json`, openCrewExport({ project }))}>Open Crew expurgé</button>
+            <Btn cls="small" onClick={() => addBandmate('bass')}>Bandmate basse</Btn>
+            <Btn cls="small" onClick={() => addBandmate('chords')}>Bandmate accords</Btn>
+            <Btn cls="small" onClick={() => addBandmate('arp')}>Bandmate arpège</Btn>
+            <Btn cls="small ghost" onClick={() => void downloadJson(`${safeName(project.name)}-visual-spec.json`, visualSpec(project))}>VisualLab spec</Btn>
+            <Btn cls="small ghost" onClick={() => void downloadJson(`${safeName(project.name)}-legacy-vault.json`, legacyArchiveManifest(project, library.map((s) => s.id)))}>Legacy Vault</Btn>
+            <Btn cls="small ghost" onClick={() => void downloadJson('beatcrew-controller-design.json', controllerDesign())}>Custom Controller</Btn>
+            <Btn cls="small ghost" onClick={() => void downloadJson(`${safeName(project.name)}-open-crew.json`, openCrewExport({ project }))}>Open Crew expurgé</Btn>
           </div>
           <p className="tiny muted">
             Xiaomi Control Surface, Distributed Render et temps réel utilisent les protocoles LAN/WebSocket validés ici ; latence et reprise doivent être mesurées sur tes appareils.
@@ -1345,11 +1345,11 @@ export function StudioOSView() {
             <p key={item.data} className="small" style={{ margin: 0 }}><b>{item.data}</b> — {item.where}. {item.leavesDevice}</p>
           ))}
           <div className="row wrap">
-            <button className="btn small ghost" onClick={() => void downloadJson('beatcrew-diagnostics-redacted.json', diagnosticsReport({ project, appVersion: APP_VERSION }))}>
+            <Btn cls="small ghost" onClick={() => void downloadJson('beatcrew-diagnostics-redacted.json', diagnosticsReport({ project, appVersion: APP_VERSION }))}>
               Diagnostics expurgés
-            </button>
-            <button className="btn small ghost" onClick={() => useStore.getState().setView('settings')}>Réglages IA / autonomie</button>
-            <button className="btn small ghost" onClick={() => useStore.getState().setView('crewos')}>Inbox CrewOS phases 1-7</button>
+            </Btn>
+            <Btn cls="small ghost" onClick={() => useStore.getState().setView('settings')}>Réglages IA / autonomie</Btn>
+            <Btn cls="small ghost" onClick={() => useStore.getState().setView('crewos')}>Inbox CrewOS phases 1-7</Btn>
           </div>
           <p className="small muted">
             Continuité Xiaomi ↔ PC : CrewLink, deep links, LAN appairé, snapshots et rollback. Hors ligne : moteurs locaux, RAG lexical, QC et exports restent disponibles.
