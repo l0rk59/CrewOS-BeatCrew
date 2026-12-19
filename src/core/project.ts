@@ -173,6 +173,22 @@ export function newProject(name = 'Nouveau beat'): Project {
   };
 }
 
+/**
+ * Projet sans rien à écouter : aucune note, aucun clip audio, aucun
+ * accord écrit. C'est l'état du premier lancement (projet de départ
+ * « Nouveau beat », 4 mesures vides à 140 BPM = 0:07) que le lecteur
+ * présentait comme un morceau (audit vécu) : l'UI doit montrer un
+ * état vide honnête, pas un faux titre avec durée et exports.
+ */
+export function isEmptyProject(project: Project): boolean {
+  const hasNotes = project.patterns.some((pattern) =>
+    Object.values(pattern.notes).some((notes) => notes.length > 0));
+  if (hasNotes) return false;
+  const hasClips = project.tracks.some((track) => (track.audio?.clips.length ?? 0) > 0);
+  if (hasClips) return false;
+  return !Object.values(project.chords).some((chords) => chords.length > 0);
+}
+
 export function stepSeconds(bpm: number): number {
   return 60 / bpm / 4;
 }
