@@ -7,12 +7,13 @@
 // pas (bug terrain 2026-12-17 : « ne s'enlève jamais »).
 
 import { useEffect, useState } from 'react';
-import { useStore } from '../../state/store';
+import { toast, useStore } from '../../state/store';
 import {
-  autoCrewBannerMode, autoCrewDismissKey, localDayKey,
+  autoCrewBannerMode, autoCrewCompactSub, autoCrewDismissKey, localDayKey,
 } from '../../integration/auto-crew-state';
 import { requestUnifiedNavigate } from '../../unified/navigate-event';
 import { errorFr } from '../../core/util';
+import { Btn } from '../Chip';
 
 const session = () => import('../../state/session');
 
@@ -27,7 +28,7 @@ const DISMISS_KEY = 'crewos-beatcrew:auto-crew-banner-dismissed';
 type SessionFn = (m: typeof import('../../state/session')) => unknown;
 const run = (fn: SessionFn) => {
   void session().then(fn).catch((e: unknown) => {
-    useStore.getState().toast(
+    toast(
       `Action impossible : ${errorFr(e)}. Réessaie dans un instant.`,
       'error',
     );
@@ -40,7 +41,7 @@ const runVerdict = (fn: SessionFn, setPending: (v: boolean) => void) => {
   actionInFlight = true;
   setPending(true);
   void session().then(fn).catch((e: unknown) => {
-    useStore.getState().toast(
+    toast(
       `Action impossible : ${errorFr(e)}. Réessaie dans un instant.`,
       'error',
     );
@@ -98,7 +99,9 @@ export function AutoCrewBanner() {
     </button>
   );
 
-  // États informatifs : une ligne discrète, pas un encadré permanent.
+  // États informatifs et erreur : une ligne discrète, pas un encadré
+  // permanent (audit vécu premier lancement : l'erreur pleine
+  // s'empilait sur tout le reste ; message + Réessayer restent).
   if (autoCrewBannerMode(status) === 'compact') {
     return (
       <section className="auto-crew-banner compact" aria-label="Crew autonome" aria-live="polite">
@@ -107,18 +110,31 @@ export function AutoCrewBanner() {
             ? `🤖 La crew crée un morceau toute seule…`
             : status === 'off'
               ? '🤖 Crew autonome en pause'
-              : '🤖 Crew autonome active'}
-          <span className="auto-crew-compact-sub"> {message}</span>
+              : status === 'error'
+                ? '🤖 La crew n’a pas pu créer cette fois'
+                : '🤖 Crew autonome active'}
+          {/* Le message répète souvent le titre (audits inf13/inf16) :
+              ne pas le dire deux fois. */}
+          <span className="auto-crew-compact-sub"> {autoCrewCompactSub(status, message)}</span>
         </span>
         <div className="auto-crew-actions">
           {status === 'working' ? (
-            <button className="btn small ghost" onClick={() => run((m) => m.stopCrew())}>
+            <Btn cls="small ghost" onClick={() => run((m) => m.stopCrew())}>
               Arrêter
-            </button>
+            </Btn>
+          ) : status === 'error' ? (
+            <>
+              <Btn cls="small accent" disabled={busy} onClick={() => run((m) => m.requestAutoProposal())}>
+                {busy ? 'La crew travaille…' : 'Réessayer'}
+              </Btn>
+              <Btn cls="small ghost" onClick={() => run((m) => m.pauseAutoCrew())}>
+                Pause auto
+              </Btn>
+            </>
           ) : status === 'off' ? (
-            <button className="btn small accent" onClick={() => run((m) => m.resumeAutoCrew())}>
+            <Btn cls="small accent" onClick={() => run((m) => m.resumeAutoCrew())}>
               Réactiver
-            </button>
+            </Btn>
           ) : (
             <>
               <button
@@ -128,9 +144,9 @@ export function AutoCrewBanner() {
               >
                 {busy ? 'La crew travaille…' : 'Demander un morceau'}
               </button>
-              <button className="btn small ghost" onClick={() => run((m) => m.pauseAutoCrew())}>
+              <Btn cls="small ghost" onClick={() => run((m) => m.pauseAutoCrew())}>
                 Pause auto
-              </button>
+              </Btn>
             </>
           )}
           {closeButton}
@@ -210,9 +226,9 @@ export function AutoCrewBanner() {
           </button>
         )}
         {status !== 'preview' && (
-          <button className="btn small ghost" onClick={() => run((m) => m.pauseAutoCrew())}>
+          <Btn cls="small ghost" onClick={() => run((m) => m.pauseAutoCrew())}>
             Pause auto
-          </button>
+          </Btn>
         )}
         {closeButton}
       </div>

@@ -19,10 +19,13 @@ import { analyseReference, describeReference } from '../../audio/reference';
 import { generateBeat, loadTaste, quickAction, rateBeat, stopCrew } from '../../state/session';
 import { verdictFor } from '../../agents/taste';
 import { chooseAutoBrief } from '../../integration/auto-crew';
-import { useStore } from '../../state/store';
+import { toast, useStore } from '../../state/store';
 import { modelInfo } from '../../agents/claude/models';
 import { Icon } from '../Icon';
 import { ALL_MUSIC_BLUEPRINTS } from '../../unified/musicBlueprints';
+import {
+  FIRST_TRACK_5_MIN, PROJECT_TEMPLATES, templatePendingBrief, type ProjectTemplate,
+} from '../../unified/templates';
 import { APP_VERSION, DEMO, sendReport } from '../../platform';
 import { AgentAvatar, CrewPresence, CrewStrip } from './CrewPresence';
 import './agents-crew.css';
@@ -32,8 +35,8 @@ import { RadioPanel } from './RadioPanel';
 import { LessonsPanel } from './LessonsPanel';
 import { CrewChat } from './CrewChat';
 import { Pts2Panel } from '../Pts2Panel';
-import { Chip, Slider, Tgl, pctLabel } from '../Chip';
-import { errorFr } from '../../core/util';
+import { Btn, Chip, Slider, Tgl, pctLabel } from '../Chip';
+import { clamp, errorFr } from '../../core/util';
 
 const QUICK: Array<{ id: Parameters<typeof quickAction>[0]; label: string }> = [
   { id: 'drums', label: 'Nouvelle batterie' },
@@ -69,7 +72,7 @@ function Report({ e }: { e: AgentEvent }) {
   const [open, setOpen] = useState(false);
   const [sent, setSent] = useState('');
   if (sent) return <p className="tiny muted">{sent}</p>;
-  if (!open) return <button className="btn small ghost report" onClick={() => setOpen(true)}>Signaler</button>;
+  if (!open) return <Btn cls="small ghost report" onClick={() => setOpen(true)}>Signaler</Btn>;
   const send = async (reason: string) => {
     const body = [`Motif : ${reason}`, `Agent : ${CREW[e.agent].name}`, `Date : ${new Date(e.time).toISOString()}`, `Version : BeatCrew ${APP_VERSION}`, '', 'Texte signalé :', (e.detail && e.kind === 'think' ? e.detail : e.text).slice(0, 3000)].join('\n');
     const r = await sendReport('Signalement d’un texte généré par IA (BeatCrew)', body);
@@ -80,7 +83,7 @@ function Report({ e }: { e: AgentEvent }) {
       {REPORT_REASONS.map((r) => (
         <button key={r} className="chip" onClick={() => void send(r)}>{r}</button>
       ))}
-      <button className="btn small ghost" onClick={() => setOpen(false)}>Annuler</button>
+      <Btn cls="small ghost" onClick={() => setOpen(false)}>Annuler</Btn>
     </div>
   );
 }
@@ -167,7 +170,14 @@ function PipelineSteps({ log, busy }: { log: AgentEvent[]; busy: boolean }) {
 
 type GroupId = 'moteur' | 'forme' | 'tempo' | 'monde' | 'reference';
 
-/** Accordéon de personnalisation : le résumé porte la valeur actuelle. */
+/**
+ * Accordéon de personnalisation : le résumé porte la valeur actuelle.
+ * Contenu monté seulement ouvert (audit inf14 : l'écran Créer froid
+ * portait 163 boutons DOM, dont 82 cachés dans des <details> fermés —
+ * invisibles mais présents pour le lecteur d'écran, la tabulation
+ * assistée et le rendu Xiaomi). L'état des réglages vit dans
+ * AgentsView, fermer/rouvrir ne perd rien ; un tap monte le panneau.
+ */
 function Group({ id, title, value, open, onToggle, children }: {
   id: GroupId;
   title: string;
@@ -182,7 +192,7 @@ function Group({ id, title, value, open, onToggle, children }: {
         <span>{title}</span>
         <span className="cv-group-value">{value}</span>
       </summary>
-      <div className="cv-group-body">{children}</div>
+      {open && <div className="cv-group-body">{children}</div>}
     </details>
   );
 }
@@ -280,6 +290,10 @@ export function AgentsView() {
   // Option avancée genre : ouverte d’emblée si un sous-genre/verrou est
   // actif, mais refermable par Lorenzo (lot fiab5).
   const [advOpen, setAdvOpen] = useState(() => !!subgenreId || !!settings.styleLock);
+  // Catalogue styles/templates : même montage à l'ouverture (37
+  // boutons hors DOM tant qu'il est fermé, audit inf14). L'ancre
+  // panneau-catalogue ouvre le <details>, onToggle monte le contenu.
+  const [catalogueOpen, setCatalogueOpen] = useState(false);
   // Personnalisation : accordéons repliés partout (mobile ET PC) — le
   // résumé porte la valeur, un tap ouvre. Ouverts seulement si un brief
   // prérempli porte des réglages avancés, pour ne rien cacher.
@@ -322,7 +336,7 @@ export function AgentsView() {
   // BPM manuel affiché borné pendant la saisie (lot fiab5) : champ vidé
   // = 0, « - » = NaN, le résumé annonçait « 0 BPM » / « NaN BPM » alors
   // que le brief part borné 50–220.
-  const bpmShown = Math.min(220, Math.max(50, Number.isFinite(bpm) && bpm > 0 ? Math.round(bpm) : 140));
+  const bpmShown = clamp(Number.isFinite(bpm) && bpm > 0 ? Math.round(bpm) : 140, 50, 220);
   const moodLabel = MOODS.find((m) => m.id === mood)?.label ?? mood;
   const engineLabel = claude ? 'Claude' : gateway ? 'Hybride gratuit (local/cloud)' : 'Intégré léger';
   const blueprint = ALL_MUSIC_BLUEPRINTS.find((b) => b.id === worldBlueprintId);
@@ -354,7 +368,7 @@ export function AgentsView() {
       prompt: prompt.trim() || undefined,
       // BPM manuel borné (lot fiab4) : 999 ou champ vide (NaN) partaient
       // tels quels dans le brief, morceau à 999 BPM ou tempo NaN.
-      bpm: autoBpm ? undefined : Math.min(220, Math.max(50, Number.isFinite(bpm) ? Math.round(bpm) : 140)),
+      bpm: autoBpm ? undefined : clamp(Number.isFinite(bpm) ? Math.round(bpm) : 140, 50, 220),
       key: autoKey ? undefined : { root: keyRoot, scale: keyScale },
       reference: reference ?? undefined,
       subgenre: !freeMode && subgenreId ? subgenreId : undefined,
@@ -368,6 +382,38 @@ export function AgentsView() {
     if (window.innerWidth < 1100) setTimeout(() => crewRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' }), 50);
   };
 
+
+  // Catalogue styles/templates (audit vécu : retiré de l'accueil
+  // Écouter, contraire au libre par défaut ; il vit ici en option
+  // avancée, zéro fonction perdue). Un tap remplit le brief complet,
+  // Lorenzo n'a plus qu'à lancer l'équipe.
+  const applyTemplate = (t: ProjectTemplate) => {
+    const brief = templatePendingBrief(t);
+    setFreeMode(false);
+    if (brief.subgenre) {
+      pickSubgenre(brief.subgenre);
+      if (brief.subgenreIntensity !== undefined) setSubIntensity(brief.subgenreIntensity);
+    }
+    setGenre(brief.genre);
+    setMood(brief.mood);
+    setStructure(brief.structure);
+    setSampling(brief.sampling);
+    setEnergy(brief.energy);
+    setComplexity(brief.complexity);
+    setPrompt(brief.prompt);
+    setBpm(brief.bpm);
+    setAutoBpm(false);
+    setWorldBlueprintId(brief.worldBlueprintId);
+    useStore.getState().toast(`Template « ${t.name} » chargé : brief complet rempli, lance l’équipe quand tu veux.`);
+  };
+  const applyBlueprint = (id: string, name: string, bpm: number) => {
+    setFreeMode(false);
+    setWorldBlueprintId(id);
+    setPrompt(name);
+    setBpm(bpm);
+    setAutoBpm(false);
+    useStore.getState().toast(`Style « ${name} » chargé dans le brief : lance l’équipe quand tu veux.`);
+  };
 
   // Barre post-génération : écoute et export sans quitter l'écran Créer.
   const generated = !busy && (!!project.genre || log.some((e) => e.agent === 'producer' && e.kind === 'done'));
@@ -409,7 +455,8 @@ export function AgentsView() {
 
           <details className="cv-advanced-genre" id="panneau-sousgenres" tabIndex={-1} open={advOpen}
             onToggle={(e) => setAdvOpen(e.currentTarget.open)}>
-            <summary>Option avancée : genre, sous-genre et fusion (facultatif)</summary>
+            <summary>Option avancée : genre, sous-genre et fusion (facultatif){sub ? ` — ${sub.label}` : ''}</summary>
+            {advOpen && (<>
             <p className="cv-hint">Par défaut, musique libre : les agents mélangent leurs grammaires et ton goût appris sur tes gardés/jetés. Ouvre seulement si tu veux imposer une couleur précise.</p>
           <div className="field">
             <span className="label" id="lbl-univers">Univers et sous-genre ({SUBGENRES.length} sous-genres réglables)</span>
@@ -447,7 +494,7 @@ export function AgentsView() {
             <span className="label" id="lbl-style">Style</span>
             <div className="genres" ref={genresRef} role="group" aria-labelledby="lbl-style">
               {GENRES.map((x) => (
-                <Tgl key={x.id} cls="genre" on={!freeMode && genre === x.id} onClick={() => { setFreeMode(false); setGenre(x.id); if (sub && sub.genre !== x.id) { if (styleLocked) useStore.getState().toast(`Style changé : le verrou « ${sub.label} » est levé, retour en automatique pour le sous-genre.`); pickSubgenre(''); } }} title={x.description}>
+                <Tgl key={x.id} cls="genre" on={!freeMode && genre === x.id} onClick={() => { setFreeMode(false); setGenre(x.id); if (sub && sub.genre !== x.id) { if (styleLocked) toast(`Style changé : le verrou « ${sub.label} » est levé, retour en automatique pour le sous-genre.`); pickSubgenre(''); } }} title={x.description}>
                   <b>{x.name}</b>
                   <span>{x.bpm[0]}–{x.bpm[1]} BPM</span>
                 </Tgl>
@@ -455,6 +502,45 @@ export function AgentsView() {
             </div>
             <p className="cv-genre-desc">{freeMode ? 'Aucun style imposé. Tape un style pour piloter.' : g.description}</p>
           </div>
+            </>)}
+          </details>
+
+          {/* Catalogue déplacé de l'accueil Écouter (audit vécu) :
+              libre par défaut devant, styles/templates en option. */}
+          <details className="cv-advanced-genre" id="panneau-catalogue" tabIndex={-1} open={catalogueOpen}
+            onToggle={(e) => setCatalogueOpen(e.currentTarget.open)}>
+            <summary>Option avancée : styles du monde et templates (facultatif)</summary>
+            {catalogueOpen && (<>
+            <p className="cv-hint">Par défaut, musique libre : aucun catalogue à parcourir. Ouvre seulement si tu veux partir d’un style du monde ou d’un template complet — un tap remplit le brief, tu lances l’équipe.</p>
+            <div className="field">
+              <span className="label">Styles du monde</span>
+              <ul className="daw-styles">
+                {ALL_MUSIC_BLUEPRINTS.map((b) => (
+                  <li key={b.id}>
+                    <button type="button" onClick={() => applyBlueprint(b.id, b.name, Math.round((b.bpm[0] + b.bpm[1]) / 2))}>
+                      <span>{b.name}</span>
+                      <small>{b.bpm[0]}–{b.bpm[1]} BPM · {b.mode}</small>
+                    </button>
+                  </li>
+                ))}
+              </ul>
+            </div>
+            <div className="field">
+              <span className="label">Templates — premier morceau en 5 minutes</span>
+              <ul className="daw-templates">
+                {PROJECT_TEMPLATES.map((t) => (
+                  <li key={t.id}>
+                    <button type="button" onClick={() => applyTemplate(t)}>
+                      <span className="daw-template-name">{t.name}</span>
+                      <small>{t.world}{t.bpm > 0 ? ` · ${t.bpm} BPM` : ''} · {t.keyHint}</small>
+                      <small className="daw-template-tracks">{t.tracks.join(' · ')}</small>
+                    </button>
+                  </li>
+                ))}
+              </ul>
+              <ol>{FIRST_TRACK_5_MIN.map((step) => <li key={step}>{step}</li>)}</ol>
+            </div>
+            </>)}
           </details>
 
           <div className="field">
@@ -522,7 +608,7 @@ export function AgentsView() {
               <div className="row wrap" style={{ gap: 14 }}>
                 <div className="row">
                   <Chip on={autoBpm} onClick={() => setAutoBpm(!autoBpm)}>Tempo auto</Chip>
-                  {!autoBpm && <input className="input" type="number" min={50} max={220} value={Number.isFinite(bpm) ? bpm : ''} onChange={(e) => setBpm(+e.target.value)} onBlur={() => setBpm(Math.min(220, Math.max(50, Number.isFinite(bpm) ? Math.round(bpm) : 140)))} style={{ width: 88 }} aria-label="BPM (50 à 220)" />}
+                  {!autoBpm && <input className="input" type="number" min={50} max={220} value={Number.isFinite(bpm) ? bpm : ''} onChange={(e) => setBpm(+e.target.value)} onBlur={() => setBpm(clamp(Number.isFinite(bpm) ? Math.round(bpm) : 140, 50, 220))} style={{ width: 88 }} aria-label="BPM (50 à 220)" />}
                 </div>
                 <div className="row wrap">
                   <Chip on={autoKey} onClick={() => setAutoKey(!autoKey)}>Tonalité auto</Chip>
@@ -583,7 +669,7 @@ export function AgentsView() {
                 <div className="refcard">
                   <div className="row">
                     <b className="grow">{reference.name}</b>
-                    <button className="btn small ghost" onClick={() => setReference(null)}>Retirer</button>
+                    <Btn cls="small ghost" onClick={() => setReference(null)}>Retirer</Btn>
                   </div>
                   <p className="tiny">{describeReference(reference)}</p>
                   <EnergyStrip energy={reference.profile.energy} sections={reference.profile.sections} />
@@ -593,9 +679,9 @@ export function AgentsView() {
                 </div>
               ) : (
                 <div className="row wrap">
-                  <button className="btn" disabled={refState.busy} onClick={() => refInput.current?.click()}>
+                  <Btn disabled={refState.busy} onClick={() => refInput.current?.click()}>
                     {refState.busy ? <><span className="spinner" /> L’oreille écoute…</> : 'Importer un morceau…'}
-                  </button>
+                  </Btn>
                   <span className="cv-hint grow">Facultatif : un titre dont tu aimes le son. Il est analysé sur l’appareil, jamais envoyé.</span>
                 </div>
               )}
@@ -626,13 +712,13 @@ export function AgentsView() {
               conteneur scrollable, fond opaque, safe-area mobile. */}
           <div className="cv-cta">
             {busy ? (
-              <button className="btn big danger" onClick={() => stopCrew()}>
+              <Btn cls="big danger" onClick={() => stopCrew()}>
                 <span className="spinner" /> Arrêter l’équipe
-              </button>
+              </Btn>
             ) : (
-              <button className="btn big primary" onClick={start}>
+              <Btn cls="big primary" onClick={start}>
                 <Icon name="agents" /> Lancer l’équipe
-              </button>
+              </Btn>
             )}
           </div>
         </section>
@@ -663,7 +749,7 @@ export function AgentsView() {
                   ? `Hybride gratuit : ${settings.aiModel.trim() || 'modèle à configurer'} · politique ${{ hybrid: 'hybride', local: 'locale', cloud: 'cloud', ask: 'demander' }[settings.aiPolicy]} · budget 0 € · génération locale`
                   : 'Équipe locale : 0 €, aucun envoi réseau'}
             </span>
-            {log.length > 0 && !busy && <button className="btn small ghost" onClick={() => useStore.getState().clearLog()}>Effacer</button>}
+            {log.length > 0 && !busy && <Btn cls="small ghost" onClick={() => useStore.getState().clearLog()}>Effacer</Btn>}
           </div>
 
           <PipelineSteps log={log} busy={busy} />
@@ -675,7 +761,7 @@ export function AgentsView() {
           {!busy && lastError > lastDone && (
             <div className="row wrap" role="alert">
               <span className="small">La dernière demande a échoué (détail dans le fil ci-dessous). Ton morceau actuel est intact.</span>
-              <button className="btn small" onClick={start}>Relancer l’équipe sur ce brief</button>
+              <Btn cls="small" onClick={start}>Relancer l’équipe sur ce brief</Btn>
             </div>
           )}
 
@@ -698,7 +784,7 @@ export function AgentsView() {
             )}
             {log.length > 0 && shownLog.length === 0 && (
               <p className="cv-empty">Rien dans ce filtre pour l’instant.{' '}
-                <button className="btn small ghost" onClick={() => setFeedFilter('tout')}>Tout afficher</button>
+                <Btn cls="small ghost" onClick={() => setFeedFilter('tout')}>Tout afficher</Btn>
               </p>
             )}
             {shownLog.map((e) => <Message key={e.id} e={e} />)}

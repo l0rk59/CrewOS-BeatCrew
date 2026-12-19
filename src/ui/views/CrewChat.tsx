@@ -3,9 +3,9 @@
 // Créer/changer = vraie action agents ; avis/discussion = modèle
 // local quand il est là, repli règles locales étiqueté sinon.
 import { useEffect, useRef, useState } from 'react';
-import { useStore } from '../../state/store';
+import { toast, useStore } from '../../state/store';
 import {
-  crewChatIntent, fallbackCrewReply, isDegenerateText, projectSummary, replyContradictsFacts, sanitizeCrewReply, type CrewChatMessage,
+  crewChatIntent, fallbackCrewReply, isDegenerateText, projectSummary, replyContradictsFacts, sanitizeCrewReply, verbalBlindChoice, type CrewChatMessage,
 } from '../../integration/crew-chat';
 import { autoDownloadState, subscribeAutoDownloads } from '../../packs/auto-state';
 import { Icon } from '../Icon';
@@ -54,6 +54,10 @@ export function CrewChat() {
   const [modelLabel, setModelLabel] = useState('modèles…');
   const [brainLines, setBrainLines] = useState<string[]>([]);
   const [anticipation, setAnticipation] = useState('');
+  // Contenu des deux <details> monté seulement ouvert (audit inf14 :
+  // boutons « Annuler l'anticipation » / « Oublier » dans le DOM froid).
+  const [modelOpen, setModelOpen] = useState(false);
+  const [brainOpen, setBrainOpen] = useState(false);
   const listRef = useRef<HTMLDivElement>(null);
   const locked = busy || sending;
 
@@ -111,6 +115,28 @@ export function CrewChat() {
       // « oublie… ») : action réelle sur le profil, avant tout routage
       // créer/changer — « plus jamais de cloches » n'est pas un mix.
       const session = await import('../../state/session');
+      // Choix A/B dit en phrase pendant un duel actif : il tranche le
+      // duel (goût + cerveau), avant la lecture « je préfère… » profil.
+      const blindChoice = verbalBlindChoice(text);
+      if (blindChoice !== null) {
+        if (session.blindBattleState().active) {
+          pushCrew('agents', session.chooseBlindSide(blindChoice).join(' '));
+          await refreshBrain();
+          return;
+        }
+        const series = await import('../../state/blind-series');
+        if (series.blindSeriesState().active) {
+          pushCrew('agents', (await series.chooseSeriesSide(blindChoice)).join(' '));
+          await refreshBrain();
+          return;
+        }
+      }
+      // Verdict dit en phrase : garder/jeter appris comme au bouton.
+      if (intent === 'verdict-kept' || intent === 'verdict-discarded') {
+        pushCrew('agents', await session.applyVerbalVerdict(intent === 'verdict-kept'));
+        await refreshBrain();
+        return;
+      }
       const memoryLine = session.applyBrainMemoryCommand(text);
       if (memoryLine) {
         pushCrew('agents', memoryLine);
@@ -167,12 +193,15 @@ export function CrewChat() {
   return (
     <section className="field" id="panneau-discussion" tabIndex={-1} aria-label="Discussion crew">
       <label htmlFor="cv-chat">Discuter avec la crew</label>
-      <details className="cv-model-state">
+      <details className="cv-model-state" open={modelOpen}
+        onToggle={(e) => setModelOpen(e.currentTarget.open)}>
         <summary>État des modèles locaux</summary>
-        <p className="small muted" role="status">{modelLabel}</p>
+        {modelOpen && <p className="small muted" role="status">{modelLabel}</p>}
       </details>
-      <details className="cv-model-state">
+      <details className="cv-model-state" open={brainOpen}
+        onToggle={(e) => setBrainOpen(e.currentTarget.open)}>
         <summary>Ce que le cerveau retient de toi</summary>
+        {brainOpen && (<>
         {brainLines.length === 0 && !anticipation && (
           <p className="small muted" style={{ margin: '4px 0' }}>Rien retenu pour l’instant : garde ou jette un morceau, ou dis « je préfère… », et le cerveau retiendra.</p>
         )}
@@ -188,7 +217,7 @@ export function CrewChat() {
               session.cancelAnticipation();
               void refreshBrain();
             }).catch((e: unknown) => {
-              useStore.getState().toast(`Anticipation non annulée : ${errorFr(e)}`, 'error');
+              toast(`Anticipation non annulée : ${errorFr(e)}`, 'error');
             });
           }}>
             Annuler l’anticipation
@@ -198,6 +227,7 @@ export function CrewChat() {
             Oublier le dernier épisode
           </button>
         </div>
+        </>)}
       </details>
       {messages.length === 0 && (
         <div>
