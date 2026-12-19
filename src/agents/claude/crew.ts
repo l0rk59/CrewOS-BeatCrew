@@ -16,6 +16,7 @@ import { ALL_TOOLS, inputSchema, projectSummary, toolByName, type Workspace } fr
 import { ROLE_TOOLS, systemFor, type ClaudeRole } from './prompts';
 import { addUsage, costCapReached, emptyUsage, modelInfo, sanitizeMaxCostPerRequestUsd, type Effort, type Usage } from './models';
 import type { AgentId } from '../types';
+import { errorFr } from '../../core/util';
 
 type MessageParam = BetaMessageParam;
 type ToolParam = BetaTool;
@@ -138,12 +139,13 @@ export function describeApiError(e: unknown): string {
   if (e instanceof Anthropic.PermissionDeniedError) return 'Cette clé n’a pas accès à ce modèle.';
   if (e instanceof Anthropic.RateLimitError) return 'Limite de débit atteinte : réessaie dans une minute.';
   if (e instanceof Anthropic.NotFoundError) return 'Modèle introuvable : choisis-en un autre dans les réglages.';
-  if (e instanceof Anthropic.BadRequestError) return `Requête refusée par l’API : ${e.message}`;
+  if (e instanceof Anthropic.BadRequestError) return `Requête refusée par l’API : ${errorFr(e)}`;
   if (e instanceof Anthropic.APIConnectionError) return 'Impossible de joindre l’API Anthropic : vérifie la connexion.';
   if (e instanceof Anthropic.InternalServerError) return 'L’API est surchargée ou en erreur : réessaie un peu plus tard.';
-  if (e instanceof Anthropic.APIError) return `Erreur de l’API (${e.status}) : ${e.message}`;
-  if (e instanceof Error) return e.message;
-  return String(e);
+  if (e instanceof Anthropic.APIError) return `Erreur de l’API (${e.status}) : ${errorFr(e)}`;
+  // Jamais d'exception brute en anglais dans le journal/toast
+  // (audit vécu inf15) : errorFr traduit ou généralise en français.
+  return errorFr(e);
 }
 
 function isAbort(e: unknown): boolean {
