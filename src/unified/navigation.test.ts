@@ -94,9 +94,9 @@ describe('nouveautés découvrables en 1 tap (lot UX)', () => {
 });
 
 describe('refonte A : zéro fonction perdue, profondeur 2', () => {
-  it('95 surfaces, chacune dans un seul groupe d’un seul onglet, libellés uniques', () => {
-    expect(ALL_SURFACES).toHaveLength(95);
-    expect(new Set(ALL_SURFACES.map((e) => e.label)).size).toBe(95);
+  it('96 surfaces, chacune dans un seul groupe d’un seul onglet, libellés uniques', () => {
+    expect(ALL_SURFACES).toHaveLength(96);
+    expect(new Set(ALL_SURFACES.map((e) => e.label)).size).toBe(96);
     for (const t of TABS) {
       expect(t.groups.length, t.id).toBeGreaterThan(0);
       for (const g of t.groups) expect(g.surfaces.length, `${t.id}/${g.label}`).toBeGreaterThan(0);

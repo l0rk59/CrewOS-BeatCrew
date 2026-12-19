@@ -1,3 +1,4 @@
+import { clamp } from '../core/util'; // clamp unique (lot inf12, factorisation bundle)
 /**
  * Blueprints musicaux monde + rap FR mélancolique (sans copie d'artiste, sans cliché culturel) :
  * gabarits de départ pour THE Brain / agents — tempo, mode, groove,
@@ -71,9 +72,9 @@ export function blueprintForBpm(bpm: number): MusicBlueprint {
 }
 /** Barres du visualiseur : déterministe, borné, sans allocation lourde. */
 export function visualizerBars(t: number, count: number, energy: number): number[] {
-  const e = Math.min(1, Math.max(0, energy));
+  const e = clamp(energy);
   return Array.from({ length: count }, (_, i) => {
     const v = 0.35 + 0.3 * Math.sin(t * 2.1 + i * 0.55) + 0.2 * Math.sin(t * 3.7 + i * 1.3);
-    return Math.min(1, Math.max(0.05, v * (0.35 + e)));
+    return clamp(v * (0.35 + e), 0.05, 1);
   });
 }

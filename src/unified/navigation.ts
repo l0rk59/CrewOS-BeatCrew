@@ -1,7 +1,7 @@
 /**
  * Navigation refonte A (2026-12-17, verdict Lorenzo « les menus
  * n'importe quoi ») : 5 onglets, listes groupées verticales, ZÉRO
- * chip de navigation. Les 95 surfaces (61 HEAD + 34 modules FR du
+ * chip de navigation. Les 96 surfaces (61 HEAD + 34 modules FR du
  * lot inf4-ux, couverture 68/68 AppId) vivent chacune dans UN groupe
  * d'UN onglet ; profondeur max 2 (onglet -> écran). Léger : chargé
  * dès l'accueil, aucun moteur lourd.
@@ -63,6 +63,7 @@ export const TABS: NavTab[] = [
       s('Créer avec la crew', '12 agents', bc('agents')),
       s('Discussion avec la crew', 'Actions réelles', bc('agents', 'panneau-discussion'), 'chat'),
       s('Genre et sous-genre (avancé)', 'Optionnel · 33 sous-genres, intensité et verrou', bc('agents', 'panneau-sousgenres'), 'sous-genres drill humeur'),
+      s('Styles et templates (avancé)', 'Optionnel · styles du monde et templates, brief rempli en 1 tap', bc('agents', 'panneau-catalogue'), 'templates styles monde catalogue'),
       s('Album automatique', 'Titres cohérents', bc('agents', 'panneau-album')),
       s('Fusion de genres (avancé)', 'Optionnel · au curseur', bc('agents', 'panneau-fusion'), 'fusion genres'),
       s('Radio personnelle', 'Flux continu', bc('agents', 'panneau-radio')),

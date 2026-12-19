@@ -1,5 +1,5 @@
 import { useMemo, useRef, useState } from 'react';
-import { errorFr, frNum } from '../core/util';
+import { clamp, errorFr, frNum } from '../core/util';
 import { useStore as useCrewStore } from '../crewos/core/store';
 import {
   TTS_PROVIDERS, VOICE_ARCHETYPES, buildVoiceExport, chopBySilence,
@@ -121,8 +121,8 @@ export function VoiceSampleLab() {
     }
     const utter = new SpeechSynthesisUtterance(plan.text);
     utter.lang = 'fr-FR';
-    utter.pitch = Math.max(0, Math.min(2, 1 + (pitch + archetype.pitch) / 12));
-    utter.rate = Math.max(0.5, Math.min(2, speed * archetype.speed));
+    utter.pitch = clamp(1 + (pitch + archetype.pitch) / 12, 0, 2);
+    utter.rate = clamp(speed * archetype.speed, 0.5, 2);
     const fr = speechSynthesis.getVoices().find((v) => v.lang.toLowerCase().startsWith('fr'));
     if (fr) utter.voice = fr;
     speechSynthesis.speak(utter);
