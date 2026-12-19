@@ -42,15 +42,15 @@ describe('étiquettes de sections jamais cassées en plein mot', () => {
     expect(css).toMatch(/\.pb-seg span\{[^}]*white-space:nowrap;overflow:hidden;text-overflow:ellipsis/);
     // La largeur du libellé est réservée (basis auto), le reste au prorata.
     expect(css).toMatch(/\.pb-seg\{[^}]*flex-basis:auto;min-width:0;min-height:44px/);
-    // Nom complet dès que le lecteur est large, abréviation sinon.
-    expect(css).toContain('container-type:inline-size');
-    expect(css).toMatch(/@container \(min-width:560px\)/);
-    expect(css).toMatch(/\.pb-seg span\.pb-seg-full\{display:none\}/);
+    // Un seul libellé rendu par segment (audit vécu « BoucleBoucle » :
+    // nom complet + abréviation coexistaient dans le DOM).
+    expect(css).not.toContain('pb-seg-full');
   });
-  it('PlayerB : nom complet en aria-label/title, double étiquette affichée', () => {
+  it('PlayerB : nom complet en aria-label/title, étiquette unique affichée', () => {
     expect(player).toContain('aria-label={`Aller à la section ${s.name}');
     expect(player).toContain('title={s.name}');
-    expect(player).toContain('className="pb-seg-full"');
+    expect(player).not.toContain('pb-seg-full');
+    expect(player).not.toContain('pb-seg-short');
     expect(player).toContain('{shortSectionLabel(s.name)}');
     // Les sections longues absorbent le shrink, les courtes gardent leur nom.
     expect(player).toContain('flexShrink: len');

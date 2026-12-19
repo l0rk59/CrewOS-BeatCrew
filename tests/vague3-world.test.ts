@@ -18,7 +18,7 @@ describe('arrangeur monde + WorldDeep complet (vague 3)', () => {
     const bp = blueprintById('asie-est')!;
     const p = await produceBeat(worldBrief('asie-est'), ctx());
     expect(p.sections.map((s) => s.name)).toEqual(
-      expect.arrayContaining(bp.arrangement.map((s) => s.name)),
+      expect.arrayContaining(bp.arrangement.map((s) => s.name.charAt(0).toUpperCase() + s.name.slice(1))), // inf15 capitalisation affichage
     );
     expect(p.patterns.length).toBe(bp.arrangement.length);
     expect(new Set(p.patterns.map((x) => x.id)).size).toBe(p.patterns.length);
