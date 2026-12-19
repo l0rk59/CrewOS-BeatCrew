@@ -937,6 +937,14 @@ export function playBass(ctx: BaseAudioContext, dest: AudioNode, patch: BassPatc
     sources.push(o);
     return o;
   };
+  // Couche sub v19 : sinus une octave sous la fondamentale, mono,
+  // seulement quand elle tombe dans le sub (f 56-128 Hz -> 28-64)
+  // et pour les types sans oscillateur sub propre. Même enveloppe
+  // que la basse (mix -> env), glide suivi via mult 0,5.
+  if ((patch.subLayer ?? 0) > 0.01 && f >= 56 && f <= 128
+    && ['finger', 'pick', 'upright', 'muted', 'synth', 'acid'].includes(patch.type)) {
+    addOsc('sine', 0.5, Math.min(0.75, patch.subLayer!));
+  }
   const peak = (0.3 + 0.7 * n.vel) * (n.variant?.gain ?? 1);
   // brillance basse selon la vélocité : neutre à vel 0,5, bornée ±15 %
   const bassBright = (0.85 + 0.3 * Math.max(0, Math.min(1, n.vel))) * (n.variant?.bright ?? 1);
