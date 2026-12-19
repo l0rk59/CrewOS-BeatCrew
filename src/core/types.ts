@@ -251,6 +251,14 @@ export interface BassPatch {
   /** dB */
   gain: number;
   /**
+   * Couche sub (v19) : sinus mono une octave sous la fondamentale,
+   * niveau 0..0,75 relatif — posée par les garde-fous quand le sub
+   * 20-60 Hz est effondré mais le corps 60-120 dominant (la
+   * fondamentale vit dans le corps, l'EQ ne crée pas le sub absent).
+   * Absent = aucune couche (projets existants inchangés).
+   */
+  subLayer?: number;
+  /**
    * Basse enregistrée d'une banque importée (SFZ/SF2) ; sans elle, ou
    * si la banque n'est pas sur cet appareil, la basse BeatCrew joue.
    */

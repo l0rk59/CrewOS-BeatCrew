@@ -24,6 +24,7 @@ import { loadLocalJson, persistLocalJson } from '../state/storage-alerts';
 import { useStore as useBeatStore } from '../state/store';
 import { crewosLabelFromLevel, levelFromCrewosLabel, readAutonomyFlags, writeAutonomyFlags } from '../integration/autonomy-source';
 import { CrewMini } from '../unified/CrewMini';
+import { Btn } from '../ui/Chip';
 
 export default function App({ embeddedRoute, hideSidebar = false, onRouteChange }: {
   embeddedRoute?: AppId;
@@ -114,8 +115,8 @@ export default function App({ embeddedRoute, hideSidebar = false, onRouteChange 
         <label className="check"><input type="checkbox" checked={killSwitch} onChange={(e) => setKillSwitch(e.target.checked)} /> Coupe-circuit autonomie{killSwitch ? ' (actif : autonomie coupée)' : ''}</label>
         <p className="muted small">Arrière-plan web : minuteur au premier plan seulement. Android/Windows natifs à valider sur appareils. 'Raccourci CrewOS : Ctrl+Z (annuler). Recherche et sections : Ctrl+K, Alt+1…9/0.'</p>
       </details>
-      <button className="btn small ghost" disabled={!canUndo} onClick={undo}
-        title={canUndo ? 'Annuler la dernière action CrewOS (Ctrl+Z)' : 'Rien à annuler'}>↩ Annuler</button>
+      <Btn cls="small ghost" disabled={!canUndo} onClick={undo}
+        title={canUndo ? 'Annuler la dernière action CrewOS (Ctrl+Z)' : 'Rien à annuler'}>↩ Annuler</Btn>
     </>
   );
 

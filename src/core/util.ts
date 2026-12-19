@@ -15,7 +15,8 @@ export function isRecord(x: unknown): x is Record<string, unknown> {
 
 /** Minuscules sans accents, pour la recherche locale. */
 export const foldText = (s: string): string =>
-  s.normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase();
+  s.toLowerCase().replace(/œ/g, 'oe').replace(/æ/g, 'ae')
+    .normalize('NFD').replace(/[\u0300-\u036f]/g, '');
 
 /** Hash déterministe FNV-1a 32 bits non signé (graines filles reproductibles).
  *  `hash32(x) | 0` redonne la valeur signée des anciennes copies locales. */
@@ -119,7 +120,15 @@ export function errorFr(e: unknown): string {
     : typeof e === 'string' ? e : '';
   const msg = raw.trim();
   if (!msg) return 'erreur inconnue';
+  // Code HTTP seul (« HTTP 404 » des packs) : traduit, code gardé —
+  // il sert au diagnostic et aux classifications de reprise.
+  const http = msg.match(/^HTTP (\d{3})$/i);
+  if (http) return `source refusée ou injoignable (HTTP ${http[1]}) : réessaie plus tard`;
   const known: Array<[RegExp, string]> = [
+    // Exception brute du moteur (« fetch is not defined » affiché tel
+    // quel dans la bannière packs, audit vécu) : jamais montrée.
+    [/is not defined|is not a function|not a constructor|cannot read propert|cannot set propert|undefined is not|null is not|typeerror|referenceerror|syntaxerror|rangeerror/i,
+      'erreur technique de l’app : réessaie dans un instant, tes projets sont intacts'],
     [/dynamically imported module|chunk|loading (css|module)|import\(\)/i,
       'module non chargé : réessaie, tes projets sont intacts'],
     [/quota|storage.*(full|exceeded)|exceeded.*quota/i,
@@ -127,6 +136,10 @@ export function errorFr(e: unknown): string {
     [/notallowed|permission denied|denied permission|user denied/i,
       'permission refusée : autorise-la dans les réglages système'],
     [/abort/i, 'opération annulée'],
+    // Micro (audit inf13 : « Requested device not found » /
+    // « Could not start audio source » affichés bruts en anglais).
+    [/requested device|device not found|no (audio )?(input|microphone)|microphone.*(not|unavailable)|could not start audio|notreadable|overconstrained/i,
+      'micro introuvable ou déjà utilisé : branche un micro, ferme l’app qui l’utilise, puis réessaie'],
     [/notfound|not found|no such file/i, 'élément introuvable'],
     [/decode|encodingerror|unable to decode|invalid.*audio/i,
       'audio illisible par l’appareil'],
@@ -150,7 +163,9 @@ export function errorFr(e: unknown): string {
   if (/[àâäéèêëîïôöùûüç]|(\b(le|la|les|des|ton|tes|pas|pour|avec|dans|impossible|réessaie)\b)/i.test(msg)) {
     return msg;
   }
-  return `erreur technique : ${msg}`;
+  // Inconnu et pas français : message FR générique, l'exception brute
+  // ne s'affiche jamais (audit vécu : « fetch is not defined » en UI).
+  return 'erreur technique : réessaie dans un instant, tes projets sont intacts';
 }
 
 /**

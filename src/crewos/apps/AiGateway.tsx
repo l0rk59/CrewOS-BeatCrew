@@ -1,7 +1,7 @@
 /** Intelligence (AI Gateway) — fournisseurs IA gratuits, politique hybride,
  *  consentements, budget, apprentissage local. Aucune clé codée en dur. */
 import { useState } from 'react';
-import { errorFr } from '../../core/util';
+import { clamp, errorFr } from '../../core/util';
 import {
   CAPABILITY_LABELS, FREE_PROVIDER_PURPOSE_LABELS, PRIVACY_LABELS, PROVIDERS,
   buildDataset, providerById, testConnection,
@@ -11,6 +11,7 @@ import { useAi } from '../core/aiStore';
 import { useStore } from '../core/store';
 import { downloadFile } from './shared';
 import { isLocalAiEndpoint, normalizeAiBaseUrl } from '../../integration/ai-gateway';
+import { Btn } from '../../ui/Chip';
 
 const CAPABILITIES = Object.keys(CAPABILITY_LABELS) as Capability[];
 
@@ -154,7 +155,7 @@ export default function AiGateway() {
                 if (e.target.value === '') return;
                 ai.setSettings({
                   ...settings,
-                  dailyCloudBudget: Math.max(0, Math.min(100000, Math.floor(Number(e.target.value) || 0))),
+                  dailyCloudBudget: clamp(Math.floor(Number(e.target.value) || 0), 0, 100000),
                 });
               }}
             />
@@ -212,9 +213,9 @@ export default function AiGateway() {
                     />
                   </label>
                   <span className="slot-test">
-                    <button className="btn small" onClick={() => void runTest(cap, which)}>
+                    <Btn cls="small" onClick={() => void runTest(cap, which)}>
                       Tester la connexion
-                    </button>
+                    </Btn>
                   </span>
                 </div>
                 {preset && <p className="muted small">{preset.note}</p>}
@@ -261,9 +262,9 @@ export default function AiGateway() {
               />
             </label>
             {ai.hasKey(preset.id) && (
-              <button className="btn small" onClick={() => ai.setKey(preset.id, '')}>
+              <Btn cls="small" onClick={() => ai.setKey(preset.id, '')}>
                 Effacer la clé (vérifié)
-              </button>
+              </Btn>
             )}
           </div>
         ))}
