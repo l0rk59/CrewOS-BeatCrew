@@ -7,6 +7,7 @@ import { CrewProposalCard, CrossActions, EmptyState, RelationsList, SendToBeatCr
 import { crewIdeaProposal } from '../core/crewDefaults';
 import { DATASET_PROVENANCE, datasetCommercialGate } from '../../unified/datasetProvenance';
 import { confirmAction } from '../../platform';
+import { resolveArtistName } from '../../state/settings';
 const ProOutputPanel = lazy(() => import('./ProOutputPanel'));
 
 const STATUSES: ReleaseStatus[] = ['idée', 'production', 'mix', 'mastering', 'prête', 'publiée'];
@@ -38,14 +39,14 @@ export default function ReleaseDeck() {
       {!proposalHidden && (
         <CrewProposalCard
           title={`Release prête — « ${releaseTitle} »`}
-          notes={`La crew a tout paramétré : artiste Lorenzo, statut production, sortie visée le ${new Date(`${releaseDate}T00:00:00`).toLocaleDateString('fr-FR')}, plateformes Spotify/Apple Music/YouTube/Bandcamp, checklist complète. Rien n’est publié : tu valides chaque étape.`}
+          notes={`La crew a tout paramétré : artiste ${resolveArtistName()}, statut production, sortie visée le ${new Date(`${releaseDate}T00:00:00`).toLocaleDateString('fr-FR')}, plateformes Spotify/Apple Music/YouTube/Bandcamp, checklist complète. Rien n’est publié : tu valides chaque étape.`}
           rationale={focusIdea ? `Ancrée sur ton idée « ${focusIdea.title} ».` : 'Ancrée sur la proposition du moment de la crew.'}
           agentLabel="Visio (direction artistique)"
           keepLabel="Garder la release préparée"
           onKeep={() => {
             const now = Date.now();
             dispatch({ type: 'release/add', release: {
-              id: newId('release'), title: releaseTitle, artist: 'Lorenzo', status: 'production',
+              id: newId('release'), title: releaseTitle, artist: resolveArtistName(), status: 'production',
               releaseDate, platforms: ['Spotify', 'Apple Music', 'YouTube', 'Bandcamp'],
               checklist: defaultChecklist(), ideaId: focusIdea?.id, commercial: false,
               sourceApp: 'releasedeck', createdAt: now, updatedAt: now,
@@ -144,7 +145,7 @@ export default function ReleaseDeck() {
 function ReleaseEditor({ release, onClose }: { release: Release | null; onClose: () => void }) {
   const { dispatch } = useStore();
   const [title, setTitle] = useState(release?.title ?? '');
-  const [artist, setArtist] = useState(release?.artist ?? 'Lorenzo');
+  const [artist, setArtist] = useState(release?.artist ?? resolveArtistName());
   const [status, setStatus] = useState<ReleaseStatus>(release?.status ?? 'production');
   const [releaseDate, setReleaseDate] = useState(release?.releaseDate ?? '');
   const [platforms, setPlatforms] = useState<string[]>(release?.platforms ?? ['Spotify']);

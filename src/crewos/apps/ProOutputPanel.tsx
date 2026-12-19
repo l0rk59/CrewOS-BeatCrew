@@ -11,11 +11,13 @@ import {
   pitchSheet, platformSummaryLines, releaseDateAdvice,
 } from '../../release/pro-extensions';
 import { downloadFile } from './shared';
+import { resolveArtistName } from '../../state/settings';
 import './relay-panel.css';
+import { Btn } from '../../ui/Chip';
 
 export default function ProOutputPanel() {
   const [title, setTitle] = useState('');
-  const [artist, setArtist] = useState('Lorenzo');
+  const [artist, setArtist] = useState(() => resolveArtistName());
   const [genre, setGenre] = useState('');
   const [profileId, setProfileId] = useState(DELIVERY_PROFILES[0]!.id);
   const [releaseDate, setReleaseDate] = useState('');
@@ -28,7 +30,7 @@ export default function ProOutputPanel() {
 
   const profile = deliveryProfile(profileId);
   const meta = useMemo(() => ({
-    title: title.trim() || 'Sans titre', artist: artist.trim() || 'Lorenzo',
+    title: title.trim() || 'Sans titre', artist: artist.trim() || resolveArtistName(),
     genre: genre.trim() || undefined, releaseDate: releaseDate || undefined,
     upc: upc.trim() || undefined, isrc: isrc.trim() || undefined,
     label: label.trim() || undefined,
@@ -102,9 +104,9 @@ export default function ProOutputPanel() {
           </div>
           <p className="muted">{profile.note}</p>
           <div className="relay-actions">
-            <button className="btn primary" onClick={exportPack}>
+            <Btn cls="primary" onClick={exportPack}>
               Exporter le paquet métadonnées
-            </button>
+            </Btn>
           </div>
         </div>
         <div>

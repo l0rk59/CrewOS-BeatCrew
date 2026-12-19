@@ -10,6 +10,7 @@ import { MemoryVersionStore, parseSyncBundle } from '../../sync/engine';
 import { db } from '../../state/db';
 import { downloadFile } from './shared';
 import './relay-panel.css';
+import { Btn } from '../../ui/Chip';
 
 const COPIES_KEY = 'crewos-sealed-copies';
 
@@ -137,10 +138,10 @@ export default function SealedBackupPanel({ onRestored }: { onRestored: () => vo
             </p>
           )}
           <div className="relay-actions">
-            <button className="btn primary" disabled={busy || passphrase.length < 10}
+            <Btn cls="primary" disabled={busy || passphrase.length < 10}
               onClick={() => void exportSealed()}>
               Sceller et exporter la sauvegarde
-            </button>
+            </Btn>
           </div>
           {recoveryCode && (
             <p role="alert">
@@ -152,9 +153,9 @@ export default function SealedBackupPanel({ onRestored }: { onRestored: () => vo
         <div>
           <h3>Restaurer</h3>
           <div className="relay-actions">
-            <button className="btn" disabled={busy} onClick={() => fileRef.current?.click()}>
+            <Btn disabled={busy} onClick={() => fileRef.current?.click()}>
               Choisir un fichier .scelle.json
-            </button>
+            </Btn>
             <input ref={fileRef} type="file" accept=".json,application/json" className="sr-only"
               aria-label="Choisir une sauvegarde scellée"
               onChange={(e) => { const f = e.target.files?.[0]; if (f) void readSealedFile(f); e.target.value = ''; }} />
@@ -173,14 +174,14 @@ export default function SealedBackupPanel({ onRestored }: { onRestored: () => vo
             </label>
           </div>
           <div className="relay-actions">
-            <button className="btn" disabled={busy || !pendingSealed || !secret}
+            <Btn disabled={busy || !pendingSealed || !secret}
               onClick={() => void dryRun()}>
               Restauration à blanc (sans écrire)
-            </button>
-            <button className="btn primary" disabled={busy || !pendingSealed || !secret}
+            </Btn>
+            <Btn cls="primary" disabled={busy || !pendingSealed || !secret}
               onClick={() => void restore()}>
               Restaurer pour de vrai
-            </button>
+            </Btn>
           </div>
           {dryRunLines.map((line) => <p key={line} role="status">{line}</p>)}
         </div>
@@ -194,9 +195,9 @@ export default function SealedBackupPanel({ onRestored }: { onRestored: () => vo
             <label>Où as-tu mis une copie ? (ex. clé USB, cloud chiffré, PC)
               <input value={copyWhere} onChange={(e) => setCopyWhere(e.target.value)} />
             </label>
-            <button className="btn" disabled={!copyWhere.trim()} onClick={addCopy}>
+            <Btn disabled={!copyWhere.trim()} onClick={addCopy}>
               Noter cette copie
-            </button>
+            </Btn>
           </div>
         </div>
       </div>

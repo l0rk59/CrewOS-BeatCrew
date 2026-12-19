@@ -21,6 +21,7 @@ import {
 } from '../../state/relay-bridge';
 import type { ProjectInfo } from '../../state/db';
 import './relay-panel.css';
+import { Btn } from '../../ui/Chip';
 
 const NAME_KEY = 'crewos-collab-name';
 
@@ -249,9 +250,9 @@ export default function RelayPanel({ projects, onSynced }: {
             </label>
           </div>
           <div className="relay-actions">
-            <button className="btn" disabled={busy} onClick={() => void testConnection()}>
+            <Btn disabled={busy} onClick={() => void testConnection()}>
               Tester la connexion
-            </button>
+            </Btn>
             <label className="check">
               <input type="checkbox" checked={config.autoSync}
                 onChange={(e) => updateConfig({ ...config, autoSync: e.target.checked })} />
@@ -274,9 +275,9 @@ export default function RelayPanel({ projects, onSynced }: {
               <span className="muted">Même empreinte sur l’autre appareil = même clé. À comparer de vive voix.</span></p>
             : <p className="muted">Pas encore de clé pour ce projet sur cet appareil.</p>}
           <div className="relay-actions">
-            <button className="btn" disabled={busy || !project} onClick={() => void makeKey()}>
+            <Btn disabled={busy || !project} onClick={() => void makeKey()}>
               Créer une clé aléatoire
-            </button>
+            </Btn>
           </div>
           <div className="form-row">
             <label>…ou passphrase (même sur tes appareils)
@@ -284,10 +285,10 @@ export default function RelayPanel({ projects, onSynced }: {
                 placeholder="10 caractères minimum"
                 onChange={(e) => setPassphrase(e.target.value)} />
             </label>
-            <button className="btn" disabled={busy || !project || passphrase.length < 10}
+            <Btn disabled={busy || !project || passphrase.length < 10}
               onClick={() => void deriveKey()}>
               Dériver la clé
-            </button>
+            </Btn>
           </div>
         </div>
 
@@ -308,9 +309,9 @@ export default function RelayPanel({ projects, onSynced }: {
             </label>
           </div>
           <div className="relay-actions">
-            <button className="btn" disabled={busy || !project} onClick={() => void makePairing()}>
+            <Btn disabled={busy || !project} onClick={() => void makePairing()}>
               Créer le code d’appairage
-            </button>
+            </Btn>
           </div>
           {pairingCode && (
             <div className="form-row">
@@ -332,13 +333,13 @@ export default function RelayPanel({ projects, onSynced }: {
             </label>
           </div>
           <div className="relay-actions">
-            <button className="btn" disabled={!pairingInput.trim()} onClick={previewPairing}>
+            <Btn disabled={!pairingInput.trim()} onClick={previewPairing}>
               Vérifier le code
-            </button>
-            <button className="btn primary" disabled={busy || !pairingInput.trim()}
+            </Btn>
+            <Btn cls="primary" disabled={busy || !pairingInput.trim()}
               onClick={() => void acceptPairing()}>
               Accepter l’appairage
-            </button>
+            </Btn>
           </div>
           {pairingPreview && <p role="status">{pairingPreview}</p>}
         </div>
@@ -351,12 +352,12 @@ export default function RelayPanel({ projects, onSynced }: {
             {presence.length > 0 && presenceView(presence).map((line) => <li key={line}>Présence : {line}</li>)}
           </ul>
           <div className="relay-actions">
-            <button className="btn primary" disabled={busy || !project} onClick={() => void syncNow()}>
+            <Btn cls="primary" disabled={busy || !project} onClick={() => void syncNow()}>
               Synchroniser maintenant
-            </button>
-            <button className="btn" disabled={busy || queueCounts.dead === 0} onClick={reviveDead}>
+            </Btn>
+            <Btn disabled={busy || queueCounts.dead === 0} onClick={reviveDead}>
               Relancer les lettres mortes ({queueCounts.dead})
-            </button>
+            </Btn>
           </div>
           <p className="muted">
             Hors ligne ou serveur éteint : tout attend en file chiffrée sur l’appareil, réessais
