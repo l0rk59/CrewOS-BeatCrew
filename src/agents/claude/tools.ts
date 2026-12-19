@@ -830,14 +830,14 @@ const analyzeMix = {
     if (!render) throw new Error('No audio engine available to listen.');
     const p = ws.project;
     const pt = i.pattern_id ? needPattern(p, i.pattern_id) : p.patterns[0];
-    const full = await render(p, { mode: 'pattern', patternId: pt.id, loops: 1, tail: 0.3 });
+    const full = await render(p, { mode: 'pattern', patternId: pt.id, loops: 1, tail: 0.3, warm: 'essential' });
     const loud = measureLoudness(full);
     const bal = spectralBalance(full, 60);
     const tracks: Record<string, string> = {};
     for (const t of p.tracks) {
       if (!(pt.notes[t.id]?.length)) continue;
-      const a = await render(p, { mode: 'pattern', patternId: pt.id, loops: 1, tracks: new Set([t.id]), neutralMaster: true, sampleRate: 22050, tail: 0.3 });
-      tracks[`${t.name} (${t.id})`] = `${measureLoudness(a).lufs.toFixed(1)} LUFS`;
+      const a = await render(p, { mode: 'pattern', patternId: pt.id, loops: 1, tracks: new Set([t.id]), neutralMaster: true, sampleRate: 22050, tail: 0.3, warm: 'essential' });
+      tracks[`${t.name} (${t.id})`] = `${measureLoudness(a, { truePeak: false, shortTerm: false }).lufs.toFixed(1)} LUFS`;
     }
     const pct = (x: number) => `${Math.round(x * 100)}%`;
     return JSON.stringify({
