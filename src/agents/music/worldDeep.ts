@@ -1051,9 +1051,15 @@ export function applyWorldDeep(
 
     microtonalNotes += Object.values(notes).flat().filter((n) => Math.abs(n.cents ?? 0) >= 40).length;
     const patternId = `pat_world_${bp.id}_${plan.index}_${hash01(seedKey).toString(36).slice(2, 8)}`;
+    // Nom affiché capitalisé (audit vécu inf15) : les arrangements
+    // blueprint sont en minuscules (« intro », « couplet ») quand
+    // les sections genre et l'Outro portent une majuscule — même
+    // liste d'écran, casse incohérente. Affichage seulement, la
+    // forme/partie ne changent pas.
+    const sectionLabel = section.name.charAt(0).toUpperCase() + section.name.slice(1);
     const pattern: Pattern = {
       id: patternId,
-      name: isSong ? section.name : `${bp.name} (boucle)`,
+      name: isSong ? sectionLabel : `${bp.name} (boucle)`,
       length: L,
       notes,
       part: plan.part,
@@ -1070,7 +1076,7 @@ export function applyWorldDeep(
       ? Math.max(1, Math.min(32, Math.round(((section.bars * 16) / cycleSteps) * durationScale)))
       : patternCycles;
     const sec = newSection(
-      isSong ? section.name : 'Boucle monde',
+      isSong ? sectionLabel : 'Boucle monde',
       patternId,
       Math.max(1, Math.round((cycles * cycleSteps) / 16)),
     );
