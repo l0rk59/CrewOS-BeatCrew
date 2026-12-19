@@ -30,13 +30,17 @@ export interface AutoDownloadState {
   step?: string | null;
   /** détail d'étape affichable (fichier x/y, nom court…) */
   stepDetail?: string | null;
+  /** état honnête du service de premier plan Android (lot dlfg) :
+   *  actif (notification), actif sans notification, ou indisponible
+   *  avec raison. null hors Android / service arrêté. */
+  foreground?: string | null;
 }
 
 export interface AutoStep { step: string; detail: string | null }
 
 const STEP_LABELS: Record<string, string> = {
   telechargement: 'Téléchargement',
-  extraction: 'Installation — copie des fichiers',
+  extraction: 'Décompression — copie des fichiers',
   indexation: 'Installation — indexation des instruments',
   verification: 'Installation — vérification des samples',
   calibration: 'Installation — calibration des niveaux',
@@ -65,7 +69,7 @@ export function describeAutoStep(p: {
 }
 
 const initial: AutoDownloadState = {
-  phase: 'idle', current: null, received: 0, total: null, queue: [], message: null, installed: [], failed: [], notice: null, step: null, stepDetail: null,
+  phase: 'idle', current: null, received: 0, total: null, queue: [], message: null, installed: [], failed: [], notice: null, step: null, stepDetail: null, foreground: null,
 };
 
 let state: AutoDownloadState = initial;

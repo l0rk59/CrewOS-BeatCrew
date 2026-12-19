@@ -53,6 +53,18 @@ createRoot(document.getElementById('root')!).render(
 );
 
 // Boot session (projet, coffre de clés, autosave) après le premier rendu.
-void import('./state/session').then(({ boot }) => boot()).catch((e) => {
+void import('./state/session').then(({ boot }) => boot()).catch(async (e) => {
   console.warn('Démarrage session BeatCrew différé :', e);
+  // Jamais de restauration éternelle muette (audit inf13) : si le
+  // chunk session ou boot() échoue avant setSessionReady, les
+  // surfaces Studio restaient désactivées pour toujours avec
+  // « Restauration… » et aucun message. On débloque et on le dit.
+  try {
+    const { useStore } = await import('./state/store');
+    useStore.getState().setSessionReady(true);
+    useStore.getState().toast(
+      'La restauration de ta session a échoué : l’app reste utilisable, tes projets locaux ne sont pas effacés (Écouter → Projet et exports). Réessaie en rouvrant l’app.',
+      'error',
+    );
+  } catch { /* store illisible aussi : rien de plus à afficher ici */ }
 });

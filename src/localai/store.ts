@@ -9,6 +9,7 @@
 import type { LocalModel } from './manifest';
 import { asQuotaError, OPFS_UNAVAILABLE, parseContentRange, warnIfQuotaLow } from '../packs/store';
 import { fetchWithHeaderTimeout, isAbortError, responseChunksWithStall, sleepAbortable } from '../packs/net';
+import { withDownloadForeground } from '../packs/foreground';
 
 const STATE_KEY = 'crewos-beatcrew:localai-state';
 
@@ -65,7 +66,25 @@ export async function downloadModel(
   ...args: Parameters<typeof downloadModelInner>
 ): Promise<{ bytes: number }> {
   try {
-    return await downloadModelInner(...args);
+    // Bail de service premier plan Android (lot inst10) : le
+    // téléchargement MANUEL d'un modèle (panneau IA locale, jusqu'à
+    // plusieurs Go) n'en avait pas — seul le pack manuel et la file
+    // automatique étaient protégés, un modèle lancé à la main se
+    // coupait écran éteint comme les packs avant dlfg. En file
+    // automatique, le bail 'auto' prime pour l'affichage et celui-ci
+    // tombe sans effet visible. No-op hors Android.
+    const [model, onProgress, signal, onWarning, opts] = args;
+    return await withDownloadForeground(`model:${model.id}`, model.name, async (report) =>
+      downloadModelInner(model, (p) => {
+        report({
+          detail: p.total > 0
+            ? `Téléchargement · ${Math.min(100, Math.round((p.received / p.total) * 100))} % · ${p.file}`
+            : `Téléchargement · ${p.file}`,
+          received: p.received,
+          total: p.total > 0 ? p.total : null,
+        });
+        onProgress(p);
+      }, signal, onWarning, opts));
   } catch (e) {
     // Vrai plein en écriture : échec FR reprenable (fichiers déjà
     // complets gardés, reprise fichier par fichier).

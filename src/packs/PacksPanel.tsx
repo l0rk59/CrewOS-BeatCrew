@@ -23,12 +23,13 @@ import { FREE_CORPUS_SOURCES } from '../integration/free-corpus';
 import {
   autoDownloadState, subscribeAutoDownloads, type AutoDownloadState,
 } from './auto-state';
+import { manualPackForegroundPatch, withDownloadForeground } from './foreground';
 
 const fmt = formatBytesFr;
 
 const PHASE_LABELS: Record<PackProgress['phase'], string> = {
   telechargement: 'téléchargement',
-  extraction: 'extraction',
+  extraction: 'décompression',
   indexation: 'indexation des instruments',
   verification: 'vérification des samples',
   calibration: 'calibration des niveaux (mesure des samples)',
@@ -50,6 +51,10 @@ export function PacksPanel() {
   const zipInput = useRef<HTMLInputElement>(null);
   const folderInput = useRef<HTMLInputElement>(null);
   const pendingPack = useRef<ContentPack | null>(null);
+  // progression du job manuel en cours -> notification Android (dlfg)
+  const foregroundReportRef = useRef<((patch: {
+    detail?: string; received?: number; total?: number | null;
+  }) => void) | null>(null);
   const toast = (text: string, kind?: 'info' | 'error') => useStore.getState().toast(text, kind);
 
   useEffect(() => {
@@ -61,7 +66,19 @@ export function PacksPanel() {
     const ctrl = new AbortController();
     abortRef.current = ctrl;
     try {
-      const r = await job(ctrl.signal);
+      // Bail de service de premier plan Android (lot dlfg) : un
+      // téléchargement/installation manuel long survit aussi à
+      // l'écran éteint, notification de progression à l'appui.
+      // No-op sur PC/web, actions Pause/Annuler réservées à la
+      // file automatique.
+      const r = await withDownloadForeground(`manual:${pack.id}`, pack.name, async (report) => {
+        foregroundReportRef.current = report;
+        try {
+          return await job(ctrl.signal);
+        } finally {
+          foregroundReportRef.current = null;
+        }
+      });
       setReports((prev) => ({ ...prev, [pack.id]: r }));
       toast(
         r.playable !== undefined
@@ -82,8 +99,14 @@ export function PacksPanel() {
     }
   };
 
-  const onProgress = (pack: ContentPack) => (p: PackProgress) =>
+  const onProgress = (pack: ContentPack) => (p: PackProgress) => {
     setProgress((prev) => ({ ...prev, [pack.id]: p }));
+    // Notification Android (inf16) : pourcentage seulement en
+    // téléchargement ; décompression/installation disent leur étape
+    // + fichier x/y, barre indéterminée — plus de « décompression
+    // · 100 % » figé. Même règle que la file automatique.
+    foregroundReportRef.current?.(manualPackForegroundPatch(p));
+  };
 
   // Import universel 1 tap : zip, dossier, SFZ+WAV en vrac, samples
   // seuls, SF2/SF3 — détection automatique, zéro formulaire. En cas
@@ -102,7 +125,14 @@ export function PacksPanel() {
     const ctrl = new AbortController();
     abortRef.current = ctrl;
     try {
-      const result = await importAnything(files, setAnyProgress, ctrl.signal);
+      // Bail premier plan (inf16) : un import manuel long
+      // (décompression/installation) survit aussi à l'écran éteint,
+      // comme le téléchargement manuel de pack. No-op hors Android.
+      const result = await withDownloadForeground('manual:import', 'Import de contenu', async (report) =>
+        importAnything(files, (p) => {
+          setAnyProgress(p);
+          report(manualPackForegroundPatch(p));
+        }, ctrl.signal));
       toast(summarizeImport(result), result.errors.length && !result.installed.length ? 'error' : undefined);
       setRetryFiles(result.errors.length ? files : null);
     } catch (e) {
@@ -125,7 +155,16 @@ export function PacksPanel() {
     const ctrl = new AbortController();
     abortRef.current = ctrl;
     try {
-      const r = await recalibrateInstalledPack(pack.id, onProgress(pack), ctrl.signal);
+      // Bail premier plan (inf16) : la recalibration mesure les
+      // samples un par un, elle aussi doit survivre à l'écran éteint.
+      const r = await withDownloadForeground(`manual:${pack.id}`, pack.name, async (report) => {
+        foregroundReportRef.current = report;
+        try {
+          return await recalibrateInstalledPack(pack.id, onProgress(pack), ctrl.signal);
+        } finally {
+          foregroundReportRef.current = null;
+        }
+      });
       setReports((prev) => ({ ...prev, [pack.id]: r }));
       toast(
         `${pack.name} : niveaux re-mesurés sur les samples installés, ${r.calibrated ?? 0} instruments calibrés` +
@@ -207,6 +246,7 @@ export function PacksPanel() {
           État : {autoState.phase === 'running' && autoState.current
             ? `téléchargement de ${autoState.current}${autoState.total ? ` (${fmt(autoState.received)} / ${fmt(autoState.total)})` : ''}${autoState.notice ? ` — ${autoState.notice}` : ''}`
             : autoState.message ?? 'en attente de la prochaine ouverture.'}
+          {autoState.foreground ? ` ${autoState.foreground}` : ''}
           {autoState.failed?.length
             ? ` Échec(s) avec raison, progression conservée : ${autoState.failed.join(' · ')}`
             : ''}
