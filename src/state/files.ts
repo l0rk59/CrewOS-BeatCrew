@@ -3,7 +3,7 @@
 import { strFromU8, strToU8, unzipSync, zipSync } from 'fflate';
 import type { AudioData, Project, SampleMeta } from '../core/types';
 import { normalizeProject } from '../core/project';
-import { safeFileName as safeName } from '../core/util';
+import { clamp, safeFileName as safeName } from '../core/util';
 import type { PlayMode } from '../core/timeline';
 import { decodeWav, encodeWav, type WavInfo } from '../audio/dsp/wav';
 import { projectToMidi } from '../audio/midi';
@@ -17,9 +17,12 @@ import { detectWatermark, embedWatermark, type WatermarkResult } from '../audio/
 import { encodeMp3 } from '../audio/mp3';
 import { approximateTruePeakDb, gainStageToCeiling } from '../audio/dsp/excellence';
 import { encodeFlac, encodeOggFlac, type FlacBitDepth } from '../audio/flac';
-import { applyLoudnessPreset, type AnyLoudnessPresetId, type LoudnessPresetId } from '../audio/loudness-presets';
+import { applyLoudnessPreset, type AnyLoudnessPresetId } from '../audio/loudness-presets';
 import { buildOneTapBundle, type OneTapReport } from '../audio/one-tap';
 import { keyLabel, keyShort } from '../core/theory';
+import { formatClock, songDurationSeconds } from '../core/project';
+import { GENRES } from '../agents/genres';
+import { resolveArtistName } from './settings';
 import { buildProBundle, type ProBundle } from '../release/pro';
 import { defaultContributors } from '../integration/module-executors';
 import { referencedSampleIds } from './sample-gc';
@@ -87,14 +90,59 @@ export function baseName(p: Project): string {
 }
 
 /**
+ * Preset loudness plateforme par défaut de TOUS les exports morceau
+ * (audit vécu : le lecteur WAV/MP3 n'en avait aucun, seuls FLAC/Ogg/
+ * un tap/pro l'avaient — même morceau, niveaux incohérents selon le
+ * bouton). Même défaut que l'export un tap et la sortie pro : Spotify
+ * (−14 LUFS, −1 dBTP, cible publiée). Réglable par l'appelant
+ * (opts.loudness), désactivable explicitement (null) ; le WAV 32 bits
+ * float (headroom DAW) et le pattern ×2 (boucle de travail) restent
+ * sans preset par défaut, dits comme tels dans l'UI.
+ */
+export const DEFAULT_EXPORT_LOUDNESS: AnyLoudnessPresetId = 'spotify';
+
+/** Queue d'effets (reverb/delay) ajoutée au rendu exporté, en secondes. */
+export const EXPORT_TAIL_SECONDS = 2;
+
+/**
+ * Durée annoncée de l'export : le fichier fait la durée affichée du
+ * morceau PLUS la queue d'effets — avant, ces +2 s n'étaient dites
+ * nulle part (audit vécu). Pattern : joué 2 fois + queue.
+ */
+export function exportDurationNote(p: Project, mode: PlayMode, patternId?: string): string {
+  if (mode === 'pattern') {
+    const pattern = p.patterns.find((x) => x.id === patternId) ?? p.patterns[0];
+    const steps = (pattern?.length ?? 64) * 2;
+    const seconds = steps * (60 / Math.max(1, p.bpm) / 4);
+    return `Durée du fichier : pattern joué 2 fois (${formatClock(seconds)}) + ${EXPORT_TAIL_SECONDS} s de queue d’effets = ${formatClock(seconds + EXPORT_TAIL_SECONDS)}.`;
+  }
+  const seconds = songDurationSeconds(p);
+  return `Durée du fichier : ${formatClock(seconds + EXPORT_TAIL_SECONDS)} (morceau ${formatClock(seconds)} + ${EXPORT_TAIL_SECONDS} s de queue d’effets).`;
+}
+
+/**
+ * Étiquette genre des tags d'export : le label libre affiché dans le
+ * lecteur (« libre — sombre, lent ») quand le morceau est libre,
+ * sinon le nom d'affichage du style — jamais l'id interne d'ancre
+ * (`trap`, `boombap`…) qui contredisait l'étiquette libre (audit vécu).
+ */
+export function exportGenreLabel(p: Project): string {
+  return p.crew?.free?.label
+    ?? GENRES.find((g) => g.id === p.genre)?.name
+    ?? (p.genre?.trim() ? p.genre : 'libre');
+}
+
+/**
  * What every exported file says about itself: its title, and that it was
  * made with AI agents (machine-readable marking of generated content).
+ * Artiste = réglage Préférences (défaut neutre, migration douce des
+ * installations existantes), genre = étiquette affichée (libre incluse).
  */
 export function wavInfo(p: Project, part?: string): WavInfo {
   return {
     title: part ? `${p.name} — ${part}` : p.name,
-    artist: 'Lorenzo',
-    genre: p.genre,
+    artist: resolveArtistName(),
+    genre: exportGenreLabel(p),
     software: 'BeatCrew',
     comment: 'Créé avec BeatCrew : composition générée avec l’assistance d’agents d’IA (AI-generated content), puis éditable par l’utilisateur.',
     date: new Date(p.updatedAt || Date.now()).toISOString().slice(0, 10),
@@ -112,7 +160,7 @@ async function renderMarked(
   ceilingDb: number | null = null, onInfo?: (message: string) => void,
 ): Promise<AudioData> {
   const audio = await renderProject(p, {
-    mode, patternId, loops: mode === 'pattern' ? 2 : 1, sampleRate: 44100, tail: 2, onWarning,
+    mode, patternId, loops: mode === 'pattern' ? 2 : 1, sampleRate: 44100, tail: EXPORT_TAIL_SECONDS, onWarning,
   });
   const marked = embedWatermark(audio);
   if (ceilingDb === null) return marked;
@@ -133,13 +181,38 @@ export const STEMS_EXPORT_NOTE =
   + 'SANS traitement master (glue/saturation/limiteur retirés) : leur somme ne reproduit '
   + 'donc pas exactement le WAV du morceau. Mode pattern = pattern joué 2 fois + queue 2 s.';
 
+/**
+ * Preset loudness effectif d'un export : l'appelant décide
+ * (undefined = défaut plateforme cohérent pour un morceau,
+ * null = aucun preset, plafond master seul). Le rapport du preset
+ * est remonté en info, jamais caché.
+ */
+function applyExportLoudness(
+  audio: AudioData, preset: AnyLoudnessPresetId | null,
+  onInfo?: (message: string) => void,
+): AudioData {
+  if (!preset) return audio;
+  const applied = applyLoudnessPreset(audio, preset);
+  onInfo?.(applied.report.message);
+  return applied.audio;
+}
+
 export async function exportWav(
   p: Project, mode: PlayMode, patternId?: string, bits: 16 | 24 | 32 = 24,
   onWarning?: (message: string) => void, onInfo?: (message: string) => void,
+  opts: { loudness?: AnyLoudnessPresetId | null } = {},
 ): Promise<string | null> {
-  // 32-bit float : headroom préservé pour le DAW, pas de trim.
-  const ceiling = bits === 32 ? null : Math.max(-12, Math.min(0, p.master.ceiling ?? -1));
-  const audio = await renderMarked(p, mode, patternId, onWarning, ceiling, onInfo);
+  // Morceau : preset plateforme par défaut, comme un tap/pro/FLAC.
+  // 32-bit float (headroom DAW) et pattern ×2 (boucle de travail) :
+  // pas de preset par défaut, seulement si demandé explicitement.
+  const preset = opts.loudness === undefined
+    ? (mode === 'song' && bits !== 32 ? DEFAULT_EXPORT_LOUDNESS : null)
+    : opts.loudness;
+  // 32-bit float sans preset : headroom préservé pour le DAW, pas de trim.
+  const ceiling = preset || bits === 32 ? null : clamp(p.master.ceiling ?? -1, -12, 0);
+  const rendered = await renderMarked(p, mode, patternId, onWarning, ceiling, onInfo);
+  const audio = applyExportLoudness(rendered, preset, onInfo);
+  onInfo?.(exportDurationNote(p, mode, patternId));
   return saveFile(`${baseName(p)}${mode === 'pattern' ? ` (${PATTERN_EXPORT_LABEL})` : ''}.wav`, encodeWav(audio, bits, wavInfo(p)), 'audio/wav');
 }
 
@@ -147,10 +220,17 @@ export async function exportWav(
 export async function exportMp3(
   p: Project, mode: PlayMode, patternId?: string, onWarning?: (message: string) => void,
   onInfo?: (message: string) => void,
+  opts: { loudness?: AnyLoudnessPresetId | null } = {},
 ): Promise<string | null> {
-  // L'encodage MP3 fait overshooter les crêtes : plafond -1 dBTP minimum.
-  const ceiling = Math.min(-1, Math.max(-12, p.master.ceiling ?? -1));
-  const audio = await renderMarked(p, mode, patternId, onWarning, ceiling, onInfo);
+  // Morceau : preset plateforme par défaut (plafond -1 dBTP du preset,
+  // l'encodage MP3 fait overshooter les crêtes). Pattern : plafond seul.
+  const preset = opts.loudness === undefined
+    ? (mode === 'song' ? DEFAULT_EXPORT_LOUDNESS : null)
+    : opts.loudness;
+  const ceiling = preset ? null : clamp(p.master.ceiling ?? -1, -12, -1);
+  const rendered = await renderMarked(p, mode, patternId, onWarning, ceiling, onInfo);
+  const audio = applyExportLoudness(rendered, preset, onInfo);
+  onInfo?.(exportDurationNote(p, mode, patternId));
   const info = wavInfo(p);
   const bytes = await encodeMp3(audio, 320, { title: info.title, artist: info.artist, genre: info.genre, software: info.software, comment: info.comment, date: info.date, aiGenerated: true, bpm: p.bpm, musicalKey: keyShort(p.key) });
   return saveFile(`${baseName(p)}${mode === 'pattern' ? ` (${PATTERN_EXPORT_LABEL})` : ''}.mp3`, bytes, 'audio/mpeg');
@@ -312,21 +392,22 @@ export type LosslessFormat = 'flac' | 'ogg';
 
 /**
  * Export sans perte local : FLAC natif ou Ogg FLAC (conteneur Ogg, codec
- * FLAC — pas Vorbis), avec preset loudness de destination optionnel.
+ * FLAC — pas Vorbis). Même preset plateforme par défaut que WAV/MP3/
+ * un tap/pro (undefined = défaut, null = aucun preset explicite).
  * Le rapport loudness est remonté en info, jamais caché.
  */
 export async function exportLossless(
   p: Project, mode: PlayMode, format: LosslessFormat, patternId?: string,
-  opts: { bits?: FlacBitDepth; loudness?: LoudnessPresetId | null } = {},
+  opts: { bits?: FlacBitDepth; loudness?: AnyLoudnessPresetId | null } = {},
   onWarning?: (message: string) => void, onInfo?: (message: string) => void,
 ): Promise<string | null> {
-  const ceiling = opts.loudness ? null : Math.max(-12, Math.min(0, p.master.ceiling ?? -1));
-  let audio = await renderMarked(p, mode, patternId, onWarning, ceiling, onInfo);
-  if (opts.loudness) {
-    const applied = applyLoudnessPreset(audio, opts.loudness);
-    audio = applied.audio;
-    onInfo?.(applied.report.message);
-  }
+  const preset = opts.loudness === undefined
+    ? (mode === 'song' ? DEFAULT_EXPORT_LOUDNESS : null)
+    : opts.loudness;
+  const ceiling = preset ? null : clamp(p.master.ceiling ?? -1, -12, 0);
+  const rendered = await renderMarked(p, mode, patternId, onWarning, ceiling, onInfo);
+  const audio = applyExportLoudness(rendered, preset, onInfo);
+  onInfo?.(exportDurationNote(p, mode, patternId));
   const bits = opts.bits ?? 16;
   const info = wavInfo(p);
   const meta = {
@@ -464,7 +545,7 @@ function cleanSampleMeta(raw: unknown): SampleMeta | null {
   const m = raw as Record<string, unknown>;
   if (typeof m.id !== 'string' || !SAFE_SAMPLE_ID.test(m.id)) return null;
   const sources: SampleMeta['source'][] = ['import', 'mic', 'digger', 'resample', 'render'];
-  const bpm = typeof m.bpm === 'number' && Number.isFinite(m.bpm) ? Math.max(20, Math.min(400, m.bpm)) : undefined;
+  const bpm = typeof m.bpm === 'number' && Number.isFinite(m.bpm) ? clamp(m.bpm, 20, 400) : undefined;
   return {
     id: m.id,
     name: typeof m.name === 'string' && m.name.length > 0 ? m.name.slice(0, 200) : 'Sample',
@@ -476,7 +557,7 @@ function cleanSampleMeta(raw: unknown): SampleMeta | null {
     source: sources.includes(m.source as SampleMeta['source']) ? (m.source as SampleMeta['source']) : 'import',
     ...(bpm !== undefined ? { bpm } : {}),
     ...(typeof m.key === 'string' && m.key.length > 0 ? { key: m.key.slice(0, 20) } : {}),
-    createdAt: typeof m.createdAt === 'number' && Number.isFinite(m.createdAt) ? Math.max(0, Math.min(4102444800000, m.createdAt)) : Date.now(),
+    createdAt: typeof m.createdAt === 'number' && Number.isFinite(m.createdAt) ? clamp(m.createdAt, 0, 4102444800000) : Date.now(),
   };
 }
 
@@ -529,10 +610,11 @@ export async function exportOneTap(
   const audio = await renderMarked(p, 'song', undefined, onWarning, null, onInfo);
   const info = wavInfo(p);
   const bundle = await buildOneTapBundle(audio, {
-    title: p.name, artist: info.artist ?? 'Lorenzo', genre: p.genre,
+    title: p.name, artist: info.artist ?? resolveArtistName(), genre: exportGenreLabel(p),
     bpm: p.bpm, musicalKey: keyShort(p.key), date: info.date,
   }, platform, (label) => onInfo?.(label));
   onInfo?.(bundle.report.message);
+  onInfo?.(exportDurationNote(p, 'song'));
   const where = await saveFile(
     `${baseName(p)} (export un tap ${bundle.report.platform}).zip`,
     bundle.zip, 'application/zip',
@@ -552,13 +634,15 @@ export async function exportProRelease(
   onInfo?: (message: string) => void,
 ): Promise<{ where: string | null; bundle: ProBundle }> {
   const audio = await renderMarked(p, 'song', undefined, onWarning, null, onInfo);
+  const artist = resolveArtistName();
   const bundle = await buildProBundle(audio, {
-    title: p.name, artist: 'Lorenzo', genre: p.genre, bpm: p.bpm,
+    title: p.name, artist, genre: exportGenreLabel(p), bpm: p.bpm,
     musicalKey: keyShort(p.key), keyLabel: keyLabel(p.key),
-    composer: 'Lorenzo', producer: 'Lorenzo',
+    composer: artist, producer: artist,
     samplesToClear: (p.library ?? []).map((id) => `sample ${id}`),
   }, defaultContributors(p), platform, (label) => onInfo?.(label));
   onInfo?.(bundle.message);
+  onInfo?.(exportDurationNote(p, 'song'));
   const where = await saveFile(
     `${baseName(p)} (sortie pro).zip`, bundle.zip, 'application/zip',
   );
