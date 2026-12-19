@@ -29,6 +29,7 @@ import { pitchShift, reverseAudio, sliceAudio, timeStretch } from '../audio/dsp/
 import { makeBassTrack, makeDrumTrack, makeSynthTrack } from '../core/project';
 import { Rng } from '../core/random';
 import type { AudioData, ChordInfo, Note, Pattern, Project, Track, TrackRole } from '../core/types';
+import { resolveArtistName } from '../state/settings';
 
 export interface ExecutorResult {
   project: Project;
@@ -375,13 +376,14 @@ export function computeSplits(
 }
 
 /**
- * Contributeurs par défaut honnêtes : Lorenzo seul à 100 % tant
- * qu'aucun collaborateur réel n'est déclaré (pas de « Collaborateur
- * 30 % » fictif). Les samples du projet sont listés en clearance à
- * vérifier, pas en parts inventées.
+ * Contributeurs par défaut honnêtes : l'artiste réglé (Préférences,
+ * défaut neutre) seul à 100 % tant qu'aucun collaborateur réel n'est
+ * déclaré (pas de « Collaborateur 30 % » fictif). Les samples du
+ * projet sont listés en clearance à vérifier, pas en parts inventées.
  */
-export function defaultContributors(project: Project): SplitContributor[] {
-  return [{ name: 'Lorenzo', role: `auteur-compositeur / producteur de « ${project.name} »`, percent: 100 }];
+export function defaultContributors(project: Project, artistName?: string): SplitContributor[] {
+  const name = artistName?.trim() || resolveArtistName();
+  return [{ name, role: `auteur-compositeur / producteur de « ${project.name} »`, percent: 100 }];
 }
 
 /* ----------------------------------------------------- HearingGuard */

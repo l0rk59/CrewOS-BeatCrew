@@ -25,7 +25,7 @@
 
 import type { Taste, TasteVerdict } from '../agents/taste';
 import {
-  resolveOutcome, type BrainMemoryState, type EpisodeFeatures,
+  isForgottenVerdict, resolveOutcome, type BrainMemoryState, type EpisodeFeatures,
 } from './brain-memory';
 
 export interface VerdictCoherence {
@@ -39,6 +39,9 @@ export interface VerdictCoherence {
   matched: number;
   /** projets jugés au goût sans épisode cerveau jugé (réparable) */
   tasteOnly: string[];
+  /** projets volontairement oubliés côté cerveau (inf15) : ni
+   * réparables ni divergences, l'oubli de Lorenzo est respecté */
+  forgotten: string[];
   /** projets jugés au cerveau sans entrée au journal de goût
    * (plafonds de journal, oublis : dit, pas réécrit) */
   brainOnly: string[];
@@ -51,6 +54,13 @@ export interface VerdictCoherence {
 const projectIdOfKey = (key: string): string => {
   const at = key.lastIndexOf('@');
   return at > 0 ? key.slice(0, at) : key;
+};
+
+/** Version jugée portée par la clé `id@updatedAt` (undefined si absente). */
+const versionOfKey = (key: string): number | undefined => {
+  const at = key.lastIndexOf('@');
+  const v = at > 0 ? Number(key.slice(at + 1)) : NaN;
+  return Number.isFinite(v) && v > 0 ? v : undefined;
 };
 
 /** Dernier verdict de goût par projet (daté le plus récent ; sans date = ordre du journal). */
@@ -85,11 +95,19 @@ export function auditVerdictCoherence(taste: Taste, memory: BrainMemoryState): V
     }
   }
   const tasteOnly: string[] = [];
+  const forgotten: string[] = [];
   const conflicts: VerdictCoherence['conflicts'] = [];
   let matched = 0;
   for (const [projectId, { verdict }] of tasteByProject) {
     const brain = brainByProject.get(projectId);
-    if (!brain) { tasteOnly.push(projectId); continue; }
+    if (!brain) {
+      // Oubli explicite (inf15) : ne pas « réparer » ce que Lorenzo
+      // a demandé d'oublier. Un verdict plus récent que l'oubli
+      // retombe en tasteOnly réparable normal.
+      if (isForgottenVerdict(memory, projectId, verdict.at ?? 0)) forgotten.push(projectId);
+      else tasteOnly.push(projectId);
+      continue;
+    }
     if (brain.liked === verdict.liked) matched += 1;
     else {
       conflicts.push({
@@ -102,7 +120,7 @@ export function auditVerdictCoherence(taste: Taste, memory: BrainMemoryState): V
   return {
     tasteVerdicts: Object.keys(taste.verdicts ?? {}).length,
     tasteProjects: tasteByProject.size,
-    brainJudged, matched, tasteOnly, brainOnly, conflicts,
+    brainJudged, matched, tasteOnly, forgotten, brainOnly, conflicts,
     multiVersionProjects: [...versionsPerProject.values()].filter((n) => n > 1).length,
   };
 }
@@ -149,9 +167,12 @@ export function repairBrainFromTaste(
   let state = memory;
   const report: VerdictRepairReport = { backfilled: 0, conflictsResolved: 0, conflictsKept: 0 };
   for (const projectId of audit.tasteOnly) {
-    const { verdict } = tasteByProject.get(projectId)!;
+    const { key, verdict } = tasteByProject.get(projectId)!;
     state = resolveOutcome(state, {
       projectId, liked: verdict.liked, at: verdict.at ?? 0,
+      // Version jugée depuis la clé du journal : ne jamais résoudre la
+      // décision d'une version plus récente que le verdict récupéré.
+      versionAt: versionOfKey(key),
       decision: 'Verdict récupéré du journal de goût (mémoire cerveau réparée, aucune prédiction inventée)',
       features: featuresOfVerdict(verdict),
     });
@@ -159,9 +180,10 @@ export function repairBrainFromTaste(
   }
   for (const conflict of audit.conflicts) {
     if (conflict.tasteAt > 0 && conflict.tasteAt > conflict.brainAt) {
-      const { verdict } = tasteByProject.get(conflict.projectId)!;
+      const { key, verdict } = tasteByProject.get(conflict.projectId)!;
       state = resolveOutcome(state, {
         projectId: conflict.projectId, liked: verdict.liked, at: verdict.at!,
+        versionAt: versionOfKey(key),
         decision: 'Verdict le plus récent du journal de goût (conflit tranché au daté)',
         features: featuresOfVerdict(verdict),
       });
@@ -178,6 +200,15 @@ export function verdictCoherenceLine(audit: VerdictCoherence): string | null {
   const parts: string[] = [];
   if (audit.tasteOnly.length) {
     parts.push(`${audit.tasteOnly.length} verdict(s) au journal de goût sans épisode cerveau (réparation automatique au prochain démarrage)`);
+  }
+  if (audit.forgotten.length) {
+    parts.push(`${audit.forgotten.length} verdict(s) volontairement oublié(s) côté cerveau (non réinjecté(s), goût conservé)`);
+  }
+  // Cerveau-seul (inf15) : compté dans l'audit mais jamais dit au
+  // récap avant — les scores de goût ne se reconstruisent pas depuis
+  // un épisode, c'est dit au lieu d'être maquillé.
+  if (audit.brainOnly.length) {
+    parts.push(`${audit.brainOnly.length} verdict(s) côté cerveau sans entrée au journal de goût (plafond ou oubli côté goût, non réécrit)`);
   }
   if (audit.conflicts.length) {
     parts.push(`${audit.conflicts.length} conflit(s) de verdict goût/cerveau (le plus récent daté gagne)`);
