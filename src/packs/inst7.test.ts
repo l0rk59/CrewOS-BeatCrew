@@ -105,8 +105,8 @@ describe('inst7 packs FreePats CC0 vérifiés', () => {
     const kit = KARORYFER_AUTO_KITS.find((k) => k.id === 'karoryfer-black-and-blue-basses')!;
     expect(kit.sizeBytes).toBe(1_124_158_166);
     expect(kit.sizeApprox).toBe(false);
-    expect(tierBytes('essentiel')).toBeGreaterThan(500e6);
-    expect(tierBytes('essentiel')).toBeLessThan(560e6);
+    expect(tierBytes('essentiel')).toBeGreaterThan(650e6); // +harpe/clavecin lot inst8
+    expect(tierBytes('essentiel')).toBeLessThan(740e6);
     expect(tierBytes('complet')).toBeLessThan(14.85e9);
     expect(tierBytes('complet')).toBeGreaterThan(14e9);
   });

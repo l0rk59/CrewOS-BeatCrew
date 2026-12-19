@@ -6,6 +6,7 @@
 // les agents, même si des fichiers traînent après un crash).
 
 import type { PresetCalibration } from './calibrate';
+import { errorFr } from '../core/util';
 import type { SfzRole } from '../audio/sfz';
 
 export type { PresetCalibration };
@@ -222,8 +223,7 @@ export function asQuotaError(e: unknown, label: string): Error | null {
 
 /** Message d'échec affichable, quota traduit en FR reprenable. */
 export function quotaText(e: unknown, label: string): string {
-  return asQuotaError(e, label)?.message
-    ?? (e instanceof Error ? e.message : String(e));
+  return asQuotaError(e, label)?.message ?? errorFr(e);
 }
 
 /** Store mémoire : tests et preuves, jamais un repli silencieux en prod. */
@@ -439,7 +439,7 @@ export async function opfsPackStore(): Promise<PackStore | null> {
       try {
         await movePart(dir, part, name);
       } catch (e) {
-        throw new Error(`bascule du fichier ${name} impossible sur cet appareil : ${e instanceof Error ? e.message : String(e)}`, { cause: e });
+        throw new Error(`bascule du fichier ${name} impossible sur cet appareil : ${errorFr(e)}`, { cause: e });
       }
       return total;
     },
@@ -507,7 +507,7 @@ export async function opfsPackStore(): Promise<PackStore | null> {
       try {
         await movePart(dir, part, name);
       } catch (e) {
-        throw new Error(`bascule du fichier ${name} impossible sur cet appareil : ${e instanceof Error ? e.message : String(e)}`, { cause: e });
+        throw new Error(`bascule du fichier ${name} impossible sur cet appareil : ${errorFr(e)}`, { cause: e });
       }
     },
     async read(path) {

@@ -22,7 +22,7 @@ import {
   measureWavLevel, type WavLevel, type ZoneMeasurement,
 } from './calibrate';
 import type { ManifestPreset, PackManifest, PackStore } from './store';
-import { withDeadline } from '../core/util';
+import { errorFr, withDeadline } from '../core/util';
 
 /**
  * Couverture clavier d'un preset (lot inst7, finder strict) : touches
@@ -303,6 +303,17 @@ async function runInstall(
 }
 
 /**
+ * Échec d'installation dit en français : les erreurs de la lib zip
+ * ou du stockage ne remontent jamais brutes en UI (audit vécu).
+ * L'annulation garde son AbortError (classée par l'appelant), les
+ * messages FR métier passent inchangés via errorFr.
+ */
+function failureFr(failure: Error): Error {
+  if (failure.name === 'AbortError') return failure;
+  return new Error(errorFr(failure), { cause: failure });
+}
+
+/**
  * Installe un zip SFZ depuis un flux d'octets (fichier importé ou
  * téléchargement CORS-ok). Décompression en flux, quotas vérifiés sur
  * les tailles déclarées ET sur les octets réellement écrits.
@@ -363,7 +374,7 @@ export async function installZipPack(source: AsyncIterable<Uint8Array>, opts: In
 
     for await (const chunk of source) {
       checkSignal(opts);
-      if (failure) throw failure;
+      if (failure) throw failureFr(failure);
       inputBytes += chunk.byteLength;
       unzip.push(chunk, false);
       // backpressure : ne pas laisser fflate produire des Go en RAM
@@ -376,7 +387,7 @@ export async function installZipPack(source: AsyncIterable<Uint8Array>, opts: In
     }
     unzip.push(new Uint8Array(0), true);
     await chain;
-    if (failure) throw failure;
+    if (failure) throw failureFr(failure);
     if (!session.files.size) throw new Error('Zip vide ou illisible : rien n’a été installé.');
   });
 }
