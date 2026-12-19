@@ -11,6 +11,7 @@
 // - inclinaison gauche/droite (gamma) = panoramique live + degré de
 //   gamme pour la frappe mélodique (toujours dans la tonalité du projet).
 
+import { errorFr } from '../core/util';
 import type { KeySignature } from '../core/types';
 import { degreePitch } from '../core/theory';
 
@@ -190,7 +191,7 @@ export class SensorInstrument {
         }
       }
     } catch (e) {
-      this.cb.onError?.(`Permission capteurs impossible (${(e as Error).message}).`);
+      this.cb.onError?.(`Permission capteurs impossible (${errorFr(e)}).`);
       return false;
     }
     window.addEventListener('devicemotion', this.onMotion);
