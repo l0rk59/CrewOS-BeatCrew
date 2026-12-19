@@ -5,7 +5,8 @@ import { useStore } from '../state/store';
 import { startPlayback } from '../state/session';
 import { fmtPos, usePlayhead } from './hooks';
 import { Icon } from './Icon';
-import { Tgl } from './Chip';
+import { Btn, Tgl } from './Chip';
+import { clamp } from '../core/util'; // clamp unique (lot inf12, factorisation bundle)
 
 /**
  * Lecture / pause / reprise, honnête sur l'état réel du moteur :
@@ -77,7 +78,7 @@ export function Transport() {
 
   const setBpm = (v: number) => {
     if (!Number.isFinite(v)) return;
-    const b = Math.max(40, Math.min(240, Math.round(v * 10) / 10));
+    const b = clamp(Math.round(v * 10) / 10, 40, 240);
     useStore.getState().update((p) => {
       p.bpm = b;
     }, { coalesce: 'bpm' });
@@ -104,9 +105,9 @@ export function Transport() {
       <button className={`play ${playing && !paused ? 'on' : ''}`} onClick={() => void togglePlay()} title="Lecture / pause (espace)" aria-label={paused ? 'Reprendre' : playing ? 'Pause' : 'Lecture'}>
         <Icon name={playing && !paused ? 'pause' : 'play'} />
       </button>
-      <button className="btn icon small" onClick={() => stopPlayback()} title="Arrêter et revenir au début" aria-label="Arrêter et revenir au début">
+      <Btn cls="icon small" onClick={() => stopPlayback()} title="Arrêter et revenir au début" aria-label="Arrêter et revenir au début">
         <Icon name="stop" />
-      </button>
+      </Btn>
       <div className="seg" role="group" aria-label="Mode de lecture">
         <Tgl on={playMode === 'pattern'} onClick={() => switchMode('pattern')}>Pattern</Tgl>
         <Tgl on={playMode === 'song'} onClick={() => switchMode('song')}>Morceau</Tgl>
@@ -119,7 +120,7 @@ export function Transport() {
         </select>
       )}
       <div className="bpm" title="Tempo">
-        <button className="btn ghost icon small hidden-mobile" onClick={() => setBpm(bpm - 1)} aria-label="Moins vite"><Icon name="minus" /></button>
+        <Btn cls="ghost icon small hidden-mobile" onClick={() => setBpm(bpm - 1)} aria-label="Moins vite"><Icon name="minus" /></Btn>
         <input
           value={bpmText}
           inputMode="decimal"
@@ -131,8 +132,8 @@ export function Transport() {
           aria-label="BPM"
         />
         <span className="hidden-mobile">BPM</span>
-        <button className="btn ghost icon small hidden-mobile" onClick={() => setBpm(bpm + 1)} aria-label="Plus vite"><Icon name="plus" /></button>
-        <button className="btn ghost small hidden-mobile" onClick={tap} title="Tape le tempo (trois fois ou plus)">Tap</button>
+        <Btn cls="ghost icon small hidden-mobile" onClick={() => setBpm(bpm + 1)} aria-label="Plus vite"><Icon name="plus" /></Btn>
+        <Btn cls="ghost small hidden-mobile" onClick={tap} title="Tape le tempo (trois fois ou plus)">Tap</Btn>
       </div>
       <span className="pos hidden-mobile">{fmtPos(pos)}</span>
       <span className="badge hidden-mobile" title="Tonalité">{keyShort(key)}</span>
@@ -142,12 +143,12 @@ export function Transport() {
       <button className={`btn icon small ${metronome ? 'on' : ''}`} aria-pressed={metronome} onClick={() => useStore.getState().setSettings({ metronome: !metronome })} title="Métronome" aria-label="Métronome">
         <Icon name="metronome" />
       </button>
-      <button className="btn icon small" disabled={!canUndo} onClick={() => useStore.getState().undo()} title="Annuler (Ctrl+Z)" aria-label="Annuler">
+      <Btn cls="icon small" disabled={!canUndo} onClick={() => useStore.getState().undo()} title="Annuler (Ctrl+Z)" aria-label="Annuler">
         <Icon name="undo" />
-      </button>
-      <button className="btn icon small" disabled={!canRedo} onClick={() => useStore.getState().redo()} title="Rétablir (Ctrl+Y)" aria-label="Rétablir">
+      </Btn>
+      <Btn cls="icon small" disabled={!canRedo} onClick={() => useStore.getState().redo()} title="Rétablir (Ctrl+Y)" aria-label="Rétablir">
         <Icon name="redo" />
-      </button>
+      </Btn>
     </div>
   );
 }

@@ -2,7 +2,7 @@
 // au curseur, téléphone comme instrument, voix fredonnée / rythme tapé.
 // Automatique partout : un geste lance, les agents décident du reste ;
 // chaque réglage reste touchable. Mobile et PC : même grille responsive.
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useRef, useState, type SyntheticEvent } from 'react';
 import { errorFr, frNum } from '../core/util';
 import { GENRES } from '../agents/genres';
 import type { Brief } from '../agents/types';
@@ -20,7 +20,7 @@ import { useStore } from '../state/store';
 import { ALL_MUSIC_BLUEPRINTS } from '../unified/musicBlueprints';
 import { formatClock } from '../core/project';
 import './pts2.css';
-import { Chip } from './Chip';
+import { Btn, Chip } from './Chip';
 
 interface Props {
   genre: string;
@@ -53,6 +53,15 @@ export function Pts2Panel({ genre, mood, energy, complexity }: Props) {
   const project = useStore((s) => s.project);
   const patternId = useStore((s) => s.patternId);
   const [message, setMessage] = useState('');
+  // Audit inf14 : les 4 cartes vivaient dépliées en permanence sous
+  // le brief (21 boutons visibles sur l'écran Créer froid, avant même
+  // d'avoir un morceau). Repliées, résumé = état réel, contenu monté
+  // seulement ouvert ; tout l'état (album, fusion, capteurs,
+  // fredonnement) vit ici, fermer/rouvrir ne perd rien. Les ancres
+  // panneau-album / panneau-fusion ouvrent le <details> (seek shell).
+  const [openCards, setOpenCards] = useState<Record<string, boolean>>({});
+  const cardToggle = (id: string) => (e: SyntheticEvent<HTMLDetailsElement>) =>
+    setOpenCards((o) => (o[id] === e.currentTarget.open ? o : { ...o, [id]: e.currentTarget.open }));
 
   // ---- fusion
   const [fusionSource, setFusionSource] = useState('world:flamenco-celtique-balkan');
@@ -240,7 +249,7 @@ export function Pts2Panel({ genre, mood, energy, complexity }: Props) {
       try {
         await applyHum(await recorder.stop());
       } catch (e) {
-        setMessage((e as Error).message);
+        setMessage(errorFr(e));
       } finally {
         setHumBusy('');
       }
@@ -259,7 +268,7 @@ export function Pts2Panel({ genre, mood, energy, complexity }: Props) {
       setRecording(true);
       setMessage('Fredonne ta mélodie (une seule voix, sans paroles à transcrire : seule la hauteur est lue), puis appuie sur Arrêter.');
     } catch (e) {
-      setMessage((e as Error).message);
+      setMessage(errorFr(e));
     }
   };
 
@@ -270,7 +279,7 @@ export function Pts2Panel({ genre, mood, energy, complexity }: Props) {
     try {
       await applyHum(await decodeAudioFile(files[0]));
     } catch (e) {
-      setMessage((e as Error).message);
+      setMessage(errorFr(e));
     } finally {
       setHumBusy('');
     }
@@ -297,8 +306,12 @@ export function Pts2Panel({ genre, mood, energy, complexity }: Props) {
   return (
     <section className="pts2" aria-label="Album, fusion, téléphone-instrument, fredonné et tapé">
       <div className="pts2-grid">
-        <article className="card pts2-card" id="panneau-album" tabIndex={-1} aria-label="Album automatique">
-          <h3>Album complet automatique</h3>
+        <details className="card pts2-card cv-fold" id="panneau-album" tabIndex={-1} aria-label="Album automatique"
+          open={!!openCards.album} onToggle={cardToggle('album')}>
+          <summary><span>Album complet automatique</span>
+            <span className="cv-fold-value">{albumTracks.length ? `${albumTracks.length} titres prêts` : savedAlbums.length ? `${savedAlbums.length} album(s) dans Mes projets` : '8 à 12 titres, les agents décident'}</span>
+          </summary>
+          {!!openCards.album && (<>
           <p className="tiny muted">
             8 à 12 titres cohérents décidés seuls : arc ouverture → sommets → interludes →
             clôture, même univers ({genreLabel}, {mood}), tonique commune, chaque titre
@@ -314,21 +327,21 @@ export function Pts2Panel({ genre, mood, energy, complexity }: Props) {
             </Chip>
           </div>
           {busy ? (
-            <button className="btn danger" onClick={() => stopCrew()}>
+            <Btn cls="danger" onClick={() => stopCrew()}>
               <span className="spinner" /> Arrêter — {busyLabel || 'équipe au travail'}
-            </button>
+            </Btn>
           ) : (
-            <button className="btn primary" onClick={() => void startAlbum()}>Fabriquer l’album</button>
+            <Btn cls="primary" onClick={() => void startAlbum()}>Fabriquer l’album</Btn>
           )}
           <p className="tiny muted">Durée : un vrai morceau complet par titre, selon l’appareil. Les titres déjà faits restent sauvegardés si tu arrêtes.</p>
           {albumTracks.length > 0 && (
             <>
             <div className="row wrap">
-              <button className="btn primary" disabled={!!exporting || albumTracks.some((t) => !t.saved)}
+              <Btn cls="primary" disabled={!!exporting || albumTracks.some((t) => !t.saved)}
                 title={albumTracks.some((t) => !t.saved) ? 'Un titre non sauvegardé bloque l’export complet' : undefined}
                 onClick={() => void exportAlbum(albumTracks.map((t) => t.id), albumTitle || undefined)}>
                 💿 Exporter l’album complet (ZIP)
-              </button>
+              </Btn>
               {exporting && <span className="tiny muted" role="status">{exporting}</span>}
             </div>
             <p className="tiny muted">
@@ -371,10 +384,15 @@ export function Pts2Panel({ genre, mood, energy, complexity }: Props) {
               ))}
             </div>
           )}
-        </article>
+        </>)}
+        </details>
 
-        <article className="card pts2-card" id="panneau-fusion" tabIndex={-1} aria-label="Fusion de genres">
-          <h3>Fusion de genres au curseur</h3>
+        <details className="card pts2-card cv-fold" id="panneau-fusion" tabIndex={-1} aria-label="Fusion de genres"
+          open={!!openCards.fusion} onToggle={cardToggle('fusion')}>
+          <summary><span>Fusion de genres au curseur</span>
+            <span className="cv-fold-value">{genreLabel} × {fusionLabelB} ({Math.round(fusionMix * 100)} %)</span>
+          </summary>
+          {!!openCards.fusion && (<>
           <p className="tiny muted">
             {genreLabel} × une autre source, dosée. Genre × genre : profils interpolés
             (tempo, batterie, gammes, mix). Monde × genre (flamenco×trap, raga×drill) :
@@ -416,15 +434,20 @@ export function Pts2Panel({ genre, mood, energy, complexity }: Props) {
             })}
           </div>
           <DosageSlider labelA={genreLabel} labelB={fusionLabelB} mix={fusionMix} onChange={setFusionMix} />
-          <button className="btn primary" disabled={busy} onClick={startFusion}
+          <Btn cls="primary" disabled={busy} onClick={startFusion}
             title={busy ? 'Équipe déjà au travail' : undefined}>
             {busy ? 'Équipe au travail…' : `Générer la fusion ${genreLabel} × ${fusionLabelB}`}
-          </button>
+          </Btn>
           <p className="tiny muted">Aussi au prompt : « flamenco × trap », « drill + raga 70 % ».</p>
-        </article>
+        </>)}
+        </details>
 
-        <article className="card pts2-card">
-          <h3>Téléphone comme instrument</h3>
+        <details className="card pts2-card cv-fold" aria-label="Téléphone comme instrument"
+          open={!!openCards.capteurs} onToggle={cardToggle('capteurs')}>
+          <summary><span>Téléphone comme instrument</span>
+            <span className="cv-fold-value">{sensorOn ? 'Capteurs actifs' : gestureRec ? 'Enregistrement des secousses…' : 'Secousse = frappe, inclinaison = filtre'}</span>
+          </summary>
+          {!!openCards.capteurs && (<>
           <p className="tiny muted">
             Secousse = frappe, inclinaison avant/arrière = filtre master,
             gauche/droite = pan + hauteur dans la gamme du projet.
@@ -440,9 +463,9 @@ export function Pts2Panel({ genre, mood, energy, complexity }: Props) {
             <button className={`btn ${sensorOn ? 'danger' : 'primary'}`} onClick={() => void toggleSensors()}>
               {sensorOn ? 'Couper les capteurs' : 'Activer les capteurs'}
             </button>
-            <button className="btn" onClick={() => { ensureSensor().simulateShake(0.85); }}>
+            <Btn onClick={() => { ensureSensor().simulateShake(0.85); }}>
               Simuler une secousse (test PC)
-            </button>
+            </Btn>
           </div>
           <div className="slider">
             <span>Simuler inclinaison</span>
@@ -485,10 +508,15 @@ export function Pts2Panel({ genre, mood, energy, complexity }: Props) {
             {hits} frappe(s) jouée(s). Si une automation master dessinée joue, elle prime
             sur l’inclinaison pendant la lecture.
           </p>
-        </article>
+        </>)}
+        </details>
 
-        <article className="card pts2-card">
-          <h3>Fredonner / taper → mélodie et beat</h3>
+        <details className="card pts2-card cv-fold" aria-label="Fredonner ou taper"
+          open={!!openCards.fredonner} onToggle={cardToggle('fredonner')}>
+          <summary><span>Fredonner / taper → mélodie et beat</span>
+            <span className="cv-fold-value">{recording ? 'Enregistrement du fredonnement…' : taps.length ? `${taps.length} frappe(s) tapée(s)` : 'Micro ou pad de rythme'}</span>
+          </summary>
+          {!!openCards.fredonner && (<>
           <p className="tiny muted">
             Fredonne une mélodie : transcrite, recalée sur la gamme de « {project.name} »,
             posée sur la piste mélodie du pattern courant. Ou tape un rythme : orchestré
@@ -498,9 +526,9 @@ export function Pts2Panel({ genre, mood, energy, complexity }: Props) {
             <button className={`btn ${recording ? 'danger' : 'primary'}`} disabled={!!humBusy} onClick={() => void toggleHumRecord()}>
               {recording ? 'Arrêter et transcrire' : 'Fredonner au micro'}
             </button>
-            <button className="btn" disabled={!!humBusy || recording} onClick={() => void importHum()}>
+            <Btn disabled={!!humBusy || recording} onClick={() => void importHum()}>
               Importer un fredonnement…
-            </button>
+            </Btn>
             {humBusy && <span className="tiny"><span className="spinner" /> {humBusy}</span>}
           </div>
           <button
@@ -514,10 +542,10 @@ export function Pts2Panel({ genre, mood, energy, complexity }: Props) {
             <span>{taps.length} frappe(s)</span>
           </button>
           <div className="row wrap">
-            <button className="btn primary" disabled={taps.length < 2} onClick={applyTaps}>
+            <Btn cls="primary" disabled={taps.length < 2} onClick={applyTaps}>
               Orchestrer ce rythme
-            </button>
-            <button className="btn ghost" disabled={!taps.length} onClick={() => setTaps([])}>Effacer</button>
+            </Btn>
+            <Btn cls="ghost" disabled={!taps.length} onClick={() => setTaps([])}>Effacer</Btn>
           </div>
           {humNotes.length > 0 && (
             <button
@@ -544,7 +572,8 @@ export function Pts2Panel({ genre, mood, energy, complexity }: Props) {
             </button>
           )}
           {tapMessage && <p className="tiny" role="status">{tapMessage}</p>}
-        </article>
+        </>)}
+        </details>
       </div>
       {message && <p className="tiny pts2-message" role="status">{message}</p>}
     </section>

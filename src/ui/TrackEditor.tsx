@@ -12,7 +12,7 @@ import { GM_DRUMS, GM_DRUM_NAMES } from '../audio/midi';
 import { confirmAction } from '../platform';
 import { Icon } from './Icon';
 import { AutomationEditor } from './AutomationEditor';
-import { Chip, Slider, Tgl, pctLabel as pct, signedDbLabel } from './Chip';
+import { Btn, Chip, Slider, Tgl, pctLabel as pct, signedDbLabel } from './Chip';
 
 export { Slider };
 
@@ -115,9 +115,9 @@ export function TrackEditor({ track }: { track: Track }) {
       <div className="row">
         <span className="dot" style={{ background: track.color }} />
         <input className="input grow" value={track.name} onChange={(e) => edit(id, 'name', (t) => { t.name = e.target.value; })} aria-label="Nom de la piste" />
-        <button className="btn icon small" onClick={() => previewTrack(track)} title="Écouter" aria-label={`Écouter la piste ${track.name}`}><Icon name="speaker" /></button>
-        <button className="btn icon small" onClick={duplicate} title="Dupliquer" aria-label={`Dupliquer la piste ${track.name}`}><Icon name="copy" /></button>
-        <button className="btn icon small danger" onClick={remove} title="Supprimer" aria-label={`Supprimer la piste ${track.name}`}><Icon name="trash" /></button>
+        <Btn cls="icon small" onClick={() => previewTrack(track)} title="Écouter" aria-label={`Écouter la piste ${track.name}`}><Icon name="speaker" /></Btn>
+        <Btn cls="icon small" onClick={duplicate} title="Dupliquer" aria-label={`Dupliquer la piste ${track.name}`}><Icon name="copy" /></Btn>
+        <Btn cls="icon small danger" onClick={remove} title="Supprimer" aria-label={`Supprimer la piste ${track.name}`}><Icon name="trash" /></Btn>
       </div>
       <p className="muted small" aria-label="Source du son de la piste">
         Source du son : {source.label}
@@ -139,9 +139,9 @@ export function TrackEditor({ track }: { track: Track }) {
               <select value={track.drum.model ?? 'classic'} onChange={(e) => { edit(id, 'dmodel', (t) => { if (t.drum) t.drum.model = e.target.value as DrumModel; }); setTimeout(() => previewTrack(useStore.getState().project.tracks.find((x) => x.id === id)!), 30); }} aria-label="Machine" title="La machine qui fabrique ce son">
                 {Object.entries(DRUM_MODEL_LABELS).map(([k, v]) => <option key={k} value={k}>{v}</option>)}
               </select>
-              <button className="btn small" onClick={() => { edit(id, 'seed', (t) => { if (t.drum) t.drum.seed = Math.floor(Math.random() * 9999); }); setTimeout(() => previewTrack(useStore.getState().project.tracks.find((x) => x.id === id)!), 30); }}>
+              <Btn cls="small" onClick={() => { edit(id, 'seed', (t) => { if (t.drum) t.drum.seed = Math.floor(Math.random() * 9999); }); setTimeout(() => previewTrack(useStore.getState().project.tracks.find((x) => x.id === id)!), 30); }}>
                 <Icon name="dice" /> Variation
-              </button>
+              </Btn>
             </div>
             {bankList.length > 0 && (
               <div className="row">

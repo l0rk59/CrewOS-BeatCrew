@@ -1,5 +1,5 @@
 import type { ButtonHTMLAttributes } from 'react';
-import { frNum } from '../core/util';
+import { clamp, frNum } from '../core/util';
 
 /** Bouton toggle factorisé (budget bundle) : classe `on` + aria-pressed
  *  dérivés de `on`, le reste passe tel quel (title, disabled, style…).
@@ -13,6 +13,23 @@ export function Tgl({ on, cls, className, ...p }:
       type={p.type ?? 'button'}
       aria-pressed={p['aria-pressed'] ?? !!on}
       className={`${cls ? `${cls} ` : ''}${on ? 'on' : ''}${className ? ` ${className}` : ''}`}
+    />
+  );
+}
+
+/**
+ * Bouton .btn factorisé (lot inf12, budget bundle) : ~275 copies de
+ * className="btn small ghost…" dans ui/unified, une seule définition.
+ * type=button par défaut comme Tgl (aucun .btn ne soumet de formulaire :
+ * le seul formulaire, capture express, n'utilise pas .btn).
+ */
+export function Btn({ cls, className, ...p }:
+  ButtonHTMLAttributes<HTMLButtonElement> & { cls?: string }) {
+  return (
+    <button
+      {...p}
+      type={p.type ?? 'button'}
+      className={`btn${cls ? ` ${cls}` : ''}${className ? ` ${className}` : ''}`}
     />
   );
 }
@@ -41,7 +58,7 @@ export function Slider(props: {
   const { label, min, max, step = 0.01, fmt, onChange } = props;
   // Borné à [min, max] : une valeur restaurée hors bornes affichait
   // « 99900 % » pendant que le pouce restait collé au bout (lot fiab4).
-  const value = Number.isFinite(props.value) ? Math.min(max, Math.max(min, props.value)) : min;
+  const value = Number.isFinite(props.value) ? clamp(props.value, min, max) : min;
   return (
     <label className="slider">
       <span>{label}</span>
