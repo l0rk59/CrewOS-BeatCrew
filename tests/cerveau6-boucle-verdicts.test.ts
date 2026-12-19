@@ -457,7 +457,7 @@ describe('cerveau6 anticipation bornée (changement de projet)', () => {
     expect(session).toContain('repairVerdictLoopOnBoot();');
     expect(session).toContain('parseMemoryCommands(text)');
     expect(session).toContain("scheduleAnticipation(liked ? 'kept' : 'discarded', project.id)");
-    expect(session).toContain('anticipationProjectId !== st.project.id ? null : st.project');
+    expect(session).toContain('triggerProjectId !== st.project.id ? null : st.project');
     expect(session).toContain('verdictCoherenceLine(auditVerdictCoherence(loadTaste(), memory))');
   });
 });

@@ -154,7 +154,10 @@ describe('cerveau4 bout en bout (verdicts simulés étiquetés tests)', () => {
       .toEqual({ op: 'exclude', label: 'cloches' });
     expect(parseMemoryCommand('plus jamais les cloches'))
       .toEqual({ op: 'exclude', label: 'cloches' });
-    expect(parseMemoryCommand('oublie mon dernier verdict')).toEqual({ op: 'forget-last' });
+    // inf16 : « dernier verdict » cible le dernier épisode jugé,
+    // pas une retouche/choix aveugle plus récent.
+    expect(parseMemoryCommand('oublie mon dernier verdict'))
+      .toEqual({ op: 'forget-last', verdictOnly: true });
     const calm = applyMemoryCorrection(emptyBrainMemory(),
       parseMemoryCommand('je préfère le Calme')!, NOW);
     expect(calm.line).toContain('pencheront');

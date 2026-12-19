@@ -345,7 +345,10 @@ describe('cerveau5 sauvegarde totale du cerveau (verdicts simulés étiquetés)'
     const base = {
       enabled: true, autonomyLevel: 2, killSwitch: false, paused: false, demo: false,
       busy: false, hasPendingProposal: false, lastAnticipationAt: 0, now: NOW,
-      batteryLevel: null, charging: null, trigger: 'strong-take' as const, currentProject: null,
+      batteryLevel: null, charging: null, trigger: 'strong-take' as const,
+      // Inf15 : une variante suppose un morceau ouvert à comparer
+      // (sans projet, report dit — voir inf15-cerveau-verdicts).
+      currentProject: fake('prise-forte', 0.7, 0.5),
     };
     expect(decideAnticipation(base).action).toBe('prepare');
     expect(decideAnticipation({ ...base, hasPendingProposal: true }).action).toBe('skip');
