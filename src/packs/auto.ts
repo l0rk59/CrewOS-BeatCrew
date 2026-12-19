@@ -27,6 +27,12 @@
 // - licences libres vérifiées uniquement (catalogue + manifest
 //   modèles, commits épinglés) ; ce qui n'a pas de source CORS fiable
 //   reste en import guidé, dit comme tel, jamais présenté comme auto ;
+// - Android (lot dlfg) : service de premier plan dataSync natif
+//   pendant le transfert et l'attente de reprise (notification de
+//   progression, actions Pause/Annuler, verrou CPU), arrêté en
+//   pause/attente Wi-Fi/fin ; état honnête dans la bannière si le
+//   système le refuse ou le tue, retenté au retour au premier plan
+//   (voir foreground.ts et DownloadForegroundService.java) ;
 // - aucun réglage ni verrou manuel écrasé (l'installeur préserve les
 //   verrous de niveau, le gestionnaire ne touche à aucun réglage) ;
 // - jamais pendant les tests e2e (build e2e ou webdriver) : la CI ne
@@ -36,7 +42,11 @@ import { banks } from '../audio/banks';
 import { CONTENT_PACKS, type ContentPack, type PackTier } from './catalog';
 import { downloadAndInstallPack, type PackProgress } from './download';
 import { downloadGithubPack } from './github';
-import { describeAutoStep, setAutoDownloadState } from './auto-state';
+import {
+  autoDownloadState, describeAutoStep, setAutoDownloadState, subscribeAutoDownloads,
+} from './auto-state';
+import { downloadForeground, foregroundPayloadFromAutoState } from './foreground';
+import { errorFr } from '../core/util';
 
 export interface NetworkLike {
   type?: string;
@@ -192,6 +202,9 @@ export function planAutoDownloads(input: {
   // dès l'Essentiel, juste avant le Salamander (~707 Mio, Monde)
   pack(byId('freepats-upright-piano-kw'), 'pack-github');
   pack(byId('salamander-grand-piano'), 'pack-github');
+  // harpe/clavecin VCSL (~174 Mo, lot inst8) : après le Salamander
+  // en Monde/Complet (le piano d'abord), dès l'Essentiel sinon
+  pack(byId('vcsl-harpe-clavecin'), 'pack-github');
   pack(byId('big-rusty-drums'), 'pack-github');
   kit('karoryfer-meatbass');
   kit('karoryfer-growlybass');
@@ -342,7 +355,9 @@ export async function runAutoQueue<T extends AutoQueueItemLike>(
       installed.push(next.item.label);
       hooks.onEvent({ type: 'installed', item: next.item });
     } catch (e) {
-      const message = e instanceof Error ? e.message : String(e);
+      // Message affiché en bannière : français, jamais l'exception
+      // brute (« fetch is not defined », audit vécu).
+      const message = errorFr(e);
       if (hooks.isCancelled?.()
         || (e instanceof DOMException && e.name === 'AbortError' && hooks.isCancelled?.())) {
         return { installed, failed, cancelled: true };
@@ -435,6 +450,9 @@ export function cancelAutoDownloads(): void {
   wakePauseWaiters();
   wakeAll();
   abort?.abort();
+  // Arrêt immédiat du service Android, sans attendre la fin de file
+  // (l'abonnement d'état garde le bail tombé tant que cancelled).
+  void downloadForeground.syncLease('auto', null);
 }
 
 export function continueOnMobileData(): void {
@@ -460,6 +478,9 @@ export function wakeAutoDownloads(): void {
 export function retryAutoDownloads(): void {
   cancelled = false;
   wakeAll();
+  // Geste utilisateur, app au premier plan : moment autorisé pour
+  // (re)démarrer le service Android s'il était mort/refusé.
+  void downloadForeground.reconcile();
   if (!running && lastDeps) {
     void startAutoDownloads(lastDeps, { force: true });
   }
@@ -468,9 +489,40 @@ export function retryAutoDownloads(): void {
 function installWakeListeners(): void {
   if (listenersInstalled) return;
   listenersInstalled = true;
+  // Service de premier plan Android (lot dlfg) : l'état de la file
+  // pilote le bail du service (running/retrying = actif avec
+  // notification, pause/attente Wi-Fi/fin/échec = arrêté), son
+  // étiquette honnête remonte dans la bannière, et ses actions de
+  // notification pilotent la file comme les boutons de la bannière.
+  // No-op hors Android.
+  downloadForeground.setLabelHandler((label) => {
+    if (autoDownloadState().foreground !== label) {
+      setAutoDownloadState({ foreground: label });
+    }
+  });
+  downloadForeground.setActionHandler((action) => {
+    if (action === 'pause') pauseAutoDownloads();
+    else cancelAutoDownloads();
+  });
+  subscribeAutoDownloads(() => {
+    const payload = cancelled
+      ? null
+      : foregroundPayloadFromAutoState(autoDownloadState());
+    void downloadForeground.syncLease('auto', payload);
+  });
   try {
     document.addEventListener('visibilitychange', () => {
-      if (!document.hidden) wakeAutoDownloads();
+      if (document.hidden) {
+        // Dernière progression poussée dans la notification avant
+        // l'arrière-plan profond (le service, lui, continue).
+        void downloadForeground.flush();
+      } else {
+        wakeAutoDownloads();
+        // Vérité native relue au retour : service mort pendant
+        // l'absence (timeout dataSync, kill constructeur) alors que
+        // la file tourne = redémarrage immédiat, app visible.
+        void downloadForeground.reconcile();
+      }
     });
   } catch { /* pas de document (tests) */ }
   try {
@@ -806,7 +858,7 @@ export async function startAutoDownloads(
       phase: 'error',
       step: null,
       stepDetail: null,
-      message: `Téléchargement interrompu : ${e instanceof Error ? e.message : String(e)} `
+      message: `Téléchargement interrompu : ${errorFr(e)} `
         + 'Reprise automatique au retour au premier plan / du réseau, ou bouton Reprendre. '
         + 'Progression conservée.',
     });
@@ -814,4 +866,9 @@ export async function startAutoDownloads(
     running = false;
     abort = null;
   }
+}
+
+/** État natif du service Android (diagnostic), null hors Android. */
+export async function autoDownloadForegroundState() {
+  return downloadForeground.getState();
 }

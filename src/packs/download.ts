@@ -4,6 +4,7 @@
 // raison dite. L'état installé est dérivé de banks.list(), jamais
 // d'un marqueur localStorage.
 import { banks } from '../audio/banks';
+import { errorFr } from '../core/util';
 import { CONTENT_PACKS, type ContentPack } from './catalog';
 import { autoMapSamples, detectKind, planSelection } from './detect';
 import {
@@ -372,7 +373,7 @@ export async function fetchDirectBank(
     }
   }
   throw new Error(
-    `« ${pack.name} » impossible à télécharger depuis la source officielle (${lastError instanceof Error ? lastError.message : String(lastError)}). Les octets déjà reçus sont gardés : reprise automatique de là, sans repartir de zéro.`,
+    `« ${pack.name} » impossible à télécharger depuis la source officielle (${errorFr(lastError)}). Les octets déjà reçus sont gardés : reprise automatique de là, sans repartir de zéro.`,
   );
 }
 

@@ -302,6 +302,45 @@ export const CONTENT_PACKS: ContentPack[] = [
     blockedReason: AUTO_GITHUB,
   },
   {
+    // Harpe de concert + clavecin français VCSL (lot inst8) :
+    // familles harp/harpsichord modélisées sans enregistré avant
+    // VCSL complet (~6 Go). Même dépôt/commit épinglé que vcsl ;
+    // licence CC0 relue le 2026-12-18 dans le README au commit
+    // épinglé (la branche sfz n'a pas de fichier LICENSE, le README
+    // dit « open CC0 ... Creative Commons 0 license » et le
+    // téléchargeur le conserve). Chemins et tailles mesurés à
+    // l'arbre épinglé : Concert Harp 76 694 972 o + .sfz 6 822 o
+    // (tessiture 28+, 2 couches), Harpsichord French sustains
+    // 87 750 528 o + releases 9 398 996 o + .sfz 7 789 o (24+).
+    // Gong 1 VCSL écarté après lecture de son SFZ : 3 touches non
+    // pitchées (60-62), le finder strict l'exclurait en automatique
+    // et le lecteur transposerait un gong — 31 Mo pour rien.
+    id: 'vcsl-harpe-clavecin',
+    name: 'VCSL Harpe et clavecin (harpe de concert, clavecin français CC0)',
+    tier: 'essentiel',
+    url: null,
+    sourceUrl: 'https://github.com/sgossner/VCSL',
+    fileName: 'VCSL-harpe-clavecin.zip',
+    format: 'sfz',
+    sizeBytes: 173_863_203,
+    sizeApprox: true,
+    installedBytes: 173_863_203,
+    licence: 'CC0',
+    attribution: 'Versilian Studios — VCSL (harpe de concert, clavecin français), CC0',
+    source: 'github.com/sgossner/VCSL (commit épinglé, automatique fichier par fichier, dossiers ciblés uniquement)',
+    autoGithub: {
+      repo: 'sgossner/VCSL',
+      ref: 'dfcf4a4918771eee884b96ad4493de82ef84daf6',
+      pathPrefixes: [
+        'Chordophones/Composite Chordophones/Concert Harp',
+        'Chordophones/Zithers/Harpsichord, French',
+      ],
+    },
+    description: 'Vraie harpe de concert et vrai clavecin français enregistrés CC0 (~174 Mo) : ils remplacent la synthèse harpe/clavecin dès l’Essentiel, sans attendre VCSL complet.',
+    playableNow: true,
+    blockedReason: AUTO_GITHUB,
+  },
+  {
     // Piano d'abord : c'est la famille la plus exposée au « faux
     // instrument ». Le SF2 FreePats n'a pas de source CORS fiable, mais
     // le même piano (Yamaha C5, 16 couches de vélocité) vit en SFZ+FLAC
@@ -439,8 +478,8 @@ export const CONTENT_PACKS: ContentPack[] = [
 ];
 
 export const TIER_LABELS: Record<PackTier, { label: string; note: string }> = {
-  essentiel: { label: 'Essentiel', note: 'Téléchargé automatiquement à l’ouverture : MuseScore General SF3 (~40 Mo, toutes les familles GM enregistrées), guitare nylon FreePats (~5 Mo, CC0), accordéon Hohner FreePats (~4,5 Mo, CC0), piano droit Kawai FreePats (~33 Mo, CC0), e-pianos Greg Sullivan (~19 Mo, Wurlitzer/CP80/Pianet CC BY 3.0), steelpan jSteelDrum (~39 Mo, domaine public), lames VCSL marimba/kalimba/xylophone/balafon (~120 Mo) et mbira/glockenspiel/vibraphone/tubular (~266 Mo, CC0) + modèle e5. Le son enregistré remplace déjà la synthèse partout où un programme GM existe.' },
-  monde: { label: 'Monde', note: 'Cœur de beat enregistré, dans l’ordre qui corrige le plus le « faux » : piano Salamander (~707 Mio), kit Big Rusty, basses Meatbass/Growlybass, guitare Shinyguitar, violoncelle Karoryfer×bigcat, sax Weresax, guitare électrique Emilyguitar (CC0/CC-BY, automatique fichier par fichier, commits épinglés). ~3,2 Go : les familles les plus exposées arrivent avant les gros packs.' },
+  essentiel: { label: 'Essentiel', note: 'Téléchargé automatiquement à l’ouverture : MuseScore General SF3 (~40 Mo, toutes les familles GM enregistrées), guitare nylon FreePats (~5 Mo, CC0), accordéon Hohner FreePats (~4,5 Mo, CC0), piano droit Kawai FreePats (~33 Mo, CC0), e-pianos Greg Sullivan (~19 Mo, Wurlitzer/CP80/Pianet CC BY 3.0), steelpan jSteelDrum (~39 Mo, domaine public), lames VCSL marimba/kalimba/xylophone/balafon (~120 Mo) et mbira/glockenspiel/vibraphone/tubular (~266 Mo, CC0), harpe de concert et clavecin français VCSL (~174 Mo, CC0) + modèle e5. Le son enregistré remplace déjà la synthèse partout où un programme GM existe.' },
+  monde: { label: 'Monde', note: 'Cœur de beat enregistré, dans l’ordre qui corrige le plus le « faux » : piano Salamander (~707 Mio), kit Big Rusty, basses Meatbass/Growlybass, guitare Shinyguitar, violoncelle Karoryfer×bigcat, sax Weresax, guitare électrique Emilyguitar (CC0/CC-BY, automatique fichier par fichier, commits épinglés). ~3,4 Go : les familles les plus exposées arrivent avant les gros packs.' },
   complet: { label: 'Complet', note: 'Monde + kits supplémentaires Karoryfer, Bear Sax baryton, Sneakybass, contrebasse Rubner, War Tuba, kit jazz Virtuosity Drums (CC0) + VCSL (~5 875 Mio, cordes/vents/instruments du monde CC0, inclut l’essentiel de VSCO2 — pas de double comptage). ~15 Go : ton 1 To a la place.' },
 };
 
@@ -471,16 +510,19 @@ export function tierBytes(tier: PackTier): number {
     + installedOf(byId('greg-sullivan-epianos'))
     + installedOf(byId('jlearman-steeldrum'))
     + installedOf(byId('vcsl-lames'))
-    + installedOf(byId('vcsl-lames2'));
+    + installedOf(byId('vcsl-lames2'))
+    + installedOf(byId('vcsl-harpe-clavecin'));
   const monde = essentiel
     + installedOf(byId('salamander-grand-piano'))
     + installedOf(byId('big-rusty-drums'))
     + CORE_KIT_BYTES;
   if (tier === 'essentiel') return essentiel;
   if (tier === 'monde') return monde;
-  // les lames VCSL de l'Essentiel (~386 Mo) sont un sous-ensemble de
-  // VCSL complet : soustraites, pas comptées deux fois (lot inst5)
-  const lames = installedOf(byId('vcsl-lames')) + installedOf(byId('vcsl-lames2'));
+  // les sous-ensembles VCSL de l'Essentiel (lames ~386 Mo, harpe/
+  // clavecin ~174 Mo lot inst8) sont dans VCSL complet : soustraits,
+  // pas comptés deux fois
+  const lames = installedOf(byId('vcsl-lames')) + installedOf(byId('vcsl-lames2'))
+    + installedOf(byId('vcsl-harpe-clavecin'));
   return monde
     + Math.max(installedOf(byId('vsco2-ce')), installedOf(byId('vcsl')) - lames)
     + installedOf(byId('karoryfer-kits'))
