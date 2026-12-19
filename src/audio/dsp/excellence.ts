@@ -174,26 +174,64 @@ export function samplePeakDb(audio: AudioData): number {
  * pour rester bon marché sur un morceau entier.
  */
 const TP_HALF = 12;
-const TP_PHASES: number[][] = [0.25, 0.5, 0.75].map((phase) => interpTaps(phase, TP_HALF));
+const TP_PHASES: Float64Array[] = [0.25, 0.5, 0.75]
+  .map((phase) => Float64Array.from(interpTaps(phase, TP_HALF)));
 
 export function approximateTruePeakDb(audio: AudioData): number {
   let peak = 0;
+  let allFinite = true;
   for (const ch of audio.channels) {
-    for (let i = 0; i < ch.length; i++) peak = Math.max(peak, Math.abs(finite(ch[i])));
+    for (let i = 0; i < ch.length; i++) {
+      const x = ch[i];
+      if (!Number.isFinite(x)) { allFinite = false; continue; }
+      const a = Math.abs(x);
+      if (a > peak) peak = a;
+    }
   }
   if (peak <= 0) return -Infinity;
   const gate = peak * 0.45;
   let tp = peak;
+  // Vitesse (inf14) : sur un rendu réel (tous échantillons finis), les
+  // 3 phases partagent les mêmes 24 chargements au lieu de relire la
+  // fenêtre 3 fois avec un appel finite() par tap — c'était le poste
+  // d'analyse dominant de chaque mesure de rendu (FIR 72 multiplications
+  // par échantillon au-dessus du gate, sur chaque fenêtre mesurée).
+  // Ordre de sommation inchangé par phase : résultat au bit près.
+  // Échantillons non finis (audio dégénéré) : chemin historique exact.
+  const [t0, t1, t2] = TP_PHASES;
   for (const ch of audio.channels) {
     const n = ch.length;
-    for (let i = TP_HALF; i < n - TP_HALF; i++) {
-      if (Math.abs(finite(ch[i])) < gate) continue;
-      for (const taps of TP_PHASES) {
-        let y = 0;
-        for (let k = -TP_HALF + 1; k <= TP_HALF; k++) {
-          y += taps[k + TP_HALF - 1] * finite(ch[i + k]);
+    if (allFinite) {
+      for (let i = TP_HALF; i < n - TP_HALF; i++) {
+        const c = ch[i];
+        if (c < gate && c > -gate) continue;
+        let y0 = 0;
+        let y1 = 0;
+        let y2 = 0;
+        const base = i - TP_HALF + 1;
+        for (let k = 0; k < 2 * TP_HALF; k++) {
+          const x = ch[base + k];
+          y0 += t0[k] * x;
+          y1 += t1[k] * x;
+          y2 += t2[k] * x;
         }
-        tp = Math.max(tp, Math.abs(y));
+        const a0 = Math.abs(y0);
+        if (a0 > tp) tp = a0;
+        const a1 = Math.abs(y1);
+        if (a1 > tp) tp = a1;
+        const a2 = Math.abs(y2);
+        if (a2 > tp) tp = a2;
+      }
+    } else {
+      for (let i = TP_HALF; i < n - TP_HALF; i++) {
+        if (Math.abs(finite(ch[i])) < gate) continue;
+        for (const taps of TP_PHASES) {
+          let y = 0;
+          for (let k = -TP_HALF + 1; k <= TP_HALF; k++) {
+            y += taps[k + TP_HALF - 1] * finite(ch[i + k]);
+          }
+          tp = Math.max(tp, Math.abs(y));
+        }
       }
     }
   }

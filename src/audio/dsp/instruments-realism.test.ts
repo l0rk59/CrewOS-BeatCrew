@@ -437,3 +437,82 @@ describe('lot inst4 : geste étendu, niveau round-robin stable', () => {
     expect(sum / 3).toBeLessThan(0.65);
   });
 });
+
+describe('lot inst9 : air d\'excitation, soutenus ouverts, sax non inversé', () => {
+  /** Part d'énergie >6 kHz sur l'attaque (FFT rectangulaire 0-30 ms :
+   * une fenêtre de Hann écrase le transitoire). */
+  function attackAir(x: Float32Array): number {
+    const N = 4096;
+    const re = new Float64Array(N);
+    const im = new Float64Array(N);
+    const n = Math.min(N, Math.round(0.03 * SR), x.length);
+    for (let i = 0; i < n; i++) re[i] = x[i];
+    for (let i = 1, j = 0; i < N; i++) {
+      let bit = N >> 1;
+      for (; j & bit; bit >>= 1) j ^= bit;
+      j ^= bit;
+      if (i < j) { [re[i], re[j]] = [re[j], re[i]]; [im[i], im[j]] = [im[j], im[i]]; }
+    }
+    for (let len = 2; len <= N; len <<= 1) {
+      const ang = (-2 * Math.PI) / len;
+      for (let i = 0; i < N; i += len) {
+        for (let j = 0; j < len / 2; j++) {
+          const wr = Math.cos(ang * j);
+          const wi = Math.sin(ang * j);
+          const ur = re[i + j];
+          const ui = im[i + j];
+          const vr = re[i + j + len / 2] * wr - im[i + j + len / 2] * wi;
+          const vi = re[i + j + len / 2] * wi + im[i + j + len / 2] * wr;
+          re[i + j] = ur + vr; im[i + j] = ui + vi;
+          re[i + j + len / 2] = ur - vr; im[i + j + len / 2] = ui - vi;
+        }
+      }
+    }
+    let den = 0;
+    let air = 0;
+    for (let k = 2; k < N / 2; k++) {
+      const p = re[k] * re[k] + im[k] * im[k];
+      den += p;
+      if ((k * SR) / N > 6000) air += p;
+    }
+    return air / Math.max(den, 1e-12);
+  }
+
+  it('piano/lames/claviers : air d\'attaque en fort, quasi absent en doux', () => {
+    // avant : piano fort 0,41 %, bell/marimba/epiano 0,01-0,04 %
+    // (sources « sans HF » type reggaeton mat) ; après : piano
+    // ~2,5 %, lames ~0,5-0,7 %, doux inchangé (< 0,1 %)
+    const pianoHard = attackAir(renderModelNote('piano', 60, 1, SR, { seed: 42 }));
+    const pianoSoft = attackAir(renderModelNote('piano', 60, 0, SR, { seed: 42 }));
+    expect(pianoHard).toBeGreaterThan(0.01);
+    expect(pianoSoft).toBeLessThan(0.003);
+    for (const model of ['bell', 'marimba', 'epiano', 'wurli', 'celesta'] as const) {
+      expect(attackAir(renderModelNote(model, 60, 1, SR, { seed: 42 })), model)
+        .toBeGreaterThan(0.0025);
+    }
+  });
+
+  it('vents : centroïde sustain fort > doux (sax inversé avant)', () => {
+    // avant : sax 369→378 Hz doux→fort (plat, puis inversé dès qu'on
+    // ouvrait le pavillon), clarinette 267→284, cuivres 304→422
+    for (const kind of ['sax', 'clarinet', 'brass'] as const) {
+      const soft = renderWind(60, kind, { seconds: 1.4, velocity: 0.25, seed: 42, vibrato: 0.65 });
+      const hard = renderWind(60, kind, { seconds: 1.4, velocity: 0.95, seed: 42, vibrato: 0.65 });
+      expect(centroid(hard, 400, 500), kind).toBeGreaterThan(centroid(soft, 400, 500) * 1.15);
+    }
+  });
+
+  it('cordes frottées : rayonnement ouvert en fort (paramètres app)', () => {
+    // avant : centroïde la3 fort 566 Hz, air 0,18 % (cordes mates)
+    const soft = renderBowedString(57, {
+      seconds: 1.6, velocity: 0.35, seed: 42, vibrato: 0.75,
+      bowPressure: 0.28 + 0.35 * 0.38, body: 0.55,
+    });
+    const hard = renderBowedString(57, {
+      seconds: 1.6, velocity: 0.9, seed: 42, vibrato: 0.75,
+      bowPressure: 0.28 + 0.9 * 0.38, body: 0.55,
+    });
+    expect(centroid(hard, 400, 500)).toBeGreaterThan(centroid(soft, 400, 500) * 1.5);
+    expect(centroid(hard, 400, 500)).toBeGreaterThan(650); // mesuré 693 (avant ~520 à cette vélocité)
+  });
+});
