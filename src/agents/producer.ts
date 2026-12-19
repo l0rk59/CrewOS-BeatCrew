@@ -5,7 +5,7 @@
 
 import type { ChordInfo, DrumType, KeySignature, Note, PartKind, Pattern, Project, ScaleName, Track } from '../core/types';
 import { Rng } from '../core/random';
-import { hash32 } from '../core/util';
+import { errorFr, hash32 } from '../core/util';
 import { DEFAULT_FX, DEFAULT_MASTER, SYNTH_PRESETS } from '../core/presets';
 import { makeSamplerTrack, newSection } from '../core/project';
 import { NOTE_NAMES_FR, chordName, clamp, keyLabel, mod, transposeInterval } from '../core/theory';
@@ -27,6 +27,7 @@ import { applyRegisterCap, melodicCapFor } from './music/register';
 import { critiqueVeto, reviewProject } from './music/critic';
 import { scoreProject } from './music/scoring';
 import { runTournament } from './music/tournament';
+import { pruneDeadAndDuplicateTracks } from './music/delivery-guard';
 import type { AgentId } from './types';
 import { candidateFeatures, predictReward } from './taste';
 import { applySignature, type SignatureProfile } from './signature';
@@ -226,6 +227,22 @@ function pocketExpected(feel: Feel, worldHumanizeMs?: number): number {
 
 
 /**
+ * Garde-fou livraison (audit 2026-12-18) : une piste morte au fader
+ * le plus fort ou deux basses identiques ne se livrent plus — purge
+ * avant ruleMix/mesure, production fraîche only. Partagé entre
+ * mixMasterMeasured et le veto de produceBeat (inf14 : la review
+ * veto doit porter sur le même projet purgé que celui mesuré).
+ */
+function pruneForDelivery(project: Project, ctx: AgentContext): Project {
+  const pruned = pruneDeadAndDuplicateTracks(project);
+  if (pruned.removed.length) {
+    ctx.log('arranger', 'warn',
+      `Garde-fou livraison : ${pruned.removed.map((r) => `« ${r.name} » (${r.role}, ${r.reason}, ${r.events} événement(s))`).join(', ')} retirée(s) avant le mix — pas de piste morte ni de doublon livrés.`);
+  }
+  return pruned.project;
+}
+
+/**
  * Ordre du pipeline (vague 2) : règles du genre → rack d'effets auto
  * (genre/blueprint, verrous de Lorenzo restaurés) → envois appris du
  * goût → mix MESURÉ → mastering MESURÉ. Le projet livré est exactement
@@ -241,15 +258,23 @@ export async function mixMasterMeasured(
     reference?: Brief['reference'];
     tasteFx?: { reverb?: number; delay?: number };
     signature?: SignatureProfile;
+    /** production fraîche : purge pistes mortes/doublons avant mesure */
+    pruneDelivery?: boolean;
   } = {},
 ): Promise<{ project: Project; mixLines: string[]; masterLines: string[]; lufs?: number; target?: number }> {
   const rack: EffectsRackState = ctx.effectsRack ?? defaultEffectsRackState();
-  let p = ruleMix(project, genre);
+  const delivered = opts.pruneDelivery ? pruneForDelivery(project, ctx) : project;
+  let p = ruleMix(delivered, genre);
   const rackResult = applyAutoEffectsRack(p, rack);
   p = rackResult.project;
   if (rackResult.mode === 'auto') {
     ctx.log('mix', 'done',
-      `Effets auto des agents (${rackResult.applied} réglage(s) + retours${rackResult.skipped ? `, ${rackResult.skipped} ignoré(s) par verrou` : ''}), avant mix/mastering mesurés. Tes verrous manuels restent intacts.`,
+      // Préfixe canonique « Effets réglés automatiquement » : c'est celui
+      // que lisent la checklist AgentsView et l'e2e cœur. L'ancienne
+      // formulation « Effets auto des agents » (vague 2) rendait l'étape
+      // invisible après génération — run #23, effectsLogged faux alors
+      // que le rack était bien appliqué et journalisé.
+      `Effets réglés automatiquement par les agents (${rackResult.applied} réglage(s) piste(s) + retours reverb/delay${rackResult.skipped ? `, ${rackResult.skipped} ignoré(s) par verrou/bypass` : ''}), avant mix/mastering mesurés. Touche-les en manuel dans Mix quand tu veux : tes verrous ne seront jamais écrasés.`,
       rackResult.explanations.join('\n'));
   } else {
     ctx.log('mix', 'info',
@@ -586,7 +611,7 @@ export async function produceBeat(rawBrief: Brief, ctx: AgentContext): Promise<P
       }
     } catch (e) {
       if ((e as Error).name === 'AbortError') throw e;
-      log('digger', 'warn', `Le disque n’a pas pu être pressé (${(e as Error).message}). On continue sans sample.`);
+      log('digger', 'warn', `Le disque n’a pas pu être pressé (${errorFr(e)}). On continue sans sample.`);
     }
   }
   if (!digStyle) {
@@ -839,8 +864,15 @@ export async function produceBeat(rawBrief: Brief, ctx: AgentContext): Promise<P
         // un candidat globalement fort mais harmonie 78 gagner la prise
         // (reggaeton seed 1040, fusion inf5) ; pente 0,6 = veto réel.
         let p = harmonie < 50 ? 12 : Math.max(0, 85 - harmonie) * 0.6;
-        if ((review.scores.arrangement ?? 100) < 35) p += 8;
-        if ((review.scores.groove ?? 100) < 35) p += 6;
+        // Plancher qualité tournoi (parité app, audit 2026-12-18) :
+        // groove 54 / arrangement 55 / basse 66 livrés sans
+        // réparation — les seuils durs 35 ne voyaient rien. Pente
+        // bornée sous 70 sur les trois critères mesurés aux notes :
+        // un candidat faible là ne gagne plus contre un global fort.
+        for (const criterion of ['groove', 'arrangement', 'basse'] as const) {
+          const score = review.scores[criterion];
+          if (score !== undefined && score < 70) p += (70 - score) * 0.35;
+        }
         // Pénalité jouet renforcée (audit v3) : un arpège/doublure en
         // cloches/célesta/boîte à musique au-dessus du plafond mélodique
         // coûte cher au tournoi — il ne doit plus gagner une prise.
@@ -919,23 +951,24 @@ export async function produceBeat(rawBrief: Brief, ctx: AgentContext): Promise<P
     }
   }
 
-  // 4. mix and master : rack auto AVANT mix/master mesurés (vague 2)
-  log('mix', 'start', ctx.render ? 'J’écoute chaque piste et je règle les niveaux…' : 'Je règle le mix selon le style…');
-  const finished = await mixMasterMeasured(project, genre, ctx, {
-    patternId: composed.patterns[0].id,
-    reference: brief.reference,
-    tasteFx: brief.taste?.fx,
-    signature: brief.signature ?? ctx.signature,
-  });
-  project = finished.project;
-  log('mix', 'done', `Mix réglé (${project.tracks.length} pistes)${applied ? ` selon la grammaire ${applied.subgenre.label} (reverb ${genre.mix.reverbSize.toFixed(1)}, delay ${genre.mix.delaySteps} pas, cible ${genre.mix.lufs.toFixed(1)} LUFS)` : ''}.`, finished.mixLines.join('\n'));
-  log('master', 'done', finished.lufs !== undefined ? `Volume final ${finished.lufs.toFixed(1)} LUFS (cible ${(finished.target ?? genre.mix.lufs).toFixed(1)}).` : 'Chaîne master réglée.', finished.masterLines.join('\n'));
-  await yieldAndCheckAborted(ctx.signal);
-
-  // 5. the listening session, with a bounded adverse veto: hard measured
-  // motifs only, at most one retake, the better take wins, Lorenzo can
-  // always keep either. Never an infinite critique loop, never taste.
+  // 4. Écoute critique + veto borné AVANT mix/master (inf14 vitesse) :
+  // la review ne lit que les notes (rôles, patterns, accords, pocket),
+  // jamais le mixer/master — avant, la première prise était mixée et
+  // masterisée en entier (14-29 rendus de mesure) puis jetée quand la
+  // relance veto gagnait, et la relance héritait des corrections
+  // mesurées sur les notes de la première prise (lowCut/highCut/
+  // transient conservés par ruleMix). Maintenant : purge livraison
+  // (même projet que celui mesuré ensuite), review, relance notes si
+  // veto, et UN seul mix/master mesuré — celui de la prise gagnante,
+  // mesurée sur ses propres notes. Motifs durs seulement, une relance
+  // max, la meilleure gagne, Lorenzo peut toujours garder l'autre.
+  project = pruneForDelivery(project, ctx);
+  let mixPatternId = composed.patterns[0].id;
   let review = reviewProject(project, { lockExpected, expectedPocket: pocketExpected(dir.feel, worldBp?.rhythm.humanizeMs) });
+  // Repli fiabilité : si le mix/master de la relance retenue échoue
+  // (rendu), on masterise la première prise au lieu de perdre le beat
+  // — l'ancien ordre la gardait déjà masterisée.
+  let vetoFallback: { project: Project; mixPatternId: string; review: typeof review; worldSeed: string } | null = null;
   const veto = critiqueVeto(review.scores, { lockExpected });
   // Verdict veto persisté dans crew (voir CrewMeta.veto) : mis à jour selon
   // l'issue de la relance, jamais seulement journalisé.
@@ -956,13 +989,7 @@ export async function produceBeat(rawBrief: Brief, ctx: AgentContext): Promise<P
       }
       retry = applyPerformance(retry, new Rng((seed ^ 0x77c1) >>> 0), { energy }).project;
       retry = applyRegisterCap(retry, genre.id, mood).project;
-      const retryFinished = await mixMasterMeasured(retry, genre, ctx, {
-        patternId: retry.patterns[0].id,
-        reference: brief.reference,
-        tasteFx: brief.taste?.fx,
-        signature: brief.signature ?? ctx.signature,
-      });
-      retry = retryFinished.project;
+      retry = pruneForDelivery(retry, ctx);
       const retryReview = reviewProject(retry, { lockExpected, expectedPocket: pocketExpected(dir.feel, worldBp?.rhythm.humanizeMs) });
       const mean = (scores: Record<string, number>) => {
         const values = Object.values(scores);
@@ -970,7 +997,9 @@ export async function produceBeat(rawBrief: Brief, ctx: AgentContext): Promise<P
       };
       const retryVeto = critiqueVeto(retryReview.scores, { lockExpected });
       if (!retryVeto.active || mean(retryReview.scores) > mean(review.scores)) {
+        vetoFallback = { project, mixPatternId, review, worldSeed };
         project = retry;
+        mixPatternId = retry.patterns[0].id;
         review = retryReview;
         if (worldBp) worldSeed = `produceBeat|${seed}|veto1`;
         vetoVerdict = {
@@ -993,9 +1022,41 @@ export async function produceBeat(rawBrief: Brief, ctx: AgentContext): Promise<P
         ...vetoVerdict, outcome: 'retry-failed',
         initialReasons: veto.reasons, scores: review.scores, at: Date.now(),
       };
-      log('critic', 'warn', `Relance veto impossible (${(e as Error).message}) ; je garde la première prise. Veto : ${veto.reasons.join(' ; ')}.`);
+      log('critic', 'warn', `Relance veto impossible (${errorFr(e)}) ; je garde la première prise. Veto : ${veto.reasons.join(' ; ')}.`);
     }
   }
+  // 5. mix and master de la prise gagnante : rack auto AVANT
+  // mix/master mesurés (vague 2), un seul passage mesuré (inf14).
+  log('mix', 'start', ctx.render ? 'J’écoute chaque piste et je règle les niveaux…' : 'Je règle le mix selon le style…');
+  const runMixMaster = () => mixMasterMeasured(project, genre, ctx, {
+    pruneDelivery: true,
+    patternId: mixPatternId,
+    reference: brief.reference,
+    tasteFx: brief.taste?.fx,
+    signature: brief.signature ?? ctx.signature,
+  });
+  let finished: Awaited<ReturnType<typeof mixMasterMeasured>>;
+  try {
+    finished = await runMixMaster();
+  } catch (e) {
+    if ((e as Error).name === 'AbortError' || !vetoFallback) throw e;
+    log('critic', 'warn', `Relance veto impossible (${errorFr(e)}) ; je garde la première prise. Veto : ${veto.reasons.join(' ; ')}.`);
+    project = vetoFallback.project;
+    mixPatternId = vetoFallback.mixPatternId;
+    review = vetoFallback.review;
+    worldSeed = vetoFallback.worldSeed;
+    vetoVerdict = {
+      active: veto.active, reasons: veto.reasons, maxIterations: 1,
+      overridableBy: 'user', outcome: 'retry-failed',
+      initialReasons: veto.reasons, scores: review.scores, at: Date.now(),
+    };
+    finished = await runMixMaster();
+  }
+  project = finished.project;
+  log('mix', 'done', `Mix réglé (${project.tracks.length} pistes)${applied ? ` selon la grammaire ${applied.subgenre.label} (reverb ${genre.mix.reverbSize.toFixed(1)}, delay ${genre.mix.delaySteps} pas, cible ${genre.mix.lufs.toFixed(1)} LUFS)` : ''}.`, finished.mixLines.join('\n'));
+  log('master', 'done', finished.lufs !== undefined ? `Volume final ${finished.lufs.toFixed(1)} LUFS (cible ${(finished.target ?? genre.mix.lufs).toFixed(1)}).` : 'Chaîne master réglée.', finished.masterLines.join('\n'));
+  await yieldAndCheckAborted(ctx.signal);
+
   // Évidence complète une fois la prise finale mesurée : QC = review Critik
   // sur les notes réelles, similarité = accords du candidat comparés aux
   // accords mesurés du morceau de référence (si fourni). Le même seed est
@@ -1628,7 +1689,7 @@ async function reviseBeatInner(project: Project, instruction: string, ctx: Agent
       log('critic', 'warn', `Relance écartée (pas meilleure : ${scoreLine(retryReview.scores)}) ; je garde la première retouche, veto résiduel : ${afterVeto.reasons.join(' ; ')}. À toi de trancher (undo possible).`, afterReview.lines.join('\n'));
     } catch (e) {
       if ((e as Error).name === 'AbortError') throw e;
-      log('critic', 'warn', `Relance impossible (${(e as Error).message}) ; je garde la première retouche. Veto : ${afterVeto.reasons.join(' ; ')}.`);
+      log('critic', 'warn', `Relance impossible (${errorFr(e)}) ; je garde la première retouche. Veto : ${afterVeto.reasons.join(' ; ')}.`);
     }
   } else if (mean(beforeReview.scores) - mean(afterReview.scores) >= 10) {
     // Pas de motif dur, mais une dégradation mesurée nette : Critik le dit,
