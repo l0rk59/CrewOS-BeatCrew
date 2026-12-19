@@ -43,6 +43,22 @@
 
         </activity>
 
+        <!-- Service de premier plan des téléchargements packs/modèles
+             (lot dlfg) : type dataSync = transfert de données
+             (téléchargement), doc Android des types de FGS. Démarré
+             uniquement app au premier plan quand la file démarre,
+             arrêté en pause/attente réseau/fin. exported=false :
+             seules ses actions de notification (PendingIntent de
+             l'app) et le pont Capacitor peuvent le piloter.
+             Lot inf15 : watchdog anti-gel natif (notification
+             honnête si aucune progression depuis 10 min), progression
+             monotone, pause notification non annulable par un update
+             tardif — aucune permission ni type nouveau. -->
+        <service
+            android:name=".DownloadForegroundService"
+            android:exported="false"
+            android:foregroundServiceType="dataSync" />
+
         <provider
             android:name="androidx.core.content.FileProvider"
             android:authorities="${applicationId}.fileprovider"
@@ -68,6 +84,20 @@
          le pont mDNS existera). Cleartext non activé globalement :
          ws:// LAN peut être bloqué par Android/WebView, wss:// ou pont
          natif requis pour la confidentialité. -->
+    <!-- Téléchargements arrière-plan profond (lot dlfg) :
+         FOREGROUND_SERVICE (Android 9+) + permission de type
+         dataSync (Android 14+, targetSdk 37 : obligatoire sinon
+         SecurityException à startForeground) + WAKE_LOCK pour le
+         verrou CPU partiel renouvelé pendant le transfert : trois
+         permissions normales, accordées à l'installation.
+         POST_NOTIFICATIONS est runtime (Android 13+) : demandée une
+         fois au premier téléchargement, refus = service actif mais
+         notification seulement dans le gestionnaire des tâches,
+         dit honnêtement dans l'app. -->
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_DATA_SYNC" />
+    <uses-permission android:name="android.permission.WAKE_LOCK" />
+    <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
     <uses-permission android:name="android.permission.INTERNET" />
     <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
     <uses-permission android:name="android.permission.CHANGE_WIFI_MULTICAST_STATE" />
