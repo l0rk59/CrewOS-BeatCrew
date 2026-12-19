@@ -42,8 +42,12 @@ const cloneNotes = (notes: Record<string, Note[]>): Record<string, Note[]> =>
  * the final return: counter delayed to the second half, melody a touch
  * stronger. Drums and bass are never touched here (groove identity, and
  * other agents own them). Deterministic: occurrence count only, no rng.
+ * The delivered sections are the form's sections, one label each: a
+ * section longer than its pattern keeps its name, bars and fx, and its
+ * evolved reprises are concatenated into a full-length pattern instead
+ * of leaking as twin sections (Intro/Drop/Outro ×2, audit 2026-12-18).
  * Returns the patterns to add and a map cloneId -> source pattern id (so
- * the caller can copy the chord map).
+ * the caller can copy/tile the chord map).
  */
 export function evolveRepeats(
   patterns: Pattern[],
@@ -107,36 +111,92 @@ export function evolveRepeats(
     if (occurrence >= 3 && layers.melody && notes[layers.melody]) {
       notes[layers.melody] = notes[layers.melody].map((n) => ({ ...n, vel: Math.round(Math.min(1, n.vel * 1.08) * 100) / 100 }));
     }
-    const clone: Pattern = {
+    return {
       ...src,
       id: `${src.id}~v${occurrence}`,
       name: `${src.name} ′`,
       notes,
       automation: src.automation ? JSON.parse(JSON.stringify(src.automation)) : undefined,
     };
-    added.push(clone);
-    clones.set(clone.id, src.id);
-    return clone;
+  };
+  // Une section plus longue que son pattern (Intro club 16 mesures sur
+  // un pattern de 8) est UNE section : ses reprises évoluées vivent
+  // dans un pattern pleine longueur concaténé, pas dans des sections
+  // jumelles livrées (audit 2026-12-18 : Intro/Drop/Outro ×2 affichés,
+  // plan annoncé Intro (16) ≠ sections Intro (8) → Intro (8)). Notes
+  // hors pattern écartées et tenues bornées à leur reprise : ce qui
+  // sonnait ne change pas, seule la structure livrée dit vrai.
+  const mergeChunks = (src: Pattern, parts: Pattern[], firstOccurrence: number): Pattern => {
+    const notes: Record<string, Note[]> = {};
+    const automation: NonNullable<Pattern['automation']> = {};
+    parts.forEach((part, k) => {
+      const shift = k * src.length;
+      for (const [id, ns] of Object.entries(part.notes)) {
+        const kept = ns
+          .filter((n) => n.step >= 0 && n.step < src.length)
+          .map((n) => ({ ...n, step: n.step + shift, len: Math.min(n.len, src.length - n.step) }));
+        notes[id] = [...(notes[id] ?? []), ...kept].sort((a, b) => a.step - b.step);
+      }
+      for (const [id, lanes] of Object.entries(part.automation ?? {})) {
+        for (const lane of lanes) {
+          const existing = (automation[id] ??= []).find((l) => l.param === lane.param);
+          const points = lane.points.map((pt) => ({ ...pt, step: pt.step + shift }));
+          if (existing) existing.points.push(...points);
+          else automation[id].push({ param: lane.param, points });
+        }
+      }
+    });
+    for (const lanes of Object.values(automation)) {
+      for (const lane of lanes) lane.points.sort((a, b) => a.step - b.step);
+    }
+    return {
+      ...src,
+      id: `${src.id}~m${firstOccurrence}`,
+      length: src.length * parts.length,
+      notes,
+      automation: Object.keys(automation).length ? automation : undefined,
+    };
   };
   for (const sec of sections) {
     const src = byId.get(sec.patternId);
     const patBars = src ? Math.max(1, Math.round(src.length / 16)) : sec.bars;
     const chunks = src && sec.bars > patBars && sec.bars % patBars === 0 ? sec.bars / patBars : 1;
+    const parts: Pattern[] = [];
+    let firstOccurrence = 0;
     for (let k = 0; k < chunks; k++) {
       const occurrence = (heard.get(sec.patternId) ?? 0) + 1;
       heard.set(sec.patternId, occurrence);
+      if (k === 0) firstOccurrence = occurrence;
       const useClone = occurrence >= 2 && src && src.length >= 64;
-      const patternId = useClone ? strip(src, occurrence).id : sec.patternId;
-      const fx = { ...sec.fx };
-      if (chunks > 1) {
-        // impact/swell open the section, riser/silence/fade close it
-        if (k > 0) { delete fx.impact; delete fx.swell; delete fx.filterSweep; }
-        if (k < chunks - 1) { delete fx.riser; delete fx.dropLastBeat; delete fx.fadeOut; }
-      }
-      const s = newSection(sec.name, patternId, chunks > 1 ? patBars : sec.bars, [...sec.muted]);
-      s.fx = fx;
-      out.push(s);
+      parts.push(useClone ? strip(src!, occurrence) : src!);
     }
+    let patternId = sec.patternId;
+    if (chunks > 1 && src) {
+      const merged = mergeChunks(src, parts, firstOccurrence);
+      added.push(merged);
+      clones.set(merged.id, src.id);
+      patternId = merged.id;
+    } else if (parts[0] && parts[0].id !== sec.patternId) {
+      added.push(parts[0]);
+      clones.set(parts[0].id, sec.patternId);
+      patternId = parts[0].id;
+    }
+    const s = newSection(sec.name, patternId, sec.bars, [...sec.muted]);
+    s.fx = { ...sec.fx };
+    out.push(s);
   }
-  return { patterns: [...patterns, ...added], sections: out, clones };
+  // Patterns livrés = patterns joués par les sections : l'original 8
+  // mesures d'une section fusionnée 16 ne reste pas en doublon
+  // orphelin dans la liste des patterns (Intro 8 + Intro 16) ; le
+  // pattern fusionné prend sa place, l'ordre livré ne bouge pas.
+  const played = new Set(out.map((s) => s.patternId));
+  const substituted = new Set<string>();
+  const delivered: Pattern[] = [];
+  for (const p of patterns) {
+    if (played.has(p.id)) { delivered.push(p); continue; }
+    const merged = added.find((a) => clones.get(a.id) === p.id && !substituted.has(a.id));
+    if (merged) { substituted.add(merged.id); delivered.push(merged); }
+  }
+  for (const a of added) if (!substituted.has(a.id) && played.has(a.id)) delivered.push(a);
+  return { patterns: delivered, sections: out, clones };
 }

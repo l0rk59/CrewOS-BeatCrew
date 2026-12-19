@@ -127,10 +127,10 @@ function hipHopSong(): SectionTemplate[] {
     SE('Intro', 8, 'A', D.drumsBass, { fx: { filterSweep: true, riser: true, dropLastBeat: true } }),
     SE('Refrain', 16, 'A', [], { fx: { impact: true } }),
     SE('Couplet 1', 16, 'B', ['counter'], { fx: { dropLastBeat: true } }),
-    SE('Refrain', 16, 'A', [], { fx: { impact: true } }),
+    SE('Refrain 2', 16, 'A', [], { fx: { impact: true } }),
     SE('Couplet 2', 16, 'B', ['counter'], { fx: {} }),
     SE('Pont', 8, 'B', ['kick', 'snare', 'clap', 'openhat', 'bass'], { fx: { riser: true, dropLastBeat: true } }),
-    SE('Refrain', 16, 'A', [], { fx: { impact: true } }),
+    SE('Refrain final', 16, 'A', [], { fx: { impact: true } }),
     SE('Outro', 8, 'A', D.drumsBass, { fx: {} }),
   ];
 }
@@ -152,9 +152,9 @@ function sampleSong(): SectionTemplate[] {
     SE('Couplet 1', 16, 'B', ['counter'], { fx: { impact: true } }),
     SE('Refrain', 8, 'A', [], { fx: {} }),
     SE('Couplet 2', 16, 'B', ['counter'], { fx: {} }),
-    SE('Refrain', 8, 'A', [], { fx: {} }),
+    SE('Refrain 2', 8, 'A', [], { fx: {} }),
     SE('Pont', 4, 'A', ['kick', 'snare', 'clap', 'bass'], { fx: { dropLastBeat: true } }),
-    SE('Refrain', 8, 'A', [], { fx: {} }),
+    SE('Refrain final', 8, 'A', [], { fx: {} }),
     SE('Outro', 4, 'A', D.drumsBass, { fx: {} }),
   ];
 }
@@ -165,9 +165,9 @@ function popSong(): SectionTemplate[] {
     SE('Couplet 1', 16, 'B', ['counter'], { fx: {} }),
     SE('Refrain', 16, 'A', [], { fx: { impact: true } }),
     SE('Couplet 2', 16, 'B', ['counter'], { fx: { dropLastBeat: true } }),
-    SE('Refrain', 16, 'A', [], { fx: { impact: true } }),
+    SE('Refrain 2', 16, 'A', [], { fx: { impact: true } }),
     SE('Pont', 8, 'B', ['kick', 'snare', 'bass'], { fx: { riser: true, dropLastBeat: true } }),
-    SE('Refrain', 16, 'A', [], { fx: { impact: true } }),
+    SE('Refrain final', 16, 'A', [], { fx: { impact: true } }),
     SE('Outro', 8, 'B', ['melody', 'bass'], { fx: {} }),
   ];
 }

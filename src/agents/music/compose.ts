@@ -487,7 +487,19 @@ export function composeSong(input: ComposeInput): ComposeResult {
     ambience: tracks.ambience?.track.id,
     chords: tracks.chords?.track.id,
   });
-  for (const [cloneId, srcId] of evolved.clones) chordsMap[cloneId] = chordsMap[srcId];
+  for (const [cloneId, srcId] of evolved.clones) {
+    const srcChords = chordsMap[srcId] ?? [];
+    const clone = evolved.patterns.find((p) => p.id === cloneId);
+    const span = srcChords.reduce((a, c) => Math.max(a, c.bar + c.bars), 0);
+    const cloneBars = clone ? Math.max(1, Math.round(clone.length / 16)) : span;
+    // Pattern pleine longueur d'une section longue (Intro 16 sur
+    // pattern 8) : la grille se tuile, sinon la seconde moitié serait
+    // jugée sur le dernier accord de la première.
+    chordsMap[cloneId] = span > 0 && cloneBars > span && cloneBars % span === 0
+      ? Array.from({ length: cloneBars / span }, (_, k) =>
+          srcChords.map((c) => ({ ...c, bar: c.bar + k * span }))).flat()
+      : srcChords;
+  }
   if (evolved.clones.size) {
     log('arranger', 'info', `Répétitions variées : ${evolved.clones.size} reprise(s) ré-entrent dépouillées (accords/couches différés) au lieu de boucler à l’identique.`);
   }
