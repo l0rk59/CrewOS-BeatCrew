@@ -31,6 +31,7 @@ import type { AudioData, Project } from '../core/types';
 import { brainNoteBlindChoice, loadTaste, saveTaste } from './session';
 import { BLIND_AXIS_HISTORY_KEY } from '../integration/taste-keys';
 import { useStore } from './store';
+import { clamp, errorFr } from '../core/util'; // clamp unique (lot inf12, factorisation bundle)
 
 interface SeriesRuntime {
   state: BlindSeriesState;
@@ -198,7 +199,7 @@ async function prepareRound(): Promise<boolean> {
     const played = runtime.state.played;
     const champion = runtime.champion;
     saveAxisHistory(runtime.state, runtime.axisHistorySaved);
-    st.toast(`Série A/B interrompue au round ${round} : ${e instanceof Error ? e.message : String(e)}`, 'error');
+    st.toast(`Série A/B interrompue au round ${round} : ${errorFr(e)}`, 'error');
     if (played > 0) {
       // Ne pas perdre la championne gagnée à l'oreille parce que le
       // challenger suivant a échoué à se fabriquer.
@@ -256,7 +257,7 @@ export async function playSeriesSide(index: 0 | 1): Promise<void> {
       });
       const { rms, peak } = levelOf(audio);
       const target = Math.pow(10, -18 / 20);
-      let gain = rms > 0 ? Math.max(0.25, Math.min(4, target / rms)) : 1;
+      let gain = rms > 0 ? clamp(target / rms, 0.25, 4) : 1;
       if (peak * gain > 0.89) gain = 0.89 / Math.max(peak, 1e-6);
       runtime.audio[index] = gain === 1 ? audio
         : { sampleRate: audio.sampleRate, channels: audio.channels.map((ch) => Float32Array.from(ch, (x) => x * gain)) };
@@ -265,7 +266,7 @@ export async function playSeriesSide(index: 0 | 1): Promise<void> {
     await engine.previewAudio(runtime.audio[index]!);
     runtime.playing = index;
   } catch (e) {
-    st.toast(`Écoute du round impossible : ${e instanceof Error ? e.message : String(e)}`, 'error');
+    st.toast(`Écoute du round impossible : ${errorFr(e)}`, 'error');
   } finally {
     st.setBusy(false);
   }

@@ -92,16 +92,47 @@ describe('mises à jour : API GitHub (CI #18, CORS)', () => {
     ],
   };
 
-  it('URL par défaut = API GitHub (CORS), jamais le download sans CORS', () => {
+  it('URL par défaut = LISTE API GitHub (CORS), jamais /latest ni le download sans CORS', () => {
+    // Run #23 : …/releases/latest répond 404 sans release publiée et
+    // Chromium logue l'erreur console au boot malgré la gestion du 404.
+    // La liste répond 200 [] : l'URL par défaut ne doit jamais revenir
+    // à /latest.
     expect(DEFAULT_UPDATE_MANIFEST_URL).toContain('api.github.com');
+    expect(DEFAULT_UPDATE_MANIFEST_URL).toContain('/releases?per_page=');
+    expect(DEFAULT_UPDATE_MANIFEST_URL).not.toContain('/latest');
     expect(DEFAULT_UPDATE_MANIFEST_URL).not.toContain('/download/');
   });
 
   it('manifeste reconstruit : digest officiel, asset sans digest ignoré', () => {
     const m = manifestFromGitHubRelease(JSON.stringify(release));
-    expect(m.version).toBe('1.1.0');
-    expect(m.artifacts.windows?.sha256).toBe('a'.repeat(64));
-    expect(m.artifacts.android).toBeUndefined();
+    expect(m?.version).toBe('1.1.0');
+    expect(m?.artifacts.windows?.sha256).toBe('a'.repeat(64));
+    expect(m?.artifacts.android).toBeUndefined();
+  });
+
+  it('liste vide [] → aucune release (null, statut no-release, pas une erreur)', async () => {
+    expect(manifestFromGitHubRelease('[]')).toBeNull();
+    const check = await checkForUpdate({
+      currentVersion: '1.0.0', platform: 'windows', fetchFn: fetchOf(200, '[]'),
+    });
+    expect(check.status).toBe('no-release');
+    expect(check.message).toContain('Aucune release publiée');
+  });
+
+  it('liste : draft et prerelease ignorées, première stable retenue', async () => {
+    const draft = { ...release, tag_name: 'v9.9.9', draft: true, prerelease: false };
+    const pre = { ...release, tag_name: 'v8.8.8', draft: false, prerelease: true };
+    const stable = { ...release, draft: false, prerelease: false };
+    const m = manifestFromGitHubRelease(JSON.stringify([draft, pre, stable]));
+    expect(m?.version).toBe('1.1.0');
+    // Que des prereleases : aucune release stable à proposer.
+    expect(manifestFromGitHubRelease(JSON.stringify([pre]))).toBeNull();
+    const check = await checkForUpdate({
+      currentVersion: '1.0.0', platform: 'windows',
+      fetchFn: fetchOf(200, JSON.stringify([pre, stable])),
+    });
+    expect(check.status).toBe('update-available');
+    expect(check.manifest?.version).toBe('1.1.0');
   });
 
   it('vérification complète via la réponse API', async () => {

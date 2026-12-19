@@ -16,6 +16,8 @@ import {
 } from '../release/album-bundle';
 import { critiqueAlbum, transitionPlan } from '../agents/album-extensions';
 import { db } from './db';
+import { exportGenreLabel } from './files';
+import { resolveArtistName } from './settings';
 
 export interface AlbumExportResult {
   where: string | null;
@@ -63,7 +65,7 @@ export async function exportAlbumZip(
     const project = normalizeProject(stored);
     const album = project.crew?.album;
     if (!albumTitle) albumTitle = album?.title ?? project.name;
-    genre ??= project.genre;
+    genre ??= exportGenreLabel(project);
     mood ??= project.mood;
     opts.onProgress?.(i, ids.length, `Rendu du titre ${i + 1}/${ids.length} : ${project.name}…`);
     const { store, missing } = await sampleStoreFor(project);
@@ -77,7 +79,7 @@ export async function exportAlbumZip(
       interlude: album?.interlude,
       bpm: project.bpm,
       keyLabel: keyLabel(project.key),
-      genre: project.genre,
+      genre: exportGenreLabel(project),
       audio: embedWatermark(audio),
       ...(missing.length ? { missingSamples: missing } : {}),
     });
@@ -102,7 +104,7 @@ export async function exportAlbumZip(
   }
   opts.onProgress?.(ids.length, ids.length, 'Assemblage du ZIP d’album (pochette, tracklist, manifeste)…');
   const bundle = buildAlbumBundle({
-    albumTitle: albumTitle || 'Album', artist: 'Lorenzo', genre, mood, tracks: rendered,
+    albumTitle: albumTitle || 'Album', artist: resolveArtistName(), genre, mood, tracks: rendered,
   });
   const where = await saveFile(
     `${safeAlbumName(albumTitle || 'Album')} (album complet).zip`, bundle.zip, 'application/zip',

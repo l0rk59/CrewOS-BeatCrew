@@ -11,6 +11,7 @@
 // n'invente pas de mise à jour. Aucune dépendance ajoutée (pas
 // d'electron-updater : le lockfile CI reste intact).
 import { sha256Hex } from '../sync/engine';
+import { errorFr } from '../core/util';
 
 export type UpdatePlatform = 'windows' | 'android' | 'linux' | 'mac';
 
@@ -29,16 +30,21 @@ export interface UpdateManifest {
   artifacts: Partial<Record<UpdatePlatform, UpdateArtifact>>;
 }
 
-/** Dernière release GitHub du dépôt de Lorenzo, via l'API GitHub.
+/** Releases GitHub du dépôt de Lorenzo, via l'API GitHub.
  *  CI #18 : l'URL …/releases/latest/download/latest.json ne sert aucun
  *  en-tête CORS — le fetch navigateur échouait en erreur console
  *  (net::ERR_FAILED) à chaque démarrage, bloquant l'e2e. api.github.com
  *  sert Access-Control-Allow-Origin: * et expose pour chaque asset sa
  *  taille et son digest SHA-256 : le manifeste est reconstruit depuis
  *  l'API, sans fetch cross-origin voué à échouer. Un manifeste
- *  latest.json direct reste accepté (URL personnalisée avec CORS). */
+ *  latest.json direct reste accepté (URL personnalisée avec CORS).
+ *  Run #23 : …/releases/latest répond 404 tant qu'aucune release n'est
+ *  publiée, et Chromium logue « Failed to load resource » même quand le
+ *  code gère le 404 — erreur console au boot, e2e rouge. La LISTE des
+ *  releases répond 200 [] dans ce cas : zéro erreur console, et le
+ *  « aucune release » vient du tableau vide, pas d'un échec HTTP. */
 export const DEFAULT_UPDATE_MANIFEST_URL =
-  'https://api.github.com/repos/l0rk59/CrewOS-BeatCrew/releases/latest';
+  'https://api.github.com/repos/l0rk59/CrewOS-BeatCrew/releases?per_page=10';
 
 const ASSET_PLATFORM: [RegExp, UpdatePlatform][] = [
   [/\.apk$/i, 'android'],
@@ -47,12 +53,23 @@ const ASSET_PLATFORM: [RegExp, UpdatePlatform][] = [
   [/\.dmg$/i, 'mac'],
 ];
 
-/** Manifeste reconstruit depuis la réponse API « latest release ».
+/** Manifeste reconstruit depuis la réponse API GitHub : liste des
+ *  releases (défaut) ou release unique (URL personnalisée …/latest).
+ *  Liste : première release ni draft ni prerelease ; liste vide ou sans
+ *  release stable → null (« aucune release publiée », pas une erreur).
  *  SHA-256 = digest officiel de l'asset ; sans digest, l'asset est
  *  ignoré (jamais d'installation non vérifiable). */
-export function manifestFromGitHubRelease(text: string): UpdateManifest {
+export function manifestFromGitHubRelease(text: string): UpdateManifest | null {
   let doc: unknown;
   try { doc = JSON.parse(text); } catch { throw new Error('Réponse GitHub illisible (JSON corrompu).'); }
+  if (Array.isArray(doc)) {
+    const stable = doc.find((r) => {
+      const rel = r as { draft?: unknown; prerelease?: unknown } | null;
+      return rel !== null && typeof rel === 'object' && rel.draft !== true && rel.prerelease !== true;
+    });
+    if (stable === undefined) return null;
+    doc = stable;
+  }
   const rel = doc as { tag_name?: unknown; body?: unknown; published_at?: unknown; assets?: unknown };
   const version = typeof rel?.tag_name === 'string' ? rel.tag_name.replace(/^v/, '') : '';
   if (!/^\d+\.\d+\.\d+/.test(version) || !Array.isArray(rel.assets)) {
@@ -182,10 +199,18 @@ export async function checkForUpdate(opts: {
     if (!res.ok) throw new Error(`HTTP ${res.status}`);
     const text = await res.text();
     // Manifeste latest.json direct, sinon réponse API GitHub (défaut).
-    let manifest: UpdateManifest;
+    let manifest: UpdateManifest | null;
     try { manifest = parseUpdateManifest(text); }
     catch { manifest = manifestFromGitHubRelease(text); }
     markChecked();
+    if (manifest === null) {
+      // Liste GitHub vide / sans release stable : même état honnête que
+      // le 404 d'une URL personnalisée, sans erreur console au boot.
+      return {
+        status: 'no-release', currentVersion: opts.currentVersion,
+        message: 'Aucune release publiée avec manifeste pour l’instant : rien à mettre à jour (la publication signée reste à faire, voir docs/PUBLICATION.md).',
+      };
+    }
     if (compareVersions(manifest.version, opts.currentVersion) <= 0) {
       return {
         status: 'up-to-date', currentVersion: opts.currentVersion, manifest,
@@ -207,7 +232,7 @@ export async function checkForUpdate(opts: {
     markChecked();
     return {
       status: 'error', currentVersion: opts.currentVersion,
-      message: `Vérification de mise à jour impossible (${e instanceof Error ? e.message : String(e)}) : l’app continue normalement.`,
+      message: `Vérification de mise à jour impossible (${errorFr(e)}) : l’app continue normalement.`,
     };
   }
 }
