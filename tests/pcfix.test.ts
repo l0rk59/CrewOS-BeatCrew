@@ -23,7 +23,7 @@ describe('étape honnête pendant la finalisation (100 % téléchargé ≠ fini)
   it('installation/calibration dites, pas « téléchargement »', () => {
     expect(describeAutoStep({ phase: 'telechargement' }).step).toBe('Téléchargement');
     expect(describeAutoStep({ phase: 'extraction', filesDone: 120, filesTotal: 700 }).step)
-      .toContain('Installation');
+      .toContain('Décompression');
     expect(describeAutoStep({ phase: 'extraction', filesDone: 120, filesTotal: 700 }).detail)
       .toContain('120/700');
     expect(describeAutoStep({ phase: 'calibration', current: 'Salamander.sfz' }).step)
