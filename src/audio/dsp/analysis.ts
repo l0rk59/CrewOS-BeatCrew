@@ -2,7 +2,6 @@
 
 import type { AudioData } from '../../core/types';
 import { KK_MAJOR, KK_MINOR, NOTE_NAMES, mod } from '../../core/theory';
-import { Biquad } from './filters';
 import { approximateTruePeakDb } from './excellence';
 
 /** Facteurs tournants FFT en cache par taille (cos/sin de -2πk/n). */
@@ -334,7 +333,17 @@ export function detectKey(audio: AudioData): KeyEstimate {
 }
 
 /** K-weighting filters of ITU-R BS.1770 for any sample rate (libebur128 design). */
-function kWeighting(sr: number): [Biquad, Biquad] {
+type BiquadCoeffs = [number, number, number, number, number];
+
+/**
+ * Coefficients K BS.1770 (shelf + passe-haut), mêmes formules que
+ * l'ancien couple de Biquad : measureLoudness les applique en ligne
+ * (inf16 vitesse : 2 appels de méthode + accès propriétés par
+ * échantillon et par canal sur chaque fenêtre mesurée, arithmétique
+ * et ordre strictement identiques, y compris la remise à zéro si
+ * l'état devient non fini).
+ */
+function kWeightingCoeffs(sr: number): [BiquadCoeffs, BiquadCoeffs] {
   let f0 = 1681.974450955533;
   const G = 3.999843853973347;
   let Q = 0.7071752369554196;
@@ -342,26 +351,61 @@ function kWeighting(sr: number): [Biquad, Biquad] {
   const Vh = Math.pow(10, G / 20);
   const Vb = Math.pow(Vh, 0.4996667741545416);
   let a0 = 1 + K / Q + K * K;
-  const shelf = new Biquad('peaking', 1000, 1, sr);
-  shelf.setCoefficients(
+  const shelf: BiquadCoeffs = [
     (Vh + (Vb * K) / Q + K * K) / a0,
     (2 * (K * K - Vh)) / a0,
     (Vh - (Vb * K) / Q + K * K) / a0,
     (2 * (K * K - 1)) / a0,
     (1 - K / Q + K * K) / a0,
-  );
+  ];
   f0 = 38.13547087602444;
   Q = 0.5003270373238773;
   K = Math.tan((Math.PI * f0) / sr);
   a0 = 1 + K / Q + K * K;
-  const hp = new Biquad('highpass', 40, 0.5, sr);
-  hp.setCoefficients(1, -2, 1, (2 * (K * K - 1)) / a0, (1 - K / Q + K * K) / a0);
+  const hp: BiquadCoeffs = [1, -2, 1, (2 * (K * K - 1)) / a0, (1 - K / Q + K * K) / a0];
   return [shelf, hp];
+}
+
+/** Crête échantillon dBFS, exactement le peakDb de measureLoudness
+ * (échantillons non finis ignorés, plancher 1e-9) sans payer la
+ * pondération K quand seule la crête est lue (gain staging, inf16). */
+export function peakDbOf(audio: AudioData): number {
+  let peak = 0;
+  for (const ch of audio.channels) {
+    for (let i = 0; i < ch.length; i++) {
+      const raw = Number.isFinite(ch[i]) ? ch[i] : 0;
+      const abs = Math.abs(raw);
+      if (abs > peak) peak = abs;
+    }
+  }
+  return 20 * Math.log10(Math.max(peak, 1e-9));
+}
+
+/** True-peak dBTP, exactement le truePeakDb de measureLoudness,
+ * sans la pondération K/blocs quand seul le TP est lu (sonde
+ * frontière livraison, inf16). */
+export function truePeakDbOf(audio: AudioData): number {
+  let peak = 0;
+  for (const ch of audio.channels) {
+    for (let i = 0; i < ch.length; i++) {
+      const raw = Number.isFinite(ch[i]) ? ch[i] : 0;
+      const abs = Math.abs(raw);
+      if (abs > peak) peak = abs;
+    }
+  }
+  const tpDb = approximateTruePeakDb(audio);
+  const tp = Number.isFinite(tpDb) ? Math.pow(10, tpDb / 20) : peak;
+  return 20 * Math.log10(Math.max(tp, 1e-9));
 }
 
 export interface LoudnessReport {
   /** integrated loudness, LUFS */
   lufs: number;
+  /** énergies K-pondérées des blocs 400 ms (hop 100 ms) : permet de
+   * pooler plusieurs fenêtres en un LUFS intégré BS.1770 unique
+   * (gating global) au lieu de moyenner des LUFS déjà gatés par
+   * fenêtre, biaisé selon la densité des sections (v17) */
+  blocks: number[];
   /** loudest 3 s window, LUFS */
   shortTermMax: number;
   /** loudness range (EBU R128 LRA), LU: how much the loudness moves over the track */
@@ -372,71 +416,165 @@ export interface LoudnessReport {
   truePeakDb: number;
 }
 
-export function measureLoudness(audio: AudioData): LoudnessReport {
+export interface LoudnessOptions {
+  /**
+   * false = ne pas calculer le true-peak FIR 4x (le poste le plus cher
+   * de la mesure) quand l'appelant ne lit que lufs/blocks/peakDb.
+   * truePeakDb vaut alors peakDb (borne inférieure, pas une mesure).
+   */
+  truePeak?: boolean;
+  /**
+   * false = ne pas calculer short-term/LRA quand l'appelant ne les lit
+   * pas. shortTermMax vaut alors lufs et lra 0 (non mesurés).
+   */
+  shortTerm?: boolean;
+}
+
+// Sommes cumulées K : un seul buffer de travail réutilisé (borné,
+// ~8 Mo max) au lieu d'un Float64Array par canal à chaque mesure —
+// les analyses sont synchrones sur le thread principal, aucun risque
+// de réentrance, et le pic mémoire d'une mesure fenêtre chute d'un
+// canal entier. Au-delà du plafond (morceau complet), allocation
+// transitoire comme avant.
+let cumScratch = new Float64Array(0);
+const CUM_SCRATCH_MAX = 1 << 20;
+
+export function measureLoudness(audio: AudioData, opts: LoudnessOptions = {}): LoudnessReport {
   const sr = audio.sampleRate;
   const block = Math.floor(sr * 0.4);
   const step = Math.floor(sr * 0.1);
   const len = audio.channels[0]?.length ?? 0;
-  // Pondération K + sommes cumulées de carrés en une passe (avant :
-  // copie pondérée complète par canal puis seconde passe) ; la crête
+  const wantShortTerm = opts.shortTerm !== false;
+  const st = Math.floor(sr * 3);
+  const stStep = Math.floor(sr * 0.5);
+  const nBlocks = block > 0 && step > 0 && len >= block
+    ? Math.floor((len - block) / step) + 1 : 0;
+  const nShort = wantShortTerm && st > 0 && stStep > 0 && len >= st
+    ? Math.floor((len - st) / stStep) + 1 : 0;
+  const blockZ = new Float64Array(Math.max(nBlocks, len > 0 ? 1 : 0));
+  const shortZ = new Float64Array(nShort);
+  // Pondération K + sommes cumulées de carrés en une passe par canal,
+  // contributions aux blocs accumulées canal par canal (même ordre
+  // d'addition par bloc qu'avant : résultats au bit près) ; la crête
   // échantillon est relevée dans la même boucle.
   let peak = 0;
-  const cums = audio.channels.map((ch) => {
-    const [a, b] = kWeighting(sr);
-    const c = new Float64Array(ch.length + 1);
+  const [[ab0, ab1, ab2, aa1, aa2], [bb0, bb1, bb2, ba1, ba2]] = kWeightingCoeffs(sr);
+  for (const ch of audio.channels) {
+    let az1 = 0; let az2 = 0; let bz1 = 0; let bz2 = 0;
+    let c: Float64Array;
+    if (ch.length === len && len + 1 <= CUM_SCRATCH_MAX) {
+      if (cumScratch.length < len + 1) cumScratch = new Float64Array(len + 1);
+      c = cumScratch;
+    } else {
+      c = new Float64Array(Math.max(ch.length, len) + 1);
+      // canal plus court que le premier : queue NaN, comme l'accès
+      // hors limites historique (blocs NaN, exclus par le gating)
+      if (ch.length < len) c.fill(Number.NaN, ch.length + 1);
+    }
+    c[0] = 0;
     for (let i = 0; i < ch.length; i++) {
       const raw = Number.isFinite(ch[i]) ? ch[i] : 0;
       const abs = Math.abs(raw);
       if (abs > peak) peak = abs;
-      const w = b.process(a.process(raw));
+      // Biquad.process en ligne, même arithmétique (voir kWeightingCoeffs)
+      let y = ab0 * raw + az1;
+      az1 = ab1 * raw - aa1 * y + az2;
+      az2 = ab2 * raw - aa2 * y;
+      if (!Number.isFinite(y) || !Number.isFinite(az1) || !Number.isFinite(az2)) {
+        az1 = 0; az2 = 0; y = 0;
+      }
+      let w = bb0 * y + bz1;
+      bz1 = bb1 * y - ba1 * w + bz2;
+      bz2 = bb2 * y - ba2 * w;
+      if (!Number.isFinite(w) || !Number.isFinite(bz1) || !Number.isFinite(bz2)) {
+        bz1 = 0; bz2 = 0; w = 0;
+      }
       c[i + 1] = c[i] + w * w;
     }
-    return c;
-  });
-  const blocks: number[] = [];
-  for (let s = 0; s + block <= len; s += step) {
-    let z = 0;
-    for (const c of cums) z += (c[s + block] - c[s]) / block;
-    blocks.push(z);
+    if (nBlocks > 0) {
+      for (let j = 0, s = 0; j < nBlocks; j++, s += step) {
+        blockZ[j] += (c[s + block] - c[s]) / block;
+      }
+    } else if (len > 0) {
+      blockZ[0] += c[len] / len;
+    }
+    for (let j = 0, s = 0; j < nShort; j++, s += stStep) {
+      shortZ[j] += (c[s + st] - c[s]) / st;
+    }
   }
-  if (blocks.length === 0 && len > 0) {
-    let z = 0;
-    for (const c of cums) z += c[len] / len;
-    blocks.push(z);
-  }
+  const blocks = Array.from(blockZ);
   const lk = (z: number) => -0.691 + 10 * Math.log10(Math.max(z, 1e-12));
-  const abs = blocks.filter((z) => lk(z) > -70);
-  let lufs = -70;
-  if (abs.length) {
-    const meanAbs = abs.reduce((a, b) => a + b, 0) / abs.length;
-    const rel = lk(meanAbs) - 10;
-    const gated = abs.filter((z) => lk(z) > rel);
-    if (gated.length) lufs = lk(gated.reduce((a, b) => a + b, 0) / gated.length);
-  }
-  // short-term: 3 s windows
-  const st = Math.floor(sr * 3);
+  const lufs = gatedLufsFromBlocks([{ blocks, weight: 1 }]);
   let shortTermMax = -70;
-  const shortTerms: number[] = [];
-  for (let s = 0; s + st <= len; s += Math.floor(sr * 0.5)) {
-    let z = 0;
-    for (const c of cums) z += (c[s + st] - c[s]) / st;
-    shortTermMax = Math.max(shortTermMax, lk(z));
-    shortTerms.push(z);
-  }
-  if (len < st) shortTermMax = lufs;
-  // LRA: 10th to 95th percentile of the short-term loudness, gated at -70 LUFS and 20 LU under the mean
   let lra = 0;
-  const stAbs = shortTerms.filter((z) => lk(z) > -70);
-  if (stAbs.length > 1) {
-    const rel = lk(stAbs.reduce((a, b) => a + b, 0) / stAbs.length) - 20;
-    const levels = stAbs.map(lk).filter((l) => l > rel).sort((a, b) => a - b);
-    if (levels.length > 1) lra = levels[Math.round((levels.length - 1) * 0.95)] - levels[Math.round((levels.length - 1) * 0.1)];
+  if (wantShortTerm) {
+    const shortTerms = Array.from(shortZ);
+    for (const z of shortTerms) shortTermMax = Math.max(shortTermMax, lk(z));
+    if (len < st) shortTermMax = lufs;
+    // LRA: 10th to 95th percentile of the short-term loudness, gated at -70 LUFS and 20 LU under the mean
+    const stAbs = shortTerms.filter((z) => lk(z) > -70);
+    if (stAbs.length > 1) {
+      const rel = lk(stAbs.reduce((a, b) => a + b, 0) / stAbs.length) - 20;
+      const levels = stAbs.map(lk).filter((l) => l > rel).sort((a, b) => a - b);
+      if (levels.length > 1) lra = levels[Math.round((levels.length - 1) * 0.95)] - levels[Math.round((levels.length - 1) * 0.1)];
+    }
+  } else {
+    shortTermMax = lufs;
   }
-  // même true-peak polyphase FIR 4x que l'export (approximatif, étiqueté)
-  const tpDb = approximateTruePeakDb(audio);
-  const tp = Number.isFinite(tpDb) ? Math.pow(10, tpDb / 20) : peak;
   const toDb = (g: number) => 20 * Math.log10(Math.max(g, 1e-9));
-  return { lufs, shortTermMax, lra, peakDb: toDb(peak), truePeakDb: toDb(tp) };
+  // même true-peak polyphase FIR 4x que l'export (approximatif, étiqueté),
+  // seulement quand l'appelant le lit (inf14 : solos/bus/itérations
+  // drive ne lisent que LUFS ou crête échantillon)
+  let truePeakDb = toDb(peak);
+  if (opts.truePeak !== false) {
+    const tpDb = approximateTruePeakDb(audio);
+    const tp = Number.isFinite(tpDb) ? Math.pow(10, tpDb / 20) : peak;
+    truePeakDb = toDb(tp);
+  }
+  return { lufs, blocks, shortTermMax, lra, peakDb: toDb(peak), truePeakDb };
+}
+
+/**
+ * LUFS intégré BS.1770 depuis des blocs 400 ms poolés de plusieurs
+ * fenêtres, chaque fenêtre pondérée par la durée qu'elle représente
+ * (poids total de la fenêtre, réparti sur ses blocs). Le gating
+ * (absolu -70, relatif -10 LU) s'applique une seule fois, globalement,
+ * comme sur le morceau complet. Moyenner en puissance les LUFS déjà
+ * gatés par fenêtre (v16) surestime les sections éparses (leur gating
+ * interne exclut les creux) et sous-estime les sections denses hors
+ * fenêtres : écart fenêtres→morceau mesuré jusqu'à ±2-3 LU selon la
+ * graine app, première cause de la variance LUFS entre appuis.
+ * Pur, testé (v17).
+ */
+export function gatedLufsFromBlocks(
+  parts: Array<{ blocks: number[]; weight: number }>,
+): number {
+  const lk = (z: number) => -0.691 + 10 * Math.log10(Math.max(z, 1e-12));
+  let absSum = 0;
+  let absWeight = 0;
+  const kept: Array<{ z: number; w: number }> = [];
+  for (const part of parts) {
+    if (!part.blocks.length || !(part.weight > 0)) continue;
+    const w = part.weight / part.blocks.length;
+    for (const z of part.blocks) {
+      if (lk(z) > -70) {
+        kept.push({ z, w });
+        absSum += z * w;
+        absWeight += w;
+      }
+    }
+  }
+  if (!absWeight) return -70;
+  const rel = lk(absSum / absWeight) - 10;
+  let sum = 0;
+  let weight = 0;
+  for (const { z, w } of kept) {
+    if (lk(z) > rel) {
+      sum += z * w;
+      weight += w;
+    }
+  }
+  return weight ? lk(sum / weight) : -70;
 }
 
 export interface SpectralBalance {
@@ -485,29 +623,82 @@ function bandIndex(size: number, sampleRate: number, bands: Array<readonly [stri
   return idx;
 }
 
+/**
+ * Puissance spectrale d'une trame RÉELLE fenêtrée (inf15 vitesse) :
+ * les échantillons pairs/impairs sont packés en une FFT complexe de
+ * taille moitié (z[n] = x[2n] + i·x[2n+1]), puis
+ * X[k] = E[k] + W_N^k·O[k] reconstruit les bins 0..N/2-1. Même
+ * définition que la FFT pleine sur signal réel, ~2× moins de
+ * papillons — c'était le poste d'analyse dominant de chaque fenêtre
+ * de mesure (bandShares 8192, tonalBalance 2048). Écarts flottants
+ * ~1e-12 relatif (vérifiés en test contre la FFT pleine), aucune
+ * cible mesurée ne bouge. `re`/`im`/`power` = tampons de taille
+ * size/2 réutilisés par l'appelant, `window` de taille size.
+ */
+const realTwiddles = new Map<number, { cos: Float64Array; sin: Float64Array }>();
+export function realFramePower(
+  data: Float32Array, start: number, size: number, window: Float64Array,
+  re: Float64Array, im: Float64Array, power: Float64Array,
+): void {
+  const half = size / 2;
+  for (let n = 0; n < half; n++) {
+    re[n] = data[start + 2 * n] * window[2 * n];
+    im[n] = data[start + 2 * n + 1] * window[2 * n + 1];
+  }
+  fft(re, im);
+  let tw = realTwiddles.get(size);
+  if (!tw) {
+    const cos = new Float64Array(half);
+    const sin = new Float64Array(half);
+    for (let k = 0; k < half; k++) {
+      const ang = (-2 * Math.PI * k) / size;
+      cos[k] = Math.cos(ang);
+      sin[k] = Math.sin(ang);
+    }
+    tw = { cos, sin };
+    if (realTwiddles.size > 8) realTwiddles.clear();
+    realTwiddles.set(size, tw);
+  }
+  for (let k = 0; k < half; k++) {
+    const km = (half - k) % half;
+    // E = (Z[k] + conj(Z[half-k]))/2 (FFT des pairs),
+    // O = (Z[k] - conj(Z[half-k]))/(2i) (FFT des impairs)
+    const er = (re[k] + re[km]) / 2;
+    const ei = (im[k] - im[km]) / 2;
+    const or = (im[k] + im[km]) / 2;
+    const oi = -(re[k] - re[km]) / 2;
+    const xr = er + or * tw.cos[k] - oi * tw.sin[k];
+    const xi = ei + or * tw.sin[k] + oi * tw.cos[k];
+    power[k] = xr * xr + xi * xi;
+  }
+}
+
 function bandEnergies(
   data: Float32Array, size: number, hop: number, sampleRate: number,
   bands: Array<readonly [string, number, number]>,
+  wantCentroid = true,
 ): { acc: number[]; num: number; den: number } {
   const w = hannWindow(size);
   const idx = bandIndex(size, sampleRate, bands);
   const binHz = sampleRate / size;
   const acc = new Array<number>(bands.length).fill(0);
-  const re = new Float64Array(size);
-  const im = new Float64Array(size);
+  const re = new Float64Array(size / 2);
+  const im = new Float64Array(size / 2);
+  const power = new Float64Array(size / 2);
   let num = 0;
   let den = 0;
   for (let start = 0; start + size <= data.length; start += hop) {
-    for (let i = 0; i < size; i++) {
-      re[i] = data[start + i] * w[i];
-      im[i] = 0;
-    }
-    fft(re, im);
+    realFramePower(data, start, size, w, re, im, power);
     for (let k = 1; k < size / 2; k++) {
-      const e = re[k] * re[k] + im[k] * im[k];
+      const e = power[k];
       if (e === 0) continue;
-      num += k * binHz * e;
-      den += e;
+      // inf16 : bandShares ne lit ni centroïde ni dénominateur —
+      // la multiplication k·binHz·e par bin était morte. acc
+      // strictement identique (même ordre d'addition).
+      if (wantCentroid) {
+        num += k * binHz * e;
+        den += e;
+      }
       const b = idx[k];
       if (b >= 0) acc[b] += e;
     }
@@ -609,7 +800,7 @@ export function bandShares(audio: AudioData): BandShares {
   const size = sr >= 40000 ? 8192 : 4096;
   const maxFrames = 600;
   const hop = Math.max(size / 2, Math.floor(Math.max(1, n - size) / maxFrames));
-  const { acc } = bandEnergies(mono, size, hop, sr, SHARE_BANDS);
+  const { acc } = bandEnergies(mono, size, hop, sr, SHARE_BANDS, false);
   const total = acc.reduce((a, b) => a + b, 0);
   if (total <= 0) return { ...empty, sideMid: midE > 0 ? sideE / midE : 0, midEnergy: midE / (4 * Math.max(1, n)) };
   return {

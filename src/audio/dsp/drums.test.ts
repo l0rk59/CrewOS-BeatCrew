@@ -200,6 +200,14 @@ describe('drums — variation par frappe (anti-mitraillette)', () => {
     expect(meanVariantCorr('djembe-tone')).toBeLessThan(0.55);
     expect(meanVariantCorr('conga-slap')).toBeLessThan(0.55);
     expect(meanVariantCorr('riq')).toBeLessThan(0.55);
+    // lot inst9 : membranes classic encore clones (kick 0,66, rim
+    // 0,70, cowbell paires 0,99, conga-muted 0,81 mesurés avant)
+    expect(meanVariantCorr('kick')).toBeLessThan(0.45);
+    expect(meanVariantCorr('rim')).toBeLessThan(0.45);
+    expect(meanVariantCorr('cowbell')).toBeLessThan(0.45);
+    expect(meanVariantCorr('tom')).toBeLessThan(0.45);
+    expect(meanVariantCorr('conga-muted')).toBeLessThan(0.7);
+    expect(meanVariantCorr('cajon-bass')).toBeLessThan(0.7);
   });
 
   it('hitVariant est déterministe et couvre les 4 variantes', () => {

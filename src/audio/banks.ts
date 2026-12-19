@@ -606,6 +606,40 @@ class BankLibrary {
       kora: ['kalimba', 'mbira'], ngoni: ['koto', 'qanun'],
       oud: ['banjo'], qanun: ['koto'], guzheng: ['koto'],
       tanpura: ['sitar'], sitar: ['tanpura'],
+      // lot inst8 : rivales au même programme ou au nom contenant la
+      // famille (« harpsichord » contient « harp », « saxcordion »
+      // contient « accordion », « pan flute » contient « flute ») —
+      // le bonus de nom les faisait passer DEVANT la bonne famille
+      bell: ['glockenspiel', 'musicbox'],
+      glockenspiel: ['tubular', 'bell'],
+      celesta: ['glockenspiel', 'musicbox'],
+      musicbox: ['celesta', 'glockenspiel'],
+      harp: ['harpsichord'],
+      accordion: ['saxcordion', 'faux accordion'],
+      flute: ['pan flute', 'panflute', 'recorder'],
+      koto: ['qanun', 'guzheng', 'ngoni', 'dan tranh'],
+      guitar: ['nylon', 'classical', 'electric guitar'],
+      nylon: ['electric guitar', 'steel guitar', 'archtop'],
+      classical: ['electric'], spanish: ['electric'],
+      'electric guitar': ['nylon', 'classical', 'acoustic'],
+      emily: ['nylon', 'classical', 'acoustic'],
+      'electric piano': ['wurlitzer', 'cp80', 'pianet'],
+      rhodes: ['wurlitzer', 'cp80', 'pianet'],
+      pizz: ['arco', 'bowed'],
+    };
+    // Exclusion dure (lot inst8) : avant, la rivale n'était que
+    // pénalisée (+80) — si elle était seule ou mieux échantillonnée,
+    // elle répondait quand même (balafon pour marimba, banjo pour
+    // oud), puis le filtre strict de l'appelant rejetait tout et la
+    // bonne famille, deuxième candidate, n'était jamais essayée.
+    // Une rivale nommée ne répond plus en automatique ; elle reste
+    // trouvable par nom exact (choix manuel).
+    const isRival = (
+      p: { name?: string; preset?: string }, prefer?: string[],
+    ): boolean => {
+      if (!prefer?.length) return false;
+      const label = `${p.name ?? ''} ${p.preset ?? ''}`.toLowerCase();
+      return prefer.some((t) => (RIVALS[t] ?? []).some((r) => label.includes(r)));
     };
     const scoreOf = (
       b: BankInfo,
@@ -660,6 +694,7 @@ class BankLibrary {
           for (const b of ordered) {
             for (const p of b.presets) {
               if (p.bank !== bankWanted || p.program !== program) continue;
+              if (isRival(p, prefer)) continue;
               // finder strict couverture (lot inst7) : un preset
               // mélodique troué (hang ré mineur, 10 touches) ou trop
               // étroit (< 2 octaves, basse 26-45) ne répond jamais à
@@ -696,6 +731,7 @@ class BankLibrary {
         const any = ordered.flatMap((b) =>
           b.presets.filter((p) => {
             if (p.program !== program || p.bank >= 120) return false;
+            if (isRival(p, prefer)) return false;
             const cov = metaOf(b, p.preset)?.keyCoverage;
             return !(cov && (cov.density < 0.8 || cov.hi - cov.lo + 1 < 24));
           }).map((p) => ({ b, p })));
