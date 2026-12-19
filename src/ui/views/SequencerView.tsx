@@ -9,7 +9,8 @@ import { usePlayhead, useSamples } from '../hooks';
 import { Icon } from '../Icon';
 import { TrackEditor } from '../TrackEditor';
 import { StudioHero } from '../StudioHero';
-import { Tgl } from '../Chip';
+import { Btn, Tgl } from '../Chip';
+import { clamp } from '../../core/util'; // clamp unique (lot inf12, factorisation bundle)
 
 
 type Tool = 'note' | 'accent' | 'ghost' | 'roll2' | 'roll3' | 'trip';
@@ -149,7 +150,7 @@ const Row = memo(function Row({ track, notes, start, count, tool, selected, low,
                   <span
                     key={i}
                     className="n"
-                    style={{ left: `${((n.step - c) * 100).toFixed(1)}%`, width: `${Math.min(100 * n.len, 400)}%`, top: `${Math.max(2, Math.min(30, y * 30))}px` }}
+                    style={{ left: `${((n.step - c) * 100).toFixed(1)}%`, width: `${Math.min(100 * n.len, 400)}%`, top: `${clamp(y * 30, 2, 30)}px` }}
                   />
                 );
               })}
@@ -349,7 +350,7 @@ export function SequencerView() {
         </div>
         <div className="spacer" />
         <div className="pager">
-          <button className="btn icon small" disabled={curPage === 0} onClick={() => useStore.getState().setPage(curPage - 1)} aria-label={cycle ? 'Cycles précédents' : 'Mesures précédentes'}><Icon name="chevronL" /></button>
+          <Btn cls="icon small" disabled={curPage === 0} onClick={() => useStore.getState().setPage(curPage - 1)} aria-label={cycle ? 'Cycles précédents' : 'Mesures précédentes'}><Icon name="chevronL" /></Btn>
           <span className="small muted">
             {cycle
               ? `Cycle${perPage > cycle.cycleSteps ? 's' : ''} ${start / cycle.cycleSteps + 1}${perPage > cycle.cycleSteps ? `–${(start + count) / cycle.cycleSteps}` : ''} / ${pattern.length / cycle.cycleSteps}`
@@ -357,14 +358,14 @@ export function SequencerView() {
                 ? `Pas ${start + 1}–${start + count} / ${pattern.length}`
                 : `Mesure${perPage > 16 ? 's' : ''} ${start / 16 + 1}${perPage > 16 ? `–${(start + count) / 16}` : ''} / ${pattern.length / 16}`}
           </span>
-          <button className="btn icon small" disabled={curPage >= pages - 1} onClick={() => useStore.getState().setPage(curPage + 1)} aria-label={cycle ? 'Cycles suivants' : 'Mesures suivantes'}><Icon name="chevronR" /></button>
+          <Btn cls="icon small" disabled={curPage >= pages - 1} onClick={() => useStore.getState().setPage(curPage + 1)} aria-label={cycle ? 'Cycles suivants' : 'Mesures suivantes'}><Icon name="chevronR" /></Btn>
         </div>
       </div>
       <details className="sb-more" open={moreOpen} onToggle={(e) => setMoreOpen(e.currentTarget.open)}>
         <summary>Patterns et pistes</summary>
         <div className="sb-more-body">
-          <button className="btn small" onClick={() => newPattern(false)}><Icon name="plus" /> Pattern</button>
-          <button className="btn small" onClick={() => newPattern(true)}><Icon name="copy" /> Dupliquer</button>
+          <Btn cls="small" onClick={() => newPattern(false)}><Icon name="plus" /> Pattern</Btn>
+          <Btn cls="small" onClick={() => newPattern(true)}><Icon name="copy" /> Dupliquer</Btn>
           <AddTrack />
           <span className="small muted">Ajoute batterie, synthé, basse ou sample ; le nouvel instrument devient la piste sélectionnée.</span>
         </div>
@@ -403,7 +404,7 @@ export function SequencerView() {
         <section className="sb-inspector" aria-label="Inspecteur de piste">
           <div className="row">
             <span className="small muted grow">Piste sélectionnée : réglages du son et du mixage. Les pistes mélodiques s’éditent dans le piano roll.</span>
-            <button className="btn small" onClick={clearTrack}><Icon name="eraser" /> Vider dans ce pattern</button>
+            <Btn cls="small" onClick={clearTrack}><Icon name="eraser" /> Vider dans ce pattern</Btn>
           </div>
           {/* replié en mobile : la grille reste l'écran principal,
               l'éditeur s'ouvre d'un tap sans long scroll pour l'atteindre */}
