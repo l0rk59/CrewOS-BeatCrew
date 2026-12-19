@@ -156,8 +156,22 @@ export function learnBlindChoice(taste: Taste, battle: BlindBattle, winnerIndex:
     blind[key] = clamp(Math.round(((blind[key] as number) + step) * 100) / 100, -6, 6);
     learned.push(`Ton oreille a choisi la version ${delta > 0 ? up : down} : les agents pencheront ${delta > 0 ? up : down} sur ce style.`);
   }
-  const duels = { ...(blind.duels ?? {}), [pairKey]: { winner: winnerKey, steps, at: battle.createdAt } };
+  // Re-trancher une paire = duel récent (inf15) : clé déplacée en fin
+  // de journal, sinon le plafond de 32 évictiait le duel tout frais.
+  const duels = { ...(blind.duels ?? {}) };
+  delete duels[pairKey];
+  duels[pairKey] = { winner: winnerKey, steps, at: Math.max(battle.createdAt, previous?.at ?? 0) };
   const duelKeys = Object.keys(duels);
   for (const stale of duelKeys.slice(0, Math.max(0, duelKeys.length - 32))) delete duels[stale];
+  // Saturation + changement d'avis (inf15, même cause que le goût) :
+  // scores plafonnés ±6 à l'application, défaire un pas saturé
+  // dérivait. Journal complet (compteur = duels conservés) : scores
+  // recalculés depuis les pas du journal, somme brute puis plafond.
+  if (blind.battles === Object.keys(duels).length) {
+    for (const dim of ['energy', 'complexity', 'density', 'swing', 'bpm'] as const) {
+      const sum = Object.values(duels).reduce((a, d) => a + (d.steps[dim] ?? 0), 0);
+      blind[dim] = clamp(Math.round(sum * 100) / 100, -6, 6);
+    }
+  }
   return { taste: { ...taste, blind: { ...blind, duels } }, learned };
 }
