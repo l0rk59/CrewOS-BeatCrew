@@ -223,6 +223,19 @@ const INITIAL_MAX = 485_000, INITIAL_GZIP_MAX = 148_000;
 // fiabilité), total 3 803 527 -> 3 803 352 o, 102 fichiers. Marges :
 // entrée 11 615 o, graphe initial 52 174 o, total 341 648 o.
 // Plafonds inchangés ; ratchet ensuite.
+// Lot inf12 fiabilité/UX (2026-12-18) : marge brute RECONSTITUÉE sans
+// relever les plafonds — Btn factorisé (449 sites ui/unified/crewos,
+// même esprit que Tgl/Chip/Slider), clamp unique adopté (61 copies
+// Math.max/min dans ui/unified/state/crewos), helper toast partagé
+// (copies getState().toast + helper local SettingsView supprimés),
+// foldText/foldSearchText unifiés (œ/æ partout). Mesuré base 7c9affa ->
+// inf12 : total 3 842 286 -> 3 834 881 o (-7 405) malgré 10 correctifs
+// vécus (réessai écran mort, recherche fermable, bannière audition
+// fermable, toast erreur persistant…), entrée 393 615 -> 393 672 o,
+// graphe initial 433 056 -> 433 302 o (CSS tactile recherche + panneau
+// a11y PC en surimpression). Gzip total 1 300 380 -> 1 301 083 o
+// (+703 : bruit de hash de chunks + CSS, marge gzip restante 43 917 o).
+// Plafonds inchangés ; ratchet ensuite.
 const TOTAL_MAX = 4_145_000, TOTAL_GZIP_MAX = 1_345_000;
 // WASM ONNX assumé et affiché : +~27 Mo dans l'APK/installateur
 // (ort-wasm-simd-threaded.asyncify.wasm 26,86 Mo + factory .mjs
