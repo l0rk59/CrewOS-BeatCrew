@@ -287,7 +287,8 @@ export function renderBowedString(midi: number, options: BowedStringOptions = {}
   let noiseLp = 0;
   let noiseLp2 = 0;
   const vibPhase = rand() * Math.PI * 2;
-  // paramètres lents (enveloppe, vibrato 5,35 Hz) recalculés par bloc de
+  const vibRate = 5.35 * (0.94 + rand() * 0.12); // lot inst9 : vitesse de vibrato propre à la prise
+  // paramètres lents (enveloppe, vibrato ~5,35 Hz) recalculés par bloc de
   // 32 échantillons (0,7 ms) au lieu de sin/pow/exp par échantillon :
   // écart de hauteur < 0,05 cent, coût rendu divisé (lot inst2)
   let env = 0;
@@ -308,8 +309,26 @@ export function renderBowedString(midi: number, options: BowedStringOptions = {}
   // diagramme de Schelleng : à basse vitesse d'archet, la force max
   // avant crunch chute). Rayonnement plus fermé en doux, colophane
   // ∝ vitesse au carré, fMax recalé ci-dessous.
-  const radCoef = 0.14 + velocity * 0.34;
-  const rosinGain = (0.004 + pressure * 0.02) * (0.12 + velocity * velocity * 0.88);
+  // lot inst9, mesuré paramètres app : centroïde sustain la3 fort
+  // 566 Hz, air >6 kHz 0,18 % (doux 340 Hz) — le rayonnement 2 pôles
+  // fermait tout, cordes « mat » sans HF. Ouvert surtout en fort
+  // (le chevalet rayonne ses aigus quand l'archet pousse), le doux
+  // reste sombre : la dynamique spectrale s'élargit au lieu de se
+  // déplacer. Colophane relevée et moins passe-bas dans la boucle.
+  const radCoef = 0.2 + velocity * 0.52;
+  const rosinGain = (0.007 + pressure * 0.034) * (0.12 + velocity * velocity * 0.88);
+  // morsure d'archet (lot inst10) : mesuré, le HF d'attaque relatif
+  // était inversé (doux 0,16-0,22 contre fort 0,02-0,03) — en fort
+  // le fondamental montait sans le « catch » de colophane qui signe
+  // un vrai coup d'archet appuyé. Bruit bande haute ~3-7 kHz,
+  // attaque ~6 ms, extinction ~40 ms, ∝ vélocité²·pression : en
+  // doux il est quasi absent, en fort il mord puis le ton prend.
+  const biteAmp = 0.13 * velocity * velocity * velocity * velocity * (0.4 + pressure * 0.6);
+  const biteDecay = Math.exp(-1 / (0.04 * sr));
+  const biteRampK = 1 - Math.exp(-1 / (0.006 * sr));
+  let biteEnv = 1;
+  let biteRamp = 0;
+  let biteLp = 0;
   for (let n = 0; n < out.length; n++) {
     if ((n & 31) === 0) {
       const t = n / sr;
@@ -325,7 +344,7 @@ export function renderBowedString(midi: number, options: BowedStringOptions = {}
       scratch = t < attack * 1.6 ? 1.6 : 1;
       // vibrato retardé : modulation des délais (hauteur), pas un LFO d'amp
       const vibRamp = clamp((t - 0.32) / 0.45, 0, 1);
-      const cents = vibratoAmt * 24 * vibRamp * Math.sin(2 * Math.PI * 5.35 * t + vibPhase);
+      const cents = vibratoAmt * 24 * vibRamp * Math.sin(2 * Math.PI * vibRate * t + vibPhase);
       const scale = Math.pow(2, -cents / 1200);
       nutDelay = Math.max(2, period * (1 - beta) * scale);
       bridgeDelay = Math.max(1.5, period * beta * scale);
@@ -360,11 +379,15 @@ export function renderBowedString(midi: number, options: BowedStringOptions = {}
     // proportionnel à la vitesse d'archet, fort pendant le glissement
     const slip = clamp(Math.abs(dv) * 1.6, 0, 1);
     const noise = rand() * 2 - 1;
-    noiseLp += 0.24 * (noise - noiseLp);
+    noiseLp += 0.36 * (noise - noiseLp);
     noiseLp2 += 0.035 * (noise - noiseLp2);
     outLp += radCoef * (bridgeOutRaw - outLp);
     outLp2 += radCoef * (outLp - outLp2);
-    out[n] = outLp2 * 1.5 + (noiseLp - noiseLp2) * rosinGain * slip * scratch * env;
+    biteLp += 0.5 * (noise - biteLp);
+    biteRamp += (1 - biteRamp) * biteRampK;
+    const bite = (noise - biteLp) * biteAmp * biteEnv * biteRamp;
+    biteEnv *= biteDecay;
+    out[n] = outLp2 * 1.5 + (noiseLp - noiseLp2) * rosinGain * slip * scratch * env + bite;
   }
   if (bodyAmt > 0.01) {
     // caisse : modes d'air/bois + bridge hill ~2,7 kHz
@@ -436,6 +459,15 @@ export function renderWind(midi: number, kind: WindKind, options: WindOptions = 
   let radLp = 0;
   let phase = rand() * Math.PI * 2;
   const vibPhase = rand() * Math.PI * 2;
+  // lot inst9 : variation de prise seedée — avant, seules la phase
+  // initiale et le souffle changeaient, l'excitateur déterministe
+  // verrouillait la forme d'onde (corrélations de graines 0,33-0,47,
+  // paires à 0,97). Vitesse/profondeur de vibrato, micro-désaccord
+  // (±3 cents, jamais faux) et balance de souffle propres à la prise.
+  const vibRate = 5.1 * (0.93 + rand() * 0.14);
+  const vibDepth = 0.8 + rand() * 0.45;
+  const detuneCents = (rand() * 2 - 1) * 3;
+  const breathMul = 0.8 + rand() * 0.5;
   // micro-jitter cycle à cycle (pression humaine, seedé)
   let jitter = 1;
   let jitterTarget = 1;
@@ -443,7 +475,20 @@ export function renderWind(midi: number, kind: WindKind, options: WindOptions = 
   // bande-limitée. Avant : bruit aigu ∝ env seul — flûte douce centroïde
   // 3650 Hz contre 2406 en fort, clarinette/sax/cuivre inversés aussi
   // (mesuré lot inst2) : le doux sonnait en souffle, le fort en ton.
-  const breathGain = breathAmt * (kind === 'flute' ? 0.11 : 0.04) * Math.pow(velocity, 1.35);
+  const breathGain = breathAmt * (kind === 'flute' ? 0.13 : 0.05) * Math.pow(velocity, 1.35) * breathMul;
+  // air de souffle direct (lot inst10) : le souffle injecté dans le
+  // tuyau est passe-bas par construction — mesuré, part >6 kHz du
+  // sustain fort flûte 0,03 %, clarinette 0,01 % : aucun « chiff »
+  // de jet ni souffle d'anche, les vents sonnaient en tuyau fermé.
+  // Une part du bruit rayonne sans passer par le tuyau (jet sur
+  // l'embouchure, fuites d'anche), bande haute, ∝ vélocité^2,6 :
+  // présente en fort, quasi absente en doux. Intégration inf14 :
+  // exposant 1,6 -> 2,6 — à 1,6 la flûte douce (v 0,35) gardait
+  // un centroïde de 1694 Hz (souffle aigu dominant, le défaut
+  // inst2) ; le fort (0,95) est quasi inchangé.
+  const airGain = breathAmt * (kind === 'flute' ? 0.3 : kind === 'sax' ? 0.16
+    : kind === 'clarinet' ? 0.14 : 0.09) * Math.pow(velocity, 2.6) * breathMul;
+  let airLp = 0;
   // paramètres lents par bloc de 32 (enveloppe, vibrato, pose de hauteur)
   let env = 0;
   let pressure = 0;
@@ -462,11 +507,11 @@ export function renderWind(midi: number, kind: WindKind, options: WindOptions = 
       if ((n & 255) === 0) jitterTarget = 1 + (rand() * 2 - 1) * 0.035;
       jitter += 0.128 * (jitterTarget - jitter);
       const vibRamp = clamp((t - 0.3) / 0.4, 0, 1);
-      const vibSin = Math.sin(2 * Math.PI * 5.1 * t + vibPhase);
-      const vib = 1 + vibratoAmt * 0.028 * vibRamp * vibSin;
+      const vibSin = Math.sin(2 * Math.PI * vibRate * t + vibPhase);
+      const vib = 1 + vibratoAmt * 0.028 * vibDepth * vibRamp * vibSin;
       pressure = (0.3 + velocity * 0.85) * env * tongue * vib * jitter;
       // hauteur qui se pose : quelques cents de dérive à l'attaque
-      const settleCents = 9 * Math.exp(-t / 0.06) + vibratoAmt * 13 * vibRamp * vibSin;
+      const settleCents = detuneCents + 9 * Math.exp(-t / 0.06) + vibratoAmt * 13 * vibDepth * vibRamp * vibSin;
       delay = Math.max(2, boreLen * 0.972 * Math.pow(2, -settleCents / 1200));
       phaseInc = (2 * Math.PI * freq * Math.pow(2, settleCents / 1200)) / sr;
       clarK = 1.1 + velocity * 2.4 * env;
@@ -477,7 +522,7 @@ export function renderWind(midi: number, kind: WindKind, options: WindOptions = 
     const reflected = -0.94 * reflLp;
     // souffle : bruit injecté dans le tuyau, donc coloré par ses modes
     const noise = rand() * 2 - 1;
-    breathLp += 0.18 * (noise - breathLp);
+    breathLp += (kind === 'flute' ? 0.34 : 0.24) * (noise - breathLp);
     breathLp2 += 0.03 * (noise - breathLp2);
     const breathNoise = (breathLp - breathLp2) * breathGain * env;
     // Excitateur forcé + tuyau résonant : l'auto-oscillation anche/jet
@@ -494,7 +539,13 @@ export function renderWind(midi: number, kind: WindKind, options: WindOptions = 
     } else if (kind === 'sax') {
       // anche conique : dent de scie adoucie, buzz d'anche
       const frac = (phase / (2 * Math.PI)) % 1;
-      exciter = Math.tanh(1.6 * (2 * frac - 1)) * 0.8 + 0.25 * sin;
+      // lot inst9 : excitateur mesuré hors ligne — tanh(k·scie) avec
+      // k croissant et la loi de puissance p>1 inversaient tous deux
+      // le spectre (centroïde harmonique 2,92 doux → 2,33 fort ; H2
+      // 1,7× le fondamental en doux pour la loi de puissance). k
+      // décroissant : doux quasi-carré rond (2,35), fort scie riche
+      // (3,29) — l'anche qui s'ouvre laisse passer les harmoniques.
+      exciter = Math.tanh((2.6 - 1.6 * velocity) * (2 * frac - 1)) * 0.8 + 0.25 * sin;
     } else if (kind === 'flute') {
       // jet : fondamental dominant, octave qui monte avec le souffle
       exciter = sin + (0.14 + velocity * 0.34) * Math.sin(2 * phase + 0.4)
@@ -505,17 +556,62 @@ export function renderWind(midi: number, kind: WindKind, options: WindOptions = 
       const lip = Math.max(0, sin - threshold) / Math.max(0.08, 1 - threshold);
       exciter = Math.tanh((lip - 0.3) * (1.2 + velocity * 2.2)) * 1.1;
     }
-    const feedback = kind === 'clarinet' ? reflected * 0.7 : -reflected * (kind === 'brass' ? 0.86 - velocity * 0.3 : 0.84);
+    // lot inst9 : feedback sax abaissé — à 0,84 la résonance du
+    // tuyau au fondamental explosait en fort (amplitude ×6,6 doux→
+    // fort contre ×~2 pour les harmoniques, mesuré) et le centroïde
+    // s'inversait malgré l'excitateur enrichi
+    const feedback = kind === 'clarinet' ? reflected * 0.7
+      : -reflected * (kind === 'brass' ? 0.86 - velocity * 0.3 : kind === 'sax' ? 0.72 : 0.84);
     const boreIn = feedback + exciter * pressure * 0.55 + breathNoise;
     bore[write & mask] = clamp(boreIn, -2.5, 2.5);
     write++;
     // rayonnement : ce qui sort au pavillon (passe-bas de pavillon :
     // l'onde dans le tuyau est plus carrée que le son rayonné)
     // rayonnement qui s'ouvre avec la dynamique (doux plus sombre)
-    const radCoef = (kind === 'clarinet' ? 0.16 : kind === 'sax' ? 0.42 : kind === 'brass' ? 0.3 + velocity * 0.45 : 0.52)
-      * (kind === 'brass' ? 1 : 0.55 + velocity * 0.45);
+    // lot inst9, mesuré : centroïdes sustain fort sax 378 / clarinette
+    // 284 / cuivres 422 Hz, air ≈ 0 % — pavillon trop fermé, vents
+    // « mat ». Ouvert par famille, toujours plus sombre en doux.
+    const radCoef = (kind === 'clarinet' ? 0.3 : kind === 'sax' ? 0.64 : kind === 'brass' ? 0.44 + velocity * 0.5 : 0.72)
+      * (kind === 'brass' ? 1 : 0.6 + velocity * 0.4);
     radLp += radCoef * (boreOut - radLp);
-    out[n] = radLp * 1.05 - reflected * 0.18 + breathNoise * 0.5;
+    // présence de pavillon (lot inst9) : les modes aigus du tuyau
+    // rayonnent d'autant mieux qu'on pousse — sans ce terme, ouvrir
+    // le passe-bas ne déplaçait pas le centroïde (fondamental trop
+    // dominant en puissance : sax doux 404 > fort 347 Hz mesuré,
+    // inversé par le souffle relatif en doux)
+    const presScale = kind === 'clarinet' ? 0.75 : kind === 'flute' ? 0.45 : 1;
+    const presence = (boreOut - radLp) * presScale * (0.04 + 0.62 * velocity * velocity);
+    // non-linéarité d'anche/lèvres au rayonnement (lot inst9) : le
+    // tuyau+boucle sont trop passe-bas pour que le pavillon seul
+    // enrichisse (présence seule : centroïde inchangé mesuré). La
+    // fermeture de l'anche/des lèvres crée les harmoniques quand on
+    // pousse — fonction impaire, la clarinette garde ses impaires.
+    const k = kind === 'sax' ? 0.8 + 2.3 * velocity * velocity
+      : kind === 'brass' ? 0.8 + 1.9 * velocity * velocity
+      : kind === 'clarinet' ? 0.7 + 1.3 * velocity * velocity
+      : 0.6 + 0.5 * velocity * velocity;
+    const radiated = Math.tanh(k * (radLp * 1.05 + presence)) / Math.tanh(k * 0.85);
+    // buzz d'anche/lèvres direct (lot inst9) : une part de
+    // l'excitateur rayonne sans passer par le tuyau, ∝ vélocité²
+    const buzz = kind === 'flute' ? 0 : exciter * 0.1 * velocity * velocity * env;
+    airLp += 0.62 * (noise - airLp);
+    out[n] = radiated + buzz - reflected * 0.18 + breathNoise * 0.5
+      + (noise - airLp) * airGain * env;
+  }
+  // inclinaison spectrale de rayonnement (lot inst9) : le sax
+  // restait inversé (centroïde 696 doux → 427 fort mesuré, H2 >
+  // fondamental en doux : le peigne du tuyau sonne ses harmoniques
+  // quand la pression est basse, le fondamental sature en fort).
+  // Un vrai pavillon/anche assombrit le doux et ouvre le fort :
+  // mélange passe-haut ∝ vélocité², négatif en doux.
+  {
+    const tilt = (kind === 'sax' ? -0.5 + 1.15 * velocity * velocity
+      : -0.35 + 0.85 * velocity * velocity);
+    let lp = 0;
+    for (let i = 0; i < out.length; i++) {
+      lp += 0.22 * (out[i] - lp);
+      out[i] += tilt * (out[i] - lp);
+    }
   }
   const fade = Math.min(out.length, Math.round(0.03 * sr));
   for (let i = 0; i < fade; i++) out[out.length - 1 - i] *= i / fade;

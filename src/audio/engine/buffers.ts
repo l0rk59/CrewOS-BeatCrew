@@ -1,4 +1,6 @@
-import type { AudioData, DrumSound, InstrumentModel, Project, Timbre } from '../../core/types';
+import type { AudioData, DrumSound, InstrumentModel, Project, Timbre, Track } from '../../core/types';
+import { stableTrackKey } from '../../core/project';
+import { INSTRUMENT_PLUGIN_FAMILIES } from '../plugins/realtime';
 import { drumKey, renderDrum } from '../dsp/drums';
 import { MODEL_SR, modelLayer, modelRoot, modelVariantSeed, renderModelNote } from '../dsp/instruments';
 import { renderBowedString, renderWind, type WindKind } from '../dsp/realistic';
@@ -46,6 +48,9 @@ const MODEL_VARIANTS_BY_MODEL: Partial<Record<InstrumentModel, number>> = {
   // cordes du monde (0,60 mesuré, buzz qui verrouille la forme
   // d'onde) — 8 prises allongent le cycle de répétition
   ngoni: 8,
+  // lot inst8 : pizzicato court (1 s) et plus clone en doux mesuré
+  // (0,62 de corrélation moyenne, paires consécutives 0,93)
+  pizzicato: 8,
 };
 export function modelVariants(model: InstrumentModel): number {
   return MODEL_VARIANTS_BY_MODEL[model] ?? MODEL_VARIANTS;
@@ -55,33 +60,61 @@ export const SUSTAINED_VARIANTS = 2;
 
 export const hashKey = hash32;
 
+/** Graine de base commune au pool d'une note modélisée (lot inst10). */
+export function modelBaseSeed(model: InstrumentModel, root: number, layer: number): number {
+  return hashKey(`${model}|${root}|${layer}`);
+}
+
 /** Graine de la prise `variant` d'une note modélisée (clé de cache incluse). */
 export function modelSeed(model: InstrumentModel, root: number, layer: number, variant: number): number {
-  return modelVariantSeed(hashKey(`${model}|${root}|${layer}`), variant);
+  return modelVariantSeed(modelBaseSeed(model, root, layer), variant);
 }
 
 function modelKey(model: InstrumentModel, root: number, layer: number, seed: number): string {
   return `${model}|${root}|${layer}|${seed}`;
 }
 
-export function modelSamples(model: InstrumentModel, root: number, layer: number, seed?: number): Float32Array {
-  const key = modelKey(model, root, layer, seed ?? 0);
+/**
+ * Échantillons d'une note modélisée. Avec `variant`, `seed` est la
+ * graine de BASE du pool : la clé de cache reste la graine de prise
+ * (modelVariantSeed, inchangée) et le rendu reçoit base + index pour
+ * le geste stratifié anti-paires-clones (lot inst10). Sans variant,
+ * `seed` est la graine libre historique.
+ */
+export function modelSamples(
+  model: InstrumentModel, root: number, layer: number, seed?: number, variant?: number,
+): Float32Array {
+  const keySeed = variant !== undefined && seed !== undefined
+    ? modelVariantSeed(seed, variant)
+    : seed ?? 0;
+  const key = modelKey(model, root, layer, keySeed);
   let d = modelData.get(key);
   if (!d) {
-    d = renderModelNote(model, root, layer, MODEL_SR, seed === undefined ? {} : { seed });
+    d = renderModelNote(model, root, layer, MODEL_SR,
+      seed === undefined ? {} : variant === undefined ? { seed } : { seed, variant, pool: modelVariants(model) });
     modelData.set(key, d);
   }
   return d;
 }
 
-/** Compteur round-robin par clé (piste+note) : 0,1,2… modulo pool. */
+/**
+ * Compteur round-robin par clé (piste+note), en pas de 3 quand le
+ * pool le permet (lot inst10) : les prises d'index adjacent sont les
+ * plus proches en geste stratifié (écart de phase minimal de la
+ * grille) — les enchaîner en répétition consécutive, c'est offrir
+ * la paire la plus clone du pool à deux coups de suite (marimba
+ * prises 4→5 corrélées 0,94 mesurées). Pas 3, premier avec 4 et 8 :
+ * tout le pool est visité, deux coups de suite sont toujours loin
+ * dans la grille. Pool 2 (soutenus) : alternance simple.
+ */
 export class RoundRobin {
   private counts = new Map<string, number>();
   next(key: string, pool: number): number {
     const n = this.counts.get(key) ?? 0;
     this.counts.set(key, n + 1);
     if (this.counts.size > 512) this.counts.clear();
-    return ((n % pool) + pool) % pool;
+    const stride = pool >= 4 ? 3 : 1;
+    return (((n * stride) % pool) + pool) % pool;
   }
   reset(): void { this.counts.clear(); }
 }
@@ -154,6 +187,7 @@ export function sustainedSamples(timbre: Timbre, root: number, layer: number, se
 
 interface WarmJob {
   key: string;
+  trackId: string;
   /** 0 = première prise (indispensable avant le premier temps), puis round-robin */
   priority: number;
   cached: () => boolean;
@@ -180,9 +214,9 @@ function warmPlan(project: Project): WarmJob[] {
             if (seen.has(key)) continue;
             seen.add(key);
             jobs.push({
-              key, priority: v,
+              key, trackId: t.id, priority: v,
               cached: () => modelData.has(key),
-              render: () => { modelSamples(model, root, layer, seed); },
+              render: () => { modelSamples(model, root, layer, modelBaseSeed(model, root, layer), v); },
             });
           }
         }
@@ -194,7 +228,7 @@ function warmPlan(project: Project): WarmJob[] {
             if (seen.has(key)) continue;
             seen.add(key);
             jobs.push({
-              key, priority: v,
+              key, trackId: t.id, priority: v,
               cached: () => sustainedData.has(key.slice(4)),
               render: () => { sustainedSamples(timbre, root, layer, seed); },
             });
@@ -207,9 +241,44 @@ function warmPlan(project: Project): WarmJob[] {
   return jobs.sort((a, b) => a.priority - b.priority);
 }
 
+/**
+ * Plan de warm en cache (inf14) : renderProject appelle
+ * warmInstruments à CHAQUE rendu de mesure (14-29 par génération),
+ * et warmPlan rescannait toutes les notes de tous les patterns +
+ * triait les jobs même quand tout était déjà en cache. Le plan ne
+ * dépend que des patterns (notes) et de la signature sonore des
+ * pistes (modèle/timbre/banque présente) — pas du mixer/master, qui
+ * changent entre mesures : cache par identité des patterns +
+ * signature, invalidé naturellement quand les notes changent
+ * (nouveau tableau) ou qu'un pack s'installe (flag banque).
+ */
+const warmPlanCache = new WeakMap<Project['patterns'], Map<string, WarmJob[]>>();
+function warmPlanCached(project: Project): WarmJob[] {
+  const sig = project.tracks.map((t) => {
+    if (t.kind !== 'synth' || !t.synth) return '';
+    const bank = t.synth.bank;
+    const bankReady = bank && banks.preset(bank) ? 1 : 0;
+    return `${t.id}:${t.synth.model ?? ''}/${t.synth.timbre ?? ''}/${bank ? `${bank.id}:${bank.bank}:${bank.program}:${bank.preset ?? ''}` : ''}/${bankReady}`;
+  }).join('|');
+  let bySig = warmPlanCache.get(project.patterns);
+  if (!bySig) {
+    bySig = new Map();
+    warmPlanCache.set(project.patterns, bySig);
+  }
+  let plan = bySig.get(sig);
+  if (!plan) {
+    // borné : quelques signatures par jeu de patterns (changements
+    // de preset pendant l'édition), pas une croissance de session
+    if (bySig.size >= 8) bySig.clear();
+    plan = warmPlan(project);
+    bySig.set(sig, plan);
+  }
+  return plan;
+}
+
 /** Combien de buffers du projet ne sont pas encore rendus. */
 export function warmRemaining(project: Project): number {
-  return warmPlan(project).filter((j) => !j.cached()).length;
+  return warmPlanCached(project).filter((j) => !j.cached()).length;
 }
 
 /**
@@ -234,13 +303,111 @@ export function warmInstruments(
 ): number {
   const deadline = performance.now() + budgetMs;
   let n = 0;
-  for (const job of warmPlan(project)) {
+  for (const job of warmPlanCached(project)) {
     if (job.priority > maxPriority || job.cached()) continue;
     if (n > 0 && performance.now() >= deadline) break;
     job.render();
     n++;
   }
   return n;
+}
+
+/** Événement minimal pour le warm ciblé (sous-ensemble de TimelineEvent). */
+export interface WarmEvent {
+  track: Track;
+  pitch: number;
+  vel: number;
+  cents?: number;
+  ornament?: string;
+}
+
+/**
+ * Warm ciblé fenêtre (inf14) : ne rend avant le rendu que les prises
+ * que le scheduler demandera réellement pour CES événements — même
+ * clé round-robin (piste|modèle|racine|couche|pitch), prises
+ * 0..min(pool, répétitions)-1. Les variantes jamais atteintes dans
+ * une fenêtre de mesure (solo, hook, livraison) ne sont pas payées
+ * pendant la génération, et aucun buffer ne se crée pendant le
+ * rendu progressif (le moteur Node paniquait sur la création de
+ * buffers en suspension ; Chromium n'a pas à porter ce risque).
+ * Cas incertains (instrument plugin, banque présente, ornement qui
+ * ajoute des notes de grâce) : warm complet de la piste, comme
+ * avant. Audio identique : mêmes buffers seedés, rendus plus tôt.
+ */
+export function warmEvents(project: Project, events: WarmEvent[]): number {
+  let rendered = 0;
+  const byTrack = new Map<string, WarmEvent[]>();
+  for (const e of events) {
+    const list = byTrack.get(e.track.id);
+    if (list) list.push(e); else byTrack.set(e.track.id, [e]);
+  }
+  const fullTrack = (trackId: string) => {
+    for (const job of warmPlanCached(project)) {
+      if (job.trackId !== trackId || job.cached()) continue;
+      job.render();
+      rendered++;
+    }
+  };
+  for (const [trackId, list] of byTrack) {
+    const track = list[0].track;
+    if (track.kind !== 'synth' || !track.synth) continue;
+    const synth = track.synth;
+    const model = synth.model;
+    const timbre = sustainedKind(synth.timbre) ? synth.timbre : undefined;
+    if (!model && !timbre) continue;
+    const plugin = track.plugins?.some((inst) => !inst.bypass && inst.pluginId in INSTRUMENT_PLUGIN_FAMILIES);
+    const bankReady = !!(synth.bank && banks.preset(synth.bank));
+    if (plugin || bankReady || list.some((e) => e.ornament)) {
+      fullTrack(trackId);
+      continue;
+    }
+    const trackKey = stableTrackKey(project, track);
+    if (model) {
+      const counts = new Map<string, { root: number; layer: number; n: number }>();
+      for (const e of list) {
+        const root = modelRoot(e.pitch + (e.cents ?? 0) / 100);
+        const layer = modelLayer(e.vel);
+        const key = `${trackKey}|${model}|${root}|${layer}|${Math.round(e.pitch)}`;
+        const c = counts.get(key);
+        if (c) c.n++; else counts.set(key, { root, layer, n: 1 });
+      }
+      for (const { root, layer, n } of counts.values()) {
+        const takes = Math.min(modelVariants(model), n);
+        for (let v = 0; v < takes; v++) {
+          const seed = modelSeed(model, root, layer, v);
+          if (!modelData.has(modelKey(model, root, layer, seed))) rendered++;
+          modelSamples(model, root, layer, seed);
+        }
+      }
+      continue;
+    }
+    // soutenu : seulement si la branche scheduler sera prise
+    if (!timbre || synth.fm > 0.001 || synth.sub > 0.001 || synth.mix2 > 0.001
+      || (synth.morph && synth.morph > 0.01)) continue;
+    const voices = Math.max(1, Math.min(3, Math.round(synth.unison)));
+    const needed = new Map<string, { root: number; layer: number; takes: Set<number> }>();
+    const counts = new Map<string, number>();
+    for (const e of list) {
+      const root = modelRoot(e.pitch + (e.cents ?? 0) / 100);
+      const layer = sustainedLayer(e.vel);
+      const rrKey = `${trackKey}|${timbre}|${root}|${layer}|${Math.round(e.pitch)}`;
+      const take = (counts.get(rrKey) ?? 0) % SUSTAINED_VARIANTS;
+      counts.set(rrKey, (counts.get(rrKey) ?? 0) + 1);
+      const bufKey = `${timbre}|${root}|${layer}`;
+      let entry = needed.get(bufKey);
+      if (!entry) { entry = { root, layer, takes: new Set() }; needed.set(bufKey, entry); }
+      for (let i = 0; i < voices; i++) entry.takes.add((take + i) % SUSTAINED_VARIANTS);
+    }
+    for (const { root, layer, takes } of needed.values()) {
+      const base = hashKey(`${timbre}|${root}|${layer}`);
+      for (const v of takes) {
+        const seed = modelVariantSeed(base, v);
+        if (!sustainedData.has(`${timbre}|${root}|${layer}|${seed}`)) rendered++;
+        sustainedSamples(timbre, root, layer, seed);
+      }
+    }
+  }
+  return rendered;
 }
 
 export function toAudioBuffer(ctx: BaseAudioContext, data: AudioData): AudioBuffer {
@@ -325,11 +492,14 @@ export class BufferCache {
   }
 
   /** One rendered note of a modelled instrument (at MODEL_SR: the context resamples it). */
-  model(model: InstrumentModel, root: number, layer: number, seed?: number): AudioBuffer {
-    const key = `model|${modelKey(model, root, layer, seed ?? 0)}`;
+  model(model: InstrumentModel, root: number, layer: number, seed?: number, variant?: number): AudioBuffer {
+    const keySeed = variant !== undefined && seed !== undefined
+      ? modelVariantSeed(seed, variant)
+      : seed ?? 0;
+    const key = `model|${modelKey(model, root, layer, keySeed)}`;
     let b = this.drums.get(key);
     if (!b) {
-      const data = modelSamples(model, root, layer, seed);
+      const data = modelSamples(model, root, layer, seed, variant);
       b = this.ctx.createBuffer(1, data.length, MODEL_SR);
       b.getChannelData(0).set(data);
       this.drums.set(key, b);

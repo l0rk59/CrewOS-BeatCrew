@@ -11,10 +11,13 @@
 import type { AudioData, DrumGrid, ProductionProfile } from '../../core/types';
 
 export type { DrumGrid, ProductionProfile };
-import { fft, measureLoudness } from './analysis';
+import { measureLoudness, realFramePower } from './analysis';
 import { percentile as percentileSorted } from '../../core/util';
 import { Biquad } from './filters';
 
+const HANN_2048 = Float64Array.from(
+  { length: 2048 }, (_, i) => 0.5 - 0.5 * Math.cos((2 * Math.PI * i) / 2047),
+);
 const THIRD_OCTAVES = [31.5, 40, 50, 63, 80, 100, 125, 160, 200, 250, 315, 400, 500, 630, 800, 1000, 1250, 1600, 2000, 2500, 3150, 4000, 5000, 6300, 8000, 10000];
 const NOTE = ['C', 'C#', 'D', 'D#', 'E', 'F', 'F#', 'G', 'G#', 'A', 'A#', 'B'];
 
@@ -37,10 +40,13 @@ function analyseFrames(mono: Float32Array, sr: number, withChroma = true): Frame
   const n = Math.max(0, Math.floor((mono.length - size) / hop) + 1);
   const bins = size / 2;
   const binHz = sr / size;
-  const w = new Float64Array(size);
-  for (let i = 0; i < size; i++) w[i] = 0.5 - 0.5 * Math.cos((2 * Math.PI * i) / (size - 1));
-  const re = new Float64Array(size);
-  const im = new Float64Array(size);
+  // Fenêtre de Hann 2048 en cache module (inf15 : recalculée en
+  // cosinus à chaque analyse) ; puissance par FFT réelle packée
+  // taille moitié, même définition (voir analysis.realFramePower).
+  const w = HANN_2048;
+  const re = new Float64Array(size / 2);
+  const im = new Float64Array(size / 2);
+  const framePower = new Float64Array(size / 2);
   const energy = new Float32Array(n);
   const chroma: Float32Array[] = [];
   const power = new Float64Array(bins);
@@ -49,17 +55,17 @@ function analyseFrames(mono: Float32Array, sr: number, withChroma = true): Frame
   const mag = new Float64Array(bins);
   for (let f = 0; f < n; f++) {
     const start = f * hop;
-    for (let i = 0; i < size; i++) {
-      re[i] = mono[start + i] * w[i];
-      im[i] = 0;
-    }
-    fft(re, im);
+    realFramePower(mono, start, size, w, re, im, framePower);
     let e = 0;
     for (let k = 1; k < bins; k++) {
-      const p = re[k] * re[k] + im[k] * im[k];
+      const p = framePower[k];
       power[k] += p;
-      e += p;
-      mag[k] = Math.sqrt(p);
+      // inf16 : l'énergie par trame ne sert qu'au chroma/tempo —
+      // tonalBalance (mastering) la calculait sans la lire.
+      if (withChroma) e += p;
+      // mag ne sert qu'au chroma : sans lui (tonalBalance du
+      // mastering), 1024 racines carrées par trame étaient mortes.
+      if (withChroma) mag[k] = Math.sqrt(p);
     }
     energy[f] = e;
     if (!withChroma) continue;
