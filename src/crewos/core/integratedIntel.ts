@@ -603,7 +603,7 @@ export function generateMusicCandidates(
 ): { brief: ParsedBrief; candidates: GeneratedCandidate[]; preference: PreferenceModel } {
   const brief = parseBrief(briefText);
   const preference = learnPreferenceModel(state);
-  const count = Math.min(PERFORMANCE_BUDGETS.maxGenerationCandidates, Math.max(4, options.count ?? 16));
+  const count = clamp(options.count ?? 16, 4, PERFORMANCE_BUDGETS.maxGenerationCandidates);
   // Moteur musique du monde profond : blueprints paramétrés (échelle cents,
   // cycle, voicings, motif, basse, couches, tension, mix numérique) branchés
   // dans la génération THE Brain, pas de simples fiches.
@@ -725,7 +725,7 @@ export function generateMusicCandidates(
       const bar = Math.floor(step / 16);
       const chordTones = chordMidi[bar]!.map((n) => n + 12);
       const move = [-2, -1, -1, 0, 1, 1, 2, 3][Math.floor(rng() * 8)]!;
-      degreeCursor = Math.max(0, Math.min(13, degreeCursor + move));
+      degreeCursor = clamp(degreeCursor + move, 0, 13);
       const scaleNote = rootMidi + 12 + scale[degreeCursor % 7]! + Math.floor(degreeCursor / 7) * 12;
       const midi = rng() > 0.42 ? chordTones[Math.floor(rng() * chordTones.length)]! : scaleNote;
       melody.push({ step, midi, length: rng() > 0.7 ? 4 : 2, velocity: Math.round(62 + rng() * 42) });
