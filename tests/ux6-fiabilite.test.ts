@@ -46,7 +46,7 @@ describe('erreurs dites en français, chiffres FR', () => {
     expect(pctLabel(2)).toBe('200 %');
   });
   it('Slider partagé borné à [min, max] (valeur restaurée hors bornes)', () => {
-    expect(read('src/ui/Chip.tsx')).toContain('Math.min(max, Math.max(min,');
+    expect(read('src/ui/Chip.tsx')).toContain('clamp(props.value, min, max)');
   });
 });
 
@@ -82,7 +82,7 @@ describe('clics honnêtes, chiffres justes (Écouter / Créer / Studio)', () => 
   });
   it('Créer : BPM manuel borné, humeur désélectionnable, libre sans blueprint fantôme', () => {
     const src = read('src/ui/views/AgentsView.tsx');
-    expect(src).toContain('Math.min(220, Math.max(50,');
+    expect(src).toContain(', 50, 220)');
     expect(src).toContain('setMood(mood === m.id ? \'\' : m.id)');
     expect(src).toContain('setWorldBlueprintId(\'\')');
     // Bannière d'échec : seulement si l'erreur suit le dernier succès.
@@ -103,7 +103,7 @@ describe('clics honnêtes, chiffres justes (Écouter / Créer / Studio)', () => 
     const src = read('src/ui/views/PlayerB.tsx');
     expect(src).toContain('Aucune section à écouter');
     expect(src).toContain('disabled={!!busy || total === 0}');
-    expect(src).toContain('Math.min(6, Math.max(-24,');
+    expect(src).toContain(', -24, 6)');
   });
 });
 
@@ -171,9 +171,9 @@ describe('bundle : splits réels, zéro fonction perdue', () => {
     expect(read('src/unified/UnifiedApp.tsx')).not.toContain("import '../crewos/styles.css'");
     expect(read('src/crewos/App.tsx')).toContain("import './styles.css'");
   });
-  it('5 onglets, 95 surfaces intactes après factorisation navigation', () => {
+  it('5 onglets, 96 surfaces intactes après factorisation navigation', () => {
     expect(TABS.map((t) => t.label)).toEqual(['Écouter', 'Créer', 'Studio', 'Bibliothèque', 'Plus']);
-    expect(ALL_SURFACES).toHaveLength(95);
-    expect(new Set(ALL_SURFACES.map((s) => s.label)).size).toBe(95);
+    expect(ALL_SURFACES).toHaveLength(96);
+    expect(new Set(ALL_SURFACES.map((s) => s.label)).size).toBe(96);
   });
 });

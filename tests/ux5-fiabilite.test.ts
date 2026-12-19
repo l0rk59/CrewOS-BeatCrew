@@ -72,7 +72,7 @@ describe('clics jamais mensongers ni morts', () => {
     const src = read('src/ui/views/ProjectView.tsx');
     expect(src).toContain('busyRef.current');
     expect(src).toContain('Déjà en cours');
-    expect(src).toContain('Math.min(100, Math.max(0,');
+    expect(src).toContain('clamp(Math.round(progress * 100), 0, 100)');
     expect(src).toContain("Number.isFinite(p.conflict.savedAt)");
     expect(src).toContain('formatBytesFr(f.bytes)');
   });
@@ -96,14 +96,14 @@ describe('clics jamais mensongers ni morts', () => {
   it('liste d’onglet vide : effacer le filtre en un tap', () => {
     const chrome = read('src/unified/MobileChrome.tsx');
     expect(chrome).toContain('Effacer le filtre');
-    expect(chrome).toContain('swing {Math.round(swing)} %');
+    expect(chrome).toContain('swing ${Math.round(swing)} %'); // inf13 : seulement si projet non vide
   });
 });
 
 describe('zéro fonction perdue, tactile', () => {
-  it('5 onglets, 95 surfaces intactes', () => {
+  it('5 onglets, 96 surfaces intactes', () => {
     expect(TABS.map((t) => t.label)).toEqual(['Écouter', 'Créer', 'Studio', 'Bibliothèque', 'Plus']);
-    expect(ALL_SURFACES).toHaveLength(95);
+    expect(ALL_SURFACES).toHaveLength(96);
   });
   it('options a11y factorisées (une seule source coquille + menu)', () => {
     expect(read('src/unified/navigation.ts')).toContain('A11Y_OPTIONS');

@@ -21,7 +21,9 @@ describe('boot et écrans : jamais blanc ni muet', () => {
   it('AiProvider en chargement dit ce qui se passe (pas fallback null)', () => {
     const src = read('src/unified/UnifiedApp.tsx');
     expect(src).not.toContain('<Suspense fallback={null}>');
-    expect(src).toContain('Chargement de ton studio');
+    // inf14 : squelette Loading, texte rendu « Chargement de ton studio… »
+    expect(src).toContain('Chargement de {label}');
+    expect(src).toContain('<Loading label="ton studio" />');
   });
   it('écran paresseux mort : retour Créer sans recharger toute l’app', () => {
     const src = read('src/ui/App.tsx');
@@ -91,7 +93,7 @@ describe('transport : chiffres vrais', () => {
   });
   it('BPM sample borné 30–300, jamais négatif dans l’étirement', () => {
     const src = read('src/ui/views/SamplerView.tsx');
-    expect(src).toContain('Math.min(300, Math.max(30,');
+    expect(src).toContain('clamp(Math.round(sampleBpm), 30, 300)'); // lot inf12 : clamp unique, même borne
   });
 });
 
@@ -138,8 +140,8 @@ describe('bundle : CSS Studio hors graphe initial, zéro fonction perdue', () =>
     expect(studio).toContain('.pad {');
     expect(read('src/ui/App.tsx')).toContain("import './studio.css'");
   });
-  it('5 onglets, 95 surfaces intactes', () => {
+  it('5 onglets, 96 surfaces intactes', () => {
     expect(TABS.map((t) => t.label)).toEqual(['Écouter', 'Créer', 'Studio', 'Bibliothèque', 'Plus']);
-    expect(ALL_SURFACES).toHaveLength(95);
+    expect(ALL_SURFACES).toHaveLength(96);
   });
 });

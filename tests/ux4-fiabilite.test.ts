@@ -67,9 +67,9 @@ describe('tactile ≥ 40px, bannières, zéro fonction perdue', () => {
     expect(css).not.toMatch(/\.(dl-banner|auto-crew-banner|unified-hearing-banner|unified-update-banner)\{[^}]*position:(fixed|sticky)/);
     expect(css).toContain('.dl-banner{position:static');
   });
-  it('5 onglets, 95 surfaces, aucune fonction perdue', () => {
+  it('5 onglets, 96 surfaces, aucune fonction perdue', () => {
     expect(TABS.map((t) => t.label)).toEqual(['Écouter', 'Créer', 'Studio', 'Bibliothèque', 'Plus']);
-    expect(ALL_SURFACES).toHaveLength(95);
-    expect(new Set(ALL_SURFACES.map((e) => e.label)).size).toBe(95);
+    expect(ALL_SURFACES).toHaveLength(96);
+    expect(new Set(ALL_SURFACES.map((e) => e.label)).size).toBe(96);
   });
 });
