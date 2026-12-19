@@ -30,6 +30,7 @@ import {
 } from '../core/resourceHunter';
 import { DEMO } from '../../platform';
 import { requestUnifiedNavigate } from '../../unified/navigate-event';
+import { Btn } from '../../ui/Chip';
 
 export type SaveData = (data: Record<string, unknown>, title: string, notes?: string) => void;
 
@@ -59,13 +60,13 @@ export function GenerationPanel({ kind, saveData }: { kind: keyof typeof GENERAT
         pattern « {pattern.name} »). Le résultat remplace la partie concernée du pattern, rien d’autre.
       </p>
       <div className="card-actions">
-        <button className="btn primary" onClick={() => {
+        <Btn cls="primary" onClick={() => {
           const result = gen.run(useBeatStore.getState().project, { patternId });
           applyExecutor(result, gen.title, saveData, setMsg);
-        }}>{gen.label}</button>
-        <button className="btn" onClick={() => requestUnifiedNavigate({ beatView: 'sequencer' })}>
+        }}>{gen.label}</Btn>
+        <Btn onClick={() => requestUnifiedNavigate({ beatView: 'sequencer' })}>
           Écouter dans le Studio
-        </button>
+        </Btn>
       </div>
       <SentNote msg={msg} />
     </>
@@ -84,12 +85,12 @@ export function ArrangementPanel({ saveData }: { saveData: SaveData }) {
         L’énergie affichée est la densité de notes mesurée, pas une courbe inventée.
       </p>
       <div className="card-actions">
-        <button className="btn primary" onClick={() => {
+        <Btn cls="primary" onClick={() => {
           const result = arrangementMapApply(useBeatStore.getState().project);
           setSections(result.sections);
           applyExecutor(result, 'Arrangement appliqué (ArrangementMap)', saveData, setMsg);
-        }}>🗺️ Archi structure le morceau</button>
-        <button className="btn" onClick={() => requestUnifiedNavigate({ beatView: 'song' })}>Voir le Morceau</button>
+        }}>🗺️ Archi structure le morceau</Btn>
+        <Btn onClick={() => requestUnifiedNavigate({ beatView: 'song' })}>Voir le Morceau</Btn>
       </div>
       {sections.length > 0 && (
         <div className="energy-row" aria-label="Énergie mesurée par section">
@@ -159,12 +160,12 @@ export function MixCheckPanel({ saveData }: { saveData: SaveData }) {
         structure toujours, LUFS/true-peak/spectre seulement sur rendu réel.
       </p>
       <div className="card-actions">
-        <button className="btn primary" disabled={busy} onClick={() => void analyse(true)}>
+        <Btn cls="primary" disabled={busy} onClick={() => void analyse(true)}>
           {busy ? 'Rendu en cours…' : '🎚️ Analyser le projet (rendu + mesures)'}
-        </button>
-        <button className="btn" disabled={busy} onClick={() => void analyse(false)}>
+        </Btn>
+        <Btn disabled={busy} onClick={() => void analyse(false)}>
           Analyse structurelle rapide
-        </button>
+        </Btn>
       </div>
       {report && (
         <>
@@ -211,8 +212,8 @@ export function RightsPanel({ records, saveData }: { records: ModuleRecord[]; sa
           <label>Part %<input type="number" min={0} max={100} step="0.01" value={c.percent}
             onChange={(e) => patch(i, { percent: Number(e.target.value) })} /></label>
           {contributors.length > 1 && (
-            <button className="btn small danger"
-              onClick={() => setContributors((list) => list.filter((_, j) => j !== i))}>Retirer</button>
+            <Btn cls="small danger"
+              onClick={() => setContributors((list) => list.filter((_, j) => j !== i))}>Retirer</Btn>
           )}
         </div>
       ))}
@@ -225,27 +226,27 @@ export function RightsPanel({ records, saveData }: { records: ModuleRecord[]; sa
           ? ` — ${result.contributors.map((c) => `${c.name} ${c.amount} €`).join(' · ')}` : ''}`
         : `⚠️ ${result.error}`}</p>
       <div className="card-actions">
-        <button className="btn" onClick={() =>
+        <Btn onClick={() =>
           setContributors((list) => [...list, { name: '', role: 'collaborateur', percent: 0 }])}>
           Ajouter un contributeur
-        </button>
-        <button className="btn" onClick={() => {
+        </Btn>
+        <Btn onClick={() => {
           const normalized = computeSplits(contributors, { normalize: true, amountEur });
           if (normalized.ok) setContributors(normalized.contributors.map(({ name, role, percent }) => ({ name, role, percent })));
           else setMsg(normalized.error ?? 'Normalisation impossible.');
-        }}>Normaliser à 100 %</button>
-        <button className="btn primary" disabled={!result.ok} onClick={() => {
+        }}>Normaliser à 100 %</Btn>
+        <Btn cls="primary" disabled={!result.ok} onClick={() => {
           saveData(
             { kind: 'rights-splits', project: project.name, splits: result.contributors, clearance: sampleSources.map((s) => s.name) },
             `Droits — ${project.name}`,
             `Splits validés : ${result.contributors.map((c) => `${c.name} (${c.role}) ${c.percent} %`).join(' · ')}. Clearance samples libres : ${sampleSources.length ? sampleSources.map((s) => s.name).join(', ') : 'aucun'}. Pas un avis juridique.`,
           );
           setMsg('Fiche droits enregistrée avec les splits réels ci-dessus.');
-        }}>Enregistrer les droits</button>
-        <button className="btn" onClick={() =>
+        }}>Enregistrer les droits</Btn>
+        <Btn onClick={() =>
           downloadFile('droits.txt', records.map((r) => `${r.title}\n${r.notes}\n${JSON.stringify(r.data)}`).join('\n\n'), 'text/plain')}>
           Exporter le rapport
-        </button>
+        </Btn>
       </div>
       <SentNote msg={msg} />
     </>
@@ -327,8 +328,8 @@ export function HearingPanel({ records, saveData }: { records: ModuleRecord[]; s
       </div>
       <div className="card-actions">
         {startedAt === null
-          ? <button className="btn primary" onClick={() => { setStartedAt(Date.now()); setElapsedMin(0); setMsg('Session d’écoute démarrée (minuteur réel).'); }}>🦻 Démarrer la session</button>
-          : <button className="btn primary" onClick={() => {
+          ? <Btn cls="primary" onClick={() => { setStartedAt(Date.now()); setElapsedMin(0); setMsg('Session d’écoute démarrée (minuteur réel).'); }}>🦻 Démarrer la session</Btn>
+          : <Btn cls="primary" onClick={() => {
               const minutes = Math.round(((Date.now() - startedAt) / 60000) * 10) / 10;
               setStartedAt(null);
               saveData(
@@ -337,7 +338,7 @@ export function HearingPanel({ records, saveData }: { records: ModuleRecord[]; s
                 `Durée réelle mesurée au minuteur, niveau déclaré ${level} dB (non calibré). ${dose.warning}`,
               );
               setMsg(`Session journalisée : ${minutes} min à niveau déclaré ${level} dB.`);
-            }}>Arrêter et journaliser ({elapsedMin.toFixed(1)} min)</button>}
+            }}>Arrêter et journaliser ({elapsedMin.toFixed(1)} min)</Btn>}
       </div>
       <p className="muted">{dose.warning}</p>
       <SentNote msg={msg} />
@@ -402,11 +403,11 @@ export function ChopPanel({ saveData }: { saveData: SaveData }) {
           onChange={(e) => { const f = e.target.files?.[0]; if (f) void process(f); }} /></label>
       </div>
       <div className="card-actions">
-        <button className="btn" disabled={!hasLast} onClick={() => {
+        <Btn disabled={!hasLast} onClick={() => {
           const last = lastRef.current; if (!last) return;
           downloadFile(`${last.name}-chop.wav`, new Blob([encodeWav(last.audio, 16) as BlobPart], { type: 'audio/wav' }), 'audio/wav');
-        }}>Exporter le WAV transformé</button>
-        <button className="btn primary" disabled={!hasLast} onClick={async () => {
+        }}>Exporter le WAV transformé</Btn>
+        <Btn cls="primary" disabled={!hasLast} onClick={async () => {
           const last = lastRef.current; if (!last) return;
           let sent = 0;
           for (const slice of last.slices.slice(0, 16)) {
@@ -426,7 +427,7 @@ export function ChopPanel({ saveData }: { saveData: SaveData }) {
             sent++;
           }
           setMsg(`${sent} slice(s) envoyée(s) dans SampleVault, prêtes à rejouer.`);
-        }}>Envoyer les slices vers SampleVault</button>
+        }}>Envoyer les slices vers SampleVault</Btn>
       </div>
       <SentNote msg={msg} />
     </>
@@ -464,10 +465,10 @@ export function Phase7Panel({ appId, records, saveData }: {
         <p className="notice">Signature calculée depuis « {project.name} » : {String(sig.genre)}, {String(sig.mood)},
           {' '}{project.bpm} BPM, swing {project.swing}, {String(sig.microtonalNotes)} note(s) microtonale(s)
           {tasteTags.length ? `, goût appris : ${tasteTags.join(', ')}` : ', goût pas encore appris'}.</p>
-        <button className="btn primary" onClick={() => {
+        <Btn cls="primary" onClick={() => {
           saveData(sig, `Signature — ${project.name}`, 'Signature dérivée du projet ouvert, évolue avec lui.');
           setMsg('Signature enregistrée depuis le projet réel.');
-        }}>✒️ Enregistrer la signature du projet</button>
+        }}>✒️ Enregistrer la signature du projet</Btn>
         <SentNote msg={msg} />
       </>;
     }
@@ -483,13 +484,13 @@ export function Phase7Panel({ appId, records, saveData }: {
           {verdict.closest
             ? ` Plus proche fiche locale : « ${verdict.closest.title} » (similarité ${Math.round(verdict.closest.similarity * 100)} %).`
             : ' Aucune fiche locale comparable pour l’instant.'} {verdict.note}</p>
-        <button className="btn primary" onClick={() => {
+        <Btn cls="primary" onClick={() => {
           saveData(
             { kind: 'originality', intervals: melodyIntervals(project), closest: verdict.closest },
             `Originalité locale — ${project.name}`, verdict.note,
           );
           setMsg('Empreinte enregistrée : les prochaines vérifications la compareront localement.');
-        }}>🛡️ Enregistrer l’empreinte locale</button>
+        }}>🛡️ Enregistrer l’empreinte locale</Btn>
         <SentNote msg={msg} />
       </>;
     }
@@ -497,13 +498,13 @@ export function Phase7Panel({ appId, records, saveData }: {
       return <>
         <p className="notice">Les bandmates répondent à la mélodie réelle du pattern ouvert
           (contre-chant dans ses silences, moteur generateCounter).</p>
-        <button className="btn primary" onClick={() => {
+        <Btn cls="primary" onClick={() => {
           const result = bandmatesCounter(useBeatStore.getState().project, {
             patternId: useBeatStore.getState().patternId,
           });
           if ((result.data.notes as number) > 0) applyExecutor(result, 'Contre-chant bandmates', saveData, setMsg);
           else setMsg(result.summary);
-        }}>🎸 Bandmates : répondre à la mélodie</button>
+        }}>🎸 Bandmates : répondre à la mélodie</Btn>
         <SentNote msg={msg} />
       </>;
     case 'listeningworlds':
@@ -516,19 +517,19 @@ export function Phase7Panel({ appId, records, saveData }: {
           </select></label>
         </div>
         <div className="card-actions">
-          <button className="btn primary" onClick={async () => {
+          <Btn cls="primary" onClick={async () => {
             try {
               await renderProcessExport('world', world, useBeatStore.getState().patternId, saveData, setMsg);
             } catch (e) {
               setMsg(`Rendu impossible : ${errorFr(e)}`);
             }
-          }}>🎧 Rendre le projet filtré (WAV + mesures)</button>
-          <button className="btn" onClick={previewWorld}>Prévisualiser le filtre (démo)</button>
-          <button className="btn" onClick={() => {
+          }}>🎧 Rendre le projet filtré (WAV + mesures)</Btn>
+          <Btn onClick={previewWorld}>Prévisualiser le filtre (démo)</Btn>
+          <Btn onClick={() => {
             const preset = LISTENING_WORLDS[world];
             saveData({ kind: 'listening-world', world, ...preset }, `Écoute ${preset.label} (approximation)`, preset.note);
             setMsg('Aperçu consigné avec ses paramètres de filtre exacts.');
-          }}>Consigner l’aperçu</button>
+          }}>Consigner l’aperçu</Btn>
         </div>
         <SentNote msg={msg} />
       </>;
@@ -555,10 +556,10 @@ export function Phase7Panel({ appId, records, saveData }: {
       return <>
         <p className="notice">{String(summary.releases)} release(s), {String(summary.listings)} annonce(s)
           BeatStore, {String(summary.rightsSheets)} fiche(s) droits dans ton workspace. {String(summary.note)}</p>
-        <button className="btn primary" onClick={() => {
+        <Btn cls="primary" onClick={() => {
           saveData(summary, 'Point carrière (workspace)', String(summary.note));
           setMsg('Point carrière enregistré depuis les compteurs réels.');
-        }}>💼 Enregistrer le point carrière</button>
+        }}>💼 Enregistrer le point carrière</Btn>
         <SentNote msg={msg} />
       </>;
     }
@@ -568,13 +569,13 @@ export function Phase7Panel({ appId, records, saveData }: {
         <p className="notice">{String(plan.mode)}. Stems réels du projet : {(plan.stems as string[]).join(', ')}.
           {' '}{String(plan.note)}</p>
         <div className="card-actions">
-          <button className="btn primary" onClick={() => {
+          <Btn cls="primary" onClick={() => {
             saveData(plan, `Plan de rendu — ${project.name}`, String(plan.note));
             setMsg('Plan consigné. Rendu stems local : Projet → exporter les stems.');
-          }}>🖥️ Consigner le plan de rendu</button>
-          <button className="btn" onClick={() => requestUnifiedNavigate({ beatView: 'studio' })}>
+          }}>🖥️ Consigner le plan de rendu</Btn>
+          <Btn onClick={() => requestUnifiedNavigate({ beatView: 'studio' })}>
             Ouvrir Studio OS (appairage cluster)
-          </button>
+          </Btn>
         </div>
         <SentNote msg={msg} />
       </>;
@@ -584,7 +585,7 @@ export function Phase7Panel({ appId, records, saveData }: {
         <p className="notice">Archive ouverte du workspace + projet (JSON lisible, sans secrets) ;
           pour le chiffré avec audio, BackupMesh reste la voie.</p>
         <div className="card-actions">
-          <button className="btn primary" onClick={() => {
+          <Btn cls="primary" onClick={() => {
             const archive = {
               format: 'crewos-legacy-vault-v1',
               exportedAt: new Date().toISOString(),
@@ -599,8 +600,8 @@ export function Phase7Panel({ appId, records, saveData }: {
             saveData({ kind: 'legacy-archive', counts: archive.counts }, 'Archive LegacyVault exportée',
               'JSON ouvert workspace + projet, aucun secret (clés/tokens hors workspace).');
             setMsg('Archive ouverte exportée (workspace + projet).');
-          }}>🏛️ Exporter l’archive ouverte</button>
-          <button className="btn" onClick={() => navigate('backupmesh')}>Backup chiffré (BackupMesh)</button>
+          }}>🏛️ Exporter l’archive ouverte</Btn>
+          <Btn onClick={() => navigate('backupmesh')}>Backup chiffré (BackupMesh)</Btn>
         </div>
         <SentNote msg={msg} />
       </>;
@@ -611,9 +612,9 @@ export function Phase7Panel({ appId, records, saveData }: {
           {' '}écran {window.innerWidth}×{window.innerHeight}. Surface de contrôle distante du PC :
           à valider sur ton Xiaomi (transport LAN Studio OS), rien n’est simulé ici.</p>
         <div className="card-actions">
-          <button className="btn primary" onClick={() => { playDemo('kick'); setMsg('Pad kick joué sur cet appareil.'); }}>🥁 Pad kick</button>
-          <button className="btn" onClick={() => { playDemo('snare'); setMsg('Pad snare joué sur cet appareil.'); }}>Pad snare</button>
-          <button className="btn" onClick={() => requestUnifiedNavigate({ beatView: 'pads' })}>Ouvrir les Pads du Studio</button>
+          <Btn cls="primary" onClick={() => { playDemo('kick'); setMsg('Pad kick joué sur cet appareil.'); }}>🥁 Pad kick</Btn>
+          <Btn onClick={() => { playDemo('snare'); setMsg('Pad snare joué sur cet appareil.'); }}>Pad snare</Btn>
+          <Btn onClick={() => requestUnifiedNavigate({ beatView: 'pads' })}>Ouvrir les Pads du Studio</Btn>
         </div>
         <SentNote msg={msg} />
       </>;
@@ -623,12 +624,12 @@ export function Phase7Panel({ appId, records, saveData }: {
           ({'requestMIDIAccess' in navigator ? 'oui sur ce navigateur' : 'non sur ce navigateur'}).
           Le mapping appris pilote les plugins attachés (suite interne).</p>
         <div className="card-actions">
-          <button className="btn primary" onClick={() => navigate('midicontrol')}>🎹 Ouvrir MIDI Control / Learn</button>
-          <button className="btn" onClick={() => {
+          <Btn cls="primary" onClick={() => navigate('midicontrol')}>🎹 Ouvrir MIDI Control / Learn</Btn>
+          <Btn onClick={() => {
             saveData({ kind: 'controller-profile', webMidi: 'requestMIDIAccess' in navigator, userAgent: navigator.userAgent },
               'Profil contrôleur (cet appareil)', 'Capacités détectées, aucun mapping inventé.');
             setMsg('Profil de cet appareil enregistré.');
-          }}>Enregistrer le profil appareil</button>
+          }}>Enregistrer le profil appareil</Btn>
         </div>
         <SentNote msg={msg} />
       </>;
@@ -637,7 +638,7 @@ export function Phase7Panel({ appId, records, saveData }: {
         <p className="notice">OpenCrew : manifeste exportable des modules et de leur honnêteté réelle.
           Aucune contribution n’est envoyée automatiquement ; tes données privées restent locales.</p>
         <div className="card-actions">
-          <button className="btn primary" onClick={() => {
+          <Btn cls="primary" onClick={() => {
             const manifest = PHASE_MODULES.map((m) => ({
               id: m.id, family: m.family, phase: m.phase, reality: m.reality, note: m.realityNote,
             }));
@@ -645,7 +646,7 @@ export function Phase7Panel({ appId, records, saveData }: {
             saveData({ kind: 'opencrew-manifest', modules: manifest.length }, 'Manifeste OpenCrew exporté',
               `${manifest.filter((m) => m.reality === 'réel').length} modules réels, ${manifest.filter((m) => m.reality === 'partiel').length} partiels, ${manifest.filter((m) => m.reality === 'aperçu').length} aperçus.`);
             setMsg('Manifeste exporté avec l’étiquette d’honnêteté de chaque module.');
-          }}>🌍 Exporter le manifeste des modules</button>
+          }}>🌍 Exporter le manifeste des modules</Btn>
         </div>
         <SentNote msg={msg} />
       </>;
@@ -731,19 +732,19 @@ export function EnginePanel({ appId, records, saveData }: {
         <p className="notice">Pocket réel de « {pattern.name} » mesuré contre les priors Groove MIDI
           (batteurs humains, CC BY 4.0), puis applicable au pattern. Aucune fiche générique.</p>
         <div className="card-actions">
-          <button className="btn" disabled={busy} onClick={() => void run((eng) => {
+          <Btn disabled={busy} onClick={() => void run((eng) => {
             const report = eng.grooveDnaAnalyze(useBeatStore.getState().project, patternId);
             saveData({ kind: 'groovedna-analyse', ...report }, `GrooveDNA — ${pattern.name}`, report.summary);
             setMsg(report.summary);
-          })}>🧬 Analyser le pocket du pattern</button>
-          <button className="btn primary" disabled={busy} onClick={() => void run((eng) => {
+          })}>🧬 Analyser le pocket du pattern</Btn>
+          <Btn cls="primary" disabled={busy} onClick={() => void run((eng) => {
             applyExecutor(eng.grooveDnaApply(useBeatStore.getState().project, { patternId, mode: 'pocket' }),
               'Pocket appliqué (GrooveDNA)', saveData, setMsg);
-          })}>Appliquer le pocket des batteurs</button>
-          <button className="btn" disabled={busy} onClick={() => void run((eng) => {
+          })}>Appliquer le pocket des batteurs</Btn>
+          <Btn disabled={busy} onClick={() => void run((eng) => {
             applyExecutor(eng.grooveDnaApply(useBeatStore.getState().project, { patternId, mode: 'quantize' }),
               'Quantification (GrooveDNA)', saveData, setMsg);
-          })}>Quantifier droit</button>
+          })}>Quantifier droit</Btn>
         </div>
         <SentNote msg={msg} />
       </>;
@@ -772,13 +773,13 @@ export function EnginePanel({ appId, records, saveData }: {
                 `MidiForge ${label}`, saveData, setMsg);
             })}>{label}</button>
           ))}
-          <button className="btn primary" disabled={busy} onClick={() => void (async () => {
+          <Btn cls="primary" disabled={busy} onClick={() => void (async () => {
             const { projectToMidi } = await import('../../audio/midi');
             const bytes = projectToMidi(useBeatStore.getState().project, 'pattern', patternId);
             downloadFile(`${project.name}-${pattern.name}.mid`,
               new Blob([bytes as BlobPart], { type: 'audio/midi' }), 'audio/midi');
             setMsg(`Pattern « ${pattern.name} » exporté en MIDI (pistes du projet, ${project.bpm} BPM).`);
-          })()}>Exporter le pattern en MIDI</button>
+          })()}>Exporter le pattern en MIDI</Btn>
         </div>
         <SentNote msg={msg} />
       </>;
@@ -810,22 +811,22 @@ export function EnginePanel({ appId, records, saveData }: {
           </select></label>
         </div>
         <div className="card-actions">
-          <button className="btn primary" disabled={busy || !synthTracks.length} onClick={() => void run((eng) => {
+          <Btn cls="primary" disabled={busy || !synthTracks.length} onClick={() => void run((eng) => {
             applyExecutor(eng.patchVaultApply(useBeatStore.getState().project, { preset }),
               `Patch ${preset} appliqué`, saveData, setMsg);
-          })}>Appliquer le preset</button>
-          <button className="btn" disabled={busy || !synthTracks.length} onClick={() => void run((eng) => {
+          })}>Appliquer le preset</Btn>
+          <Btn disabled={busy || !synthTracks.length} onClick={() => void run((eng) => {
             const captured = eng.patchVaultCapture(useBeatStore.getState().project);
             if (!captured) { setMsg('Aucune piste synthé à capturer.'); return; }
             saveData({ kind: 'patchvault-capture', captured }, `Patch capturé — ${captured.trackName} (${captured.preset})`,
               'Patch réel de la piste, réapplicable depuis PatchVault.');
             setMsg(`Patch de ${captured.trackName} capturé (${captured.preset}).`);
-          })}>Capturer le patch actuel</button>
-          {capturedRecord && <button className="btn" disabled={busy} onClick={() => void run((eng) => {
+          })}>Capturer le patch actuel</Btn>
+          {capturedRecord && <Btn disabled={busy} onClick={() => void run((eng) => {
             const captured = (capturedRecord.data as { captured: Parameters<typeof eng.patchVaultApply>[1]['captured'] }).captured;
             applyExecutor(eng.patchVaultApply(useBeatStore.getState().project, { captured }),
               'Patch capturé réappliqué', saveData, setMsg);
-          })}>Réappliquer le patch capturé</button>}
+          })}>Réappliquer le patch capturé</Btn>}
         </div>
         <SentNote msg={msg} />
       </>;
@@ -854,17 +855,17 @@ export function EnginePanel({ appId, records, saveData }: {
           </select></label>
         </div>
         <div className="card-actions">
-          <button className="btn primary" disabled={busy} onClick={() => void run((eng) => {
+          <Btn cls="primary" disabled={busy} onClick={() => void run((eng) => {
             applyExecutor(eng.genreAtlasApply(useBeatStore.getState().project, genreId as never),
               `Direction ${genreId} (GenreAtlas)`, saveData, setMsg);
-          })}>🌍 Appliquer cette direction au projet</button>
-          <button className="btn" disabled={busy} onClick={() => void run((eng) => {
+          })}>🌍 Appliquer cette direction au projet</Btn>
+          <Btn disabled={busy} onClick={() => void run((eng) => {
             const atlas = eng.genreAtlas();
             const entry = atlas.find((g) => g.id === genreId)!;
             saveData({ kind: 'genreatlas-fiche', ...entry }, `GenreAtlas — ${entry.name}`,
               `${entry.description} BPM ${entry.bpm[0]}–${entry.bpm[1]}, swing ${entry.swing[0]}–${entry.swing[1]}, kit ${entry.kit.join('/')}, feel ${entry.feelFamily} (corpus ${entry.corpusBars} mesures).`);
             setMsg(`${entry.name} : ${entry.description}`);
-          })}>Consigner la fiche du genre</button>
+          })}>Consigner la fiche du genre</Btn>
         </div>
         <SentNote msg={msg} />
       </>;
@@ -874,7 +875,7 @@ export function EnginePanel({ appId, records, saveData }: {
           (barres = densité de notes réelle par section), export PNG.</p>
         <canvas ref={canvasRef} width={720} height={720} className="promo-canvas" aria-label="Pochette du morceau" />
         <div className="card-actions">
-          <button className="btn primary" disabled={busy} onClick={() => void run((eng) => {
+          <Btn cls="primary" disabled={busy} onClick={() => void run((eng) => {
             const spec = eng.coverForgeSpec(useBeatStore.getState().project);
             const canvas = canvasRef.current; if (!canvas) return;
             const x = canvas.getContext('2d'); if (!x) return;
@@ -895,11 +896,11 @@ export function EnginePanel({ appId, records, saveData }: {
             x.fillText(spec.subtitle, 60, 205);
             saveData({ kind: 'coverforge', ...spec }, `Pochette — ${spec.title}`, spec.summary);
             setMsg(spec.summary);
-          })}>🎨 Générer la pochette du projet</button>
-          <button className="btn" onClick={() =>
+          })}>🎨 Générer la pochette du projet</Btn>
+          <Btn onClick={() =>
             canvasRef.current?.toBlob((b) => b && downloadFile(`${project.name}-pochette.png`, b, 'image/png'))}>
             Exporter PNG
-          </button>
+          </Btn>
         </div>
         <SentNote msg={msg} />
       </>;
@@ -909,9 +910,9 @@ export function EnginePanel({ appId, records, saveData }: {
           saturation douce, wow, crackle, grave mono), mesures avant/après, export WAV.
           Caractère approché, étiqueté.</p>
         <div className="card-actions">
-          <button className="btn primary" disabled={busy} onClick={() => void renderAndProcess('vinyl')}>
+          <Btn cls="primary" disabled={busy} onClick={() => void renderAndProcess('vinyl')}>
             💿 Rendre + appliquer le vinyle (WAV)
-          </button>
+          </Btn>
         </div>
         <SentNote msg={msg} />
       </>;
@@ -934,11 +935,11 @@ export function EnginePanel({ appId, records, saveData }: {
           </div></li>
         ))}</ul>
         {searchQuery && searchHits.length === 0 && <p>Aucun résultat dans le projet</p>}
-        {searchHits.length > 0 && <button className="btn" onClick={() => {
+        {searchHits.length > 0 && <Btn onClick={() => {
           saveData({ kind: 'smartsearch-projet', query: searchQuery, hits: searchHits },
             `Recherche projet « ${searchQuery} »`, `${searchHits.length} résultat(s) classé(s) dans le projet.`);
           setMsg('Recherche projet consignée.');
-        }}>Sauvegarder la recherche projet</button>}
+        }}>Sauvegarder la recherche projet</Btn>}
         <SentNote msg={msg} />
       </>;
     default:
@@ -1065,9 +1066,9 @@ export function ResourceHunterPanel({ saveData }: { saveData: SaveData }) {
       <div className="form-row">
         <label>Son cherché<input value={query} onChange={(e) => setQuery(e.target.value)}
           placeholder="drum loop, piano, darbuka…" /></label>
-        <button className="btn primary" disabled={busy === 'search'} onClick={() => void search(query)}>
+        <Btn cls="primary" disabled={busy === 'search'} onClick={() => void search(query)}>
           {busy === 'search' ? 'Recherche…' : '🏹 Chercher (CC0/CC-BY)'}
-        </button>
+        </Btn>
       </div>
       {results.length > 0 && (
         <ul className="feed">
@@ -1081,10 +1082,10 @@ export function ResourceHunterPanel({ saveData }: { saveData: SaveData }) {
                   {r.sizeBytes ? ` · ${Math.round(r.sizeBytes / 1024)} Ko` : ''}</span>
                 <small>Attribution : {r.attribution}</small>
                 <div className="card-actions">
-                  <button className="btn small primary" disabled={busy === r.id}
+                  <Btn cls="small primary" disabled={busy === r.id}
                     onClick={() => void quarantine(r)}>
                     {busy === r.id ? 'Téléchargement…' : 'Mettre en quarantaine'}
-                  </button>
+                  </Btn>
                   <a className="btn small" href={r.landingUrl} target="_blank" rel="noreferrer">Page source</a>
                 </div>
               </div>
