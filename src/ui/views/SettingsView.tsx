@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
-import { errorFr } from '../../core/util';
+import { clamp, errorFr } from '../../core/util';
 import { CLAUDE_MODELS, DEFAULT_MAX_COST_PER_REQUEST_USD, MAX_COST_PER_REQUEST_USD_LIMIT, modelInfo, sanitizeMaxCostPerRequestUsd, type Effort } from '../../agents/claude/models';
-import { useStore } from '../../state/store';
+import { toast, useStore } from '../../state/store';
 import { DEMO, confirmAction, openExternal, platform, secretStoreKind } from '../../platform';
 import { keyStorageWarning } from '../../state/secret-storage';
 import { Icon } from '../Icon';
@@ -39,7 +39,7 @@ import {
 } from './free-provider-ui';
 import { KILL_SWITCH_MESSAGE, readAutonomyFlags, writeAutonomyFlags } from '../../integration/autonomy-source';
 import { PacksPanel } from '../../packs/PacksPanel';
-import { Chip, Tgl } from '../Chip';
+import { Btn, Chip, Tgl } from '../Chip';
 
 const EFFORTS: Array<{ id: Effort; label: string }> = [
   { id: 'low', label: 'Rapide' },
@@ -83,7 +83,6 @@ function Banks() {
   const set = useStore((st) => st.setSettings);
   const [busy, setBusy] = useState(false);
   const input = useRef<HTMLInputElement>(null);
-  const toast = (text: string, kind?: 'info' | 'error') => useStore.getState().toast(text, kind);
   // Import universel 1 tap (section packs) : zip SFZ, dossier,
   // SFZ+WAV en vrac, samples seuls, SF2/SF3 — détection automatique
   // du contenu, mapping avec confiance, calibration mesurée.
@@ -113,7 +112,7 @@ function Banks() {
         BeatCrew calcule lui-même tous ses sons (batteries, instruments, basses) : c’est pour ça que l’app pèse quelques Mo, là où les autres logiciels embarquent des gigaoctets d’instruments enregistrés. Tu peux ajouter les tiens : une banque SoundFont (.sf2 ou .sf3) ou un pack SFZ en .zip (VSCO2, VCSL, Karoryfer…) apporte des pianos, des cordes, des cuivres, des guitares et des kits de batterie enregistrés par de vrais musiciens. Elle reste sur cet appareil, les agents choisissent dedans en priorité. L’import détecte tout seul le contenu (zip, fichiers en vrac, samples seuls), reconnaît les instruments et calibre les niveaux en mesurant les samples : tu n’as rien à régler.
       </p>
       <div className="row wrap">
-        <button className="btn small" disabled={busy} onClick={() => input.current?.click()}>{busy ? <span className="spinner" /> : <Icon name="plus" />} Importer en 1 tap (zip, SFZ+WAV, samples, .sf2/.sf3)</button>
+        <Btn cls="small" disabled={busy} onClick={() => input.current?.click()}>{busy ? <span className="spinner" /> : <Icon name="plus" />} Importer en 1 tap (zip, SFZ+WAV, samples, .sf2/.sf3)</Btn>
         <input ref={input} type="file" multiple accept=".zip,.sfz,.sf2,.sf3,.wav,.flac,.ogg,.mp3,.aif,.aiff" hidden onChange={(e) => void onFiles([...(e.target.files ?? [])])} aria-label="Importer un pack ou des samples" />
         <Chip on={s.useBanks} onClick={() => set({ useBanks: !s.useBanks })} title="Sona choisit alors les instruments acoustiques et les kits acoustiques dans tes banques">Les agents s’en servent</Chip>
       </div>
@@ -181,9 +180,9 @@ function AiGatewaySettings() {
         : r.modelAvailable
           ? `Le modèle « ${s.aiModel} » est disponible.`
           : `Attention : « ${s.aiModel} » n’apparaît pas dans la liste du fournisseur (${r.models.slice(0, 5).join(', ') || 'aucun modèle listé'}).`;
-      useStore.getState().toast(`AI Gateway joignable (${r.provenance === 'local' ? 'local' : 'cloud'}) : ${r.models.length} modèle(s). ${modelNote}`);
+      toast(`AI Gateway joignable (${r.provenance === 'local' ? 'local' : 'cloud'}) : ${r.models.length} modèle(s). ${modelNote}`);
     } catch (e) {
-      useStore.getState().toast(errorFr(e), 'error');
+      toast(errorFr(e), 'error');
     } finally {
       setTesting(false);
     }
@@ -237,7 +236,7 @@ function AiGatewaySettings() {
           onBlur={(e) => {
             const clean = normalizeAiBaseUrl(e.target.value);
             if (clean) set({ aiBaseUrl: clean });
-            else useStore.getState().toast('Adresse IA refusée : https requis hors réseau local, sans clé dans l’URL.', 'error');
+            else toast('Adresse IA refusée : https requis hors réseau local, sans clé dans l’URL.', 'error');
           }}
           autoComplete="off"
           spellCheck={false}
@@ -273,7 +272,7 @@ function AiGatewaySettings() {
                 if (freeId) {
                   void storeFreeProviderKey(freeId, '', false).then((outcome) => {
                     if (outcome !== 'erased') {
-                      useStore.getState().toast('⚠ Clé IA retirée des réglages, mais effacement du coffre free-provider non confirmé : réessaie depuis Fournisseurs IA gratuits.', 'error');
+                      toast('⚠ Clé IA retirée des réglages, mais effacement du coffre free-provider non confirmé : réessaie depuis Fournisseurs IA gratuits.', 'error');
                     }
                   });
                 }
@@ -281,7 +280,7 @@ function AiGatewaySettings() {
                 set({ aiApiKey: next });
               }
             }} autoComplete="off" spellCheck={false} placeholder="ta clé personnelle" />
-            <button className="btn icon small" aria-pressed={showKey} onClick={() => setShowKey(!showKey)} aria-label={showKey ? 'Masquer la clé IA' : 'Afficher la clé IA'}><Icon name="key" /></button>
+            <Btn cls="icon small" aria-pressed={showKey} onClick={() => setShowKey(!showKey)} aria-label={showKey ? 'Masquer la clé IA' : 'Afficher la clé IA'}><Icon name="key" /></Btn>
           </div>
           {keyStorageWarning(secretStoreKind(), s.aiApiKey, !!s.aiClearKeyConsent) === 'secure' ? (
             <p className="tiny muted">Elle reste sur cet appareil, chiffrée par le système, et n’est envoyée qu’à ce fournisseur. Jamais dans un bundle CrewLink.</p>
@@ -306,7 +305,7 @@ function AiGatewaySettings() {
                     if (freeId) {
                       void storeFreeProviderKey(freeId, '', false, { scope: 'vault-only' }).then((outcome) => {
                         if (outcome !== 'erased') {
-                          useStore.getState().toast('⚠ Purge du coffre free-provider non confirmée après décochage : efface la clé depuis Fournisseurs IA gratuits.', 'error');
+                          toast('⚠ Purge du coffre free-provider non confirmée après décochage : efface la clé depuis Fournisseurs IA gratuits.', 'error');
                         }
                       });
                     }
@@ -323,7 +322,7 @@ function AiGatewaySettings() {
                     // Même clé partagée : purger aussi coffre free-provider,
                     // session et état CrewOS, avec le vrai résultat.
                     void storeFreeProviderKey(freeId, '', false).then((outcome) => {
-                      useStore.getState().toast(
+                      toast(
                         outcome === 'erased'
                           ? (secretStoreKind() === 'none'
                             ? 'Clé IA effacée : repli AI Gateway, copie locale en clair, session et état CrewOS purgés. Aucun coffre sur cet appareil : rien à vérifier au coffre.'
@@ -341,11 +340,11 @@ function AiGatewaySettings() {
         </div>
       )}
       <div className="row wrap">
-        <button className="btn small" disabled={!s.aiGatewayEnabled || testing || DEMO} onClick={() => void test()}>
+        <Btn cls="small" disabled={!s.aiGatewayEnabled || testing || DEMO} onClick={() => void test()}>
           {testing ? <span className="spinner" /> : <Icon name="bolt" />} Tester la connexion IA
-        </button>
-        <button className="btn small ghost" onClick={() => useStore.getState().setView('crewos')}>Ouvrir l’écran CrewOS</button>
-        <button className="btn small ghost" onClick={() => useStore.getState().setView('studio')}>Ouvrir Studio OS</button>
+        </Btn>
+        <Btn cls="small ghost" onClick={() => useStore.getState().setView('crewos')}>Ouvrir l’écran CrewOS</Btn>
+        <Btn cls="small ghost" onClick={() => useStore.getState().setView('studio')}>Ouvrir Studio OS</Btn>
       </div>
       <div className="field">
         <p className="small"><strong>🤖 Zéro configuration requise :</strong> tout est déjà réglé par la crew (agents locaux, effets auto, autonomie supervisée, crew autonome à l’ouverture). Les réglages ci-dessous sont optionnels et ne bloquent aucun parcours ; sans compte ni clé, tout fonctionne en local.</p>
@@ -457,7 +456,7 @@ function FreeProvidersSettings() {
   };
 
   const send = async () => {
-    if (!prompt.trim()) { useStore.getState().toast('Écris d’abord ta demande non sensible.', 'error'); return; }
+    if (!prompt.trim()) { toast('Écris d’abord ta demande non sensible.', 'error'); return; }
     setBusy(true);
     setOutcome(null);
     setError(null);
@@ -543,14 +542,14 @@ function FreeProvidersSettings() {
                   onChange={(e) => setKeyInputs((m) => ({ ...m, [config.providerId]: e.target.value }))}
                   autoComplete="off" spellCheck={false} placeholder="coller puis ranger au coffre" />
               </div>
-              <button className="btn small" onClick={() => void saveKey(config.providerId)}>Ranger la clé</button>
-              <button className="btn small ghost" onClick={() => {
+              <Btn cls="small" onClick={() => void saveKey(config.providerId)}>Ranger la clé</Btn>
+              <Btn cls="small ghost" onClick={() => {
                 setKeyInputs((m) => ({ ...m, [config.providerId]: '' }));
                 const clearedGateway = !!s.aiApiKey && shouldClearAiGatewayKey(config.providerId, s.aiProvider, s.aiBaseUrl);
                 void storeFreeProviderKey(config.providerId, '', false)
                   .then((outcome) => setKeyNotes((m) => ({ ...m, [config.providerId]: freeProviderEraseNote(outcome, clearedGateway, secretStoreKind() !== 'none') })))
                   .catch(() => setKeyNotes((m) => ({ ...m, [config.providerId]: freeProviderEraseNote('vault-failed', false) })));
-              }}>Effacer</button>
+              }}>Effacer</Btn>
             </div>
             {keyNotes[config.providerId] && <p className="tiny muted">{keyNotes[config.providerId]}</p>}
             {!entry && <p className="tiny muted">Quota non suivi : ce candidat sera refusé tant que restants + reset ne sont pas renseignés (aucun appel deviné).</p>}
@@ -594,9 +593,9 @@ function FreeProvidersSettings() {
         </label>
       </div>
       <div className="row wrap">
-        <button className="btn small primary" disabled={busy || DEMO} onClick={() => void send()}>
+        <Btn cls="small primary" disabled={busy || DEMO} onClick={() => void send()}>
           {busy ? <span className="spinner" /> : <Icon name="bolt" />} Envoyer (0 €)
-        </button>
+        </Btn>
         {DEMO && <span className="tiny muted">Démo web : aucun appel réseau.</span>}
       </div>
       {outcome && (
@@ -611,7 +610,7 @@ function FreeProvidersSettings() {
       )}
       {error && (
         <div className="col" style={{ gap: 6 }} role="alert">
-          <p className="small">⚠ {error.message}</p>
+          <p className="small">⚠ {errorFr(error.message)}</p>
           {error.attempts.map((a, i) => (
             <p key={i} className="tiny muted" style={{ margin: 0 }}>✗ {a.providerId} — {a.detail}</p>
           ))}
@@ -670,9 +669,9 @@ export function SettingsView() {
       describeApiError = crew.describeApiError;
       const client = new Anthropic({ apiKey: s.apiKey, dangerouslyAllowBrowser: true, maxRetries: 1 });
       const m = await client.models.retrieve(s.model);
-      useStore.getState().toast(`Clé valide : ${m.display_name ?? m.id} est disponible.`);
+      toast(`Clé valide : ${m.display_name ?? m.id} est disponible.`);
     } catch (e) {
-      useStore.getState().toast(describeApiError ? describeApiError(e) : errorFr(e), 'error');
+      toast(describeApiError ? describeApiError(e) : errorFr(e), 'error');
     } finally {
       setTesting(false);
     }
@@ -705,7 +704,7 @@ export function SettingsView() {
                 <label htmlFor="set-key">Clé d’API Anthropic</label>
                 <div className="row">
                   <input id="set-key" className="input grow" type={show ? 'text' : 'password'} value={s.apiKey} placeholder="sk-ant-…" onChange={(e) => set({ apiKey: e.target.value.trim() })} autoComplete="off" spellCheck={false} />
-                  <button className="btn icon small" aria-pressed={show} onClick={() => setShow(!show)} aria-label={show ? 'Masquer la clé' : 'Afficher la clé'}><Icon name="key" /></button>
+                  <Btn cls="icon small" aria-pressed={show} onClick={() => setShow(!show)} aria-label={show ? 'Masquer la clé' : 'Afficher la clé'}><Icon name="key" /></Btn>
                 </div>
                 {keyStorageWarning(secretStoreKind(), s.apiKey, !!s.clearKeyConsent) === 'secure' ? (
                   <p className="tiny muted">
@@ -742,8 +741,8 @@ export function SettingsView() {
                 )}
               </div>
               <div className="row wrap">
-                <button className="btn small" disabled={!s.apiKey || testing} onClick={() => void test()}>{testing ? <span className="spinner" /> : <Icon name="bolt" />} Tester la clé</button>
-                <button className="btn small ghost" onClick={() => openExternal('https://console.anthropic.com/settings/keys')}>Créer une clé (console Anthropic)</button>
+                <Btn cls="small" disabled={!s.apiKey || testing} onClick={() => void test()}>{testing ? <span className="spinner" /> : <Icon name="bolt" />} Tester la clé</Btn>
+                <Btn cls="small ghost" onClick={() => openExternal('https://console.anthropic.com/settings/keys')}>Créer une clé (console Anthropic)</Btn>
               </div>
             </>
           )}
@@ -783,7 +782,7 @@ export function SettingsView() {
             </div>
             <div className="field">
               <label htmlFor="set-turns">Tours max</label>
-              <input id="set-turns" className="input" type="number" min={5} max={120} value={s.maxTurns} onChange={(e) => set({ maxTurns: Math.max(5, Math.min(120, +e.target.value || 40)) })} style={{ width: 90 }} />
+              <input id="set-turns" className="input" type="number" min={5} max={120} value={s.maxTurns} onChange={(e) => set({ maxTurns: clamp(+e.target.value || 40, 5, 120) })} style={{ width: 90 }} />
             </div>
           </div>
           <div className="field">
@@ -819,6 +818,16 @@ export function SettingsView() {
 
         <div className="card col" style={{ gap: 12 }} id="set-prefs">
           <h2 className="h3">Préférences</h2>
+          <div className="field">
+            <label htmlFor="artist-name-settings">Nom d’artiste (métadonnées des exports)</label>
+            <input id="artist-name-settings" className="input" value={s.artistName}
+              placeholder="BeatCrew (défaut neutre)"
+              onChange={(e) => set({ artistName: e.target.value })} autoComplete="off" />
+            <p className="tiny muted">
+              Écrit comme artiste dans les WAV, MP3, FLAC, l’export un tap, la sortie pro et les promos.
+              Vide = « BeatCrew ». Ton nom d’auteur reste ton choix, jamais codé en dur.
+            </p>
+          </div>
           <div className="row wrap">
             <Chip on={s.metronome} onClick={() => set({ metronome: !s.metronome })}>Métronome</Chip>
             <Chip on={s.frenchNotes} onClick={() => set({ frenchNotes: !s.frenchNotes })}>Notes en Do Ré Mi</Chip>
@@ -848,7 +857,7 @@ export function SettingsView() {
                       if (!confirmAction(`Effacer tes ${tasteTotal} avis de goût ? Les agents repartiront de zéro, sans retour possible (sauf sauvegarde totale exportée avant).`)) return;
                       const erased = resetTaste();
                       setTasteRev((n) => n + 1);
-                      useStore.getState().toast(erased
+                      toast(erased
                         ? 'Goûts effacés. La mémoire du cerveau (épisodes, profil) est conservée : dis « oublie tout » dans la discussion pour l’effacer aussi.'
                         : 'Stockage plein : les goûts n’ont pas pu être effacés sur l’appareil.');
                     }}>Effacer mes goûts</button>
