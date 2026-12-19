@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { frNum } from '../../core/util';
+import { clamp, errorFr, frNum } from '../../core/util';
 import type { AudioData, Note } from '../../core/types';
 import { Rng } from '../../core/random';
 import { makeSamplerTrack } from '../../core/project';
@@ -13,7 +13,7 @@ import { durationOf, equalSlices, fadeAudio, gridSlices, limitSlices, normalizeA
 import { vinylize } from '../../audio/dsp/vinyl';
 import { digRecord } from '../../agents/music/digger';
 import type { DigStyle } from '../../agents/genres';
-import { useStore, currentPattern } from '../../state/store';
+import { toast, useStore, currentPattern } from '../../state/store';
 import { importAudio } from '../../state/files';
 import { deleteSampleFromLibrary } from '../../state/session';
 import { pickFile, confirmAction } from '../../platform';
@@ -21,6 +21,7 @@ import { useFrame, useSamples } from '../hooks';
 import { setSelectionBound } from '../a11y-selection';
 import { Icon } from '../Icon';
 import { StudioHero } from '../StudioHero';
+import { Btn } from '../Chip';
 
 
 const DIG: Array<{ id: DigStyle; label: string }> = [
@@ -78,7 +79,7 @@ function Waveform({ data, slices, sel, onSel, onTap }: { data: AudioData; slices
 
   const timeAt = (e: React.PointerEvent<HTMLCanvasElement>) => {
     const r = e.currentTarget.getBoundingClientRect();
-    return Math.max(0, Math.min(dur, ((e.clientX - r.left) / r.width) * dur));
+    return clamp(((e.clientX - r.left) / r.width) * dur, 0, dur);
   };
   return (
     <canvas
@@ -195,14 +196,13 @@ export function SamplerView() {
     if (rec.current) setRecLevel(rec.current.level());
   }, recording);
 
-  const toast = useStore.getState().toast;
   const work = async (label: string, fn: () => Promise<void> | void) => {
     setBusy(label);
     await new Promise((r) => setTimeout(r, 20));
     try {
       await fn();
     } catch (e) {
-      toast((e as Error).message, 'error');
+      toast(errorFr(e), 'error');
     } finally {
       setBusy('');
     }
@@ -227,7 +227,7 @@ export function SamplerView() {
       rec.current = r;
       setRecording(true);
     } catch (e) {
-      toast(`Micro refusé : ${(e as Error).message}`, 'error');
+      toast(`Micro refusé : ${errorFr(e)}`, 'error');
     }
   };
 
@@ -336,18 +336,18 @@ export function SamplerView() {
         guide="Écoute la forme d’onde, découpe en chops, puis crée la piste : pads ou piano roll la jouent aussitôt." crew={['digger']}>
         <span className="sb-stats">{list.length} sample{list.length > 1 ? 's' : ''} dans la bibliothèque</span>
         <div className="sb-hero-actions">
-          <button className="btn accent sb-cta" onClick={() => void pickFile('audio/*,.wav,.mp3,.ogg,.flac,.m4a,.aac', true).then((f) => void (f.length > 0 && work('Import…', async () => {
+          <Btn cls="accent sb-cta" onClick={() => void pickFile('audio/*,.wav,.mp3,.ogg,.flac,.m4a,.aac', true).then((f) => void (f.length > 0 && work('Import…', async () => {
             const metas = await importAudio(f);
             if (metas[0]) useStore.getState().selectSample(metas[0].id);
           })))}>
             <Icon name="upload" /> Importer
-          </button>
+          </Btn>
           {recording ? (
-            <button className="btn danger sb-cta" onClick={() => void stopRec()}><Icon name="stop" /> Stop ({Math.round(recLevel * 100)} %)</button>
+            <Btn cls="danger sb-cta" onClick={() => void stopRec()}><Icon name="stop" /> Stop ({Math.round(recLevel * 100)} %)</Btn>
           ) : (
-            <button className="btn sb-cta" onClick={() => void startRec()}><Icon name="mic" /> Micro</button>
+            <Btn cls="sb-cta" onClick={() => void startRec()}><Icon name="mic" /> Micro</Btn>
           )}
-          <button className="btn sb-cta" onClick={bounce}><Icon name="layers" /> Bounce</button>
+          <Btn cls="sb-cta" onClick={bounce}><Icon name="layers" /> Bounce</Btn>
         </div>
       </StudioHero>
       <div className={`sampler sb-sampler ${list.length ? 'has-samples' : ''}`}>
@@ -358,7 +358,7 @@ export function SamplerView() {
               <select value={digStyle} onChange={(e) => setDigStyle(e.target.value as DigStyle)} className="grow" aria-label="Style du disque">
                 {DIG.map((d) => <option key={d.id} value={d.id}>{d.label}</option>)}
               </select>
-              <button className="btn small accent" onClick={dig}><Icon name="vinyl" /> Digger</button>
+              <Btn cls="small accent" onClick={dig}><Icon name="vinyl" /> Digger</Btn>
             </div>
             <p className="tiny muted">Compose et presse un disque vintage libre de droits dans la tonalité et au tempo du projet.</p>
           </div>
@@ -384,9 +384,9 @@ export function SamplerView() {
             <>
               <div className="row">
                 <input className="input grow" value={sel.name} onChange={(e) => samples.rename(sel.id, e.target.value)} aria-label="Nom du sample" />
-                <button className="btn icon" onClick={() => void engine.previewAudio(entry.data, range?.[0] ?? 0, range ? range[1] - range[0] : undefined)} aria-label={`Écouter ${sel.name}${range ? ' (sélection)' : ''}`}><Icon name="play" /></button>
-                <button className="btn icon" onClick={() => engine.stopPreview()} aria-label="Arrêter l’écoute"><Icon name="stop" /></button>
-                <button className="btn icon danger" onClick={remove} aria-label={`Supprimer le sample ${sel.name}`}><Icon name="trash" /></button>
+                <Btn cls="icon" onClick={() => void engine.previewAudio(entry.data, range?.[0] ?? 0, range ? range[1] - range[0] : undefined)} aria-label={`Écouter ${sel.name}${range ? ' (sélection)' : ''}`}><Icon name="play" /></Btn>
+                <Btn cls="icon" onClick={() => engine.stopPreview()} aria-label="Arrêter l’écoute"><Icon name="stop" /></Btn>
+                <Btn cls="icon danger" onClick={remove} aria-label={`Supprimer le sample ${sel.name}`}><Icon name="trash" /></Btn>
               </div>
               <Waveform data={entry.data} slices={slices} sel={range} onSel={setRange} onTap={(t) => void engine.previewAudio(entry.data, t)} />
               <div className="row wrap small muted">
@@ -416,20 +416,20 @@ export function SamplerView() {
                   onClear={() => setRange(null)}
                 />
                 <span className="small muted">secondes</span>
-                <button className="btn small ghost" onClick={() => setRange([0, Math.round(dur * 1000) / 1000])}>Tout sélectionner</button>
-                {range && <button className="btn small ghost" onClick={() => setRange(null)}>Effacer la sélection</button>}
+                <Btn cls="small ghost" onClick={() => setRange([0, Math.round(dur * 1000) / 1000])}>Tout sélectionner</Btn>
+                {range && <Btn cls="small ghost" onClick={() => setRange(null)}>Effacer la sélection</Btn>}
               </div>
               <section className="card col sb-card" aria-label="Découper en chops">
                 <span className="label">Découper (chops)</span>
                 <div className="row wrap">
-                  <button className="btn small" onClick={() => chop('transients')}><Icon name="scissors" /> Transitoires</button>
+                  <Btn cls="small" onClick={() => chop('transients')}><Icon name="scissors" /> Transitoires</Btn>
                   <input type="range" min={0} max={1} step={0.05} value={sens} onChange={(e) => setSens(+e.target.value)} style={{ width: 90 }} aria-label="Sensibilité" />
-                  <button className="btn small" onClick={() => chop('equal')}><Icon name="scissors" /> Parts égales</button>
+                  <Btn cls="small" onClick={() => chop('equal')}><Icon name="scissors" /> Parts égales</Btn>
                   <select value={count} onChange={(e) => setCount(+e.target.value)} aria-label="Nombre de parts">
                     {[4, 8, 12, 16, 32].map((n) => <option key={n} value={n}>{n}</option>)}
                   </select>
-                  <button className="btn small" onClick={() => chop('beats')}><Icon name="scissors" /> Par temps</button>
-                  <button className="btn small" onClick={analyse}><Icon name="info" /> Analyser</button>
+                  <Btn cls="small" onClick={() => chop('beats')}><Icon name="scissors" /> Par temps</Btn>
+                  <Btn cls="small" onClick={analyse}><Icon name="info" /> Analyser</Btn>
                 </div>
                 {slices.length > 0 && (
                   <div className="chops">
@@ -450,34 +450,34 @@ export function SamplerView() {
                   </div>
                 )}
                 <div className="row wrap">
-                  <button className="btn primary sb-cta" onClick={() => makeTrack('slices', true)}><Icon name="wand" /> Créer + flipper les chops</button>
-                  <button className="btn small" onClick={() => makeTrack('slices', false)}>Piste de chops (pads)</button>
-                  <button className="btn small" onClick={() => makeTrack('chromatic', false)}>Piste chromatique</button>
+                  <Btn cls="primary sb-cta" onClick={() => makeTrack('slices', true)}><Icon name="wand" /> Créer + flipper les chops</Btn>
+                  <Btn cls="small" onClick={() => makeTrack('slices', false)}>Piste de chops (pads)</Btn>
+                  <Btn cls="small" onClick={() => makeTrack('chromatic', false)}>Piste chromatique</Btn>
                 </div>
               </section>
               <details className="card col sb-card" open={editOpen} onToggle={(e) => setEditOpen(e.currentTarget.open)}>
                 <summary className="label" style={{ cursor: 'pointer' }}>Éditer le sample</summary>
                 <div className="row wrap">
-                  {range && <button className="btn small" onClick={() => apply((a) => sliceAudio(a, range[0], range[1]), 'Rognage…')}>Garder la sélection</button>}
-                  <button className="btn small" onClick={() => apply((a) => normalizeAudio(a), 'Normalisation…')}>Normaliser</button>
-                  <button className="btn small" onClick={() => apply(reverseAudio, 'Inversion…')}><Icon name="reverse" /> À l’envers</button>
-                  <button className="btn small" onClick={() => apply((a) => fadeAudio(a, 0.01, 0.08), 'Fondus…')}>Fondus</button>
-                  <button className="btn small" onClick={() => apply((a) => vinylize(a, { amount: 0.6, seed: Date.now() % 9999 }), 'Pressage vinyle…')}><Icon name="vinyl" /> Vinyle</button>
+                  {range && <Btn cls="small" onClick={() => apply((a) => sliceAudio(a, range[0], range[1]), 'Rognage…')}>Garder la sélection</Btn>}
+                  <Btn cls="small" onClick={() => apply((a) => normalizeAudio(a), 'Normalisation…')}>Normaliser</Btn>
+                  <Btn cls="small" onClick={() => apply(reverseAudio, 'Inversion…')}><Icon name="reverse" /> À l’envers</Btn>
+                  <Btn cls="small" onClick={() => apply((a) => fadeAudio(a, 0.01, 0.08), 'Fondus…')}>Fondus</Btn>
+                  <Btn cls="small" onClick={() => apply((a) => vinylize(a, { amount: 0.6, seed: Date.now() % 9999 }), 'Pressage vinyle…')}><Icon name="vinyl" /> Vinyle</Btn>
                 </div>
                 <div className="row wrap">
                   <span className="small muted">Transposer</span>
                   <input type="range" min={-12} max={12} step={1} value={semis} onChange={(e) => setSemis(+e.target.value)} style={{ width: 120 }} aria-label="Demi-tons" />
                   <span className="small">{semis > 0 ? '+' : ''}{semis} dt</span>
-                  <button className="btn small" disabled={!semis} onClick={() => apply((a) => pitchShift(a, semis), 'Transposition…')}>Même durée</button>
-                  <button className="btn small" disabled={!semis} onClick={() => apply((a) => resampleAudio(a, Math.pow(2, semis / 12)), 'Vitesse…')}>Façon vinyle (vitesse)</button>
+                  <Btn cls="small" disabled={!semis} onClick={() => apply((a) => pitchShift(a, semis), 'Transposition…')}>Même durée</Btn>
+                  <Btn cls="small" disabled={!semis} onClick={() => apply((a) => resampleAudio(a, Math.pow(2, semis / 12)), 'Vitesse…')}>Façon vinyle (vitesse)</Btn>
                 </div>
                 <div className="row wrap">
                   <span className="small muted">Tempo du sample</span>
                   <input className="input" type="number" min={30} max={300} value={sampleBpm ?? ''} placeholder="BPM ?"
                     onChange={(e) => samples.setInfo(sel.id, { bpm: e.target.value ? +e.target.value : undefined })}
-                    onBlur={() => { if (sampleBpm) samples.setInfo(sel.id, { bpm: Math.min(300, Math.max(30, Math.round(sampleBpm))) }); }}
+                    onBlur={() => { if (sampleBpm) samples.setInfo(sel.id, { bpm: clamp(Math.round(sampleBpm), 30, 300) }); }}
                     style={{ width: 90 }} aria-label="BPM du sample (30 à 300)" />
-                  <button className="btn small" disabled={!bpmValid} title={!bpmValid && sampleBpm ? 'BPM du sample hors plage 30 à 300' : undefined} onClick={() => apply((a) => timeStretch(a, stretchFactor), 'Étirement…', { bpm: project.bpm })}>Caler sur {Math.round(project.bpm)} BPM</button>
+                  <Btn cls="small" disabled={!bpmValid} title={!bpmValid && sampleBpm ? 'BPM du sample hors plage 30 à 300' : undefined} onClick={() => apply((a) => timeStretch(a, stretchFactor), 'Étirement…', { bpm: project.bpm })}>Caler sur {Math.round(project.bpm)} BPM</Btn>
                 </div>
               </details>
             </>

@@ -1,10 +1,10 @@
 import { useRef, useState } from 'react';
 import { GENRES } from '../../agents/genres';
-import { formatClock, sectionSteps, stepPositionSeconds } from '../../core/project';
+import { formatClock, isEmptyProject, sectionSteps, stepPositionSeconds } from '../../core/project';
 import type { Project } from '../../core/types';
 import { keyLabel } from '../../core/theory';
 import { exportMp3, exportWav } from '../../state/files';
-import { useStore } from '../../state/store';
+import { toast, useStore } from '../../state/store';
 import { usePlayhead } from '../hooks';
 import { Icon } from '../Icon';
 import { seekSong, stopPlayback, switchPlayMode, togglePlay } from '../Transport';
@@ -13,8 +13,8 @@ import { coverBars, shortSectionLabel } from './player-b-helpers';
 import { coverArt } from './cover-art';
 import { banks } from '../../audio/banks';
 import { useBanks } from '../hooks';
-import { Tgl } from '../Chip';
-import { errorFr, frNum } from '../../core/util';
+import { Btn, Tgl } from '../Chip';
+import { clamp, errorFr, frNum } from '../../core/util';
 import { requestUnifiedNavigate } from '../../unified/navigate-event';
 
 /**
@@ -72,9 +72,9 @@ export function PlayerB({ compact = false }: { compact?: boolean }) {
   const genre = project.crew?.free?.label
     ?? GENRES.find((g) => g.id === project.genre)?.name ?? 'libre';
 
-  const seek = (step: number) => seekSong(Math.max(0, Math.min(step, Math.max(0, total - 1))), true);
+  const seek = (step: number) => seekSong(clamp(step, 0, Math.max(0, total - 1)), true);
   const scrubTo = (step: number) => {
-    const v = Math.max(0, Math.min(step, Math.max(0, total - 1)));
+    const v = clamp(step, 0, Math.max(0, total - 1));
     scrubRef.current = v;
     setScrub(v);
     // En lecture/pause morceau, le son suit le doigt (seek moteur throttlé) ;
@@ -94,15 +94,17 @@ export function PlayerB({ compact = false }: { compact?: boolean }) {
   };
   const jumpSection = (dir: -1 | 1) => {
     if (!project.sections.length) return;
-    const base = curIdx >= 0 ? curIdx : 0;
-    const next = Math.max(0, Math.min(project.sections.length - 1, base + dir));
+    // À l'arrêt sans cue (curIdx -1), « suivante » va à la première
+    // section, pas à la deuxième (lot inf12 : l'intro était sautée).
+    const base = curIdx >= 0 ? curIdx : dir > 0 ? -1 : 0;
+    const next = clamp(base + dir, 0, project.sections.length - 1);
     seek(starts[next]);
   };
   const run = async (kind: string, label: string, fn: () => Promise<string | null>) => {
     setBusyKind(kind);
     setBusy(label);
-    try { const where = await fn(); if (where) useStore.getState().toast(`Fichier ${where}.`); }
-    catch (e) { useStore.getState().toast(errorFr(e), 'error'); }
+    try { const where = await fn(); if (where) toast(`Fichier ${where}.`); }
+    catch (e) { toast(errorFr(e), 'error'); }
     finally { setBusy(''); setBusyKind(''); }
   };
 
@@ -112,9 +114,39 @@ export function PlayerB({ compact = false }: { compact?: boolean }) {
   // colonnes coverBars (uxcap : une par section, repli déterministe
   // coloré sans section, couleurs quasi noires remplacées — jamais
   // noire vide, capture Xiaomi). Hauteur définie dans player-b.css.
+  // Volume unique borné (lot inf12) : le libellé affichait la valeur
+  // brute (NaN possible, ou 12 dB pendant que le curseur plafonnait à 6).
+  const volume = clamp(Number.isFinite(project.master.volume) ? project.master.volume : 0, -24, 6);
   const art = coverArt(project.name);
   const sourceSummary = banks.soundSourceSummary(project);
   const cover = coverBars(project.name, project.sections, project.tracks);
+
+  // Premier lancement (audit vécu) : le projet de départ vide
+  // (« Nouveau beat », 0:07 de silence) n'est pas un morceau. État
+  // vide honnête, un seul geste proposé : créer (la crew autonome
+  // crée aussi toute seule à l'ouverture, bannière au-dessus).
+  if (isEmptyProject(project)) {
+    return (
+      <section className={`pb-player ${compact ? 'pb-compact' : ''}`} aria-label="Lecteur du morceau">
+        <div className="pb-main">
+          <span className="pb-eyebrow">Lecteur</span>
+          <h2 className="pb-title">Aucun morceau pour l’instant</h2>
+          <p className="pb-meta" role="status">
+            Rien à écouter pour le moment : la crew crée un morceau complet toute seule à
+            l’ouverture, ou lance-la maintenant — libre par défaut, aucun style à choisir.
+          </p>
+          <div className="pb-actions">
+            <button className="btn" onClick={() => {
+              useStore.getState().setView('agents');
+              requestUnifiedNavigate({ beatView: 'agents' });
+            }}>
+              <Icon name="agents" /> Créer un morceau
+            </button>
+          </div>
+        </div>
+      </section>
+    );
+  }
 
   return (
     <section className={`pb-player ${compact ? 'pb-compact' : ''}`} aria-label="Lecteur du morceau">
@@ -141,17 +173,17 @@ export function PlayerB({ compact = false }: { compact?: boolean }) {
         <div className="pb-progress" role="group" aria-label="Progression du morceau, touche une section pour y aller">
           {project.sections.map((s, i) => {
             const len = sectionSteps(s, project.patterns.find((p) => p.id === s.patternId));
-            const fill = Math.max(0, Math.min(1, (shown - starts[i]) / Math.max(1, len)));
+            const fill = clamp((shown - starts[i]) / Math.max(1, len));
             return (
               <button key={s.id} className={`pb-seg ${i === curIdx ? 'on' : ''}`} style={{ flexGrow: len, flexShrink: len }}
                 title={s.name}
                 aria-label={`Aller à la section ${s.name}, à ${fmt(project, starts[i])}`}
                 onClick={() => seek(starts[i])}>
                 <i style={{ width: `${fill * 100}%` }} />
-                {/* Nom complet si le lecteur est large, abréviation sinon
-                    (container query player-b.css) — jamais de mot cassé. */}
-                <span className="pb-seg-full" aria-hidden="true">{s.name}</span>
-                <span className="pb-seg-short" aria-hidden="true">{shortSectionLabel(s.name)}</span>
+                {/* Un seul libellé rendu (audit vécu : « BoucleBoucle »,
+                    nom complet + abréviation dans le DOM). Abréviation
+                    façon DAW, nom complet en title/aria-label. */}
+                <span aria-hidden="true">{shortSectionLabel(s.name)}</span>
               </button>
             );
           })}
@@ -165,7 +197,7 @@ export function PlayerB({ compact = false }: { compact?: boolean }) {
           onPointerUp={scrubCommit} onBlur={scrubCommit} />
         <div className="pb-times" aria-live="off">
           <span>{fmt(project, elapsed)}</span>
-          <span>{paused ? 'En pause' : curIdx >= 0 && (playing || scrub !== null || cueStep > 0) ? project.sections[curIdx].name : 'Prêt'}</span>
+          <span>{paused ? 'En pause' : playing && playMode === 'pattern' ? 'Pattern en boucle' : curIdx >= 0 && (playing || scrub !== null || cueStep > 0) ? project.sections[curIdx].name : 'Prêt'}</span>
           <span>{total - elapsed > 0 ? `-${fmt(project, total - elapsed)}` : fmt(project, 0)}</span>
         </div>
 
@@ -195,21 +227,21 @@ export function PlayerB({ compact = false }: { compact?: boolean }) {
           </div>
           <label className="pb-vol">
             <Icon name="speaker" size={18} /> Volume
-            <input type="range" min={-24} max={6} step={0.5} value={Math.min(6, Math.max(-24, Number.isFinite(project.master.volume) ? project.master.volume : 0))}
+            <input type="range" min={-24} max={6} step={0.5} value={volume}
               aria-label="Volume du morceau"
               onChange={(e) => useStore.getState().update((p) => { p.master.volume = +e.target.value; }, { coalesce: 'master:vol' })} />
-            <span>{frNum(Math.min(6, Math.max(-24, project.master.volume)), 1)} dB</span>
+            <span>{frNum(volume, 1)} dB</span>
           </label>
         </div>
 
         <div className="pb-actions">
-          <button className="btn" disabled={!!busy || total === 0} title={total === 0 ? 'Aucune section à exporter pour l’instant' : undefined} onClick={() => void run('wav', 'Rendu du morceau…', () => exportWav(project, 'song', undefined, 24, (m) => useStore.getState().toast(m, 'error'), (m) => useStore.getState().toast(m)))}>
+          <Btn disabled={!!busy || total === 0} title={total === 0 ? 'Aucune section à exporter pour l’instant' : undefined} onClick={() => void run('wav', 'Rendu du morceau…', () => exportWav(project, 'song', undefined, 24, (m) => toast(m, 'error'), (m) => toast(m)))}>
             <Icon name="download" /> {busyKind === 'wav' ? busy : 'Exporter WAV'}
-          </button>
-          <button className="btn" disabled={!!busy || total === 0} title={total === 0 ? 'Aucune section à exporter pour l’instant' : undefined} onClick={() => void run('mp3', 'Rendu et encodage MP3…', () => exportMp3(project, 'song', undefined, (m) => useStore.getState().toast(m, 'error'), (m) => useStore.getState().toast(m)))}>
+          </Btn>
+          <Btn disabled={!!busy || total === 0} title={total === 0 ? 'Aucune section à exporter pour l’instant' : undefined} onClick={() => void run('mp3', 'Rendu et encodage MP3…', () => exportMp3(project, 'song', undefined, (m) => toast(m, 'error'), (m) => toast(m)))}>
             <Icon name="download" /> {busyKind === 'mp3' ? busy : 'Exporter MP3'}
-          </button>
-          <button className="btn" onClick={() => {
+          </Btn>
+          <Btn onClick={() => {
             // Écouter (coquille unifiée) : BeatCrewApp n'est pas monté,
             // setView seul = clic mort. La coquille change de surface ;
             // setView couvre le BeatCrew autonome sans coquille.
@@ -217,8 +249,14 @@ export function PlayerB({ compact = false }: { compact?: boolean }) {
             requestUnifiedNavigate({ beatView: 'project' });
           }}>
             <Icon name="folder" /> Projet / exports
-          </button>
+          </Btn>
         </div>
+        {/* Niveau et durée du fichier dits avant le geste (audit vécu) :
+            même preset plateforme que un tap/pro/FLAC, queue annoncée. */}
+        <p className="pb-meta">
+          Export WAV/MP3 au niveau Spotify (−14 LUFS, plafond −1 dBTP), comme l’export un tap.
+          Le fichier dure {fmt(project, total)} + 2 s de queue d’effets.
+        </p>
       </div>
     </section>
   );
