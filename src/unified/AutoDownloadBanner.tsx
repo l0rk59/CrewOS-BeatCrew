@@ -10,7 +10,8 @@ import {
   autoDownloadState, subscribeAutoDownloads, type AutoDownloadState,
 } from '../packs/auto-state';
 import { formatBytesFr } from '../ui/format';
-import { useStore } from '../state/store';
+import { toast } from '../state/store';
+import { Btn } from '../ui/Chip';
 
 const fmt = formatBytesFr;
 
@@ -33,14 +34,18 @@ export function AutoDownloadBanner() {
     || state.phase === 'error' || state.phase === 'done';
   if (!active || hiddenKey === phaseKey) return null;
   const installing = !!state.step && state.step !== 'Téléchargement';
+  // Taille approximative (catalogue) : le réel peut dépasser l'estimation,
+  // afficher 100 % pendant que ça télécharge encore est un chiffre faux
+  // (vécu Salamander). Plafond 99 tant que ce n'est pas fini/installé.
   const pct = state.total && state.total > 0
-    ? Math.min(100, Math.max(0, Math.round((state.received / state.total) * 100)))
+    ? Math.min(state.totalApprox && state.phase !== 'done' ? 99 : 100,
+      Math.max(0, Math.round((state.received / state.total) * 100)))
     : null;
 
   const act = (fn: (m: typeof import('../packs/auto')) => void) => {
     // Jamais de clic muet (ux3) : un chunk illisible se dit.
     void import('../packs/auto').then(fn).catch((e: unknown) => {
-      useStore.getState().toast(
+      toast(
         `Téléchargement : action impossible (${errorFr(e)}). Le téléchargement continue en arrière-plan.`,
         'error',
       );
@@ -66,6 +71,8 @@ export function AutoDownloadBanner() {
               : `${state.phase === 'paused' ? 'En pause' : 'Téléchargement automatique'} : ${state.current}${pct !== null ? ` · ${pct} % (${fmt(Math.min(state.received, state.total!))} / ${state.totalApprox ? '≈ ' : ''}${fmt(state.total!)})` : ''}${state.queue.length ? ` · ensuite ${state.queue.length} élément${state.queue.length > 1 ? 's' : ''}` : ''}`
             : state.message ?? 'Téléchargement automatique…'}
         {state.phase === 'running' && state.notice ? ` ${state.notice}` : ''}
+        {(state.phase === 'running' || state.phase === 'retrying') && state.foreground
+          ? ` ${state.foreground}` : ''}
         {state.failed?.length && state.phase !== 'error'
           ? ` Échec(s) gardé(s) pour reprise : ${state.failed.length}.`
           : ''}
@@ -80,23 +87,23 @@ export function AutoDownloadBanner() {
         </span>
       )}
       {state.phase === 'waiting-network' && (
-        <button className="btn small accent" onClick={() => act((m) => m.continueOnMobileData())}>
+        <Btn cls="small accent" onClick={() => act((m) => m.continueOnMobileData())}>
           Continuer quand même
-        </button>
+        </Btn>
       )}
       {state.phase === 'running' && (
-        <button className="btn small ghost" onClick={() => act((m) => m.pauseAutoDownloads())}>Pause</button>
+        <Btn cls="small ghost" onClick={() => act((m) => m.pauseAutoDownloads())}>Pause</Btn>
       )}
       {state.phase === 'paused' && (
-        <button className="btn small accent" onClick={() => act((m) => m.resumeAutoDownloads())}>Reprendre</button>
+        <Btn cls="small accent" onClick={() => act((m) => m.resumeAutoDownloads())}>Reprendre</Btn>
       )}
       {(state.phase === 'retrying' || state.phase === 'error') && (
-        <button className="btn small accent" onClick={() => act((m) => m.retryAutoDownloads())}>Reprendre maintenant</button>
+        <Btn cls="small accent" onClick={() => act((m) => m.retryAutoDownloads())}>Reprendre maintenant</Btn>
       )}
       {state.phase !== 'error' && state.phase !== 'done' && (
-        <button className="btn small ghost" onClick={() => act((m) => m.cancelAutoDownloads())}>Annuler</button>
+        <Btn cls="small ghost" onClick={() => act((m) => m.cancelAutoDownloads())}>Annuler</Btn>
       )}
-      <button className="btn small ghost" aria-label="Masquer la bannière" onClick={() => setHiddenKey(phaseKey)}>✕</button>
+      <Btn cls="small ghost" aria-label="Masquer la bannière" onClick={() => setHiddenKey(phaseKey)}>✕</Btn>
     </div>
   );
 }

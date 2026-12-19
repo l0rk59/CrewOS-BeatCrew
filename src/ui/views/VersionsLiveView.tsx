@@ -26,7 +26,7 @@ import { LIVE_TRANSITIONS, loopRangeForSection, type LiveTransitionKind } from '
 import { Icon } from '../Icon';
 import { barsLabel } from '../format';
 import './versions-live.css';
-import { Chip } from '../Chip';
+import { Btn, Chip } from '../Chip';
 
 function BlindSection() {
   const busy = useStore((s) => s.busy);
@@ -79,12 +79,12 @@ function BlindSection() {
             ))}
           </div>
           <div className="row">
-            <button className="btn ghost" onClick={() => { stopBlindSide(); refresh(); }}>
+            <Btn cls="ghost" onClick={() => { stopBlindSide(); refresh(); }}>
               <Icon name="stop" /> Couper l’écoute
-            </button>
-            <button className="btn ghost" onClick={() => { cancelBlindBattle(); refresh(); }}>
+            </Btn>
+            <Btn cls="ghost" onClick={() => { cancelBlindBattle(); refresh(); }}>
               Abandonner le duel (rien n’est appris)
-            </button>
+            </Btn>
           </div>
         </>
       )}
@@ -127,16 +127,16 @@ function SeriesBlock({ busy }: { busy: boolean }) {
                 onClick={() => setRounds(n)}>{n} rounds max</Chip>
             ))}
           </div>
-          <button className="btn accent sb-cta" disabled={busy}
+          <Btn cls="accent sb-cta" disabled={busy}
             onClick={() => { setResult(null); void startBlindSeries(rounds).then(refresh); }}>
             <Icon name="dice" /> Lancer la série aveugle
-          </button>
+          </Btn>
           {series.canExtend && (
-            <button className="btn" disabled={busy}
+            <Btn disabled={busy}
               aria-label="Prolonger la série serrée de deux rounds"
               onClick={() => { void extendBlindSeries().then((lines) => { setResult(lines); refresh(); }); }}>
               Prolonger la série serrée (+2 rounds)
-            </button>
+            </Btn>
           )}
         </div>
       ) : (
@@ -150,28 +150,28 @@ function SeriesBlock({ busy }: { busy: boolean }) {
             {([0, 1] as const).map((i) => (
               <div key={i} className={`vl-side ${series.playing === i ? 'playing' : ''}`}>
                 <b>Version {i + 1}</b>
-                <button className="btn" disabled={busy || series.preparing}
+                <Btn disabled={busy || series.preparing}
                   aria-pressed={series.playing === i}
                   aria-label={`${series.playing === i ? 'Arrêter' : 'Écouter'} la Version ${i + 1} du round`}
                   onClick={() => void playSeriesSide(i).then(refresh)}>
                   <Icon name={series.playing === i ? 'stop' : 'play'} />
                   {series.playing === i ? 'Arrêter' : 'Écouter'}
-                </button>
-                <button className="btn accent" disabled={busy || series.preparing}
+                </Btn>
+                <Btn cls="accent" disabled={busy || series.preparing}
                   aria-label={`Choisir la Version ${i + 1} pour ce round`}
                   onClick={() => { void chooseSeriesSide(i).then((lines) => { setResult(lines); refresh(); }); }}>
                   Je choisis celle-ci
-                </button>
+                </Btn>
               </div>
             ))}
           </div>
           <div className="row">
-            <button className="btn ghost" onClick={() => { stopSeriesSide(); refresh(); }}>
+            <Btn cls="ghost" onClick={() => { stopSeriesSide(); refresh(); }}>
               <Icon name="stop" /> Couper l’écoute
-            </button>
-            <button className="btn ghost" onClick={() => { setResult(cancelBlindSeries()); refresh(); }}>
+            </Btn>
+            <Btn cls="ghost" onClick={() => { setResult(cancelBlindSeries()); refresh(); }}>
               Abandonner la série (choix déjà faits conservés)
-            </button>
+            </Btn>
           </div>
         </>
       )}
@@ -221,16 +221,16 @@ function SignatureSection() {
         >
           <Icon name="key" /> {locked ? 'Verrouillée (figée)' : 'Verrouiller'}
         </Chip>
-        <button className="btn small" disabled={locked} onClick={() => {
+        <Btn cls="small" disabled={locked} onClick={() => {
           const derived = deriveSignatureFromCurrent();
           if (derived) setProfile(derived);
           else useStore.getState().toast('Signature non dérivée : sauvegarde locale impossible (stockage plein ?), rien n’a été changé.', 'error');
         }}>
           <Icon name="wand" /> Dériver depuis ce morceau
-        </button>
-        <button className="btn small accent" disabled={!profile.enabled} onClick={applySignatureToCurrent}>
+        </Btn>
+        <Btn cls="small accent" disabled={!profile.enabled} onClick={applySignatureToCurrent}>
           Appliquer au morceau actuel
-        </button>
+        </Btn>
       </div>
       <label className="vl-slider">
         <span>Dosage global</span>
@@ -315,9 +315,9 @@ function StemsRemixSection() {
             </option>
           ))}
         </select>
-        <button className="btn accent sb-cta" disabled={busy} onClick={() => void remixCurrent(target)}>
+        <Btn cls="accent sb-cta" disabled={busy} onClick={() => void remixCurrent(target)}>
           <Icon name="wand" /> Remixer en {GENRES.find((g) => g.id === target)?.name}
-        </button>
+        </Btn>
       </div>
     </section>
   );
@@ -374,15 +374,15 @@ function LiveSection() {
         Les pads d’instruments restent dans Studio → Pads.
       </p>
       <div className="row" style={{ flexWrap: 'wrap' }}>
-        <button className="btn accent" onClick={() => { startPlayback('song', patternId); refresh(); }}>
+        <Btn cls="accent" onClick={() => { startPlayback('song', patternId); refresh(); }}>
           <Icon name="play" /> Jouer le morceau
-        </button>
-        <button className="btn" disabled={!playing} onClick={() => { engine.stop(); refresh(); }}>
+        </Btn>
+        <Btn disabled={!playing} onClick={() => { engine.stop(); refresh(); }}>
           <Icon name="stop" /> Stop
-        </button>
-        <button className="btn ghost" onClick={() => setView('pads')}>
+        </Btn>
+        <Btn cls="ghost" onClick={() => setView('pads')}>
           <Icon name="pads" /> Pads d’instruments
-        </button>
+        </Btn>
         <span className="small muted" role="status">
           {playing ? `En lecture (${playMode === 'song' ? 'morceau' : 'pattern'})` : 'À l’arrêt'}
           {pending ? ' · pattern en attente de la prochaine mesure' : ''}

@@ -27,7 +27,7 @@
 .pb-eyebrow{font-size:.72rem;font-weight:700;letter-spacing:.12em;text-transform:uppercase;color:#2dd4bf}
 .pb-title{font-size:clamp(1.35rem,2.2vw,1.7rem);line-height:1.12;margin:0;color:var(--text);overflow-wrap:anywhere}
 .pb-meta{margin:0;color:var(--muted);font-size:.92rem;line-height:1.45}
-.pb-progress{display:flex;gap:3px;margin-top:6px;min-width:0;container-type:inline-size}
+.pb-progress{display:flex;gap:3px;margin-top:6px;min-width:0;}
 /* Segments (lot uxcap) : flex-basis:auto = la largeur du libellé est
    réservée d'abord, l'espace restant se répartit au prorata des durées
    (flexGrow inline) ; si tout ne tient pas, shrink + ellipsis propre.
@@ -38,13 +38,8 @@
 .pb-seg i{position:absolute;inset:0 auto 0 0;background:#3a3170}
 .pb-seg span{position:relative;font-size:.7rem;font-weight:650;line-height:1.15;display:block;
   white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
-/* Étroit (mobile) : abréviation « Refr. »/« Cplt 1 » ; large : nom
-   complet. Sans container queries, l'abréviation reste — lisible. */
-.pb-seg span.pb-seg-full{display:none}
-@container (min-width:560px){
-  .pb-seg span.pb-seg-full{display:block}
-  .pb-seg span.pb-seg-short{display:none}
-}
+/* Un seul libellé par segment (abréviation DAW) : avant, nom complet
+   + abréviation coexistaient dans le DOM (« BoucleBoucle »). */
 .pb-seg.on{color:var(--text);border-color:#2dd4bf}
 .pb-scrub{width:100%;min-width:0;height:44px;margin:0;appearance:none;-webkit-appearance:none;border:1px solid var(--line);
   border-radius:999px;cursor:pointer;touch-action:pan-y}

@@ -452,3 +452,37 @@
 .cv-pipeline li{background:#171b2e;color:#c6cbe0;border:1px solid #39406b;border-radius:999px;padding:5px 10px;font-size:12px}
 .cv-pipeline li.done{background:#123324;color:#b8f2a6;border-color:#1f5c3d}
 .cv-pipeline li.doing{color:#ffd166}
+
+/* Panneaux repliés de l'écran Créer (audit inf14 : radio, grille crew,
+   cartes Pts2) : résumé tactile 52 px, titre + état réel, chevron.
+   Le contenu n'est monté qu'ouvert, le résumé dit ce qu'il contient. */
+.cv-fold > summary {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+  min-height: 52px;
+  padding: 6px 2px;
+  cursor: pointer;
+  font-weight: 700;
+  list-style: none;
+}
+.cv-fold > summary::-webkit-details-marker { display: none; }
+.cv-fold > summary::after {
+  content: '›';
+  margin-left: auto;
+  font-size: 1.3rem;
+  line-height: 1;
+  color: var(--muted);
+  transition: transform 0.15s;
+  flex: none;
+}
+.cv-fold[open] > summary::after { transform: rotate(90deg); }
+.cv-fold-value {
+  color: var(--muted);
+  font-size: 0.84rem;
+  font-weight: 550;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.cv-fold > summary .cv-project-badge { margin-left: 0; }
