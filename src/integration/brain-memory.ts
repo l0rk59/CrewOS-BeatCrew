@@ -91,7 +91,17 @@ export interface BrainMemoryState {
   archive?: {
     n: number; brierSum: number; logLossSum: number;
     bins: Array<{ p: number; y: number; n: number }>;
+    /** ids des épisodes consolidés (bornés, récents) : restaurer une
+     * vieille sauvegarde qui les contient encore ne les recompte pas
+     * en plus de l'archive (double comptage calibration, inf15) */
+    ids?: string[];
   };
+  /** Oublis explicites de Lorenzo (« oublie le dernier/tout », inf15) :
+   * sans cette trace, la réparation automatique au démarrage
+   * réinjectait depuis le journal de goût le verdict qu'il venait de
+   * demander d'oublier. `projectId: '*'` = oublie tout. Un verdict
+   * daté APRÈS l'oubli n'est jamais bloqué (nouveau verdict réel). */
+  forgotten?: Array<{ projectId: string; at: number }>;
   preferences: ExplicitPreference[];
   /** exclusions déclarées (« plus jamais de cloches »…) — corrigeables */
   exclusions: string[];
@@ -234,11 +244,23 @@ export function normalizeBrainMemoryState(raw: unknown): BrainMemoryState {
       return { p: num(b.p, 0, 0, 1000000), y: num(b.y, 0, 0, 1000000),
         n: Math.floor(num(b.n, 0, 0, 1000000)) };
     }),
+    ...(Array.isArray(archRaw.ids)
+      ? { ids: [...new Set(archRaw.ids.map((x) => str(x, 600)).filter(Boolean))].slice(-1000) }
+      : {}),
   } : undefined;
+  const forgotten = (Array.isArray(r.forgotten) ? r.forgotten : [])
+    .flatMap((item) => {
+      const f = rec(item);
+      const projectId = f ? str(f.projectId, 280) : '';
+      return f && projectId && typeof f.at === 'number' && Number.isFinite(f.at)
+        ? [{ projectId, at: num(f.at, 0, 0, 4102444800000) }] : [];
+    })
+    .slice(-128);
   return {
     version: 1,
     episodes: deduped,
     ...(archive ? { archive } : {}),
+    ...(forgotten.length ? { forgotten } : {}),
     preferences,
     exclusions: Array.isArray(r.exclusions)
       ? [...new Set(r.exclusions.map((x) => str(x, 80)).filter(Boolean))].slice(-MAX_EXCLUSIONS)
@@ -252,6 +274,18 @@ export function normalizeBrainMemoryState(raw: unknown): BrainMemoryState {
         Math.floor(num(Array.isArray(h.verdictHours) ? h.verdictHours[i] : 0, 0, 0, 100000))),
     },
   };
+}
+
+/**
+ * Ce verdict a-t-il été explicitement oublié par Lorenzo (inf15) ?
+ * Vrai seulement si l'oubli est postérieur ou égal au verdict : un
+ * nouveau verdict daté après l'oubli repasse toujours.
+ */
+export function isForgottenVerdict(
+  state: BrainMemoryState, projectId: string, verdictAt: number,
+): boolean {
+  return (state.forgotten ?? []).some((f) =>
+    (f.projectId === '*' || f.projectId === projectId) && verdictAt <= f.at);
 }
 
 /** Éligible calibration : prédiction annoncée AVANT le verdict réel.
@@ -288,16 +322,19 @@ export function recordEpisode(state: BrainMemoryState, episode: BrainEpisode): B
     const rows = dropped.filter(calibrationEligible);
     if (rows.length) {
       const archive = state.archive
-        ? { ...state.archive, bins: state.archive.bins.map((b) => ({ ...b })) }
+        ? { ...state.archive, bins: state.archive.bins.map((b) => ({ ...b })),
+            ids: [...(state.archive.ids ?? [])] }
         : { n: 0, brierSum: 0, logLossSum: 0,
-            bins: Array.from({ length: 5 }, () => ({ p: 0, y: 0, n: 0 })) };
+            bins: Array.from({ length: 5 }, () => ({ p: 0, y: 0, n: 0 })), ids: [] as string[] };
       for (const e of rows) {
         const p = e.predicted!.keepProb; const y = e.outcome!.liked! ? 1 : 0;
         archive.n += 1; archive.brierSum += (p - y) ** 2;
         archive.logLossSum += -(y ? Math.log(Math.max(0.02, p)) : Math.log(Math.max(0.02, 1 - p)));
         const bin = archive.bins[Math.min(4, Math.floor(p * 5))]!;
         bin.p += p; bin.y += y; bin.n += 1;
+        archive.ids.push(e.id);
       }
+      archive.ids = [...new Set(archive.ids)].slice(-1000);
       return { ...state, episodes, archive };
     }
   }
@@ -327,14 +364,48 @@ function lessonFor(episode: BrainEpisode, liked: boolean): string {
  */
 export function resolveOutcome(
   state: BrainMemoryState,
-  input: { projectId: string; liked: boolean; at: number; decision?: string; features?: EpisodeFeatures },
+  input: { projectId: string; liked: boolean; at: number; decision?: string;
+    features?: EpisodeFeatures;
+    /** version jugée (project.updatedAt) : le goût distingue les versions
+     * par `id@updatedAt`, le cerveau doit aussi — sinon un verdict changé
+     * sur une ANCIENNE version résolvait la décision de la NOUVELLE
+     * (prédiction calibrée contre le mauvais morceau, traits écrasés,
+     * habitudes des deux versions comptées). Mesuré inf12. */
+    versionAt?: number },
 ): BrainMemoryState {
   // Décision OU verdict antérieur du même projet : un changement d'avis
   // remplace l'ancien (habitudes décomptées), jamais un second épisode
   // qui compterait le même morceau deux fois dans goût et calibration.
-  const idx = [...state.episodes].reverse()
-    .findIndex((e) => e.projectId === input.projectId
+  // Ciblage par version : épisode de décision exact d'abord ; sinon la
+  // décision non jugée la plus récente qui précède le verdict et dont la
+  // version ne dépasse pas la version jugée (retouche : la version jugée
+  // est plus récente que la décision, même lignée) ; sinon le dernier
+  // épisode jugé antérieur au verdict (changement d'avis après retouche).
+  // Une décision postérieure au verdict (réparation d'un vieux verdict
+  // de goût) n'est jamais résolue par lui.
+  const decisionVersion = (e: BrainEpisode): number | undefined => {
+    if (e.kind !== 'decision') return undefined;
+    const at = e.id.lastIndexOf('@');
+    const v = at > 0 ? Number(e.id.slice(at + 1)) : NaN;
+    return Number.isFinite(v) ? v : undefined;
+  };
+  const candidates = state.episodes
+    .map((e, i) => ({ e, i }))
+    .filter(({ e }) => e.projectId === input.projectId
       && (e.kind === 'decision' || e.kind === 'verdict'));
+  const exact = input.versionAt !== undefined
+    ? candidates.filter(({ e }) => decisionVersion(e) === input.versionAt).pop()
+    : undefined;
+  const eligible = candidates.filter(({ e }) => (input.at === 0 || e.at <= input.at)
+    && (input.versionAt === undefined
+      || decisionVersion(e) === undefined
+      || decisionVersion(e)! <= input.versionAt));
+  const latestOf = (xs: typeof candidates) =>
+    xs.sort((a, b) => (a.e.at - b.e.at) || (a.i - b.i)).pop();
+  const target = exact
+    ?? latestOf(eligible.filter(({ e }) => e.outcome?.liked === undefined))
+    ?? latestOf(eligible.filter(({ e }) => e.outcome?.liked !== undefined));
+  const idx = target ? state.episodes.length - 1 - target.i : -1;
   let episodes: BrainEpisode[];
   let previous: boolean | undefined;
   let previousAt: number | undefined;
@@ -373,8 +444,16 @@ export function resolveOutcome(
   };
   if (previous !== undefined && previousAt) bumpHour(previousAt, -1);
   bumpHour(input.at, 1);
+  // Verdict réel postérieur à un oubli explicite sur ce projet
+  // (re-taper garder/jeter après « oublie le dernier », inf15) :
+  // l'oubli ciblé est levé, le wildcard « oublie tout » reste pour
+  // les autres verdicts anciens.
+  const forgotten = (state.forgotten ?? []).filter((f) =>
+    !(f.projectId === input.projectId && input.at > f.at));
   return {
     ...state, episodes,
+    ...(state.forgotten
+      ? { forgotten: forgotten.length ? forgotten : undefined } : {}),
     habits: {
       ...state.habits,
       keeps: Math.max(0, state.habits.keeps + (input.liked ? 1 : 0) - (previous ? 1 : 0)),
@@ -703,13 +782,20 @@ const sigmoid = (z: number) => 1 / (1 + Math.exp(-z));
  * aucun effet, jamais d'isotonic qui surajuste à n<100). Caps durs :
  * intercept ±1,2, pente 0,4..2,2, sortie 0,05..0,95. Sous 8 verdicts
  * prédits : identité, on ne calibre pas sur du bruit.
+ * Pondération récence (demi-vie 45 j, comme le penchant) : mesuré
+ * inf12, 40 verdicts vieux de 180 j écrasaient 12 verdicts récents
+ * contraires et la recalibration annonçait l'inverse du goût actuel
+ * (0,8 → 0,35 alors que les 12 derniers à 0,8 étaient tous gardés).
+ * Le goût dérive ; l'ancien informe, il ne verrouille pas.
  */
 export function recalibrateKeepProb(
   state: BrainMemoryState, raw: number, segment?: EpisodeFeatures,
 ): number {
   const eligible = state.episodes.filter(calibrationEligible);
+  const reference = eligible.reduce((a, e) => Math.max(a, e.outcome!.at), 0);
   const rows = eligible
-    .map((e) => ({ z: logit(Math.max(0.02, Math.min(0.98, e.predicted!.keepProb))), y: e.outcome!.liked! ? 1 : 0 }));
+    .map((e) => ({ z: logit(Math.max(0.02, Math.min(0.98, e.predicted!.keepProb))),
+      y: e.outcome!.liked! ? 1 : 0, w: verdictWeight(e, reference) }));
   if (rows.length < 8) return raw;
   let alpha = 0; let gamma = 1;
   // Newton pénalisé : prior alpha~0, gamma~1 (précision 2 chacun).
@@ -718,7 +804,7 @@ export function recalibrateKeepProb(
     let haa = 2; let hag = 0; let hgg = 2;
     for (const r of rows) {
       const p = sigmoid(alpha + gamma * r.z);
-      const d = p - r.y; const w = Math.max(0.01, p * (1 - p));
+      const d = (p - r.y) * r.w; const w = Math.max(0.01, p * (1 - p)) * r.w;
       ga += d; gg += d * r.z; haa += w; hag += w * r.z; hgg += w * r.z * r.z;
     }
     const det = haa * hgg - hag * hag;
@@ -740,10 +826,13 @@ export function recalibrateKeepProb(
   if (key) {
     const segRows = eligible.filter((e) => calibrationSegmentKey(e.features) === key);
     if (segRows.length >= 6) {
+      const effN = segRows.reduce((a, e) => a + verdictWeight(e, reference), 0);
       const residual = segRows.reduce((a, e) =>
-        a + ((e.outcome!.liked! ? 1 : 0) - globalP(e.predicted!.keepProb)), 0) / segRows.length;
+        a + verdictWeight(e, reference)
+          * ((e.outcome!.liked! ? 1 : 0) - globalP(e.predicted!.keepProb)), 0)
+        / Math.max(0.001, effN);
       const shift = Math.max(-0.6, Math.min(0.6,
-        residual * 2.2 * (segRows.length / (segRows.length + 12))));
+        residual * 2.2 * (effN / (effN + 12))));
       p = sigmoid(logit(Math.max(0.02, Math.min(0.98, p))) + shift);
     }
   }
@@ -882,7 +971,9 @@ export type MemoryCorrection =
   | { op: 'unprefer'; label: string }
   | { op: 'exclude'; label: string }
   | { op: 'unexclude'; label: string }
-  | { op: 'forget-last' }
+  /** verdictOnly : « oublie mon dernier verdict » cible le dernier
+   * épisode JUGÉ, pas une retouche/choix aveugle plus récent (inf16) */
+  | { op: 'forget-last'; verdictOnly?: boolean }
   | { op: 'forget-all' };
 
 /** Même étiquette au sens du profil (casse/accents/articles insensibles). */
@@ -968,12 +1059,20 @@ export function applyMemoryCorrection(
       // ajoutés en fin de tableau et « oublie le dernier » oubliait un
       // vieux verdict au lieu du sien. Égalité de date : le plus tard
       // inséré gagne (ordre d'arrivée local).
-      let lastIdx = 0;
-      state.episodes.forEach((e, i) => {
+      // verdictOnly (inf16) : « oublie mon dernier verdict » oubliait
+      // la retouche plus récente et laissait le verdict en place.
+      const pool = state.episodes
+        .map((e, i) => ({ e, i }))
+        .filter(({ e }) => !correction.verdictOnly || e.outcome?.liked !== undefined);
+      if (!pool.length) {
+        return { state, line: 'Aucun verdict jugé à oublier dans la mémoire du cerveau.' };
+      }
+      let lastIdx = pool[0]!.i;
+      for (const { e, i } of pool) {
         const at = Math.max(e.at, e.outcome?.at ?? 0);
         const best = Math.max(state.episodes[lastIdx]!.at, state.episodes[lastIdx]!.outcome?.at ?? 0);
         if (at >= best) lastIdx = i;
-      });
+      }
       const last = state.episodes[lastIdx]!;
       // Cohérence : oublier un épisode jugé décompte aussi habitudes
       // et heure de verdict (sinon le récap compterait un fantôme).
@@ -990,16 +1089,28 @@ export function applyMemoryCorrection(
           : Object.keys(habits.corrections).find((k) => last.decision.includes(k));
         if (theme) habits.corrections[theme] = Math.max(0, habits.corrections[theme]! - 1);
       }
+      // Tombstone (inf15) : sans lui, la réparation au démarrage
+      // réinjectait ce verdict depuis le journal de goût dès le
+      // prochain lancement — l'oubli demandé durait une session.
+      const forgotten = last.outcome?.liked !== undefined && last.projectId
+        ? [...(state.forgotten ?? []).filter((f) => f.projectId !== last.projectId),
+            { projectId: last.projectId, at: now }].slice(-128)
+        : state.forgotten;
       return {
-        state: { ...state, episodes: state.episodes.filter((_, i) => i !== lastIdx), habits },
+        state: {
+          ...state, episodes: state.episodes.filter((_, i) => i !== lastIdx), habits,
+          ...(forgotten ? { forgotten } : {}),
+        },
         line: `Épisode oublié : « ${last.decision.slice(0, 90)} ». Tes verdicts de goût restent inchangés`
-          + `${last.outcome?.liked !== undefined ? ' (re-taper le même garder/jeter réparera cette mémoire, rien compté double)' : ''}.`,
+          + `${last.outcome?.liked !== undefined ? ' (il ne sera pas réinjecté au démarrage ; re-taper le même garder/jeter le réapprendra, rien compté double)' : ''}.`,
       };
     }
     case 'forget-all':
       return {
-        state: emptyBrainMemory(),
-        line: 'Mémoire du cerveau effacée (épisodes, profil, exclusions). Le goût appris par garder/jeter est conservé : réinitialise-le séparément si tu veux tout repartir.',
+        // Wildcard daté : les verdicts de goût antérieurs ne sont pas
+        // réinjectés au démarrage, les nouveaux verdicts repassent.
+        state: { ...emptyBrainMemory(), forgotten: [{ projectId: '*', at: now }] },
+        line: 'Mémoire du cerveau effacée (épisodes, profil, exclusions) et non réinjectée au démarrage. Le goût appris par garder/jeter est conservé : réinitialise-le séparément si tu veux tout repartir.',
       };
   }
 }
@@ -1012,7 +1123,11 @@ export function applyMemoryCorrection(
 function parseOneMemoryCommand(raw: string): MemoryCorrection | null {
   // Préfixe oral (« finalement j'aime les cloches ») : retiré avant lecture.
   const t = raw.replace(/^(?:finalement|alors|bon|en fait)[, ]+/i, '');
-  const clean = (s: string) => s.split(/\s+mais\s+/i)[0]!.replace(/[.!?…]+$/, '').trim()
+  const clean = (s: string) => s.split(/\s+mais\s+/i)[0]!.split(',')[0]!
+    .replace(/[.!?…]+$/, '').trim()
+    // Intensifieurs oraux en tête (inf16) : « pas du tout les
+    // cloches », « pas trop le fort » polluaient l'étiquette apprise.
+    .replace(/^(?:du tout|trop|vraiment)\s+/i, '')
     .replace(/^(?:de la|de l'|des|du|de|les|la|le|l')\s+/i, '').trim();
   // Étiquette générique seulement : « j'aime ce morceau / ça » est un
   // avis sur le titre ouvert (routage normal), pas un profil.
@@ -1020,7 +1135,9 @@ function parseOneMemoryCommand(raw: string): MemoryCorrection | null {
     && !/^(ce|cet|cette|celui|ça|ca|cela|lui|elle|le morceau|le beat|le titre|ce morceau|ce beat|ce titre)\b/i.test(label);
   let m = t.match(/^(?:oublie|efface)\s+(?:tout|toute ta mémoire|ta mémoire)\b/i);
   if (m) return { op: 'forget-all' };
-  m = t.match(/^(?:oublie|efface|annule|retire)\s+(?:le dernier|mon dernier verdict|le dernier verdict|ça|cela|ce souvenir)\b/i);
+  m = t.match(/^(?:oublie|efface|annule|retire)\s+(?:mon dernier verdict|le dernier verdict)\b/i);
+  if (m) return { op: 'forget-last', verdictOnly: true };
+  m = t.match(/^(?:oublie|efface|annule|retire)\s+(?:le dernier|ça|cela|ce souvenir)\b/i);
   if (m) return { op: 'forget-last' };
   // Rétractation (cerveau6) : « oublie que je préfère X », « je ne
   // préfère plus X » (sans « de » : avec « de », « je préfère plus de
@@ -1033,13 +1150,22 @@ function parseOneMemoryCommand(raw: string): MemoryCorrection | null {
   if (m) return { op: 'exclude', label: clean(m[1]!) };
   m = t.match(/^je (?:ne )?(?:veux|voudrais) plus jamais (?:de\s+|des\s+|du\s+)?(.+)$/i);
   if (m) return { op: 'exclude', label: clean(m[1]!) };
+  // « je veux jamais de X », « je veux pas plus de X » (inf16) :
+  // exclusion, pas une préférence négative à l'étiquette polluée
+  // « plus de X ».
+  m = t.match(/^je (?:ne )?(?:veux|voudrais) jamais (?:de\s+|des\s+|du\s+)?(.+)$/i);
+  if (m) return { op: 'exclude', label: clean(m[1]!) };
+  m = t.match(/^je (?:ne )?veux pas plus (?:de\s+|des\s+|du\s+)(.+)$/i);
+  if (m) return { op: 'exclude', label: clean(m[1]!) };
   m = t.match(/^je ne (?:veux|voudrais) plus (?:de\s+|des\s+|du\s+)?(.+)$/i);
   if (m) return { op: 'exclude', label: clean(m[1]!) };
   // « je veux plus de X du tout » : le « du tout » tranche l'ambiguïté
   // orale plus=davantage / plus=ne…plus, en exclusion.
   m = t.match(/^je (?:ne )?veux plus (?:de\s+|des\s+|du\s+)?(.+?)\s+du tout$/i);
   if (m) return { op: 'exclude', label: clean(m[1]!) };
-  m = t.match(/^(?:autorise à nouveau|réautorise|tu peux remettre)\s+(.+)$/i);
+  m = t.match(/^(?:autorise à nouveau|réautorise|autorise|tu peux remettre|remets|remettre)\s+(.+)$/i);
+  if (m) return { op: 'unexclude', label: clean(m[1]!) };
+  m = t.match(/^lève l['’]exclusion (?:des\s+|du\s+|de la\s+|de\s+)?(.+)$/i);
   if (m) return { op: 'unexclude', label: clean(m[1]!) };
   m = t.match(/^souviens-toi(?: que)?\s+(?:je |j')?(?:n'aime pas|aime pas|déteste|deteste|veux moins de|évite|evite)\s+(.+)$/i);
   if (m) return { op: 'prefer', label: clean(m[1]!), polarity: -1 };
@@ -1051,7 +1177,10 @@ function parseOneMemoryCommand(raw: string): MemoryCorrection | null {
   // « je préfère pas les cloches » était appris À L'ENVERS (+1).
   m = t.match(/^je (?:préfère|prefere|veux) pas (?:de\s+|des\s+|du\s+)?(.+)$/i);
   if (m && generic(clean(m[1]!))) return { op: 'prefer', label: clean(m[1]!), polarity: -1 };
-  m = t.match(/^(?:je n'aime pas|j'aime pas|je (?:déteste|deteste|veux moins de|évite|evite))\s+(.+)$/i);
+  // « je déteste pas les cloches » (inf16) : double négation orale,
+  // apprise à l'envers avec l'étiquette « pas les cloches ». Ne pas
+  // détester n'est pas préférer : aucune commande, discussion.
+  m = t.match(/^(?:je n'aime pas|j'aime pas|j'adore pas|je kiffe pas|je (?:déteste|deteste|veux moins de|évite|evite)(?! pas\b))\s+(.+)$/i);
   if (m && generic(clean(m[1]!))) return { op: 'prefer', label: clean(m[1]!), polarity: -1 };
   m = t.match(/^je (?:préfère|prefere|cherche) plus de\s+(.+)$/i);
   if (m && generic(clean(m[1]!))) return { op: 'prefer', label: clean(m[1]!), polarity: 1 };
@@ -1119,8 +1248,19 @@ export function brainRecapLines(state: BrainMemoryState): string[] {
   if (lean.modes) {
     lines.push(`Deux zones gardées mesurées (énergie ${lean.modes.map((m) => `${Math.round(m.energy * 100)} %`).join(' et ')}) : je vise la plus proche, pas le milieu entre les deux.`);
   }
-  const lastLesson = [...state.episodes].reverse().find((e) => e.lesson);
+  // Plus récente datée, pas dernière du tableau (inf15 : après fusion,
+  // un vieil épisode importé en fin de tableau passait pour la
+  // dernière leçon alors que le dernier verdict disait autre chose).
+  const lastLesson = state.episodes.filter((e) => e.lesson)
+    .reduce<BrainEpisode | null>((best, e) =>
+      !best || Math.max(e.at, e.outcome?.at ?? 0) >= Math.max(best.at, best.outcome?.at ?? 0)
+        ? e : best, null);
   if (lastLesson) lines.push(`Dernière leçon : ${lastLesson.lesson}`);
+  if (state.forgotten?.length) {
+    lines.push(state.forgotten.some((f) => f.projectId === '*')
+      ? 'Oubli explicite respecté : la mémoire effacée n’est pas réinjectée depuis tes verdicts de goût ; seuls tes nouveaux verdicts la nourrissent.'
+      : `Oubli explicite respecté : ${state.forgotten.length} verdict(s) retiré(s) de la mémoire du cerveau à ta demande, non réinjecté(s) au démarrage (goût conservé).`);
+  }
   // Dernier verdict réel daté (cerveau6) : Lorenzo peut vérifier d'un
   // coup d'œil que son garder/jeter de tout à l'heure est bien capturé,
   // sans fouiller. Le plus récent daté, pas le dernier du tableau.
@@ -1166,9 +1306,17 @@ export function brainContextSummary(
   const parts: string[] = [];
   // Morceau ouvert d'abord : prédiction annoncée et verdict réel de CE
   // titre — l'ancre factuelle la plus utile pour Qwen, avant le profil.
+  // Plus récent DATÉ, pas dernier inséré (inf16, même cause que la
+  // dernière leçon inf15) : un vieil épisode importé en fin de tableau
+  // devenait « ce morceau » pour Qwen — verdict et prédiction faux,
+  // et la garde validait ensuite contre ces faux faits.
   const own = projectId
-    ? [...state.episodes].reverse().find((e) => e.projectId === projectId
-      && (e.kind === 'decision' || e.kind === 'verdict'))
+    ? state.episodes
+      .filter((e) => e.projectId === projectId
+        && (e.kind === 'decision' || e.kind === 'verdict'))
+      .reduce<BrainEpisode | undefined>((best, e) =>
+        !best || Math.max(e.at, e.outcome?.at ?? 0) >= Math.max(best.at, best.outcome?.at ?? 0)
+          ? e : best, undefined)
     : undefined;
   if (own) {
     parts.push(`Ce morceau : ${own.decision}`
