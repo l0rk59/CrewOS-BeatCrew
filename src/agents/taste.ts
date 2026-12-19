@@ -292,10 +292,60 @@ export function recordFeedback(taste: Taste, p: Project, liked: boolean, now = D
       ? { freeSources: p.crew.free.sources.map((s) => `${s.kind}:${s.id}`) } : {}),
   };
   apply(verdict, 1);
-  const verdicts: Record<string, TasteVerdict> = { ...(taste.verdicts ?? {}), [key]: verdict };
+  // Changement d'avis = verdict RÉCENT (inf15) : la clé est déplacée
+  // en fin de journal. Avant, elle gardait sa position d'origine et
+  // la récence du goût libre (poids, avoid/recent, plafond) traitait
+  // le verdict tout frais comme le plus vieux du journal.
+  const verdicts: Record<string, TasteVerdict> = { ...(taste.verdicts ?? {}) };
+  delete verdicts[key];
+  verdicts[key] = verdict;
   const keys = Object.keys(verdicts);
   for (const stale of keys.slice(0, Math.max(0, keys.length - MAX_TASTE_VERDICTS))) {
     delete verdicts[stale];
+  }
+  // Saturation + changement d'avis (inf15) : les scores sont plafonnés
+  // à l'application (lane ±, mood 12), défaire un verdict saturé
+  // soustrayait un pas plein que le plafond avait absorbé (10 j'aime
+  // lane=6, un changement d'avis donnait 4 au lieu de 6). Quand le
+  // journal explique exactement les compteurs du genre, les scores
+  // sont recalculés depuis le journal — exact, sans résidu inventé.
+  // Journal incomplet (plafond/import) : comportement historique.
+  for (const genreId of new Set([genre, previous?.genre].filter(Boolean) as string[])) {
+    const g = genres[genreId];
+    if (!g) continue;
+    const journal = Object.values(verdicts).filter((v) => v.genre === genreId);
+    const journalLikes = journal.filter((v) => v.liked).length;
+    if (journalLikes !== g.likes || journal.length - journalLikes !== g.dislikes) continue;
+    const sums = {
+      lanes: {} as Record<string, number>, presets: {} as Record<string, number>,
+      moods: {} as Record<string, number>, subgenres: {} as Record<string, number>,
+    };
+    // Somme brute d'abord, plafond à la fin : plafonner à chaque pas
+    // réintroduirait la dérive (9 j'aime puis 1 jeté = 5 au lieu de 6).
+    const add = (scores: Record<string, number>, k: string, d: number) => {
+      scores[k] = (scores[k] ?? 0) + d;
+    };
+    for (const v of journal) {
+      const d = v.liked ? 1 : -1;
+      if (v.lane) add(sums.lanes, v.lane, d);
+      if (v.subgenre) add(sums.subgenres, v.subgenre, d);
+      if (v.mood) add(sums.moods, v.mood, d);
+      for (const preset of v.presets) add(sums.presets, preset, d);
+    }
+    const capScores = (scores: Record<string, number>, lo: number, hi: number) => {
+      for (const [k, v] of Object.entries(scores)) {
+        scores[k] = clamp(v, lo, hi);
+        if (!scores[k]) delete scores[k];
+      }
+    };
+    capScores(sums.lanes, -4, 6);
+    capScores(sums.presets, -4, 6);
+    capScores(sums.subgenres, -4, 6);
+    capScores(sums.moods, -6, 12);
+    g.lanes = sums.lanes;
+    g.presets = sums.presets;
+    if (Object.keys(sums.moods).length) g.moods = sums.moods; else delete g.moods;
+    if (Object.keys(sums.subgenres).length) g.subgenres = sums.subgenres; else delete g.subgenres;
   }
   // Tempo appris recalculé depuis les verdicts aimés du genre quand ils
   // existent (cohérent après un changement d'avis) ; sinon EMA historique.
@@ -372,7 +422,12 @@ export function biasFor(taste: Taste, genreId: string): TasteBias | undefined {
  * (exploration/rotation bornées), jamais à imposer une étiquette.
  */
 export function freeBiasFor(taste: Taste): TasteBias | undefined {
-  const verdicts = Object.values(taste.verdicts ?? {});
+  // Récence par DATE du verdict (inf15), pas par position d'insertion :
+  // un journal importé/fusionné ou un changement d'avis sur une
+  // vieille version déplaçait les poids de récence sur les mauvais
+  // verdicts. Sans date = ancien (0), ordre relatif conservé (tri stable).
+  const verdicts = Object.values(taste.verdicts ?? {})
+    .sort((a, b) => (a.at ?? 0) - (b.at ?? 0));
   const liked = verdicts.filter((v) => v.liked);
   const disliked = verdicts.filter((v) => !v.liked);
   const genres = Object.entries(taste.genres);
@@ -711,7 +766,7 @@ export function correctionLeans(instruction: string): { energy: number; complexi
     ['charg[ée]?|complexe|riche|technique|dense|notes',
       'c', 1, 'plus chargé', 'plus simple'],
     ['calme|chill|doux|planant|pos[ée]?', 'e', -1, 'plus calme', 'plus énergique'],
-    ['[ée]nergique|dansant|hype|punch|fort|agressi[fs]?',
+    ['[ée]nergique|[ée]nergie|dansant|hype|punch|fort|agressi[fs]?',
       'e', 1, 'plus énergique', 'plus calme'],
     ['sombre', 'e', -0.5, 'plus sombre', 'plus lumineux'],
     ['lumineux|joyeux', 'e', 0.5, 'plus lumineux', 'plus sombre'],
@@ -719,7 +774,7 @@ export function correctionLeans(instruction: string): { energy: number; complexi
   ];
   for (const [source, axis, dir, labelPlus, labelMinus] of concepts) {
     const m = t.match(new RegExp(
-      `\\b(pas plus|pas trop|trop|plus|moins|davantage|sans|aucun de|pas de)\\s+(?:de\\s+)?(?:${source})\\b`));
+      `\\b(pas plus|pas trop|trop|plus|moins|davantage|sans|aucun de|pas de)\\s+(?:de\\s+|d['’]\\s*)?(?:${source})\\b`));
     if (!m) continue;
     const modifier = m[1]!;
     if (modifier === 'pas plus') continue; // refus : aucune direction inventée
@@ -728,18 +783,42 @@ export function correctionLeans(instruction: string): { energy: number; complexi
     const label = sign === dir ? labelPlus : labelMinus;
     if (!labels.includes(label)) labels.push(label);
   }
-  // Verbes nus sans modificateur (« simplifie », « apaise »…).
-  const verbs: Array<[RegExp, 'e' | 'c', number, string]> = [
-    [/simplifie|[ée]pure|all[èe]ge|d[ée]pouille/, 'c', -1, 'plus simple'],
-    [/densifie|remplis/, 'c', 1, 'plus chargé'],
-    [/apaise|adoucis|calme le jeu/, 'e', -1, 'plus calme'],
+  // Verbes nus sans modificateur (« simplifie », « apaise »…), jamais
+  // niés (inf16) : « ne simplifie pas », « pas simplifier »,
+  // « simplifie pas trop » apprenaient la direction refusée — un
+  // refus borné n'apprend rien, il n'inverse pas non plus.
+  const verbs: Array<[string, 'e' | 'c', number, string]> = [
+    ['simplifie[rz]?|[ée]pure[rz]?|all[èe]ge[rz]?|d[ée]pouille[rz]?', 'c', -1, 'plus simple'],
+    ['densifie[rz]?|remplis', 'c', 1, 'plus chargé'],
+    ['apaise[rz]?|adoucis|calme le jeu', 'e', -1, 'plus calme'],
+    ['(?:enl[èe]ve|retire|vire)(?:-moi)? (?:les |des )?rolls', 'c', -1, 'moins de rolls'],
+    ['(?:ajoute|mets)(?:-moi)? (?:des |les )?rolls', 'c', 1, 'plus de rolls'],
   ];
-  for (const [re, axis, delta, label] of verbs) {
-    if (!re.test(t) || labels.includes(label)) continue;
+  for (const [source, axis, delta, label] of verbs) {
+    const m = t.match(new RegExp(`\\b(?:${source})\\b`));
+    if (!m || labels.includes(label)) continue;
+    const before = t.slice(Math.max(0, m.index! - 24), m.index!);
+    const after = t.slice(m.index! + m[0].length, m.index! + m[0].length + 12);
+    if (/\b(?:ne|n['’]|pas|jamais|sans)\s*(?:\w+\s+)?$/.test(before)
+      || /^\s+(?:pas|plus|jamais)\b/.test(after)) continue;
     if (axis === 'e') energy += delta; else complexity += delta;
     labels.push(label);
   }
-  return { energy, complexity, labels };
+  // Une phrase = un pas par axe au plus (inf16) : « plus simple et
+  // moins chargé » comptait double côté goût (-2) alors que le
+  // cerveau plafonnait à -1 — même retouche, deux doses. Contradiction
+  // sur un axe (« plus chargé mais plus simple ») = net nul et aucun
+  // label : avant, le cerveau journalisait une correction 0/0.
+  const capAxis = (v: number) => Math.max(-1, Math.min(1, v));
+  energy = capAxis(energy);
+  complexity = capAxis(complexity);
+  const axisOf = (label: string): 'e' | 'c' =>
+    /simple|chargé|rolls/.test(label) ? 'c' : 'e';
+  return {
+    energy, complexity,
+    labels: labels.filter((label) =>
+      (axisOf(label) === 'e' ? energy : complexity) !== 0),
+  };
 }
 
 /** Copie mutable du goût d'un style (ou style vierge). */
@@ -1006,8 +1085,19 @@ export function normalizeTaste(raw: unknown): Taste {
   const verdicts: Record<string, TasteVerdict> = {};
   const rawVerdicts = rec(root.verdicts);
   if (rawVerdicts) {
-    for (const [key, value] of Object.entries(rawVerdicts)) {
-      if (Object.keys(verdicts).length >= MAX_TASTE_VERDICTS) break;
+    // Plafond sur les PLUS RÉCENTS datés (inf15) : avant, les 500
+    // premières entrées du fichier survivaient et un journal importé
+    // de 600 verdicts perdait précisément les 100 plus récents.
+    const entries = Object.entries(rawVerdicts)
+      .sort((x, y) => {
+        const at = (v: unknown) => {
+          const r = rec(v);
+          return r && typeof r.at === 'number' && Number.isFinite(r.at) ? r.at : 0;
+        };
+        return at(x[1]) - at(y[1]);
+      })
+      .slice(-MAX_TASTE_VERDICTS);
+    for (const [key, value] of entries) {
       const v = rec(value);
       if (!key || key.length > 280 || !v) continue;
       if (typeof v.genre !== 'string' || !v.genre || v.genre.length > 80) continue;
@@ -1053,7 +1143,17 @@ export function normalizeTaste(raw: unknown): Taste {
   const rawDuels = rec(rawBlind?.duels);
   const duels: NonNullable<Taste['blind']>['duels'] = {};
   if (rawDuels) {
-    for (const [key, value] of Object.entries(rawDuels).slice(-32)) {
+    // Même règle que le journal : les 32 duels les plus récents datés.
+    const duelEntries = Object.entries(rawDuels)
+      .sort((x, y) => {
+        const at = (v: unknown) => {
+          const r = rec(v);
+          return r && typeof r.at === 'number' && Number.isFinite(r.at) ? r.at : 0;
+        };
+        return at(x[1]) - at(y[1]);
+      })
+      .slice(-32);
+    for (const [key, value] of duelEntries) {
       const d = rec(value);
       if (!key || key.length > 600 || badTasteKey(key) || !d) continue;
       if (typeof d.winner !== 'string' || !d.winner || d.winner.length > 280) continue;
@@ -1097,6 +1197,21 @@ export function normalizeTaste(raw: unknown): Taste {
 export function mergeTaste(local: Taste, imported: Taste): Taste {
   const a = normalizeTaste(local);
   const b = normalizeTaste(imported);
+  // Verdicts déjà présents des deux côtés (même clé de version, même
+  // avis, inf16) : le journal fusionné les dédupliquait mais les
+  // compteurs s'additionnaient — réimporter un goût déjà synchronisé
+  // doublait les « gardés » du récap sans aucun verdict nouveau. La
+  // part importée déjà comptée localement est retirée des compteurs
+  // (et des duels A/B ci-dessous) ; le disjoint s'additionne comme
+  // avant, l'historique hors journal reste additif (documenté).
+  const overlap = new Map<string, { likes: number; dislikes: number }>();
+  for (const [key, verdict] of Object.entries(b.verdicts ?? {})) {
+    const existing = a.verdicts?.[key];
+    if (!existing || existing.liked !== verdict.liked || existing.genre !== verdict.genre) continue;
+    const o = overlap.get(verdict.genre) ?? { likes: 0, dislikes: 0 };
+    if (verdict.liked) o.likes++; else o.dislikes++;
+    overlap.set(verdict.genre, o);
+  }
   const genres: Record<string, GenreTaste> = { ...a.genres };
   for (const [genre, g] of Object.entries(b.genres)) {
     const current = genres[genre];
@@ -1109,9 +1224,11 @@ export function mergeTaste(local: Taste, imported: Taste): Taste {
       for (const [key, value] of Object.entries(y)) out[key] = clamp((out[key] ?? 0) + value, -4, 6);
       return out;
     };
-    const likes = current.likes + g.likes;
+    const o = overlap.get(genre) ?? { likes: 0, dislikes: 0 };
+    const importedLikes = Math.max(0, g.likes - o.likes);
+    const likes = current.likes + importedLikes;
     const wA = Math.max(1, current.likes);
-    const wB = Math.max(1, g.likes);
+    const wB = Math.max(1, importedLikes);
     const bpm = current.bpm !== null && g.bpm !== null
       ? Math.round((current.bpm * wA + g.bpm * wB) / (wA + wB))
       : current.bpm ?? g.bpm;
@@ -1139,7 +1256,7 @@ export function mergeTaste(local: Taste, imported: Taste): Taste {
     const bandit = mergeBandit();
     genres[genre] = {
       likes,
-      dislikes: current.dislikes + g.dislikes,
+      dislikes: current.dislikes + Math.max(0, g.dislikes - o.dislikes),
       lanes: mergeScores(current.lanes, g.lanes),
       presets: mergeScores(current.presets, g.presets),
       // ent-fiab : la fusion perdait humeurs et sous-genres appris
@@ -1157,12 +1274,18 @@ export function mergeTaste(local: Taste, imported: Taste): Taste {
       fx: mergeFx(),
     };
   }
+  // Duels déjà tranchés des deux côtés (même paire) : compteur et pas
+  // importés déjà comptés retirés, comme les verdicts ci-dessus.
+  const duelOverlap = Object.entries(b.blind?.duels ?? {})
+    .filter(([key]) => a.blind?.duels?.[key]);
   const blindSum = (key: 'energy' | 'complexity' | 'density' | 'swing' | 'bpm') =>
-    clamp((a.blind?.[key] ?? 0) + (b.blind?.[key] ?? 0), -6, 6);
+    clamp((a.blind?.[key] ?? 0) + (b.blind?.[key] ?? 0)
+      - duelOverlap.reduce((sum, [, d]) => sum + (d.steps[key] ?? 0), 0), -6, 6);
   const duels = { ...(b.blind?.duels ?? {}), ...(a.blind?.duels ?? {}) };
   const blind = (a.blind || b.blind)
     ? {
-        battles: (a.blind?.battles ?? 0) + (b.blind?.battles ?? 0),
+        battles: (a.blind?.battles ?? 0)
+          + Math.max(0, (b.blind?.battles ?? 0) - duelOverlap.length),
         energy: blindSum('energy'), complexity: blindSum('complexity'),
         density: blindSum('density'), swing: blindSum('swing'), bpm: blindSum('bpm'),
         ...(Object.keys(duels).length ? { duels } : {}),
@@ -1172,7 +1295,11 @@ export function mergeTaste(local: Taste, imported: Taste): Taste {
   // survivait — les compteurs importés montaient mais le goût libre
   // (exemplaires, sources, humeurs du journal) n'apprenait rien de
   // l'import. Local prioritaire à clé égale, plafond sur les récents.
+  // Plafond sur les plus récents DATÉS (inf15) : l'ordre d'insertion
+  // mettait l'importé d'abord et évictiait ses verdicts les plus
+  // récents au profit d'anciens verdicts locaux.
   const verdictEntries = Object.entries({ ...(b.verdicts ?? {}), ...(a.verdicts ?? {}) })
+    .sort((x, y) => (x[1].at ?? 0) - (y[1].at ?? 0))
     .slice(-MAX_TASTE_VERDICTS);
   return normalizeTaste({
     version: 1, genres, verdicts: Object.fromEntries(verdictEntries),
@@ -1193,9 +1320,16 @@ export function mergeTaste(local: Taste, imported: Taste): Taste {
 export function tasteRecap(taste: Taste): string[] {
   const lines: string[] = [];
   const genres = Object.entries(taste.genres)
-    .filter(([, g]) => g.likes + g.dislikes > 0)
+    .filter(([, g]) => g.likes + g.dislikes > 0
+      || (g.leans && (g.leans.energy !== 0 || g.leans.complexity !== 0))
+      || (g.fx && g.fx.samples > 0))
     .sort((a, b) => (b[1].likes + b[1].dislikes) - (a[1].likes + a[1].dislikes));
-  if (!genres.length) {
+  // « Rien appris » seulement si vraiment rien (inf15) : une retouche
+  // seule ou une affinité de départ seule affichait ce faux vide,
+  // contredit par la ligne d'affinités juste en dessous.
+  if (!genres.length && !taste.blind?.battles
+    && !Object.keys(taste.affinities ?? {}).length
+    && !Object.keys(taste.verdicts ?? {}).length) {
     lines.push('Rien appris pour l’instant : garde, jette ou note un morceau, les agents retiendront tes verdicts.');
   }
   for (const [genre, g] of genres.slice(0, 6)) {
@@ -1210,13 +1344,18 @@ export function tasteRecap(taste: Taste): string[] {
     const likedPresets = top(g.presets, 1);
     const plural = (n: number) => (n > 1 ? 's' : '');
     const parts = [
-      `${genre} : ${g.likes} gardé${plural(g.likes)}/aimé${plural(g.likes)}, ${g.dislikes} jeté${plural(g.dislikes)}/refusé${plural(g.dislikes)}`,
+      g.likes + g.dislikes > 0
+        ? `${genre} : ${g.likes} gardé${plural(g.likes)}/aimé${plural(g.likes)}, ${g.dislikes} jeté${plural(g.dislikes)}/refusé${plural(g.dislikes)}`
+        : `${genre} : appris de tes retouches/verrous, pas encore de verdict garder/jeter`,
       g.bpm ? `tempo aimé ≈ ${Math.round(g.bpm)} BPM` : null,
       likedLanes.length ? `directions préférées : ${likedLanes.join(', ')}` : null,
       avoidedLanes.length ? `à éviter : ${avoidedLanes.join(', ')}` : null,
       likedPresets.length ? `instruments préférés : ${likedPresets.join(', ')}` : null,
       g.leans && (Math.abs(g.leans.energy) > 0.4 || Math.abs(g.leans.complexity) > 0.4)
-        ? `retouches : ${g.leans.energy > 0.4 ? 'plus d’énergie' : g.leans.energy < -0.4 ? 'plus calme' : ''}${g.leans.complexity > 0.4 ? ' plus chargé' : g.leans.complexity < -0.4 ? ' plus simple' : ''}`.trim()
+        ? `retouches : ${[
+            g.leans.energy > 0.4 ? 'plus d’énergie' : g.leans.energy < -0.4 ? 'plus calme' : '',
+            g.leans.complexity > 0.4 ? 'plus chargé' : g.leans.complexity < -0.4 ? 'plus simple' : '',
+          ].filter(Boolean).join(', ')}`
         : null,
     ].filter(Boolean);
     lines.push(parts.join(' · '));
