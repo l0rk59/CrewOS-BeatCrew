@@ -3,9 +3,9 @@
 .unified-sr{position:absolute;width:1px;height:1px;overflow:hidden;clip:rect(0 0 0 0)}
 .unified-top{flex:none;display:flex;align-items:center;padding:calc(.6rem + env(safe-area-inset-top)) max(1rem,env(safe-area-inset-right)) .6rem max(1rem,env(safe-area-inset-left));border-bottom:1px solid #232838}
 .unified-search{position:relative;flex:1;max-width:560px}
-.unified-search input{width:100%;padding:.55rem .8rem;border-radius:10px;border:1px solid #2b3247;background:#12151f;color:inherit}
+.unified-search input{width:100%;min-height:44px;padding:.55rem .8rem;border-radius:10px;border:1px solid #2b3247;background:#12151f;color:inherit}
 .unified-hits{position:absolute;z-index:50;left:0;right:0;top:calc(100% + 4px);margin:0;padding:.4rem;list-style:none;background:#151926;border:1px solid #2b3247;border-radius:12px;max-height:50vh;overflow:auto}
-.unified-hits button{width:100%;text-align:left;background:none;border:0;color:inherit;padding:.5rem;border-radius:8px;cursor:pointer;display:flex;justify-content:space-between;gap:1rem;min-width:0;overflow-wrap:anywhere}
+.unified-hits button{width:100%;min-height:44px;text-align:left;background:none;border:0;color:inherit;padding:.5rem;border-radius:8px;cursor:pointer;display:flex;justify-content:space-between;gap:1rem;min-width:0;overflow-wrap:anywhere}
 .unified-hits button:hover,.unified-hits button:focus-visible{background:#1e2436}
 .unified-hits small{color:#9aa4b5;min-width:0;overflow-wrap:anywhere;text-align:right}
 .unified-offline{color:#8ee6b0;font-size:.85rem;border:1px solid #245c38;padding:.25rem .6rem;border-radius:999px}
@@ -61,6 +61,9 @@
 .unified-shell.a11y-contrast{color:#fff}
 .unified-shell.a11y-contrast button,.unified-shell.a11y-contrast input{border-color:#fff}
 .unified-a11y{position:relative}
+/* Lot inf12 : options en surimpression — dans le flux, ouvrir le panneau
+   gonflait la barre du haut PC de trois lignes et décalait tout l'écran. */
+.unified-a11y[open] .unified-a11y-panel{position:absolute;right:0;top:calc(100% + 6px);z-index:60;display:flex;flex-direction:column;gap:6px;min-width:220px}
 .unified-a11y summary{cursor:pointer;min-height:44px;display:flex;align-items:center;padding:.5rem .9rem;border:1px solid #2b3247;border-radius:999px;background:#12151f}
 .unified-a11y label{display:flex;gap:.5rem;align-items:center;min-height:40px;padding:.35rem .6rem;background:#151926;border:1px solid #2b3247;cursor:pointer}
 
@@ -352,8 +355,6 @@ button.crew-mini:hover{border-color:#5b4bdb}
   .crew-mini-dot.working{animation:daw-pulse 1.2s ease-in-out infinite}
   .unified-main>*{animation:unified-in .18s ease}
   @keyframes unified-in{from{opacity:0;transform:translateY(4px)}to{opacity:1;transform:none}}
-  .unified-skeleton i{animation:unified-skel 1.1s ease-in-out infinite alternate}
-  @keyframes unified-skel{from{opacity:.45}to{opacity:1}}
 }
 .plugins-page{padding:16px;max-width:1280px;margin:0 auto;display:flex;flex-direction:column;gap:14px;min-width:0}
 .plugins-page .row.wrap{gap:8px}
@@ -362,11 +363,7 @@ button.crew-mini:hover{border-color:#5b4bdb}
 .plugins-detail h2{margin:0;font-size:1.3rem}
 .plugins-detail p{margin:0;color:#c7cedd;line-height:1.5}
 @media (max-width:820px){.plugins-page{padding:12px}.plugins-detail{padding:14px}}
-.unified-loading p{margin:0 0 .7rem}
-.unified-skeleton{display:flex;flex-direction:column;gap:.5rem}
-.unified-skeleton i{display:block;height:14px;border-radius:7px;background:#222839}
-.unified-skeleton i:nth-child(2){width:72%}
-.unified-skeleton i:nth-child(3){width:48%}
+.unified-loading p{margin:0}
 .unified-state-actions{display:flex;gap:.5rem;flex-wrap:wrap;margin-top:.8rem}
 .unified-state button.ghost{background:#12151f;border-color:#2b3247}
 .unified-notice{display:flex;align-items:center;gap:.8rem}
@@ -499,3 +496,17 @@ button.crew-mini:hover{border-color:#5b4bdb}
 }
 .cv-advanced-genre{border:1px solid #2b3247;border-radius:12px;padding:.4rem .8rem;margin:.6rem 0}
 .cv-advanced-genre>summary{min-height:48px;display:flex;align-items:center;cursor:pointer;font-weight:650}
+
+/* Squelette de chargement (audit inf14) : forme de l'écran qui arrive,
+   pulsation douce coupée par prefers-reduced-motion / a11y-motion. */
+.unified-skeleton{display:flex;flex-direction:column;gap:.7rem;margin-top:1rem;max-width:560px}
+.unified-skeleton span{display:block;border-radius:12px;background:#1a1f2d}
+.unified-skeleton-title{height:34px;width:55%}
+.unified-skeleton-player{height:120px}
+.unified-skeleton-line{height:16px;width:85%}
+.unified-skeleton-line.short{width:45%}
+@media (prefers-reduced-motion:no-preference){
+  .unified-skeleton span{animation:unified-skeleton-pulse 1.4s ease-in-out infinite}
+  @keyframes unified-skeleton-pulse{0%,100%{opacity:.55}50%{opacity:1}}
+}
+.unified-shell.a11y-reduce-motion .unified-skeleton span{animation:none!important}

@@ -262,14 +262,16 @@ describe('morceau composé : silences, évolution, arc de densité', () => {
   it('house : drop 16 mesures = énoncé + reprise dépouillée, drop 2 distinct', () => {
     const { res, ids } = song('house', 'énergique', 777);
     const drops = res.sections.filter((s) => s.name.startsWith('Drop'));
-    expect(drops.length).toBe(4); // 2 drops × 2 moitiés de 8 mesures
-    expect(new Set(drops.map((s) => s.patternId)).size).toBe(4);
+    // inf13 : sections uniques pleine longueur (fin des doublons
+    // Intro/Drop/Outro ×2) — 2 drops de 16 mesures, reprise
+    // dépouillée dans la 2e moitié du pattern fusionné.
+    expect(drops.length).toBe(2);
+    expect(new Set(drops.map((s) => s.patternId)).size).toBe(2);
     expect(drops.reduce((a, s) => a + s.bars, 0)).toBe(32);
-    const secondHalf = res.patterns.find((p) => p.id === drops[1].patternId)!;
-    expect((secondHalf.notes[ids.chords] ?? []).every((n: Note) => n.step >= 16)).toBe(true);
-    // impact seulement à l'ouverture du drop, pas sur la reprise
+    const first = res.patterns.find((p) => p.id === drops[0].patternId)!;
+    expect((first.notes[ids.chords] ?? []).filter((n: Note) => n.step >= 128)
+      .every((n: Note) => n.step >= 144)).toBe(true);
     expect(drops[0].fx.impact).toBe(true);
-    expect(drops[1].fx.impact).toBeUndefined();
   });
 
   it('déterministe : même graine, mêmes notes et même structure (ids de patterns près)', () => {

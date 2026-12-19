@@ -35,15 +35,8 @@ export function altDestinationIndex(code: string): number | null {
   return d === 0 ? 9 : d - 1;
 }
 
-/** Pliage accents/casse pour la recherche FR : « idée » = « idee », « œuvre » = « oeuvre ». */
-export function foldSearchText(text: string): string {
-  return text
-    .toLowerCase()
-    .replace(/œ/g, 'oe')
-    .replace(/æ/g, 'ae')
-    .normalize('NFD')
-    .replace(/[\u0300-\u036f]/g, '');
-}
+/** Pliage accents/casse recherche FR (« idée » = « idee », « œuvre » = « oeuvre ») : implémentation unique dans core/util (lot inf12, avant copie divergente sans œ/æ côté workspace). */
+export { foldText as foldSearchText } from '../core/util';
 
 export interface QuickIdea {
   title: string;

@@ -1,3 +1,4 @@
+import { clamp } from '../core/util'; // clamp unique (lot inf12, factorisation bundle)
 /**
  * Voice Sample Lab — phrases courtes, tags, intros et dialogues fictifs.
  *
@@ -147,7 +148,7 @@ export function trimSilence(samples: Float32Array, threshold = 0.02): Float32Arr
 export function normalize(samples: Float32Array, targetDb = -1): Float32Array {
   const peak = Math.max(1e-9, ...Array.from(samples, (x) => Math.abs(x)));
   const gain = Math.pow(10, targetDb / 20) / peak;
-  return Float32Array.from(samples, (x) => Math.max(-1, Math.min(1, x * gain)));
+  return Float32Array.from(samples, (x) => clamp(x * gain, -1, 1));
 }
 
 /** Rééchantillonnage linéaire : pitch et vitesse liés (effet voix classique). */
@@ -199,7 +200,7 @@ export function voiceEffect(samples: Float32Array, effect: VoiceEffect, sampleRa
     let v = effect === 'cinema' ? lp : hp;
     if (effect === 'radio' || effect === 'telephone') v = Math.tanh(v * 2.2) * 0.8;
     if (effect === 'cinema' && i >= delay) v += out[i - delay]! * 0.28; // écho de salle simple
-    out[i] = Math.max(-1, Math.min(1, v));
+    out[i] = clamp(v, -1, 1);
   }
   return out;
 }
