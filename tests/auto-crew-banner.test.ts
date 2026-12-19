@@ -7,11 +7,13 @@ import {
 } from '../src/integration/auto-crew-state';
 
 describe('visibilité bannière crew', () => {
-  it('pleine quand Lorenzo doit décider, compacte sinon', () => {
-    for (const s of ['ready', 'preview', 'current', 'error'] as const) {
+  it('pleine quand un verdict attend, compacte sinon (erreur incluse, audit vécu)', () => {
+    for (const s of ['ready', 'preview', 'current'] as const) {
       expect(autoCrewBannerMode(s)).toBe('full');
     }
-    for (const s of ['idle', 'working', 'off'] as const) {
+    // Erreur compacte : au premier lancement, l'encadré plein
+    // s'empilait sur onboarding + téléchargement + lecteur.
+    for (const s of ['idle', 'working', 'off', 'error'] as const) {
       expect(autoCrewBannerMode(s)).toBe('compact');
     }
   });
