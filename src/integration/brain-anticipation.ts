@@ -64,7 +64,10 @@ export function decideAnticipation(ctx: AnticipationContext): AnticipationDecisi
   const skip = (reason: string): AnticipationDecision => ({ action: 'skip', reason });
   if (ctx.killSwitch) return skip('Kill switch actif : aucune anticipation.');
   if (ctx.paused) return skip('Autonomie en pause : aucune anticipation.');
-  if (!ctx.enabled || ctx.autonomyLevel < 2) {
+  // NaN ne contourne aucune borne (inf16) : autonomie NaN passait le
+  // test < 2, batterie NaN passait le test < 0,3. Autonomie illisible
+  // = report ; batterie illisible = inconnue (comme null, PC).
+  if (!ctx.enabled || !Number.isFinite(ctx.autonomyLevel) || ctx.autonomyLevel < 2) {
     return skip('Crew autonome en pause ou niveau Manuel/Suggestions : les agents attendent ta demande.');
   }
   if (ctx.demo) return skip('Démo web : pas d’anticipation.');
@@ -72,8 +75,10 @@ export function decideAnticipation(ctx: AnticipationContext): AnticipationDecisi
   if (ctx.hasPendingProposal) {
     return skip('Une proposition attend déjà ton écoute : je n’empile pas, je n’écrase rien.');
   }
-  if (ctx.batteryLevel !== null && ctx.batteryLevel < 0.3 && ctx.charging !== true) {
-    return skip(`Batterie ${Math.round(ctx.batteryLevel * 100)} % non branchée : anticipation reportée pour préserver l’appareil.`);
+  const battery = ctx.batteryLevel !== null && Number.isFinite(ctx.batteryLevel)
+    ? Math.max(0, Math.min(1, ctx.batteryLevel)) : null;
+  if (battery !== null && battery < 0.3 && ctx.charging !== true) {
+    return skip(`Batterie ${Math.round(battery * 100)} % non branchée : anticipation reportée pour préserver l’appareil.`);
   }
   // Horloge future (changement d'heure, import) : ne bloque pas
   // l'anticipation pendant 6 h sur une date impossible.
@@ -94,13 +99,27 @@ export function decideAnticipation(ctx: AnticipationContext): AnticipationDecisi
   // libre reste préparé, mais SANS contraste sur les traits du projet
   // ouvert (l'appelant passe current=null au brief dans ce cas).
   const album = ctx.currentProject?.crew?.album;
-  if (ctx.trigger === 'album-open' && album && album.index < album.total) {
+  if (ctx.trigger === 'album-open') {
+    // Raisons fidèles (inf15) : album complet ou absent tombait dans
+    // le « aucun déclencheur » générique, et une variante sans projet
+    // promettait une comparaison impossible (brief libre déguisé).
+    if (!ctx.currentProject || !album
+      || !Number.isFinite(album.index) || !Number.isFinite(album.total)
+      || album.total < 1 || album.index < 1) {
+      return skip('Album ouvert sans titre d’album identifiable : aucune suite anticipée.');
+    }
+    if (album.index >= album.total) {
+      return skip(`Album « ${album.title} » complet (${album.index}/${album.total}) : aucune suite à préparer.`);
+    }
     return {
       action: 'prepare', kind: 'suite-album',
       reason: `Album « ${album.title} » : titre ${album.index}/${album.total} ouvert, je prépare la suite (même univers, projet intact).`,
     };
   }
   if (ctx.trigger === 'strong-take') {
+    if (!ctx.currentProject) {
+      return skip('Prise forte sans morceau ouvert à comparer : aucune variante anticipée.');
+    }
     return {
       action: 'prepare', kind: 'variante',
       reason: 'Prise forte mesurée : je prépare une variante à comparer, sans toucher l’originale.',

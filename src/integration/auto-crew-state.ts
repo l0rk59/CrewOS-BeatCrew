@@ -24,16 +24,18 @@ export const AUTO_CREW_IDLE: AutoCrewState = {
 /**
  * Visibilité de la bannière crew (bug terrain Lorenzo 2026-12-17 :
  * l'encadré « Crew autonome active » ne s'enlevait jamais).
- * - pleine seulement quand une décision attend Lorenzo
- *   (proposition à écouter/garder/jeter, erreur à voir) ;
- * - compacte et discrète quand c'est juste informatif
- *   (idle, pause, en création) ;
+ * - pleine seulement quand un verdict attend Lorenzo
+ *   (proposition à écouter/garder/retoucher/jeter) ;
+ * - compacte et discrète sinon, erreur comprise (audit vécu
+ *   premier lancement : « la crew n'a pas pu créer » en plein
+ *   encadré s'empilait sur onboarding + téléchargement + lecteur ;
+ *   en ligne compacte, le message, Réessayer et la croix restent) ;
  * - fermable partout (croix), mémorisée pour la journée et l'état
  *   concerné : une nouvelle proposition ou une nouvelle erreur
  *   réaffiche la bannière, le même état fermé ne revient pas.
  */
 export function autoCrewBannerMode(status: AutoCrewStatus): 'full' | 'compact' {
-  return status === 'ready' || status === 'preview' || status === 'current' || status === 'error'
+  return status === 'ready' || status === 'preview' || status === 'current'
     ? 'full'
     : 'compact';
 }
@@ -46,4 +48,18 @@ export function autoCrewDismissKey(state: AutoCrewState, day: string): string {
 export function localDayKey(now = new Date()): string {
   const pad = (n: number) => String(n).padStart(2, '0');
   return `${now.getFullYear()}-${pad(now.getMonth() + 1)}-${pad(now.getDate())}`;
+}
+
+/**
+ * Sous-texte de la bannière compacte, sans répéter le titre
+ * (audit vécu inf16, capture premier lancement : « La crew crée un
+ * morceau toute seule… La crew crée un morceau toute seule
+ * (libre…) » — le titre et le message disaient la même phrase).
+ * Le détail utile (libre/humeur, composition…) reste affiché.
+ */
+export function autoCrewCompactSub(status: AutoCrewStatus, message: string): string {
+  if (status === 'working') {
+    return message.replace(/^La crew crée un morceau toute seule\s*/, '');
+  }
+  return message.replace(/^Crew autonome (?:active|en pause) : /, '');
 }

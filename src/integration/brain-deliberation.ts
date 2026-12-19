@@ -703,8 +703,11 @@ export function reflectOnTake(input: {
   reviewScores: Record<string, number>;
   vetoActive: boolean;
 }): { repair: ProjectDiagnosis['faults'][number] | null; lines: string[]; diagnosis: ProjectDiagnosis } {
-  const diagnosis = diagnoseReview(input.reviewScores);
-  const hard = diagnosis.faults.filter((f) => f.score < 50);
+  // Seuil réparation 65 (parité app, audit 2026-12-18) : groove
+  // 54 / arrangement 55 livrés sans réparation au seuil dur 50.
+  // Une réparation bornée, gardée seulement si remesure meilleure.
+  const diagnosis = diagnoseReview(input.reviewScores, 70);
+  const hard = diagnosis.faults.filter((f) => f.score < 65);
   const repair = hard[0] ?? null;
   const lines = [
     `Auto-réflexion : review moyenne ${diagnosis.reviewMean}/100, plus faible « ${diagnosis.weakest ?? '—'} »`
@@ -713,7 +716,7 @@ export function reflectOnTake(input: {
     repair
       ? `Faute mesurée « ${repair.criterion} » ${repair.score}/100 : réparation ciblée ${repair.role} (« ${repair.repairInstruction} »), gardée seulement si remesure meilleure.`
       : diagnosis.faults.length
-        ? `Faiblesses sous 55 (${diagnosis.faults.map((f) => `${f.criterion} ${f.score}`).join(', ')}) mais aucune sous le seuil dur 50 : pas de retouche automatique, à ton oreille de trancher.`
+        ? `Faiblesses sous 70 (${diagnosis.faults.map((f) => `${f.criterion} ${f.score}`).join(', ')}) mais aucune sous le seuil de réparation 65 : pas de retouche automatique, à ton oreille de trancher.`
         : 'Aucune faute mesurée sous les seuils : je ne retouche pas ce qui tient.',
   ];
   return { repair, lines, diagnosis };

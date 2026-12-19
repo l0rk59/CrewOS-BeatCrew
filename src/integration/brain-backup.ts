@@ -27,7 +27,8 @@ import {
   emptyTaste, normalizeTaste, type GenreTaste, type Taste, type TasteVerdict,
 } from '../agents/taste';
 import {
-  BRAIN_MEMORY_KEY, emptyBrainMemory, normalizeBrainMemoryState, recordEpisode,
+  BRAIN_MEMORY_KEY, emptyBrainMemory, isForgottenVerdict,
+  normalizeBrainMemoryState, recordEpisode,
   type BrainEpisode, type BrainMemoryState,
 } from './brain-memory';
 import {
@@ -450,10 +451,44 @@ function mergeMemoryIdempotent(
   // Archive de calibration : agrégat d'oubli sans journal — la plus
   // grosse gagne (idempotent ; disjoint sous-compté, jamais double).
   const archive = (b.archive?.n ?? 0) > (a.archive?.n ?? 0) ? b.archive : a.archive;
-  let state: BrainMemoryState = { ...a, ...(archive ? { archive } : {}) };
+  // Oublis explicites (inf15) : union des tombstones, et un épisode
+  // jugé couvert par un oubli (local ou importé) n'est pas ressuscité
+  // par la restauration d'une vieille sauvegarde. Un verdict daté
+  // après l'oubli repasse normalement.
+  const forgottenByKey = new Map<string, { projectId: string; at: number }>();
+  for (const f of [...(a.forgotten ?? []), ...(b.forgotten ?? [])]) {
+    const existing = forgottenByKey.get(f.projectId);
+    if (!existing || f.at > existing.at) forgottenByKey.set(f.projectId, f);
+  }
+  const forgotten = [...forgottenByKey.values()]
+    .sort((x, y) => x.at - y.at).slice(-128);
+  let state: BrainMemoryState = {
+    ...a, ...(archive ? { archive } : {}),
+    ...(forgotten.length ? { forgotten } : { forgotten: undefined }),
+  };
+  // Oubli venu de l'autre appareil : l'épisode local couvert est
+  // retiré aussi (propagation de l'oubli explicite, conflit compté).
+  const beforeForget = state.episodes.length;
+  state = {
+    ...state,
+    episodes: state.episodes.filter((e) => !(e.projectId
+      && e.outcome?.liked !== undefined
+      && isForgottenVerdict(state, e.projectId, e.outcome.at))),
+  };
+  report.conflicts += beforeForget - state.episodes.length;
+  const archivedIds = new Set(archive?.ids ?? []);
   const byId = new Map(state.episodes.map((e) => [e.id, e]));
   const incoming: BrainEpisode[] = [];
   for (const episode of [...b.episodes].sort((x, y) => x.at - y.at)) {
+    // Déjà consolidé dans l'archive retenue : le ré-ajouter compterait
+    // la même prédiction jugée deux fois dans la calibration.
+    if (!byId.has(episode.id) && archivedIds.has(episode.id)) continue;
+    if (!byId.has(episode.id) && episode.projectId
+      && episode.outcome?.liked !== undefined
+      && isForgottenVerdict(state, episode.projectId, episode.outcome.at)) {
+      report.conflicts++;
+      continue;
+    }
     const existing = byId.get(episode.id);
     if (!existing) { incoming.push(episode); report.addedEpisodes++; continue; }
     const existingLiked = existing.outcome?.liked;
@@ -507,8 +542,18 @@ function mergeMemoryIdempotent(
     exclusions: exclusions.slice(-32),
     habits: {
       sessions: Math.max(a.habits.sessions, b.habits.sessions),
-      keeps: Math.max(a.habits.keeps, b.habits.keeps, judged.filter((e) => e.outcome!.liked).length),
-      discards: Math.max(a.habits.discards, b.habits.discards, judged.filter((e) => !e.outcome!.liked).length),
+      // Avec un oubli explicite, le max ressusciterait le compte du
+      // verdict oublié dans le total historique : plancher jugé +
+      // plus petit des deux historiques (sous-compte disjoint assumé,
+      // jamais un fantôme contre l'oubli demandé).
+      keeps: forgotten.length
+        ? Math.max(judged.filter((e) => e.outcome!.liked).length,
+            Math.min(a.habits.keeps, b.habits.keeps))
+        : Math.max(a.habits.keeps, b.habits.keeps, judged.filter((e) => e.outcome!.liked).length),
+      discards: forgotten.length
+        ? Math.max(judged.filter((e) => !e.outcome!.liked).length,
+            Math.min(a.habits.discards, b.habits.discards))
+        : Math.max(a.habits.discards, b.habits.discards, judged.filter((e) => !e.outcome!.liked).length),
       corrections,
       verdictHours: Array.from({ length: 24 }, (_, i) =>
         Math.max(a.habits.verdictHours[i] ?? 0, b.habits.verdictHours[i] ?? 0)),
