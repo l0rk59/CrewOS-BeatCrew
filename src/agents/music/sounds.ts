@@ -309,7 +309,10 @@ const RECORDED_FIRST = new Set(('piano epiano wurli harpsichord clav celesta bel
   + 'oud qanun sitar guzheng balafon xylophone glockenspiel tubular organfull '
   // lot inst4 : familles monde absentes avant — leur enregistré
   // installé (mbira VCSL…) n'était jamais choisi, synthèse forcée
-  + 'mbira saron gender gong handpan tanpura kora ngoni').split(' '));
+  + 'mbira saron gender gong handpan tanpura kora ngoni'
+  // lot inst9 : presets acoustiques à programme GM existant mais
+  // absents d'ici — leur enregistré installé n'était jamais choisi
+  + ' houseorgan whistle').split(' '));
 
 /**
  * Familles au programme GM seulement approché : l'enregistré n'est
@@ -361,10 +364,20 @@ export function recordedInstrument(inst: InstrumentTrack | undefined, preset: st
   // préférence de nom (lot inst-suite) : marimba/balafon partagent le
   // programme 12, kalimba/mbira le 108 — sans elle, le pack lames
   // VCSL pouvait servir un balafon à une piste marimba
+  // lot inst8 : synonymes réels des noms de presets — « epiano »,
+  // « eguitar », « pizzicato » ne figurent dans aucun nom de pack
+  // (Rhodes, Emily guitar, pizz), le bonus de nom ne s'appliquait
+  // jamais et une rivale mieux échantillonnée pouvait gagner
   const prefer = preset === 'bells' ? ['bell', 'tubular', 'chime']
-    : preset === 'organfull' || preset === 'jazzorgan' ? ['organ']
+    : preset === 'organfull' || preset === 'jazzorgan' || preset === 'houseorgan' ? ['organ']
     : preset === 'choiroo' ? ['choir']
     : preset === 'horns' ? ['horn', 'brass']
+    : preset === 'epiano' ? ['electric piano', 'rhodes', 'epiano']
+    : preset === 'nylon' ? ['nylon', 'classical guitar', 'spanish']
+    : preset === 'eguitar' ? ['electric guitar', 'emily', 'eguitar']
+    : preset === 'guitar' ? ['acoustic guitar', 'steel guitar', 'archtop', 'guitar']
+    : preset === 'pizzicato' ? ['pizz']
+    : preset === 'strings' ? ['strings', 'string section', 'string ensemble']
     : [preset];
   const ref = banks.program(program, prefer);
   if (!ref) return null;
