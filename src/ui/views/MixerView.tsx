@@ -33,7 +33,7 @@ import { enableMidi, onMidiMessage } from '../../audio/midi-input';
 import { StudioHero } from '../StudioHero';
 import { PlayerB } from './PlayerB';
 import { RoutingPanel } from '../Vague6Panel';
-import { Chip, Tgl, dbLabel, pctLabel as pct, signedDbLabel } from '../Chip';
+import { Btn, Chip, Tgl, dbLabel, pctLabel as pct, signedDbLabel } from '../Chip';
 
 
 const DELAYS: Array<{ v: number; label: string }> = [
@@ -142,8 +142,8 @@ function MasterPanel() {
           <p className="tiny muted">{LOUDNESS.find((g) => g.id === (master.loudness ?? 'balanced'))!.hint}</p>
         </div>
         <div className="row wrap">
-          <button className="btn small" onClick={() => void measure()} disabled={measuring}>{measuring ? <span className="spinner" /> : <Icon name="info" />} Mesurer le volume</button>
-          <button className="btn small accent" onClick={() => void quickAction('master')}><Icon name="wand" /> Master auto</button>
+          <Btn cls="small" onClick={() => void measure()} disabled={measuring}>{measuring ? <span className="spinner" /> : <Icon name="info" />} Mesurer le volume</Btn>
+          <Btn cls="small accent" onClick={() => void quickAction('master')}><Icon name="wand" /> Master auto</Btn>
         </div>
         {lufs && <p className="small muted">{lufs}</p>}
       </div>
@@ -160,7 +160,7 @@ function MasterPanel() {
         </div>
         <Slider label="Répétitions" value={fx.delayFeedback} min={0} max={0.85} fmt={pct} onChange={(v) => up('dfb', (p) => { p.fx.delayFeedback = v; })} />
         <Slider label="Couleur delay" value={fx.delayTone} min={0} max={1} fmt={pct} onChange={(v) => up('dtone', (p) => { p.fx.delayTone = v; })} />
-        <button className="btn small accent" onClick={() => void quickAction('mix')}><Icon name="wand" /> Mix auto (Mixo écoute chaque piste)</button>
+        <Btn cls="small accent" onClick={() => void quickAction('mix')}><Icon name="wand" /> Mix auto (Mixo écoute chaque piste)</Btn>
       </div>
     </div>
   );
@@ -348,9 +348,9 @@ function EffectsRackPanel({ track }: { track: Track }) {
         }}>Bypass rack</Chip>
       </div>
       <div className="row wrap">
-        <button className="btn small accent" onClick={applyAuto}>Appliquer Auto agents/THE Brain</button>
-        <button className="btn small ghost" onClick={() => snapshot('A')}>Snapshot A</button>
-        <button className="btn small ghost" onClick={() => snapshot('B')}>Snapshot B</button>
+        <Btn cls="small accent" onClick={applyAuto}>Appliquer Auto agents/THE Brain</Btn>
+        <Btn cls="small ghost" onClick={() => snapshot('A')}>Snapshot A</Btn>
+        <Btn cls="small ghost" onClick={() => snapshot('B')}>Snapshot B</Btn>
         {rack.snapshots.slice(-4).map((snap) => (
           <button key={snap.id} className="btn small ghost" onClick={() => {
             useStore.getState().replaceProject(snap.project);
@@ -434,7 +434,7 @@ function EffectsRackPanel({ track }: { track: Track }) {
           ))}
           <p className="small muted">{returnsSuggestion.explanations.join(' ')}</p>
           <div className="row wrap">
-            <button className="btn small ghost" onClick={() => {
+            <Btn cls="small ghost" onClick={() => {
               useStore.getState().update((p) => {
                 const pattern = p.patterns.find((x) => x.id === patternId) ?? p.patterns[0];
                 pattern.automation = {
@@ -447,7 +447,7 @@ function EffectsRackPanel({ track }: { track: Track }) {
                 };
               });
               setMessage('Automation reverb/delay ajoutée au pattern, annulable.');
-            }}>Automation reverb/delay</button>
+            }}>Automation reverb/delay</Btn>
             <span className="tiny muted">Corrections manuelles apprises : {rack.learnedCorrections.length}</span>
           </div>
           {message && <p className="small" role="status">{message}</p>}

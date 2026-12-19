@@ -8,7 +8,8 @@ import { Icon } from '../Icon';
 import { StudioHero } from '../StudioHero';
 import { clampRollCursor, cycleNote, moveRollCursor, noteAtCursor, noteFromCursor, type RollBounds, type RollCursor } from '../a11y-roll';
 import { ORNAMENT_CHOICES } from '../../audio/engine/ornaments';
-import { Chip, Tgl } from '../Chip';
+import { Btn, Chip, Tgl } from '../Chip';
+import { clamp } from '../../core/util'; // clamp unique (lot inf12, factorisation bundle)
 
 
 function PianoHero({ trackName, notesCount }: { trackName?: string; notesCount?: number }) {
@@ -256,7 +257,7 @@ export function PianoRollView() {
     const x = e.clientX - r.left;
     const y = e.clientY - r.top;
     e.currentTarget.setPointerCapture(e.pointerId);
-    setCursor({ trackId: track.id, step: snapStep(stepAt(x)), pitch: Math.max(low, Math.min(high, pitchAt(y))) });
+    setCursor({ trackId: track.id, step: snapStep(stepAt(x)), pitch: clamp(pitchAt(y), low, high) });
     const h = hit(x, y);
     if (tool === 'erase' || e.button === 2) {
       drag.current = { kind: 'erase' };
@@ -304,7 +305,7 @@ export function PianoRollView() {
       }
     } else if (d.kind === 'move') {
       const step = snapStep(stepAt(x) - d.dStep + snap / 2);
-      let pitch = Math.max(low, Math.min(high, pitchAt(y)));
+      let pitch = clamp(pitchAt(y), low, high);
       if (scaleOnly && !slices && !scale.has(mod(pitch, 12))) pitch -= 1;
       const n = current[d.index];
       if (!n) return;
@@ -337,7 +338,7 @@ export function PianoRollView() {
   const stepPitch = (pitch: number, dir: 1 | -1) => {
     let p = pitch + dir;
     if (scaleOnly && !slices) while (p > low && p < high && !scale.has(mod(p, 12))) p += dir;
-    return Math.max(low, Math.min(high, p));
+    return clamp(p, low, high);
   };
   const editAt = (index: number, change: (n: Note) => Note | null) => {
     const before = notes[index];
@@ -352,8 +353,8 @@ export function PianoRollView() {
     if (chosen >= 0) editAt(chosen, change);
   };
   const move = (dStep: number, dir: 0 | 1 | -1) =>
-    editChosen((n) => ({ ...n, step: Math.max(0, Math.min(pattern.length - n.len, n.step + dStep)), pitch: dir ? stepPitch(n.pitch, dir) : n.pitch }));
-  const resize = (d: number) => editChosen((n) => ({ ...n, len: Math.max(snap, Math.min(pattern.length - n.step, n.len + d)) }));
+    editChosen((n) => ({ ...n, step: clamp(n.step + dStep, 0, pattern.length - n.len), pitch: dir ? stepPitch(n.pitch, dir) : n.pitch }));
+  const resize = (d: number) => editChosen((n) => ({ ...n, len: clamp(n.len + d, snap, pattern.length - n.step) }));
 
   // ---- modèle clavier complet (audit X1, voir a11y.ts) : le curseur se
   // déplace aux flèches, Entrée crée ou choisit, Alt+flèches déplace la note
@@ -385,13 +386,13 @@ export function PianoRollView() {
   const targetIndex = chosen >= 0 ? chosen : notes.findIndex((n) => n === noteAtCursor(notes, cursorEff));
   const moveTarget = (dStep: number, dir: 0 | 1 | -1) => {
     if (targetIndex < 0) return;
-    editAt(targetIndex, (n) => ({ ...n, step: Math.max(0, Math.min(pattern.length - n.len, n.step + dStep)), pitch: dir ? stepPitch(n.pitch, dir) : n.pitch }));
+    editAt(targetIndex, (n) => ({ ...n, step: clamp(n.step + dStep, 0, pattern.length - n.len), pitch: dir ? stepPitch(n.pitch, dir) : n.pitch }));
     const n = notes[targetIndex];
     setAnnouncement(`Note déplacée : ${pitchName(dir ? stepPitch(n.pitch, dir) : n.pitch)}.`);
   };
   const resizeTarget = (d: number) => {
     if (targetIndex < 0) return;
-    editAt(targetIndex, (n) => ({ ...n, len: Math.max(snap, Math.min(pattern.length - n.step, n.len + d)) }));
+    editAt(targetIndex, (n) => ({ ...n, len: clamp(n.len + d, snap, pattern.length - n.step) }));
   };
   const createOrSelect = () => {
     if (!track) return;
@@ -506,9 +507,9 @@ export function PianoRollView() {
           {SNAPS.map((s) => <option key={s.label} value={s.v}>Grille {s.label}</option>)}
         </select>
         <div className="spacer" />
-        <button className="btn icon small" onClick={() => setZoom((z) => Math.max(0.4, z / 1.25))} aria-label="Dézoomer"><Icon name="minus" /></button>
-        <button className="btn icon small" onClick={() => setZoom((z) => Math.min(4, z * 1.25))} aria-label="Zoomer"><Icon name="plus" /></button>
-        <button className="btn small" onClick={() => setNotes(() => [])}><Icon name="trash" /> Vider</button>
+        <Btn cls="icon small" onClick={() => setZoom((z) => Math.max(0.4, z / 1.25))} aria-label="Dézoomer"><Icon name="minus" /></Btn>
+        <Btn cls="icon small" onClick={() => setZoom((z) => Math.min(4, z * 1.25))} aria-label="Zoomer"><Icon name="plus" /></Btn>
+        <Btn cls="small" onClick={() => setNotes(() => [])}><Icon name="trash" /> Vider</Btn>
       </div>
       <details className="sb-more" open={moreOpen} onToggle={(e) => setMoreOpen(e.currentTarget.open)}>
         <summary>Vélocité, gamme et pistes fantômes</summary>
@@ -576,12 +577,12 @@ export function PianoRollView() {
           <span className="small">
             <b>{midiToName(chosenNote.pitch, frenchNotes)}{chosenNote.cents ? ` ${chosenNote.cents > 0 ? '+' : ''}${chosenNote.cents} cents` : ''}</b> <span className="muted">mesure {Math.floor(chosenNote.step / 16) + 1}, pas {Math.round((chosenNote.step % 16) * 100) / 100 + 1}{chosenNote.ornament ? ` · ${chosenNote.ornament}` : ''}</span>
           </span>
-          <button className="btn icon small" onClick={() => move(-snap, 0)} aria-label="Plus tôt" title="Plus tôt (Alt+←)"><Icon name="chevronL" /></button>
-          <button className="btn icon small" onClick={() => move(snap, 0)} aria-label="Plus tard" title="Plus tard (Alt+→)"><Icon name="chevronR" /></button>
-          <button className="btn icon small" onClick={() => move(0, 1)} aria-label="Plus aigu" title="Plus aigu (Alt+↑)">▲</button>
-          <button className="btn icon small" onClick={() => move(0, -1)} aria-label="Plus grave" title="Plus grave (Alt+↓)">▼</button>
-          <button className="btn icon small" onClick={() => resize(-snap)} aria-label="Plus courte" title="Plus courte (Maj + ←)"><Icon name="minus" /></button>
-          <button className="btn icon small" onClick={() => resize(snap)} aria-label="Plus longue" title="Plus longue (Maj + →)"><Icon name="plus" /></button>
+          <Btn cls="icon small" onClick={() => move(-snap, 0)} aria-label="Plus tôt" title="Plus tôt (Alt+←)"><Icon name="chevronL" /></Btn>
+          <Btn cls="icon small" onClick={() => move(snap, 0)} aria-label="Plus tard" title="Plus tard (Alt+→)"><Icon name="chevronR" /></Btn>
+          <Btn cls="icon small" onClick={() => move(0, 1)} aria-label="Plus aigu" title="Plus aigu (Alt+↑)">▲</Btn>
+          <Btn cls="icon small" onClick={() => move(0, -1)} aria-label="Plus grave" title="Plus grave (Alt+↓)">▼</Btn>
+          <Btn cls="icon small" onClick={() => resize(-snap)} aria-label="Plus courte" title="Plus courte (Maj + ←)"><Icon name="minus" /></Btn>
+          <Btn cls="icon small" onClick={() => resize(snap)} aria-label="Plus longue" title="Plus longue (Maj + →)"><Icon name="plus" /></Btn>
           <label className="row small" style={{ gap: 6 }}>
             Cents
             <input type="range" min={-100} max={100} step={5} value={chosenNote.cents ?? 0}
@@ -614,8 +615,8 @@ export function PianoRollView() {
               <option value={chosenNote.ornament}>{chosenNote.ornament} (blueprint)</option>
             )}
           </select>
-          <button className="btn small danger" onClick={() => editChosen(() => null)}><Icon name="trash" /> Effacer</button>
-          <button className="btn small ghost" onClick={() => setSel(null)}>Fermer</button>
+          <Btn cls="small danger" onClick={() => editChosen(() => null)}><Icon name="trash" /> Effacer</Btn>
+          <Btn cls="small ghost" onClick={() => setSel(null)}>Fermer</Btn>
         </div>
       )}
       <p className="sr-only" aria-live="polite">{announcement}</p>

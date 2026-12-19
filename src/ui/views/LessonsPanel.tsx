@@ -5,10 +5,11 @@ import { useMemo, useState } from 'react';
 import { errorFr } from '../../core/util';
 import { CREW } from '../../agents/types';
 import { buildLessons, lessonsEmptyMessage, lessonsToMarkdown } from '../../integration/lessons';
-import { useStore } from '../../state/store';
+import { toast, useStore } from '../../state/store';
 import { quickAction } from '../../state/session';
 import { saveFile } from '../../platform';
 import { safeName } from '../../state/files';
+import { Btn } from '../Chip';
 
 export function LessonsPanel() {
   const project = useStore((s) => s.project);
@@ -25,9 +26,9 @@ export function LessonsPanel() {
         new TextEncoder().encode(lessonsToMarkdown(project, lessons)),
         'text/markdown',
       );
-      if (where) useStore.getState().toast(`Cours exporté : ${where}.`);
+      if (where) toast(`Cours exporté : ${where}.`);
     } catch (e) {
-      useStore.getState().toast(errorFr(e), 'error');
+      toast(errorFr(e), 'error');
     }
   };
 
@@ -42,12 +43,12 @@ export function LessonsPanel() {
         </span>
         {lessons.length > 0 && (
           <>
-            <button className="btn small" aria-expanded={open} onClick={() => setOpen(!open)}>
+            <Btn cls="small" aria-expanded={open} onClick={() => setOpen(!open)}>
               {open ? 'Masquer le cours' : 'Ouvrir le cours'}
-            </button>
-            <button className="btn small ghost" onClick={() => void exportCourse()}>
+            </Btn>
+            <Btn cls="small ghost" onClick={() => void exportCourse()}>
               Exporter (.md)
-            </button>
+            </Btn>
           </>
         )}
       </div>

@@ -101,7 +101,7 @@ export function AgentAvatar({ id, size = 40, state }: { id: AgentId; size?: numb
       style={{ background: a.color, width: size, height: size, fontSize: Math.round(size * 0.36), ['--cp-c' as string]: a.color }}
       aria-hidden="true"
     >
-      {a.name.slice(0, 2)}
+      {a.name.slice(0, 2).toUpperCase()}
       {state && state !== 'idle' && <span className={`cp-dot is-${state}`} />}
     </span>
   );
@@ -285,6 +285,20 @@ export function CrewPresence(props: CrewPresenceProps) {
   const { log = [], busy = false, title = 'L’équipe', badge, statusText, className } = props;
   const status = useMemo(() => deriveCrewStatus(log, busy), [log, busy]);
   const { selected, select } = useCrewSelection(props);
+  // Audit inf14 : la grille doublait le bandeau CrewStrip du brief
+  // (24 boutons agents sur l'écran froid). Repliée au repos — le
+  // résumé porte le statut réel, le bandeau garde le tap détail —
+  // dépliée d'elle-même pendant la génération (crew vivante), et
+  // Lorenzo peut trancher dans les deux sens (null = automatique).
+  const [userOpen, setUserOpen] = useState<boolean | null>(null);
+  // Nouvelle génération = retour en automatique dépliée : un repli
+  // ancien ne doit pas cacher la crew qui se remet au travail.
+  const [prevBusy, setPrevBusy] = useState(busy);
+  if (busy !== prevBusy) {
+    setPrevBusy(busy);
+    if (busy) setUserOpen(null);
+  }
+  const open = userOpen ?? busy;
   const working = CREW_AGENT_IDS.filter((id) => status[id].state === 'working');
   const done = CREW_AGENT_IDS.filter((id) => status[id].state === 'done').length;
   const last = log[log.length - 1];
@@ -296,14 +310,14 @@ export function CrewPresence(props: CrewPresenceProps) {
       ? `${done} agent${done > 1 ? 's ont' : ' a'} terminé · touche un agent pour le détail`
       : '12 agents prêts · touche un agent pour découvrir son rôle';
   return (
-    <section className={`cp-presence card${className ? ` ${className}` : ''}`}>
-      <div className="cp-head">
-        <div className="cp-head-main">
-          <h3>{title}</h3>
-          <p className="cp-status" aria-live="polite">{statusText ?? autoStatus}</p>
-        </div>
+    <details className={`cp-presence card cv-fold${className ? ` ${className}` : ''}`}
+      open={open} onToggle={(e) => setUserOpen(e.currentTarget.open)}>
+      <summary>
+        <span>{title}</span>
+        <span className="cv-fold-value" aria-live="polite">{statusText ?? autoStatus}</span>
         {badge}
-      </div>
+      </summary>
+      {open && (<>
       {busy && (
         <div className="cp-progress" role="progressbar" aria-label="Génération en cours">
           <i />
@@ -327,6 +341,7 @@ export function CrewPresence(props: CrewPresenceProps) {
         ))}
       </div>
       {selected && <AgentSheet id={selected} status={status[selected]} onClose={() => select(null)} />}
-    </section>
+      </>)}
+    </details>
   );
 }
