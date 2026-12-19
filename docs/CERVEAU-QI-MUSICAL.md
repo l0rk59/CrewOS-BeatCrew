@@ -820,3 +820,87 @@ thermique/édition en cours disponible, bornes inchangées par
 ailleurs. Calibration, fiabilité des rôles et qualité sonore
 attendent les vrais verdicts Xiaomi/PC de Lorenzo ; rien ici ne les
 simule ni ne les déclare au niveau.
+
+## Lot cerveau7 / inf12 (2026-12-18) — verdicts en discussion, versions, dérive
+
+Même honnêteté : aucun QI humain, aucun verdict de Lorenzo inventé.
+Sondes avant correction, mesures sur synthétique étiqueté
+(`tests/cerveau7-verdicts-discussion.test.ts`, 11 tests).
+
+### Trous mesurés puis fermés
+
+- **Verdict dit en phrase perdu** : « je garde ce morceau », « jette-le »,
+  « pas pour moi » tombaient en discussion Qwen et n'apprenaient ni au
+  goût ni au cerveau ; « je choisis la version 2 » pendant un duel A/B
+  idem (et polluait le profil via « je préfère… »). Désormais verdict
+  verbal = même apprentissage qu'au bouton (proposition en aperçu ou
+  morceau autonome ouvert → garder/jeter la proposition ; proposition
+  en attente non ouverte → verdict sur le morceau ouvert écouté),
+  choix A/B verbal tranche le duel actif (simple et série) avant la
+  lecture profil. Action niée (« ne crée pas… », « pas plus sombre »)
+  et question sur le passé (« pourquoi tu as créé ça ? ») ne déclenchent
+  plus création/retouche ; déclaration de profil (« j'aime le sombre »)
+  n'est plus une retouche.
+- **Verdict multi-versions mal attribué** : le goût distingue les
+  versions (`id@updatedAt`), pas le cerveau — changer d'avis sur une
+  ancienne version résolvait la décision de la nouvelle (prédiction
+  calibrée contre le mauvais morceau, traits écrasés, habitudes des
+  deux comptées, mesuré). `resolveOutcome` cible désormais la version
+  jugée exacte, sinon la décision non jugée de la même lignée
+  (retouche), jamais une décision postérieure au verdict (réparation
+  d'un vieux verdict de goût comprise, version lue dans la clé du journal).
+- **Calibration écrasée par l'historique** : 40 verdicts vieux de
+  180 j contraires à 12 récents donnaient une recalibration inverse du
+  goût actuel (0,8 → 0,35 alors que les 12 derniers à 0,8 étaient tous
+  gardés ; inverse 0,77). Platt et résidu de segment pondérés récence
+  (demi-vie 45 j, comme le penchant) : mêmes flux → 0,81 et < 0,45.
+- **Garde Qwen** : synonymes de verdict (conservé/rejeté/validé/
+  « verdict positif »), scores en points/note, « battements par
+  minute », durée « 2 min 30 », fraction 3 décimales, énergie nue,
+  tonalité/genre/ambiance affirmés contre les faits, genre en toutes
+  lettres (« un bel afrobeat » sur un trap), fausse action au présent/
+  passif, préférence « ta préférence va au… », comptes de morceaux et
+  d'agents (invariant 12) — plantés et écartés. Faux positif fermé :
+  la liste « scores agents sur 100 : groove 84 » n'était pas tracée,
+  citer fidèlement « groove 84/100 » rejetait la réponse.
+- **Anticipation intrusive par les bords** : second verdict à 7,9 s
+  laissait le timer tirer 0,1 s plus tard (délai idle non relancé) ;
+  échec/annulation ne consommaient pas la fenêtre de 6 h (production
+  relancée au verdict suivant) ; décision sur état périmé après
+  l'attente batterie ; verdict pendant une préparation fondu dans le
+  déclencheur global. Désormais : timer relancé au dernier verdict,
+  tentative qui consomme la fenêtre dès le départ, état relu après
+  batterie (timeout 1,5 s), déclencheur capturé et pending re-décidé
+  après la préparation. Proposition : goût d'abord comme `rateBeat`
+  (avant, cerveau résolu + anticipation même si le goût échouait quota).
+
+### Mesures
+
+- Harnais cerveau mêmes graines : adhérence 0,56 → 0,32 tenue, review
+  proxy 82,96 → 81,47 (arbitrage assumé inchangé), erreurs plantées
+  100 %, préquentiel Brier synthétique 0,23, boucle 0,56 → 0,24
+  (gardés règle 0/6 → 6/6), ancrage planté 100 %, négations 8/8.
+  Simpson segmenté 0,634/0,366 → 0,626/0,379 (pondération récence :
+  direction tenue, magnitude légèrement réduite, dit tel quel).
+- Tests ciblés cerveau7 + crew-chat + cerveau4/5/6 + mémoire/
+  délibération : verts (voir rapport de lot pour le compte exact).
+  Typecheck complet vert.
+
+### Recherches consultées pour ce lot (2026-12-18)
+
+- Calibration sous dérive de distribution : le Platt statique suppose
+  des données i.i.d. ; sous dérive, il faut adapter la recalibration
+  aux observations récentes (Online Platt Scaling, ICML 2023) — d'où
+  la pondération récence bornée plutôt qu'un historique uniforme.
+  https://ar5iv.labs.arxiv.org/html/2305.00070
+
+### Limites restantes (honnêtes)
+
+La garde Qwen reste lexicale : genre suggéré pour la suite (« essaie
+un afrobeat ») laissé passer à dessein, paraphrases exotiques
+possibles, repli factuel étiqueté en filet. Le verdict verbal ne
+couvre que les formes bornées au morceau ouvert ; une phrase composée
+(« je garde mais plus sombre ») garde le routage retouche. Calibration
+réelle, fiabilité des rôles, anticipation vécue (batterie/thermique)
+et qualité sonore attendent toujours les vrais verdicts et le vécu
+Xiaomi/PC de Lorenzo ; rien ici ne les simule ni ne les déclare au niveau.
