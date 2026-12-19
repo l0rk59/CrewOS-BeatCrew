@@ -75,7 +75,10 @@ describe('libre par défaut, genres en option (2026-12-17 18h25)', () => {
     expect(agents).not.toContain('Choisi par la crew pour aujourd’hui');
   });
   it('Écouter sans étiquette genre obligatoire', () => {
-    expect(chrome).toContain('Écouter · musique libre');
+    // Eyebrow sans « Écouter » doublé (audit vécu : navigation
+    // Écouter ×3 — onglet, marque, eyebrow) ; musique libre reste.
+    expect(chrome).toContain('Musique libre');
+    expect(chrome).not.toContain('Écouter · musique libre');
     expect(chrome).not.toContain('project.genre ?');
   });
 });
@@ -94,7 +97,8 @@ describe('discussion crew : garde-fou anti-répétition', () => {
   });
   it('état modèles replié, historique relégué', () => {
     const chat = read('src/ui/views/CrewChat.tsx');
-    expect(chat).toContain('<details className="cv-model-state">');
+    // inf14 : details contrôlé, contenu monté seulement ouvert
+    expect(chat).toContain('<details className="cv-model-state" open={modelOpen}');
     expect(chat).toContain('sanitizeCrewReply');
   });
 });

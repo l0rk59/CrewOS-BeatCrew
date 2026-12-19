@@ -50,7 +50,7 @@ describe('clics morts de la refonte', () => {
     expect(TABS.map((t) => t.label)).toEqual(['Écouter', 'Créer', 'Studio', 'Bibliothèque', 'Plus']);
   });
   it('boutons agents de l’accueil : destination annoncée aux lecteurs d’écran', () => {
-    expect(chrome).toContain('ouvrir Créer`');
+    expect(chrome).toContain('Ouvrir Créer'); // audit inf12 : présence statique, un seul lien
   });
 });
 
@@ -115,7 +115,7 @@ describe('parcours ouvrir → écouter → garder/retoucher/jeter', () => {
   });
   it('états vides explicites : liste filtrée, recherche, récents', () => {
     expect(chrome).toContain('tab-list-empty');
-    expect(chrome).toContain('Aucun projet sauvegardé pour l’instant');
+    expect(chrome).toContain('Aucun morceau sauvegardé pour l’instant');
     expect(shell).toContain('Aucun résultat pour');
   });
 });

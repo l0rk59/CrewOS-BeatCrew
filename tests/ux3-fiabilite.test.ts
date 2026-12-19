@@ -23,7 +23,7 @@ describe('clics jamais muets', () => {
   });
   it('recherche : curseur borné quand la liste rétrécit', () => {
     const shell = read('src/unified/UnifiedApp.tsx');
-    expect(shell).toContain('const hitCursor = Math.min(activeHit');
+    expect(shell).toContain('const hitCursor = clamp(activeHit, 0,');
   });
   it('surfaces désactivées pendant la restauration : raison affichée', () => {
     expect(read('src/unified/UnifiedApp.tsx')).toContain('Restauration du dernier projet en cours…');
