@@ -48,6 +48,7 @@ import {
   type ModuleApplyResult,
   type CrewSnapshot,
 } from '../../integration/crewos';
+import { Btn } from '../Chip';
 import {
   AI_ASK_HONEST_NOTE,
   aiChat,
@@ -58,7 +59,7 @@ import {
 import { APP_VERSION, confirmAction, DEMO, pickFile, saveFile } from '../../platform';
 import { exportProjectFile, safeName } from '../../state/files';
 import { applyCrewTaste, loadTaste, openProject, saveNow } from '../../state/session';
-import { useStore } from '../../state/store';
+import { toast, useStore } from '../../state/store';
 import { loadLocalJson, loadLocalText, persistLocal, removeLocal, reportStorageFailure } from '../../state/storage-alerts';
 import { quarantineRaw } from '../../state/quarantine';
 import { Icon } from '../Icon';
@@ -134,7 +135,6 @@ export function CrewOSView() {
   const project = useStore((s) => s.project);
   const settings = useStore((s) => s.settings);
   useStore((s) => s.sampleRev);
-  const toast = useStore.getState().toast;
   const [bundle, setBundle] = useState<CrewLinkBundle | null>(() => loadInbox());
   const [report, setReport] = useState('');
   const [busy, setBusy] = useState('');
@@ -631,32 +631,32 @@ export function CrewOSView() {
             </>
           )}
         </div>
-        <button className="btn small" onClick={() => briefToAgents(
+        <Btn cls="small" onClick={() => briefToAgents(
           collection === 'agentMissions' ? missionToBriefText(entity) : moduleToBriefText(collection, entity),
           { bpm: patch.bpm, genre: patch.genre },
         )}>
           {collection === 'agentMissions' ? 'Brief mission BeatCrew' : 'Brief agents'}
-        </button>
+        </Btn>
         {hasTempo && collection !== 'agentMissions' && (
-          <button className="btn small ghost" onClick={() => applyModuleTempo(collection, entity)}>Appliquer tempo/tonalité</button>
+          <Btn cls="small ghost" onClick={() => applyModuleTempo(collection, entity)}>Appliquer tempo/tonalité</Btn>
         )}
         {noteCount > 0 && (
-          <button className="btn small ghost" onClick={() => applyModuleNotes(collection, entity)}>Ajouter les notes ({noteCount})</button>
+          <Btn cls="small ghost" onClick={() => applyModuleNotes(collection, entity)}>Ajouter les notes ({noteCount})</Btn>
         )}
         {(collection === 'arrangements' || collection === 'references') && arrangementSections(entity).length > 0 && (
-          <button className="btn small ghost" onClick={() => applyModuleArrangement(collection, entity)}>Appliquer la structure</button>
+          <Btn cls="small ghost" onClick={() => applyModuleArrangement(collection, entity)}>Appliquer la structure</Btn>
         )}
         {(collection === 'patches' || collection === 'basses' || collection === 'textures') && (
-          <button className="btn small ghost" onClick={() => applyModuleSound(collection, entity)}>Appliquer le patch</button>
+          <Btn cls="small ghost" onClick={() => applyModuleSound(collection, entity)}>Appliquer le patch</Btn>
         )}
         {collection === 'transitions' && (
-          <button className="btn small ghost" onClick={() => applyModuleTransition(entity)}>Appliquer la transition</button>
+          <Btn cls="small ghost" onClick={() => applyModuleTransition(entity)}>Appliquer la transition</Btn>
         )}
         {collection === 'metadata' && (
-          <button className="btn small ghost" onClick={() => applyModuleTitle(entity)}>Appliquer le titre</button>
+          <Btn cls="small ghost" onClick={() => applyModuleTitle(entity)}>Appliquer le titre</Btn>
         )}
-        <button className="btn small ghost" onClick={() => copyModule(collection, entity)}>Copier</button>
-        <button className="btn small ghost" onClick={() => exportModule(collection, entity)}>Exporter les métadonnées</button>
+        <Btn cls="small ghost" onClick={() => copyModule(collection, entity)}>Copier</Btn>
+        <Btn cls="small ghost" onClick={() => exportModule(collection, entity)}>Exporter les métadonnées</Btn>
       </div>
     );
   };
@@ -690,20 +690,20 @@ export function CrewOSView() {
             <span className="small">Embarquer l’audio WAV des samples dans le bundle (plus lourd, plafonné). Sans la case, seules les métadonnées partent vers SampleVault.</span>
           </label>
           <div className="row wrap">
-            <button className="btn small primary" disabled={!!busy} onClick={exportCrewLink}><Icon name="send" /> Exporter vers CrewOS (.crewlink.json)</button>
-            <button className="btn small" disabled={!!busy} onClick={() => {
+            <Btn cls="small primary" disabled={!!busy} onClick={exportCrewLink}><Icon name="send" /> Exporter vers CrewOS (.crewlink.json)</Btn>
+            <Btn cls="small" disabled={!!busy} onClick={() => {
               if (!confirmRights('Exporter le fichier projet')) return;
               void run('Export projet…', async () => {
                 const where = await exportProjectFile(project);
                 if (where) toast(`Fichier projet ${where}.`);
               });
-            }}><Icon name="folder" /> Exporter le .beatcrew</button>
-            <button className="btn small ghost" disabled={!!busy} onClick={() => exportSnapshot(snapshotFromProject(project))}>
+            }}><Icon name="folder" /> Exporter le .beatcrew</Btn>
+            <Btn cls="small ghost" disabled={!!busy} onClick={() => exportSnapshot(snapshotFromProject(project))}>
               <Icon name="download" /> Snapshot TimeCapsule du projet
-            </button>
-            <button className="btn small" disabled={!!busy} onClick={importBundle}><Icon name="upload" /> Importer un bundle CrewOS</button>
+            </Btn>
+            <Btn cls="small" disabled={!!busy} onClick={importBundle}><Icon name="upload" /> Importer un bundle CrewOS</Btn>
             {bundle && (
-              <button className="btn small ghost" disabled={!!busy} onClick={() => { setBundle(null); persistInbox(null); setReport(''); }}>Vider l’inbox</button>
+              <Btn cls="small ghost" disabled={!!busy} onClick={() => { setBundle(null); persistInbox(null); setReport(''); }}>Vider l’inbox</Btn>
             )}
           </div>
           {busy && <div className="row small" role="status"><span className="spinner" /> {busy}</div>}
@@ -734,12 +734,12 @@ export function CrewOSView() {
             </p>
           )}
           <div className="row wrap">
-            <button className="btn small" disabled={!!busy || summary.samplesWithAudio === 0} onClick={importSamples}>
+            <Btn cls="small" disabled={!!busy || summary.samplesWithAudio === 0} onClick={importSamples}>
               <Icon name="wave" /> Importer les samples avec audio ({summary.samplesWithAudio})
-            </button>
-            <button className="btn small" disabled={tasteApplied || (!summary.hasTaste && summary.feedback === 0)} onClick={applyTaste}>
+            </Btn>
+            <Btn cls="small" disabled={tasteApplied || (!summary.hasTaste && summary.feedback === 0)} onClick={applyTaste}>
               <Icon name="agents" /> {tasteApplied ? 'Goût déjà appliqué' : 'Appliquer goût + feedback'}
-            </button>
+            </Btn>
           </div>
           {summary.sampleReferences > 0 && (
             <p className="small muted">{summary.sampleReferences} sample(s) sans audio : références SampleVault à transférer, aucun faux sample silencieux n’a été créé.</p>
@@ -754,8 +754,8 @@ export function CrewOSView() {
                 </span>
                 {idea.description && <span className="small">{idea.description}</span>}
               </div>
-              <button className="btn small" onClick={() => applyIdea(idea)}>Nouveau projet</button>
-              <button className="btn small ghost" onClick={() => briefToAgents(ideaToBriefText(idea), idea)}>Brief agents</button>
+              <Btn cls="small" onClick={() => applyIdea(idea)}>Nouveau projet</Btn>
+              <Btn cls="small ghost" onClick={() => briefToAgents(ideaToBriefText(idea), idea)}>Brief agents</Btn>
             </div>
           ))}
 
@@ -766,8 +766,8 @@ export function CrewOSView() {
                 <span className="tiny muted">MindCrew{note.tags.length ? ` · ${note.tags.join(', ')}` : ''}</span>
                 {note.body && <span className="small">{note.body.slice(0, 280)}{note.body.length > 280 ? '…' : ''}</span>}
               </div>
-              <button className="btn small ghost" onClick={() => briefToAgents(noteToBriefText(note))}>Brief agents</button>
-              <button className="btn small ghost" onClick={() => void copyText(noteToBriefText(note)).then((ok) => toast(ok ? 'Note copiée.' : 'Copie impossible sur cet appareil.', ok ? 'info' : 'error'))}>Copier</button>
+              <Btn cls="small ghost" onClick={() => briefToAgents(noteToBriefText(note))}>Brief agents</Btn>
+              <Btn cls="small ghost" onClick={() => void copyText(noteToBriefText(note)).then((ok) => toast(ok ? 'Note copiée.' : 'Copie impossible sur cet appareil.', ok ? 'info' : 'error'))}>Copier</Btn>
             </div>
           ))}
 
@@ -778,7 +778,7 @@ export function CrewOSView() {
                 <span className="tiny muted">AgentHub · {task.agentId} · {task.status}</span>
                 {(task.result || task.prompt) && <span className="small">{(task.result || task.prompt).slice(0, 280)}</span>}
               </div>
-              <button className="btn small ghost" onClick={() => briefToAgents(agentTaskToBriefText(task))}>Brief agents</button>
+              <Btn cls="small ghost" onClick={() => briefToAgents(agentTaskToBriefText(task))}>Brief agents</Btn>
             </div>
           ))}
 
@@ -807,8 +807,8 @@ export function CrewOSView() {
                   : <span className="small">Aucun point bloquant signalé.</span>}
                 {check.notes && <span className="small muted">{check.notes}</span>}
               </div>
-              <button className="btn small" onClick={() => briefToAgents(mixCheckToBriefText(check))}>Brief agents + checklist</button>
-              <button className="btn small ghost" onClick={() => void copyText(mixCheckToBriefText(check)).then((ok) => toast(ok ? 'Checklist copiée.' : 'Copie impossible sur cet appareil.', ok ? 'info' : 'error'))}>Copier</button>
+              <Btn cls="small" onClick={() => briefToAgents(mixCheckToBriefText(check))}>Brief agents + checklist</Btn>
+              <Btn cls="small ghost" onClick={() => void copyText(mixCheckToBriefText(check)).then((ok) => toast(ok ? 'Checklist copiée.' : 'Copie impossible sur cet appareil.', ok ? 'info' : 'error'))}>Copier</Btn>
             </div>
           ))}
 
@@ -823,9 +823,9 @@ export function CrewOSView() {
                 {groove.pattern && <span className="small">{groove.pattern}</span>}
                 {groove.notes && <span className="small muted">{groove.notes}</span>}
               </div>
-              <button className="btn small" onClick={() => applyGroove(groove)}>Appliquer au projet</button>
-              <button className="btn small ghost" onClick={() => grooveNewProject(groove)}>Nouveau projet</button>
-              <button className="btn small ghost" onClick={() => briefToAgents(grooveToBriefText(groove), { bpm: groove.bpm })}>Brief agents</button>
+              <Btn cls="small" onClick={() => applyGroove(groove)}>Appliquer au projet</Btn>
+              <Btn cls="small ghost" onClick={() => grooveNewProject(groove)}>Nouveau projet</Btn>
+              <Btn cls="small ghost" onClick={() => briefToAgents(grooveToBriefText(groove), { bpm: groove.bpm })}>Brief agents</Btn>
             </div>
           ))}
 
@@ -855,8 +855,8 @@ export function CrewOSView() {
                 </span>
                 {snapshot.notes && <span className="small muted">{snapshot.notes}</span>}
               </div>
-              <button className="btn small ghost" onClick={() => exportSnapshot(snapshot)}>Exporter les métadonnées</button>
-              <button className="btn small ghost" onClick={() => void copyText(snapshotToText(snapshot)).then((ok) => toast(ok ? 'Snapshot copié.' : 'Copie impossible sur cet appareil.', ok ? 'info' : 'error'))}>Copier</button>
+              <Btn cls="small ghost" onClick={() => exportSnapshot(snapshot)}>Exporter les métadonnées</Btn>
+              <Btn cls="small ghost" onClick={() => void copyText(snapshotToText(snapshot)).then((ok) => toast(ok ? 'Snapshot copié.' : 'Copie impossible sur cet appareil.', ok ? 'info' : 'error'))}>Copier</Btn>
             </div>
           ))}
 
@@ -941,14 +941,14 @@ export function CrewOSView() {
             <input type="checkbox" checked={aiHeavy} onChange={(e) => setAiHeavy(e.target.checked)} />
             <span className="small">Tâche lourde</span>
           </label>
-          <button className="btn small ghost" onClick={() => useStore.getState().setView('settings')}>Réglages IA</button>
+          <Btn cls="small ghost" onClick={() => useStore.getState().setView('settings')}>Réglages IA</Btn>
         </div>
         <p className="tiny muted" role="status">
           {DEMO ? 'Démo web : aucun appel réseau, règles locales seulement. ' : ''}Routage prévu : {route.target === 'local' ? 'IA locale gratuite' : route.target === 'cloud' ? 'cloud gratuit' : route.target === 'ask' ? 'demander avant cloud' : 'règles locales'} — {route.reason}
         </p>
         <div className="row wrap">
-          <button className="btn small primary" disabled={!!busy} onClick={() => runAi(false)}><Icon name="bolt" /> Préparer le brief</button>
-          {aiAsk && <button className="btn small" disabled={!!busy} onClick={() => runAi(true)}>Autoriser le cloud gratuit pour cette demande</button>}
+          <Btn cls="small primary" disabled={!!busy} onClick={() => runAi(false)}><Icon name="bolt" /> Préparer le brief</Btn>
+          {aiAsk && <Btn cls="small" disabled={!!busy} onClick={() => runAi(true)}>Autoriser le cloud gratuit pour cette demande</Btn>}
         </div>
         {aiAsk && <p className="small">{aiAsk} {AI_ASK_HONEST_NOTE}</p>}
         {aiResult && (
@@ -956,8 +956,8 @@ export function CrewOSView() {
             <p className="tiny muted">Provenance : {aiResult.provenance}</p>
             <textarea readOnly value={aiResult.text} rows={8} aria-label="Brief préparé par l’assistant" />
             <div className="row wrap">
-              <button className="btn small" onClick={() => briefToAgents(aiResult.text)}>Préremplir le brief des agents</button>
-              <button className="btn small ghost" onClick={() => void copyText(aiResult.text).then((ok) => toast(ok ? 'Brief copié.' : 'Copie impossible sur cet appareil.', ok ? 'info' : 'error'))}>Copier</button>
+              <Btn cls="small" onClick={() => briefToAgents(aiResult.text)}>Préremplir le brief des agents</Btn>
+              <Btn cls="small ghost" onClick={() => void copyText(aiResult.text).then((ok) => toast(ok ? 'Brief copié.' : 'Copie impossible sur cet appareil.', ok ? 'info' : 'error'))}>Copier</Btn>
             </div>
           </div>
         )}
