@@ -2,6 +2,7 @@
 import { useCallback, useMemo, useState } from 'react';
 import { playMidi } from '../core/audio';
 import { useStore } from '../core/store';
+import { Btn } from '../../ui/Chip';
 
 interface IntervalDef { id: string; name: string; semitones: number; hint: string }
 
@@ -115,14 +116,14 @@ export default function EarLab() {
         {!question ? (
           <>
             <p>Deux notes vont être jouées. À toi d’identifier l’intervalle.</p>
-            <button className="btn primary big" onClick={next}>▶ Commencer</button>
+            <Btn cls="primary big" onClick={next}>▶ Commencer</Btn>
           </>
         ) : (
           <>
             <div className="card-actions">
-              <button className="btn" onClick={() => play(question)}>🔁 Réécouter</button>
+              <Btn onClick={() => play(question)}>🔁 Réécouter</Btn>
               {answered && (
-                <button className="btn primary" onClick={next}>Question suivante →</button>
+                <Btn cls="primary" onClick={next}>Question suivante →</Btn>
               )}
             </div>
             <div className="choice-grid" role="group" aria-label="Choix d’intervalle">

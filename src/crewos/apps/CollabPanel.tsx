@@ -8,6 +8,7 @@ import {
 } from '../../collab/collab';
 import { db, type ProjectInfo } from '../../state/db';
 import { downloadFile } from './shared';
+import { Btn } from '../../ui/Chip';
 
 const NAME_KEY = 'crewos-collab-name';
 const ROLE_KEY = 'crewos-collab-roles';
@@ -137,9 +138,9 @@ export default function CollabPanel({ projects, onImported }: {
                 <option value="viewer">Lecteur</option>
               </select>
             </label>
-            <button className="btn" onClick={makeInvite}>Créer une invitation</button>
-            <button className="btn primary" onClick={() => void shareBundle()}>Exporter le bundle de partage</button>
-            <button className="btn" onClick={() => fileRef.current?.click()}>Importer un partage reçu</button>
+            <Btn onClick={makeInvite}>Créer une invitation</Btn>
+            <Btn cls="primary" onClick={() => void shareBundle()}>Exporter le bundle de partage</Btn>
+            <Btn onClick={() => fileRef.current?.click()}>Importer un partage reçu</Btn>
             <input ref={fileRef} type="file" accept=".json,application/json" className="sr-only"
               aria-label="Choisir un bundle de partage à importer"
               onChange={(e) => { const f = e.target.files?.[0]; if (f) void importBundle(f); e.target.value = ''; }} />
@@ -155,7 +156,7 @@ export default function CollabPanel({ projects, onImported }: {
             <label>Coller une invitation reçue
               <input value={inviteInput} onChange={(e) => setInviteInput(e.target.value)} placeholder="beatcrew://invite/…" />
             </label>
-            <button className="btn" onClick={() => void acceptInvite()}>Accepter l’invitation</button>
+            <Btn onClick={() => void acceptInvite()}>Accepter l’invitation</Btn>
           </div>
           <h3>Commentaires timeline ({doc?.comments.length ?? 0})</h3>
           {!doc?.comments.length && <p className="muted">Aucun commentaire pour l’instant.</p>}
@@ -171,15 +172,15 @@ export default function CollabPanel({ projects, onImported }: {
                   <p>{c.text}</p>
                   {c.replies.map((r) => <p key={r.id} className="muted">↳ {r.author} : {r.text}</p>)}
                   <span className="card-actions">
-                    <button className="btn small ghost" onClick={() => void persist(resolveComment(ensureDoc(), c.id, name, !c.resolved), c.resolved ? 'Commentaire rouvert.' : 'Commentaire résolu.')}>
+                    <Btn cls="small ghost" onClick={() => void persist(resolveComment(ensureDoc(), c.id, name, !c.resolved), c.resolved ? 'Commentaire rouvert.' : 'Commentaire résolu.')}>
                       {c.resolved ? 'Rouvrir' : 'Résoudre'}
-                    </button>
-                    <button className="btn small ghost" onClick={() => {
+                    </Btn>
+                    <Btn cls="small ghost" onClick={() => {
                       const text = window.prompt('Ta réponse :');
                       if (!text) return;
                       try { void persist(replyToComment(ensureDoc(), c.id, { author: name, role: myRole, text }), 'Réponse ajoutée.'); }
                       catch (e) { setMsg(errorFr(e)); }
-                    }}>Répondre</button>
+                    }}>Répondre</Btn>
                   </span>
                 </div>
               </li>
@@ -192,7 +193,7 @@ export default function CollabPanel({ projects, onImported }: {
             <label>Pas (optionnel)
               <input value={commentStep} onChange={(e) => setCommentStep(e.target.value)} inputMode="numeric" placeholder="64" />
             </label>
-            <button className="btn primary" onClick={() => void submitComment()}>Commenter</button>
+            <Btn cls="primary" onClick={() => void submitComment()}>Commenter</Btn>
           </div>
         </>
       )}
