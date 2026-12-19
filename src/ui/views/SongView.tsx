@@ -1,7 +1,7 @@
 import { useState } from 'react';
 import type { Section, SectionFx } from '../../core/types';
 import { formatClock, newSection, sectionSteps, stepPositionSeconds } from '../../core/project';
-import { useStore } from '../../state/store';
+import { toast, useStore } from '../../state/store';
 import { quickAction } from '../../state/session';
 import { seekSong } from '../Transport';
 import { usePlayhead } from '../hooks';
@@ -9,7 +9,7 @@ import { Icon } from '../Icon';
 import { StudioHero } from '../StudioHero';
 import { PlayerB } from './PlayerB';
 import { AudioVoicePanel, SongMapsPanel } from '../Vague6Panel';
-import { Chip } from '../Chip';
+import { Btn, Chip } from '../Chip';
 import { frNum } from '../../core/util';
 
 
@@ -58,7 +58,7 @@ export function SongView() {
 
   const add = () => {
     if (!project.patterns[0]) {
-      useStore.getState().toast('Aucun pattern dans le projet : crée d’abord un pattern dans le Séquenceur.', 'error');
+      toast('Aucun pattern dans le projet : crée d’abord un pattern dans le Séquenceur.', 'error');
       return;
     }
     const s = newSection(`Section ${project.sections.length + 1}`, project.patterns[0].id, 8);
@@ -103,11 +103,11 @@ export function SongView() {
         guide="La frise est proportionnelle à la durée réelle. Touche une section pour régler son pattern, ses pistes et ses transitions." crew={['arranger', 'director']}>
         <span className="sb-stats">{project.sections.length} section{project.sections.length > 1 ? 's' : ''} · {hasCycles ? `${total} pas (cycles monde)` : `${frNum(total / 16, 2).replace(/,?0+$/, '')} mesure${total > 16 ? 's' : ''}`} · {formatClock(stepPositionSeconds(project, total))}</span>
         <div className="sb-hero-actions">
-          <button className="btn accent sb-cta" onClick={() => void quickAction('song')}><Icon name="wand" /> Structure auto</button>
-          <button className="btn sb-cta" disabled={project.sections.length === 0}
+          <Btn cls="accent sb-cta" onClick={() => void quickAction('song')}><Icon name="wand" /> Structure auto</Btn>
+          <Btn cls="sb-cta" disabled={project.sections.length === 0}
             title={project.sections.length === 0 ? 'Aucune section à jouer pour l’instant' : undefined}
-            onClick={() => playFrom(0)}><Icon name="play" /> Jouer le morceau</button>
-          <button className="btn sb-cta" onClick={add}><Icon name="plus" /> Section</button>
+            onClick={() => playFrom(0)}><Icon name="play" /> Jouer le morceau</Btn>
+          <Btn cls="sb-cta" onClick={add}><Icon name="plus" /> Section</Btn>
         </div>
       </StudioHero>
       <div className="sb-stage">
@@ -151,17 +151,17 @@ export function SongView() {
               </select>
             )}
             <div className="spacer" />
-            <button className="btn small" onClick={() => playFrom(project.sections.indexOf(sel))}><Icon name="play" /> Jouer d’ici</button>
-            <button className="btn icon small" onClick={() => move(-1)} disabled={project.sections.indexOf(sel) <= 0}
+            <Btn cls="small" onClick={() => playFrom(project.sections.indexOf(sel))}><Icon name="play" /> Jouer d’ici</Btn>
+            <Btn cls="icon small" onClick={() => move(-1)} disabled={project.sections.indexOf(sel) <= 0}
               title={project.sections.indexOf(sel) <= 0 ? 'Déjà la première section' : undefined}
-              aria-label={`Déplacer la section ${sel.name} vers la gauche`}><Icon name="chevronL" /></button>
-            <button className="btn icon small" onClick={() => move(1)} disabled={project.sections.indexOf(sel) >= project.sections.length - 1}
+              aria-label={`Déplacer la section ${sel.name} vers la gauche`}><Icon name="chevronL" /></Btn>
+            <Btn cls="icon small" onClick={() => move(1)} disabled={project.sections.indexOf(sel) >= project.sections.length - 1}
               title={project.sections.indexOf(sel) >= project.sections.length - 1 ? 'Déjà la dernière section' : undefined}
-              aria-label={`Déplacer la section ${sel.name} vers la droite`}><Icon name="chevronR" /></button>
-            <button className="btn icon small" onClick={duplicate} aria-label={`Dupliquer la section ${sel.name}`}><Icon name="copy" /></button>
-            <button className="btn icon small danger" onClick={remove} disabled={project.sections.length <= 1}
+              aria-label={`Déplacer la section ${sel.name} vers la droite`}><Icon name="chevronR" /></Btn>
+            <Btn cls="icon small" onClick={duplicate} aria-label={`Dupliquer la section ${sel.name}`}><Icon name="copy" /></Btn>
+            <Btn cls="icon small danger" onClick={remove} disabled={project.sections.length <= 1}
               title={project.sections.length <= 1 ? 'Un morceau garde au moins une section' : undefined}
-              aria-label={`Supprimer la section ${sel.name}`}><Icon name="trash" /></button>
+              aria-label={`Supprimer la section ${sel.name}`}><Icon name="trash" /></Btn>
           </div>
           <div className="field" role="group" aria-label="Pistes jouées dans cette section">
             <label>Pistes jouées dans cette section</label>
@@ -201,8 +201,8 @@ export function SongView() {
           ))}
         </ol>
         <div className="row wrap">
-          <button className="btn small" onClick={() => useStore.getState().setView('mixer')}><Icon name="sliders" /> Aller au Mix</button>
-          <button className="btn small" onClick={() => useStore.getState().setView('project')}><Icon name="download" /> Exporter</button>
+          <Btn cls="small" onClick={() => useStore.getState().setView('mixer')}><Icon name="sliders" /> Aller au Mix</Btn>
+          <Btn cls="small" onClick={() => useStore.getState().setView('project')}><Icon name="download" /> Exporter</Btn>
         </div>
       </aside>
       </div>
