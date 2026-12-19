@@ -335,6 +335,6 @@ describe('inst5 secondaire : tailles de paliers honnêtes', () => {
     // et 2 packs Essentiel ajoutés — complet mesuré ~14,74 Go
     expect(tierBytes('complet')).toBeLessThan(14.85e9);
     expect(tierBytes('complet')).toBeGreaterThan(13.5e9);
-    expect(tierBytes('essentiel')).toBeLessThan(560e6); // +piano droit/accordéon lot inst7
+    expect(tierBytes('essentiel')).toBeLessThan(740e6); // +harpe/clavecin lot inst8
   });
 });

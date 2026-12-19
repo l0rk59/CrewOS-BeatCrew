@@ -20,6 +20,7 @@
 // pour la reprise, raison dite en français.
 
 import { banks } from '../audio/banks';
+import { errorFr } from '../core/util';
 import type { ContentPack } from './catalog';
 import { resultOfManifest, type PackInstallResult, type PackProgress } from './download';
 import {
@@ -155,7 +156,9 @@ async function fetchTreeJson(
       if (attempt < 2) await sleepAbortable(retryBaseMs * (attempt + 1), signal);
     }
   }
-  throw lastError instanceof Error ? lastError : new Error(String(lastError));
+  // Jamais l'exception brute en UI (« fetch is not defined ») :
+  // les messages FR métier et le code HTTP survivent à errorFr.
+  throw new Error(errorFr(lastError), { cause: lastError });
 }
 
 /**
@@ -540,7 +543,7 @@ export async function downloadGithubPack(
     }
     inFlight.delete(file.path);
     throw new Error(
-      `« ${file.path} » impossible à télécharger depuis le dépôt officiel (${lastError instanceof Error ? lastError.message : String(lastError)})`,
+      `« ${file.path} » impossible à télécharger depuis le dépôt officiel (${errorFr(lastError)})`,
     );
   };
 
@@ -564,7 +567,7 @@ export async function downloadGithubPack(
         }
         failures.push({
           path: file.path,
-          message: e instanceof Error ? e.message : String(e),
+          message: errorFr(e),
         });
         // on continue les autres fichiers : progression conservée
       }
