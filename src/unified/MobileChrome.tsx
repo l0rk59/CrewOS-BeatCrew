@@ -1,13 +1,11 @@
 import { useEffect, useRef, useState } from 'react';
-import { useStore as useBeatCrewStore } from '../state/store';
+import { toast, useStore as useBeatCrewStore } from '../state/store';
 import { keyLabel } from '../core/theory';
-import { formatClock, songDurationSeconds } from '../core/project';
+import { formatClock, isEmptyProject, songDurationSeconds } from '../core/project';
 import { CREW } from '../agents/types';
-import { ALL_MUSIC_BLUEPRINTS } from './musicBlueprints';
-import { FIRST_TRACK_5_MIN, PROJECT_TEMPLATES } from './templates';
 import { A11Y_OPTIONS, sameSurface, type NavTab, type Surface } from './navigation';
 import { foldSearchText } from './shortcuts';
-import { errorFr, withDeadline } from '../core/util';
+import { clamp, errorFr, withDeadline } from '../core/util';
 import { PlayerB } from '../ui/views/PlayerB';
 import { Tgl } from '../ui/Chip';
 import { AutoDownloadBanner } from './AutoDownloadBanner';
@@ -20,16 +18,24 @@ import { UpdateBanner } from './UpdateBanner';
 // positions inchangés.
 export { AutoCrewBanner } from '../ui/views/AutoCrewBanner';
 
-/** Les trois bannières du flux, dans l'ordre historique de la coquille. */
+/**
+ * Bannières d'accueil (audit vécu : persistantes sur tous les
+ * onglets, empilées au premier lancement). Téléchargement et mise à
+ * jour ne vivent que sur l'accueil Écouter — leur état persiste et
+ * le panneau Packs fait foi ailleurs. L'alerte auditive reste
+ * globale : c'est une alerte de sécurité pendant l'écoute, fermable,
+ * jamais un encadré permanent.
+ */
 export function ShellBanners() {
   return (
     <>
       <AutoDownloadBanner />
-      <HearingBanner />
       <UpdateBanner />
     </>
   );
 }
+
+export { HearingBanner };
 
 /**
  * Chrome + accueil « Écouter » en chunk paresseux : transport, menu,
@@ -48,6 +54,10 @@ export function MiniTransport({ onAgents }: { onAgents?: () => void }) {
   const paused = useBeatCrewStore((s) => s.paused);
   const playMode = useBeatCrewStore((s) => s.playMode);
   const name = useBeatCrewStore((s) => s.project.name);
+  // Projet de départ vide (audit inf13) : le transport PC, toujours
+  // visible, annonçait « Nouveau beat · Fa mineur · swing 50 % »
+  // comme un morceau alors que l'accueil dit « aucun morceau ».
+  const emptyProject = useBeatCrewStore((s) => isEmptyProject(s.project));
   const bpm = useBeatCrewStore((s) => s.project.bpm);
   const musicalKey = useBeatCrewStore((s) => s.project.key);
   const swing = useBeatCrewStore((s) => s.project.swing);
@@ -63,11 +73,11 @@ export function MiniTransport({ onAgents }: { onAgents?: () => void }) {
   if (bpm !== prevBpm) { setPrevBpm(bpm); setBpmText(String(bpm)); }
   const setBpm = (v: number) => {
     if (!Number.isFinite(v)) { setBpmText(String(bpm)); return; }
-    const b = Math.max(40, Math.min(240, Math.round(v * 10) / 10));
+    const b = clamp(Math.round(v * 10) / 10, 40, 240);
     // Bornage dit (lot fiab4) : taper 999 devenait 240 en silence,
     // comme si la saisie avait été acceptée telle quelle.
     if (b !== Math.round(v * 10) / 10) {
-      useBeatCrewStore.getState().toast(`BPM borné à ${b} (plage 40 à 240).`);
+      toast(`BPM borné à ${b} (plage 40 à 240).`);
     }
     useBeatCrewStore.getState().update((p) => { p.bpm = b; }, { coalesce: 'bpm' });
     setBpmText(String(b));
@@ -119,7 +129,7 @@ export function MiniTransport({ onAgents }: { onAgents?: () => void }) {
   // l'échec se dit au lieu de laisser un bouton mort en silence.
   const transport = (fn: (m: typeof import('../ui/Transport')) => void) => {
     void import('../ui/Transport').then(fn).catch((e: unknown) => {
-      useBeatCrewStore.getState().toast(
+      toast(
         `Lecture impossible : ${errorFr(e)}. Réessaie dans un instant.`,
         'error',
       );
@@ -133,7 +143,7 @@ export function MiniTransport({ onAgents }: { onAgents?: () => void }) {
         onClick={() => transport((m) => m.togglePlay())}>
         <span aria-hidden="true">{playing && !paused ? '❚❚' : '▶'}</span>
       </button>
-      <span className="unified-transport-title" title={name}>{name}</span>
+      <span className="unified-transport-title" title={emptyProject ? 'Aucun morceau pour l’instant' : name}>{emptyProject ? 'Aucun morceau' : name}</span>
       <span className="unified-transport-bpm">
         <button className="unified-transport-step" aria-label="Moins vite" disabled={bpm <= 40}
           title={bpm <= 40 ? 'Tempo minimum (40 BPM)' : undefined}
@@ -169,7 +179,7 @@ export function MiniTransport({ onAgents }: { onAgents?: () => void }) {
         )}
         <button onClick={tap} title="Tape le tempo (trois fois ou plus)">{tapCount > 0 && tapCount < 3 ? `Tap ${tapCount}/3` : 'Tap'}</button>
         <span className="unified-transport-pos" title="Position (mesure.temps)">{posLabel}</span>
-        <span className="unified-transport-key">{keyLabel(musicalKey)} · swing {Math.round(swing)} %</span>
+        <span className="unified-transport-key">{emptyProject ? 'projet vide' : `${keyLabel(musicalKey)} · swing ${Math.round(swing)} %`}</span>
         <Tgl
           on={metronome}
           onClick={() => useBeatCrewStore.getState().setSettings({ metronome: !metronome })}>
@@ -218,17 +228,16 @@ function relativeDay(ts: number): string {
 /**
  * Écouter (refonte A) : lecteur premier, garder/retoucher/jeter juste
  * au-dessus (bannière crew rendue par la coquille), récents, crew en
- * une ligne d'état + grille compacte. Styles/templates/goûts repliés
- * en <details> : rien de perdu, rien qui écrase le premier écran.
+ * une ligne d'état + grille compacte. Aucun catalogue styles/
+ * templates ici (audit vécu : contraire au libre par défaut, ~20
+ * cartes) — ils vivent en option avancée dans Créer, rien de perdu.
  * Le Hub CrewOS n'est plus doublé ici (Plus/Écouter -> Vue d'ensemble).
  */
-export function DawHome({ sessionReady, onGo, onCreate, onCapture, onPickBlueprint, onTemplate, onOpenRecent }: {
+export function DawHome({ sessionReady, onGo, onCreate, onCapture, onOpenRecent }: {
   sessionReady: boolean;
   onGo: (surface: Surface, dest: string) => void;
   onCreate: () => void;
   onCapture: () => void;
-  onPickBlueprint: (name: string, bpm: number, id: string) => void;
-  onTemplate: (t: (typeof PROJECT_TEMPLATES)[number]) => void;
   onOpenRecent: (id: string) => void;
 }) {
   const project = useBeatCrewStore((s) => s.project);
@@ -245,6 +254,7 @@ export function DawHome({ sessionReady, onGo, onCreate, onCapture, onPickBluepri
   const [recentsError, setRecentsError] = useState(false);
   const [learnedError, setLearnedError] = useState(false);
   const [reload, setReload] = useState(0);
+  const [learnedOpen, setLearnedOpen] = useState(false);
 
   useEffect(() => {
     if (!sessionReady) return;
@@ -255,9 +265,13 @@ export function DawHome({ sessionReady, onGo, onCreate, onCapture, onPickBluepri
     // bloqué (autre onglet/version PC) dit son échec avec Réessayer
     // au lieu d'un chargement éternel.
     void withDeadline(import('../state/db'), 8000, 'lecture des projets trop longue')
-      .then(({ db }) => (db.available()
-        ? withDeadline(db.listProjects(), 8000, 'lecture des projets trop longue')
-        : []))
+      .then(({ db }) => {
+        // Stockage indisponible ≠ aucun projet (lot inf12) : avant,
+        // [] affichait un faux vide et Lorenzo pouvait
+        // croire ses projets perdus. Erreur dite + Réessayer.
+        if (!db.available()) throw new Error('stockage local indisponible');
+        return withDeadline(db.listProjects(), 8000, 'lecture des projets trop longue');
+      })
       .then((list) => { if (alive) { setRecents([...list].sort((a, b) => (Number.isFinite(b.updatedAt) ? b.updatedAt : 0) - (Number.isFinite(a.updatedAt) ? a.updatedAt : 0)).slice(0, 6)); setRecentsError(false); } })
       .catch(() => { if (alive) { setRecents([]); setRecentsError(true); } });
     void withDeadline(import('../state/session'), 8000, 'lecture des verdicts trop longue')
@@ -266,30 +280,51 @@ export function DawHome({ sessionReady, onGo, onCreate, onCapture, onPickBluepri
     return () => { alive = false; };
   }, [sessionReady, project.id, reload]);
 
+  // Sauvegarde auto (1,2 s après modification) vs liste lue une fois :
+  // sans relecture, « aucun projet sauvegardé » contredisait la
+  // sauvegarde automatique affichée juste au-dessus (audit vécu).
+  useEffect(() => {
+    if (!sessionReady || recents === null || recents.some((r) => r.id === project.id)) return;
+    const timer = window.setTimeout(() => setReload((n) => n + 1), 2000);
+    return () => window.clearTimeout(timer);
+  }, [sessionReady, recents, project.id, project.updatedAt]);
+
   const seconds = songDurationSeconds(project);
+  // Premier lancement : pas de faux morceau « Nouveau beat 0:07 »
+  // (audit vécu) — titre et méta disent l'état vide, le lecteur aussi.
+  const empty = isEmptyProject(project);
   return (
     <div className="daw-home">
       <section className="daw-listen" aria-label="Écouter ton morceau">
         <div className="daw-project-head">
           <div className="daw-project-title">
-            <p className="daw-eyebrow">Écouter · musique libre</p>
-            <h1>{project.name}</h1>
+            <p className="daw-eyebrow">Musique libre</p>
+            {/* Pas le même titre que le lecteur juste dessous (audit
+                inf13 : « Aucun morceau pour l’instant » deux fois). */}
+            <h1>{empty ? 'Ton studio libre' : project.name}</h1>
             <p className="daw-save">
-              {sessionReady
-                ? `${Math.round(project.bpm)} BPM · ${keyLabel(project.key)} · ${formatClock(seconds)} · sauvegarde locale auto, modifié ${relativeDay(project.updatedAt)}`
-                : 'Restauration du dernier projet…'}
+              {!sessionReady
+                ? 'Restauration de ton dernier projet…'
+                : empty
+                  ? 'La crew crée toute seule à l’ouverture · sauvegarde locale auto'
+                  : `${Math.round(project.bpm)} BPM · ${keyLabel(project.key)} · ${formatClock(seconds)} · sauvegarde locale auto, modifié ${relativeDay(project.updatedAt)}`}
             </p>
           </div>
         </div>
         <PlayerB />
+        {/* Actions réduites (audit vécu : 104 boutons à l'accueil) :
+            Morceau/Mix vivent dans Studio, pas doublés ici. */}
         <div className="daw-project-actions">
-          {([
+          {/* Vide : le lecteur propose déjà « Créer un morceau » juste
+              au-dessus et il n'y a rien à retoucher (audit inf13 :
+              même bouton deux fois de suite). */}
+          {((empty ? [
+            ['+ Idée express', onCapture],
+          ] : [
             ['Créer un morceau', onCreate, 'daw-cta'],
             ['Retoucher avec la crew', () => onGo({ kind: 'beatcrew', view: 'agents', anchor: 'panneau-discussion' }, 'creer')],
-            ['Morceau', () => onGo({ kind: 'beatcrew', view: 'song' }, 'studio')],
-            ['Mix', () => onGo({ kind: 'beatcrew', view: 'mixer' }, 'studio')],
             ['+ Idée express', onCapture],
-          ] as Array<[string, () => void, string?]>).map(([label, fn, cls]) => (
+          ]) as Array<[string, () => void, string?]>).map(([label, fn, cls]) => (
             <button key={label} className={cls} onClick={fn}>{label}</button>
           ))}
         </div>
@@ -297,15 +332,16 @@ export function DawHome({ sessionReady, onGo, onCreate, onCapture, onPickBluepri
           {busy ? (busyLabel || 'La crew travaille…') : `${Object.keys(CREW).length} agents au repos — prêts à créer.`}
           {' '}<button className="daw-link" onClick={() => onGo({ kind: 'beatcrew', view: 'agents' }, 'creer')}>Ouvrir Créer</button>
         </p>
+        {/* Crew en présence, pas en boutons : 12 boutons identiques
+            vers Créer gonflaient l'accueil (audit vécu) ; le lien
+            « Ouvrir Créer » ci-dessus et l'onglet Créer font foi. */}
         <ul className="daw-agents daw-agents-compact" aria-label="La crew">
           {Object.values(CREW).map((a) => (
             <li key={a.id}>
-              <button className="daw-agent" title={`${a.name} — ${a.role}`}
-                aria-label={`${a.name} — ${a.role} : ouvrir Créer`}
-                onClick={() => onGo({ kind: 'beatcrew', view: 'agents' }, 'creer')}>
+              <span className="daw-agent" title={`${a.name} — ${a.role}`}>
                 <span className="daw-avatar" style={{ background: a.color }} aria-hidden="true">{a.name.slice(0, 2).toUpperCase()}</span>
                 <span className="daw-agent-name">{a.name}</span>
-              </button>
+              </span>
             </li>
           ))}
         </ul>
@@ -317,13 +353,17 @@ export function DawHome({ sessionReady, onGo, onCreate, onCapture, onPickBluepri
           <button className="daw-link" onClick={() => onGo({ kind: 'beatcrew', view: 'project' }, 'ecouter')}>Tous les projets</button>
         </div>
         {recents === null ? (
-          <p className="daw-empty" role="status">{busy
-            ? 'La crew travaille : tes projets récents s’afficheront juste après.'
-            : 'Lecture des projets locaux…'}</p>
+          <p className="daw-empty" role="status">{!sessionReady
+            // La lecture n'est même pas lancée avant la restauration
+            // (audit inf13 : « Lecture… » affichée à tort).
+            ? 'Tes projets récents arrivent dès la restauration terminée.'
+            : busy
+              ? 'La crew travaille : tes projets récents s’afficheront juste après.'
+              : 'Lecture des projets locaux…'}</p>
         ) : recents.length === 0 && recentsError ? (
           <p className="daw-empty" role="alert">Lecture des projets locaux impossible pour l’instant — tes projets ne sont pas perdus. <button className="daw-link" onClick={() => { setRecents(null); setReload((n) => n + 1); }}>Réessayer</button></p>
         ) : recents.length === 0 ? (
-          <p className="daw-empty">Aucun projet sauvegardé pour l’instant : ton projet en cours apparaîtra ici après sa première sauvegarde locale.</p>
+          <p className="daw-empty">Aucun morceau sauvegardé pour l’instant : dès que la crew crée ou que tu modifies, la sauvegarde locale automatique l’enregistre ici, sans geste de ta part.</p>
         ) : (
           <ul className="daw-recents">
             {recents.map((r) => (
@@ -340,40 +380,14 @@ export function DawHome({ sessionReady, onGo, onCreate, onCapture, onPickBluepri
         )}
       </section>
 
-      <details className="daw-panel daw-fold">
-        <summary>Options : styles du monde et templates (facultatif)</summary>
-        <h2>Styles du monde</h2>
-        <ul className="daw-styles">
-          {ALL_MUSIC_BLUEPRINTS.map((b) => (
-            <li key={b.id}>
-              <button onClick={() => onPickBlueprint(b.name, Math.round((b.bpm[0] + b.bpm[1]) / 2), b.id)}>
-                <span>{b.name}</span>
-                <small>{b.bpm[0]}–{b.bpm[1]} BPM · {b.mode}</small>
-              </button>
-            </li>
-          ))}
-        </ul>
-        <h2>Templates — premier morceau en 5 minutes</h2>
-        <ul className="daw-templates">
-          {PROJECT_TEMPLATES.map((t) => (
-            <li key={t.id}>
-              <button onClick={() => onTemplate(t)}>
-                <span className="daw-template-name">{t.name}</span>
-                <small>{t.world}{t.bpm > 0 ? ` · ${t.bpm} BPM` : ''} · {t.keyHint}</small>
-                <small className="daw-template-tracks">{t.tracks.join(' · ')}</small>
-              </button>
-            </li>
-          ))}
-        </ul>
-        <ol>{FIRST_TRACK_5_MIN.map((step) => <li key={step}>{step}</li>)}</ol>
-      </details>
-
-      <details className="daw-panel daw-fold">
+      <details className="daw-panel daw-fold" open={learnedOpen}
+        onToggle={(e) => setLearnedOpen(e.currentTarget.open)}>
         <summary>Appris de toi et raccourcis</summary>
+        {learnedOpen && (<>
         {learned?.length
           ? <ul>{learned.slice(0, 4).map((line, i) => <li key={`${i}-${line}`}>{line}</li>)}</ul>
           : <p role="status">{learned === null
-            ? 'Lecture de tes verdicts…'
+            ? (!sessionReady ? 'Tes verdicts arrivent dès la restauration terminée.' : 'Lecture de tes verdicts…')
             : learnedError
               ? 'Récap illisible pour l’instant : Plus → Réglages de l’app → Tes goûts.'
               : 'Rien appris pour l’instant : garde ou jette un morceau, les agents retiendront tes verdicts.'}</p>}
@@ -387,6 +401,7 @@ export function DawHome({ sessionReady, onGo, onCreate, onCapture, onPickBluepri
           <li><strong>Espace</strong> lecture/pause (Studio)</li>
           <li><strong>Ctrl+Z</strong> annuler</li>
         </ul>
+        </>)}
       </details>
     </div>
   );

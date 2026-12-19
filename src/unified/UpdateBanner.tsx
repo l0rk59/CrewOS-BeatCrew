@@ -8,6 +8,7 @@ import {
   checkForUpdate, detectUpdatePlatform, shouldAutoCheckUpdate, verifyArtifact,
   type UpdateCheck,
 } from '../platform/update';
+import { Btn } from '../ui/Chip';
 
 const DISMISS_KEY = 'crewos-beatcrew:update-dismissed-version';
 
@@ -44,7 +45,9 @@ export function UpdateBanner() {
         const result = await native.downloadAndInstallUpdate(
           artifact.url, artifact.sha256, artifact.size, artifact.fileName,
         );
-        setMsg(result.ok ? (result.message ?? 'Installateur lancé.') : `Mise à jour refusée : ${result.error ?? 'erreur inconnue'}`);
+        // Erreur du pont natif (Electron/Android) : jamais brute en
+        // anglais dans l'UI, errorFr traduit ou généralise (inf14).
+        setMsg(result.ok ? (result.message ?? 'Installateur lancé.') : `Mise à jour refusée : ${errorFr(result.error ?? 'erreur inconnue')}`);
         if (result.ok) setDone(true);
         return;
       }
@@ -82,11 +85,11 @@ export function UpdateBanner() {
         {msg || `${check.message}${check.manifest?.notes ? ` ${check.manifest.notes}` : ''}`}
       </span>
       {!done && (
-        <button className="btn small primary" disabled={busy} onClick={() => void install()}>
+        <Btn cls="small primary" disabled={busy} onClick={() => void install()}>
           {busy ? 'Mise à jour en cours…' : 'Mettre à jour'}
-        </button>
+        </Btn>
       )}
-      <button className="btn small ghost" disabled={busy} onClick={() => {
+      <Btn cls="small ghost" disabled={busy} onClick={() => {
         // « Fermer » après installation ne doit pas enterrer la version
         // (lot fiab3) : si l'installateur n'a pas été confirmé, la
         // proposition doit revenir à la prochaine ouverture. Seul
@@ -95,7 +98,7 @@ export function UpdateBanner() {
           try { localStorage.setItem(DISMISS_KEY, check.manifest?.version ?? ''); } catch { /* session seulement */ }
         }
         setDismissed(true);
-      }}>{done ? 'Fermer' : 'Plus tard'}</button>
+      }}>{done ? 'Fermer' : 'Plus tard'}</Btn>
     </div>
   );
 }

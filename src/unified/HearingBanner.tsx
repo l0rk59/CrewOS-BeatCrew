@@ -3,6 +3,7 @@ import { useEffect, useState } from 'react';
 import { HEARING_EVENT } from '../audio/hearing-runtime';
 import { requestUnifiedNavigate } from './navigate-event';
 import { useStore } from '../state/store';
+import { Btn } from '../ui/Chip';
 
 export function HearingBanner() {
   const [message, setMessage] = useState('');
@@ -22,11 +23,11 @@ export function HearingBanner() {
     }}>
       <span aria-hidden="true">🦻</span>
       <span style={{ flex: '1 1 220px', minWidth: 0 }}>{message}</span>
-      <button className="btn small" style={{ minHeight: 40 }} onClick={() => {
+      <Btn cls="small" style={{ minHeight: 40 }} onClick={() => {
         setMessage('');
         requestUnifiedNavigate({ destId: 'studio', anchor: 'panneau-sante' });
-      }}>Voir ma dose</button>
-      <button className="btn small" style={{ minHeight: 40 }} onClick={() => {
+      }}>Voir ma dose</Btn>
+      <Btn cls="small" style={{ minHeight: 40 }} onClick={() => {
         // « Je fais une pause » doit pauser pour de vrai (lot fiab3) :
         // avant, le bouton fermait seulement la bannière et le son
         // continuait au même niveau.
@@ -37,7 +38,10 @@ export function HearingBanner() {
           if (s.playing && !s.paused) m.togglePlay();
           setMessage('');
         }).catch(() => setMessage('Pause impossible pour l’instant : mets la lecture en pause depuis le lecteur.'));
-      }}>OK, je fais une pause</button>
+      }}>OK, je fais une pause</Btn>
+      <Btn cls="small ghost" style={{ minHeight: 40, minWidth: 40 }}
+        aria-label="Fermer cette alerte audition" title="Fermer"
+        onClick={() => setMessage('')}>✕</Btn>
     </div>
   );
 }

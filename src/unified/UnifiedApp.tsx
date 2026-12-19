@@ -1,5 +1,5 @@
 import { Component, Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState, type ComponentType, type LazyExoticComponent, type ReactNode } from 'react';
-import { useStore as useBeatCrewStore } from '../state/store';
+import { toast, useStore as useBeatCrewStore } from '../state/store';
 import { StoreProvider, useStore as useCrewStore } from '../crewos/core/store';
 // AiProvider (réglages/clés AI Gateway, ~22 Ko) en chunk paresseux : ses
 // seuls consommateurs useAi vivent dans les apps CrewOS déjà lazy, le shell
@@ -23,6 +23,7 @@ function makeChrome() {
   return {
     MiniTransport: chromeLazy('MiniTransport'),
     ShellBanners: chromeLazy('ShellBanners'),
+    HearingBanner: chromeLazy('HearingBanner'),
     AutoCrewBanner: chromeLazy('AutoCrewBanner'),
     MenuPanel: chromeLazy('MenuPanel'),
     TabList: chromeLazy('TabList'),
@@ -47,7 +48,7 @@ import {
 import './unified.css';
 import { UNIFIED_NAVIGATE_EVENT, destForBeatView, type UnifiedNavigateDetail } from './navigate-event';
 import type { View } from '../state/store';
-import { errorFr } from '../core/util';
+import { clamp, errorFr } from '../core/util';
 
 // Surfaces lourdes chargées à la demande : l'accueil reste léger sur
 // Xiaomi et PC faible. Le studio, CrewOS et le Voice Lab arrivent en
@@ -100,13 +101,48 @@ class SurfaceBoundary extends Component<
   }
 }
 
+/**
+ * Squelette de chargement (audit inf14) : la forme de l'écran qui
+ * arrive (titre, lecteur, lignes) plutôt qu'une phrase seule sur fond
+ * vide — sur Xiaomi/PC faible le chunk peut prendre un moment, l'œil
+ * voit où il va atterrir. Texte FR annoncé, formes aria-hidden,
+ * aucun faux bouton cliquable pendant l'attente.
+ */
 function Loading({ label }: { label: string }) {
   return (
-    <div className="unified-state unified-loading" role="status" aria-live="polite">
+    <div className="unified-state unified-loading" role="status" aria-live="polite" aria-busy="true">
       <p>Chargement de {label}…</p>
-      <div className="unified-skeleton" aria-hidden="true"><i /><i /><i /></div>
+      <div className="unified-skeleton" aria-hidden="true">
+        <span className="unified-skeleton-title" />
+        <span className="unified-skeleton-player" />
+        <span className="unified-skeleton-line" />
+        <span className="unified-skeleton-line short" />
+      </div>
     </div>
   );
+}
+
+/**
+ * Largeur réelle, suivie en direct (audit inf14, navigation doublée) :
+ * rail PC et bottom nav mobile vivaient tous deux dans le DOM, l'un
+ * masqué en CSS — avec, sur mobile, les 5 onglets + la sous-nav de
+ * l'onglet actif en boutons invisibles. On ne rend que la navigation
+ * de la largeur courante ; les mêmes media queries que unified.css
+ * font foi, redimensionner bascule sans recharger.
+ */
+function useMediaQuery(query: string): boolean {
+  const [matches, setMatches] = useState(() =>
+    typeof window !== 'undefined' && typeof window.matchMedia === 'function'
+      ? window.matchMedia(query).matches : false);
+  useEffect(() => {
+    if (typeof window.matchMedia !== 'function') return;
+    const mq = window.matchMedia(query);
+    const onChange = () => setMatches(mq.matches);
+    onChange();
+    mq.addEventListener('change', onChange);
+    return () => mq.removeEventListener('change', onChange);
+  }, [query]);
+  return matches;
 }
 
 /** Frontière locale + Suspense factorisés (lot fiab4, marge entrée) :
@@ -120,6 +156,8 @@ function Zone({ onRetry, fallback = null, children }: {
     </SurfaceBoundary>
   );
 }
+
+const focusId = (id: string) => document.getElementById(id)?.focus();
 
 function Shell() {
   const [tabId, setTabId] = useState('ecouter');
@@ -135,7 +173,7 @@ function Shell() {
   const [notice, setNotice] = useState('');
   const [surfaces, setSurfaces] = useState(makeSurfaces);
   const [chrome, setChrome] = useState(makeChrome);
-  const { MiniTransport, ShellBanners, AutoCrewBanner, MenuPanel, TabList, DawHome, HelpPanel, OnboardingPanel, CaptureForm } = chrome;
+  const { MiniTransport, ShellBanners, HearingBanner, AutoCrewBanner, MenuPanel, TabList, DawHome, HelpPanel, OnboardingPanel, CaptureForm } = chrome;
   const regenChrome = () => setChrome(makeChrome());
   const scrollTop = () => mainRef.current?.scrollTo(0, 0);
   const pendingGoRef = useRef<{ surface: Surface; destId?: string } | null>(null);
@@ -150,12 +188,13 @@ function Shell() {
   const goRef = useRef<(s: Surface, d?: string, hit?: SearchHit) => boolean>(() => false);
   const openTabRef = useRef<(id: string) => void>(() => {});
   const openCaptureRef = useRef<() => void>(() => {});
+  const mobile = useMediaQuery('(max-width: 820px)');
+  const wide = useMediaQuery('(min-width: 1024px)');
   const crew = useCrewStore();
   const project = useBeatCrewStore((s) => s.project);
   const sessionReady = useBeatCrewStore((s) => s.sessionReady);
   const toasts = useBeatCrewStore((s) => s.toasts);
   const setBeatView = useBeatCrewStore((s) => s.setView);
-  const setPendingBrief = useBeatCrewStore((s) => s.setPendingBrief);
   const selectTrack = useBeatCrewStore((s) => s.selectTrack);
   const tab = TABS.find((t) => t.id === tabId) ?? TABS[0]!;
   const located = locateSurface(surface);
@@ -171,7 +210,7 @@ function Shell() {
   // La liste peut rétrécir sous le curseur (projet qui change pendant
   // la recherche) : curseur borné en dérivé, sinon Entrée/aria visent
   // le vide.
-  const hitCursor = Math.min(activeHit, Math.max(0, hits.length - 1));
+  const hitCursor = clamp(activeHit, 0, Math.max(0, hits.length - 1));
 
   // Raccourcis de la coquille unifiée (propriété unique, voir shortcuts.ts) :
   // Ctrl+K recherche, Alt+I capture express, Alt+1…9/0 destinations,
@@ -196,9 +235,11 @@ function Shell() {
         // Le plus intérieur d'abord : Échap dans la recherche ferme la
         // recherche, pas la liste d'onglet derrière elle.
         if (inSearch && query) { setQuery(''); searchRef.current?.focus(); }
-        else if (menuOpen) { setMenuOpen(false); document.getElementById('unified-menu-btn')?.focus(); }
-        else if (captureOpen) { setCaptureOpen(false); setCaptureError(''); document.getElementById('unified-capture-btn')?.focus(); }
-        else if (showHelp) { setShowHelp(false); document.getElementById('unified-help-btn')?.focus(); }
+        else if (menuOpen) { setMenuOpen(false); focusId('unified-menu-btn'); }
+        // Boutons desktop absents du DOM en mobile (inf14) : le focus
+        // revient au bouton menu qui les héberge, pas dans le vide.
+        else if (captureOpen) { setCaptureOpen(false); setCaptureError(''); focusId(document.getElementById('unified-capture-btn') ? 'unified-capture-btn' : 'unified-menu-btn'); }
+        else if (showHelp) { setShowHelp(false); focusId(document.getElementById('unified-help-btn') ? 'unified-help-btn' : 'unified-menu-btn'); }
         else if (listOpen && tab.home) { setListOpen(false); }
         return;
       }
@@ -271,6 +312,13 @@ function Shell() {
   const openTab = (id: string) => {
     const t = TABS.find((x) => x.id === id) ?? TABS[0]!;
     setMenuOpen(false);
+    // Panneaux transitoires fermés à la navigation (lot inf12) : les
+    // résultats de recherche (overlay fixe mobile), l'aide et la capture
+    // restaient affichés par-dessus l'écran suivant. Le texte de capture
+    // est conservé, rouvrir le formulaire le retrouve.
+    setQuery('');
+    setShowHelp(false);
+    setCaptureOpen(false);
     if (t.id === tabId && !listOpen && t.home) { setListOpen(true); scrollTop(); return; }
     if (t.home) { go(t.home, t.id); return; }
     setTabId(t.id);
@@ -278,6 +326,19 @@ function Shell() {
     scrollTop();
   };
   useEffect(() => { openTabRef.current = openTab; });
+
+  // Tap/clic hors de la recherche : fermer les résultats (lot inf12).
+  // En mobile l'overlay est fixe et recouvrait le contenu sans moyen
+  // de le refermer au doigt (Échap n'existe pas au tactile).
+  useEffect(() => {
+    if (!searching) return;
+    const onPointer = (e: PointerEvent) => {
+      const target = e.target as HTMLElement;
+      if (!target.closest('.unified-search')) setQuery('');
+    };
+    window.addEventListener('pointerdown', onPointer);
+    return () => window.removeEventListener('pointerdown', onPointer);
+  }, [searching]);
 
   // Destination demandée pendant la restauration : l'ouvrir dès que prêt.
   useEffect(() => {
@@ -340,11 +401,11 @@ function Shell() {
     setSettingsSaveErrorHandler(() => {
       const message = 'Réglages non sauvegardés : stockage local plein ou indisponible. Ils restent actifs pour cette session ; libère de l’espace puis retouche un réglage.';
       setNotice(message);
-      useBeatCrewStore.getState().toast(message, 'error');
+      toast(message, 'error');
     });
     setStorageAlertHandler((message) => {
       setNotice(message);
-      useBeatCrewStore.getState().toast(message, 'error');
+      toast(message, 'error');
     });
     return () => {
       setSettingsSaveErrorHandler(null);
@@ -362,7 +423,7 @@ function Shell() {
     setCaptureError('');
     setMenuOpen(false);
     scrollTop();
-    requestAnimationFrame(() => document.getElementById('unified-capture-input')?.focus());
+    requestAnimationFrame(() => focusId('unified-capture-input'));
   };
   const toggleHelp = () => {
     setMenuOpen(false);
@@ -375,7 +436,7 @@ function Shell() {
     const parsed = parseQuickIdea(captureText);
     if (!parsed) {
       setCaptureError('Écris au moins un titre, par exemple « Boucle nocturne 92bpm #sombre ».');
-      document.getElementById('unified-capture-input')?.focus();
+      focusId('unified-capture-input');
       return;
     }
     const now = Date.now();
@@ -416,7 +477,7 @@ function Shell() {
       <a className="unified-skip" href="#unified-main">Aller au contenu</a>
       <div className="unified-top" role="region" aria-label="Barre CrewOS BeatCrew">
         <div className="unified-mobile-brand">
-          {!listOpen && (
+          {!listOpen && !wide && (
             <button type="button" className="unified-list-btn" aria-label={`Tous les écrans : ${tab.label}`}
               onClick={() => { setListOpen(true); scrollTop(); }}>
               <span aria-hidden="true">☰</span>
@@ -424,7 +485,7 @@ function Shell() {
           )}
           <span className="unified-brand-text">
             <strong>{screenLabel}</strong>
-            <small>{tab.label}</small>
+            <small>{screenLabel === tab.label ? tab.sub : tab.label}</small>
           </span>
         </div>
         <div className="unified-search">
@@ -465,6 +526,7 @@ function Shell() {
             </div>
           )}
         </div>
+        {!mobile && (<>
         <button type="button" id="unified-capture-btn" className="unified-help-btn unified-desktop-only" aria-expanded={captureOpen}
           title="Capture express d’idée (Alt+I)" onClick={() => (captureOpen ? setCaptureOpen(false) : openCapture())}>
           + Idée express
@@ -472,17 +534,22 @@ function Shell() {
         <span className="unified-offline unified-desktop-only" title="Local-first : fonctionne hors ligne, cloud seulement en renfort consenti">Local-first</span>
         <details className="unified-a11y unified-desktop-only">
           <summary>Accessibilité</summary>
+          <span className="unified-a11y-panel">
           {A11Y_OPTIONS.map(([key, label]) => (
             <label key={key}><input type="checkbox" checked={Boolean(a11y[key])}
               onChange={(e) => updateA11y({ ...a11y, [key]: e.target.checked })} /> {label}</label>
           ))}
+          </span>
         </details>
         <button type="button" id="unified-help-btn" className="unified-help-btn unified-desktop-only" aria-expanded={showHelp}
           onClick={toggleHelp}>Aide</button>
+        </>)}
+        {mobile && (
         <button type="button" id="unified-menu-btn" className="unified-menu-btn" aria-label="Menu"
           aria-expanded={menuOpen} onClick={() => setMenuOpen((v) => !v)}>
           <span aria-hidden="true">⋯</span>
         </button>
+        )}
       </div>
 
       {menuOpen && (
@@ -504,6 +571,7 @@ function Shell() {
       {/* Rail PC : mêmes 5 onglets que le mobile, groupes dépliés sous
           l'actif. Mobile : bottom nav 5 onglets + listes groupées.
           Zéro chip de navigation, une seule hiérarchie. */}
+      {!mobile && (
       <nav className="unified-nav" aria-label="Navigation principale">
         <div className="unified-rail-brand">
           <span aria-hidden="true">🎛️</span>
@@ -527,7 +595,7 @@ function Shell() {
                   <small>{t.sub}</small>
                 </span>
               </button>
-              {active && t.groups.map((g) => (
+              {active && wide && t.groups.map((g) => (
                 <div key={g.label} className="unified-subnav-rail" role="group" aria-label={`${t.label} : ${g.label}`}>
                   <p className="unified-rail-group-label">{g.label}</p>
                   {g.surfaces.map((sf) => {
@@ -550,6 +618,7 @@ function Shell() {
           );
         })}
       </nav>
+      )}
 
       {/* Unique landmark main de la page (axe landmark-one-main, CI #16) :
           les surfaces embarquées (BeatCrew/CrewOS/Voice Lab) rendent un
@@ -564,24 +633,20 @@ function Shell() {
       )}
 
       {showHelp && (
-        <Zone onRetry={regenChrome} fallback={<p className="unified-state" role="status">Chargement de l’aide…</p>}>
+        <Zone onRetry={regenChrome} fallback={<Loading label="l’aide" />}>
           <HelpPanel onClose={() => setShowHelp(false)} />
         </Zone>
       )}
 
-      {!onboarded && (
-        <Zone onRetry={regenChrome}>
-            <OnboardingPanel
-              onCreate={() => { if (goView('agents', 'creer')) dismissOnboarding(); }}
-              onCapture={() => { dismissOnboarding(); openCapture(); }}
-              onStudio={() => { if (goView('sequencer', 'studio')) dismissOnboarding(); }}
-              onDismiss={dismissOnboarding} />
-        </Zone>
-      )}
-
-      {!sessionReady && <p className="unified-state" role="status" aria-live="polite">Restauration de ton dernier projet… les surfaces Studio s’ouvrent dès qu’il est prêt.</p>}
-      {/* Bannières dans le flux : elles poussent le contenu, ne le recouvrent plus. */}
-      <Zone onRetry={regenChrome}><ShellBanners /></Zone>
+      {/* Restauration dite une seule fois (audit inf14) : sur l'accueil
+          Écouter, DawHome la porte sous le titre ; ce bandeau ne sert
+          que sur les autres écrans/listes, où rien ne la dit. */}
+      {!sessionReady && (listOpen || surface.kind !== 'unified' || surface.id !== 'ecoute') && <p className="unified-state" role="status" aria-live="polite">Restauration de ton dernier projet… les surfaces Studio s’ouvrent dès qu’il est prêt.</p>}
+      {/* Seule l'alerte auditive (sécurité, fermable) est globale.
+          Onboarding, téléchargement et mise à jour vivent sur
+          l'accueil Écouter, après le lecteur (audit vécu : empilement
+          au premier lancement, bannières sur tous les onglets). */}
+      <Zone onRetry={regenChrome}><HearingBanner /></Zone>
       {listOpen ? (
         <Zone onRetry={regenChrome} fallback={<Loading label={tab.label} />}>
           {/* key par onglet : le filtre d'un onglet ne doit pas vider la liste du suivant */}
@@ -590,17 +655,11 @@ function Shell() {
       ) : surface.kind === 'unified' && surface.id === 'ecoute' ? (
         <>
           <Zone onRetry={regenChrome}><AutoCrewBanner /></Zone>
-          <Zone onRetry={regenChrome} fallback={<p className="unified-state" role="status">Chargement du lecteur…</p>}>
+          <Zone onRetry={regenChrome} fallback={<Loading label="ton lecteur" />}>
             <DawHome sessionReady={sessionReady}
               onGo={(s, d) => go(s, d)}
               onCreate={() => goView('agents', 'creer')}
               onCapture={openCapture}
-              onPickBlueprint={(name, bpm, worldBlueprintId) => { setPendingBrief({ prompt: name, bpm, worldBlueprintId }); goView('agents', 'creer'); }}
-              onTemplate={(t) => {
-                void import('./templates')
-                  .then(({ templatePendingBrief }) => { setPendingBrief(templatePendingBrief(t)); go({ kind: 'beatcrew', view: 'agents' }, 'creer'); })
-                  .catch(() => setNotice('Modèle non chargé : réessaie, ton projet actuel est intact.'));
-              }}
               onOpenRecent={(id) => {
                 void import('../state/session')
                   .then((m) => m.openStoredProject(id))
@@ -608,6 +667,19 @@ function Shell() {
                   .catch((e: unknown) => setNotice(`Projet non ouvert : ${errorFr(e)}. Tes autres projets locaux sont intacts.`));
               }} />
           </Zone>
+          {/* Après le lecteur, pas avant : ouvrir → écouter d'abord.
+              Téléchargement/mise à jour et onboarding ne vivent que
+              sur cet accueil, jamais sur les autres onglets. */}
+          <Zone onRetry={regenChrome}><ShellBanners /></Zone>
+          {!onboarded && (
+            <Zone onRetry={regenChrome}>
+              <OnboardingPanel
+                onCreate={() => { if (goView('agents', 'creer')) dismissOnboarding(); }}
+                onCapture={() => { dismissOnboarding(); openCapture(); }}
+                onStudio={() => { if (goView('sequencer', 'studio')) dismissOnboarding(); }}
+                onDismiss={dismissOnboarding} />
+            </Zone>
+          )}
         </>
       ) : (
         <SurfaceBoundary key={surface.kind === 'crewos' ? 'crewos' : JSON.stringify(surface)} onRetry={() => setSurfaces(makeSurfaces())}>
@@ -637,6 +709,7 @@ function Shell() {
 
       <Zone onRetry={regenChrome}><MiniTransport onAgents={() => goView('agents', 'creer')} /></Zone>
 
+      {mobile && (
       <nav className="unified-bottom-nav" aria-label="Navigation principale">
         {TABS.map((t) => (
           <button key={t.id} type="button" className={tabId === t.id ? 'on' : ''}
@@ -646,6 +719,7 @@ function Shell() {
           </button>
         ))}
       </nav>
+      )}
     </div>
   );
 }
@@ -660,7 +734,7 @@ export function UnifiedApp() {
       <SurfaceBoundary onRetry={() => setAiProvider(makeAiProvider())}>
         {/* Pas d’écran blanc muet au boot (lot fiab5) : sur Xiaomi le
             chunk AiProvider peut prendre un moment, on le dit. */}
-        <Suspense fallback={<p className="unified-state" role="status" aria-live="polite">Chargement de ton studio…</p>}>
+        <Suspense fallback={<Loading label="ton studio" />}>
           <AiProvider>
             <Shell />
           </AiProvider>
