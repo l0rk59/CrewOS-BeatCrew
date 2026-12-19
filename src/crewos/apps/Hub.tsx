@@ -15,6 +15,7 @@ import {
 } from '../core/connectivity';
 import { DEFAULT_STORAGE_BUDGET, cleanupSuggestions, selectiveSyncPlan, storageDashboard } from '../core/storageIntel';
 import { foldText as fold } from '../../core/util';
+import { Btn } from '../../ui/Chip';
 
 export const APP_REGISTRY: { id: AppId; emoji: string; tagline: string }[] = [
   { id: 'samplevault', emoji: '🎚️', tagline: 'Ta banque de sons intelligente' },
@@ -74,8 +75,8 @@ export default function Hub() {
           )}
         </ul>
         <div className="card-actions">
-          <button className="btn primary" onClick={() => navigate('agentos')}>Voir les missions autonomes</button>
-          <button className="btn" onClick={() => navigate('ideacatcher')}>Idée proposée par la crew</button>
+          <Btn cls="primary" onClick={() => navigate('agentos')}>Voir les missions autonomes</Btn>
+          <Btn onClick={() => navigate('ideacatcher')}>Idée proposée par la crew</Btn>
         </div>
       </section>
 
@@ -130,9 +131,9 @@ export default function Hub() {
           <div className="panel-head">
             <h2>Boîte de réception {unread > 0 && <span className="badge">{unread}</span>}</h2>
             {unread > 0 && (
-              <button className="btn small ghost" onClick={() => dispatch({ type: 'inbox/markAllRead' })}>
+              <Btn cls="small ghost" onClick={() => dispatch({ type: 'inbox/markAllRead' })}>
                 Tout marquer lu
-              </button>
+              </Btn>
             )}
           </div>
           {state.inbox.length === 0 && <EmptyState>Aucun message entre modules pour l’instant.</EmptyState>}
@@ -175,9 +176,9 @@ export default function Hub() {
       <section className="panel" aria-label="Démarrage et diagnostics">
         <h2>Bien démarrer</h2>
         <p>Zéro geste : ouvre l’app, la crew crée et propose ; écoute, garde, retouche ou jette. Tout le reste (import, personnalisation) est optionnel. Annuler restaure l’état précédent.</p>
-        <button className="btn small" onClick={() => downloadFile('crewos-diagnostics.json', JSON.stringify(redactDiagnostics({ exportedAt: new Date().toISOString(), counts: { samples: state.samples.length, ideas: state.ideas.length, notes: state.notes.length, activity: state.activity.slice(0, 20) } }), null, 2))}>
+        <Btn cls="small" onClick={() => downloadFile('crewos-diagnostics.json', JSON.stringify(redactDiagnostics({ exportedAt: new Date().toISOString(), counts: { samples: state.samples.length, ideas: state.ideas.length, notes: state.notes.length, activity: state.activity.slice(0, 20) } }), null, 2))}>
           Exporter diagnostics expurgés
-        </button>
+        </Btn>
       </section>
       <section className="panel" aria-label="Tableau de bord vivant">
         <h2>Studio vivant</h2>
@@ -209,11 +210,11 @@ export default function Hub() {
         <ul>{privacy.map((row) => <li key={row.category}>{row.category} : {row.count} · {row.destination} · contrôle : {row.control}</li>)}</ul>
         <p>{backup.rule} — {backup.copies.map((c) => `${c.label}: ${c.ok ? 'OK' : 'manquant'}`).join(' · ')}. {backup.restoreTest}.</p>
         <div className="card-actions">
-          <button className="btn small" onClick={() => downloadFile('crewos-open-formats.json', JSON.stringify(openFormatsManifest(state), null, 2))}>Formats ouverts</button>
-          <button className="btn small" onClick={() => downloadFile('crewos-droits.csv', rightsCsv(state), 'text/csv')}>Droits CSV</button>
-          <button className="btn small" onClick={() => downloadFile('crewos-melodie.musicxml', musicXmlForNotes('CrewOS'), 'application/vnd.recordare.musicxml+xml')}>MusicXML</button>
-          <button className="btn small" onClick={() => navigate('agentos')}>Studio autonome</button>
-          <button className="btn small" onClick={() => navigate('modellab')}>Intelligence locale</button>
+          <Btn cls="small" onClick={() => downloadFile('crewos-open-formats.json', JSON.stringify(openFormatsManifest(state), null, 2))}>Formats ouverts</Btn>
+          <Btn cls="small" onClick={() => downloadFile('crewos-droits.csv', rightsCsv(state), 'text/csv')}>Droits CSV</Btn>
+          <Btn cls="small" onClick={() => downloadFile('crewos-melodie.musicxml', musicXmlForNotes('CrewOS'), 'application/vnd.recordare.musicxml+xml')}>MusicXML</Btn>
+          <Btn cls="small" onClick={() => navigate('agentos')}>Studio autonome</Btn>
+          <Btn cls="small" onClick={() => navigate('modellab')}>Intelligence locale</Btn>
         </div>
         <h3>Stockage intelligence Xiaomi 1 To</h3>
         <p>Budgets configurables par défaut : chaud {DEFAULT_STORAGE_BUDGET.hotGb} Go, tiède {DEFAULT_STORAGE_BUDGET.warmGb} Go, froid {DEFAULT_STORAGE_BUDGET.coldGb} Go, garde libre {DEFAULT_STORAGE_BUDGET.safetyFreeGb} Go. Volumes ci-dessous estimés depuis les fiches locales (pas une mesure disque de l’appareil). {storage.note}</p>

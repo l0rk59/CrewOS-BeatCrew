@@ -6,8 +6,9 @@
 // Chunk paresseux (chargé depuis PhaseModules), mobile + PC.
 
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { errorFr } from '../../core/util';
+import { clamp, errorFr } from '../../core/util';
 import { useStore as useBeatStore } from '../../state/store';
+import { resolveArtistName } from '../../state/settings';
 import type { Project } from '../../core/types';
 import { playDemo, playMidi } from '../core/audio';
 import {
@@ -19,6 +20,7 @@ import {
 import { encodeMidi, humanize } from '../core/phase';
 import type { DemoRecipe } from '../core/types';
 import { SentNote, downloadFile } from './shared';
+import { Btn } from '../../ui/Chip';
 
 type SaveData = (data: Record<string, unknown>, title: string, notes?: string) => void;
 
@@ -167,7 +169,7 @@ export function LivePadPanel({ saveData }: { saveData: SaveData }) {
     </p>
     <div className="toolbar">
       <label>BPM<input type="number" min={40} max={240} value={bpm}
-        onChange={(e) => setBpm(Math.max(40, Math.min(240, Number(e.target.value) || 120)))} /></label>
+        onChange={(e) => setBpm(clamp(Number(e.target.value) || 120, 40, 240))} /></label>
       <span className="muted">Swing de scène : {scene.swing} % · densité {Math.round(groove.density * 100)} %</span>
     </div>
     <div className="card-actions" role="group" aria-label="Scènes LivePad">
@@ -177,15 +179,15 @@ export function LivePadPanel({ saveData }: { saveData: SaveData }) {
           {s.id} · {s.role}
         </button>
       ))}
-      <button className="btn" onClick={() => { setSeed((v) => v + 1); setMsg('Nouvelles variations B/C/D générées depuis ta grille.'); }}>
+      <Btn onClick={() => { setSeed((v) => v + 1); setMsg('Nouvelles variations B/C/D générées depuis ta grille.'); }}>
         ↻ Autres variations
-      </button>
+      </Btn>
     </div>
     <PadGrid steps={scene.steps} playingStep={playingStep} label="Pads LivePad" onTap={tapPad} />
     <div className="card-actions">
       {playingStep < 0
-        ? <button className="btn primary" onClick={startLoop}>▶ Jouer la scène {sceneId} en boucle</button>
-        : <button className="btn" onClick={stopLoop}>■ Arrêter la boucle</button>}
+        ? <Btn cls="primary" onClick={startLoop}>▶ Jouer la scène {sceneId} en boucle</Btn>
+        : <Btn onClick={stopLoop}>■ Arrêter la boucle</Btn>}
       <button className={`btn${recording ? ' primary' : ''}`} aria-pressed={recording} onClick={toggleRecord}>
         {recording ? '■ Arrêter et quantifier la prise' : '● Enregistrer une prise aux pads'}
       </button>
@@ -194,15 +196,15 @@ export function LivePadPanel({ saveData }: { saveData: SaveData }) {
           aria-label="Force de quantification" onChange={(e) => setStrength(Number(e.target.value))} />
       </label>
       {take && take.hitsKept > 0 && <>
-        <button className="btn" onClick={playTake}>▶ Écouter la prise</button>
-        <button className="btn" onClick={() => downloadMidi(takeToMidiNotes(take), bpm, 'livepad-prise.mid')}>
+        <Btn onClick={playTake}>▶ Écouter la prise</Btn>
+        <Btn onClick={() => downloadMidi(takeToMidiNotes(take), bpm, 'livepad-prise.mid')}>
           Exporter la prise (MIDI)
-        </button>
+        </Btn>
       </>}
-      <button className="btn" onClick={() => downloadMidi(sceneToMidiNotes(scene), bpm, `livepad-scene-${sceneId}.mid`)}>
+      <Btn onClick={() => downloadMidi(sceneToMidiNotes(scene), bpm, `livepad-scene-${sceneId}.mid`)}>
         Exporter la scène (MIDI)
-      </button>
-      <button className="btn primary" onClick={() => {
+      </Btn>
+      <Btn cls="primary" onClick={() => {
         saveData({
           kind: 'livepad-scenes', bpm, baseSteps,
           scenes: scenes.map((s) => ({ id: s.id, role: s.role, steps: s.steps, swing: s.swing })),
@@ -211,7 +213,7 @@ export function LivePadPanel({ saveData }: { saveData: SaveData }) {
         }, `LivePad ${bpm} BPM — 4 scènes${take ? ' + prise' : ''}`,
         `Scènes dérivées de la grille réelle. ${groove.verdict}`);
         setMsg('Scènes (et prise) enregistrées et interconnectées ✓');
-      }}>Garder les scènes</button>
+      }}>Garder les scènes</Btn>
     </div>
     <p className="muted">Performance locale sur cet appareil ; contrôle distant du PC = transport LAN à valider sur Xiaomi, rien n’est simulé.</p>
     <SentNote msg={msg} />
@@ -267,25 +269,25 @@ export function JamRoomPanel({ saveData }: { saveData: SaveData }) {
       setSteps(steps.map((v, j) => (j === i ? !v : v)));
     }} />
     <div className="card-actions">
-      <button className="btn primary" onClick={() => askAgents(response ? round + 1 : 1)}>
+      <Btn cls="primary" onClick={() => askAgents(response ? round + 1 : 1)}>
         {response ? `🎸 Round ${round + 1} : les agents répondent plus dense` : '🎸 Les agents répondent'}
-      </button>
+      </Btn>
       {response && <>
-        <button className="btn" onClick={() => playResponse(response)}>▶ Réécouter le round {round}</button>
-        <button className="btn" onClick={() => downloadMidi(jamToMidiNotes(response), bpm, `jamroom-round-${round}.mid`)}>
+        <Btn onClick={() => playResponse(response)}>▶ Réécouter le round {round}</Btn>
+        <Btn onClick={() => downloadMidi(jamToMidiNotes(response), bpm, `jamroom-round-${round}.mid`)}>
           Exporter la réponse (MIDI)
-        </button>
-        <button className="btn primary" onClick={() => {
+        </Btn>
+        <Btn cls="primary" onClick={() => {
           saveData({
             kind: 'jam-session', bpm, userSteps: steps, round,
             chords: response.chords, bass: response.bass, melody: response.melody,
             drums: response.drums, density: response.density, project: project.name,
           }, `JamRoom round ${round} — ${response.chords.join(' → ')}`, response.explanation);
           setMsg('Session enregistrée : grille, réponse des agents et progression consignées ✓');
-        }}>Garder la session</button>
-        <button className="btn" onClick={() => { setResponse(null); setRound(1); setMsg('Jam remise à zéro : ta grille reste, les agents repartiront du round 1.'); }}>
+        }}>Garder la session</Btn>
+        <Btn onClick={() => { setResponse(null); setRound(1); setMsg('Jam remise à zéro : ta grille reste, les agents repartiront du round 1.'); }}>
           Recommencer la jam
-        </button>
+        </Btn>
       </>}
     </div>
     <p className="muted">Improvisation locale générée en direct (pas un enregistrement) ; jam multi-appareils = transport LAN à valider, non simulée.</p>
@@ -344,7 +346,9 @@ export function PromoClipPanel({ saveData }: { saveData: SaveData }) {
       const audio = await renderExcerpt();
       const { buildPromoGifFormat } = await import('../../release/promo');
       const gif = buildPromoGifFormat(audio, {
-        title: plan.title, artist: 'Lorenzo', genre: project.genre,
+        title: plan.title,
+        artist: resolveArtistName(useBeatStore.getState().settings),
+        genre: project.crew?.free?.label ?? project.genre,
         bpm: Math.round(project.bpm),
       }, format, { size: 360, fps: 10, durationSec: Math.min(15, plan.durationSec) });
       downloadFile(`promo-${format}.gif`, new Blob([gif as BlobPart], { type: 'image/gif' }), 'image/gif');
@@ -372,7 +376,12 @@ export function PromoClipPanel({ saveData }: { saveData: SaveData }) {
       source.connect(dest);
       const recording = recordPromoWebm({
         audio, audioStream: dest.stream, durationSec: plan.durationSec, size: 720, format,
-        meta: { title: plan.title, artist: 'Lorenzo', genre: project.genre, bpm: Math.round(project.bpm) },
+        meta: {
+          title: plan.title,
+          artist: resolveArtistName(useBeatStore.getState().settings),
+          genre: project.crew?.free?.label ?? project.genre,
+          bpm: Math.round(project.bpm),
+        },
       });
       source.start();
       const blob = await recording;
@@ -403,13 +412,13 @@ export function PromoClipPanel({ saveData }: { saveData: SaveData }) {
       className={`promo-canvas promo-${format}`} aria-label={`Aperçu du clip promo ${format} (${dims.w}×${dims.h})`} />
     <p className="muted">{plan.checklist.join(' · ')}</p>
     <div className="card-actions">
-      <button className="btn primary" disabled={!!busy} onClick={() => void exportWebm()}>
+      <Btn cls="primary" disabled={!!busy} onClick={() => void exportWebm()}>
         🎬 Exporter WebM avec audio
-      </button>
-      <button className="btn" disabled={!!busy} onClick={() => void exportGif()}>
+      </Btn>
+      <Btn disabled={!!busy} onClick={() => void exportGif()}>
         Exporter GIF animé
-      </button>
-      <button className="btn" onClick={() => {
+      </Btn>
+      <Btn onClick={() => {
         const canvas = canvasRef.current;
         if (!canvas) { setMsg('Affiche impossible : aperçu absent.'); return; }
         canvas.toBlob((b) => {
@@ -418,18 +427,18 @@ export function PromoClipPanel({ saveData }: { saveData: SaveData }) {
         });
       }}>
         Exporter l’affiche PNG
-      </button>
-      <button className="btn" onClick={() => {
+      </Btn>
+      <Btn onClick={() => {
         if (!navigator.clipboard?.writeText) { setMsg(`Presse-papiers indisponible ici — légende à copier à la main : ${plan.caption}`); return; }
         void navigator.clipboard.writeText(plan.caption)
           .then(() => setMsg('Légende copiée : colle-la dans ton post.'))
           .catch(() => setMsg(`Copie refusée — légende à copier à la main : ${plan.caption}`));
-      }}>Copier la légende</button>
-      <button className="btn" onClick={() => {
+      }}>Copier la légende</Btn>
+      <Btn onClick={() => {
         saveData({ kind: 'promo-clip-plan', ...plan }, `Clip promo ${format} ${plan.durationSec}s — ${plan.title}`,
           plan.excerpt.reason);
         setMsg('Plan de clip enregistré et interconnecté ✓');
-      }}>Garder le plan</button>
+      }}>Garder le plan</Btn>
     </div>
     <SentNote msg={busy} />
     <SentNote msg={msg} />
@@ -531,12 +540,12 @@ export function VisualLabPanel({ saveData }: { saveData: SaveData }) {
       ))}
     </ul>
     <div className="card-actions">
-      <button className="btn" aria-pressed={playing} onClick={() => setPlaying(!playing)}>
+      <Btn aria-pressed={playing} onClick={() => setPlaying(!playing)}>
         {playing ? '■ Figer l’animation' : '▶ Animer'}
-      </button>
-      <button className="btn primary" onClick={exportPng}>Exporter PNG 1080</button>
-      <button className="btn" disabled={recordingWebm} onClick={exportWebm}>{recordingWebm ? 'Enregistrement WebM en cours…' : 'Exporter WebM animé 8 s'}</button>
-      <button className="btn" onClick={() => {
+      </Btn>
+      <Btn cls="primary" onClick={exportPng}>Exporter PNG 1080</Btn>
+      <Btn disabled={recordingWebm} onClick={exportWebm}>{recordingWebm ? 'Enregistrement WebM en cours…' : 'Exporter WebM animé 8 s'}</Btn>
+      <Btn onClick={() => {
         saveData({
           kind: 'visual-score', project: project.name, totalNotes: score.totalNotes,
           dominantPitchClass: score.dominantPitchClass, baseHue: score.baseHue,
@@ -544,7 +553,7 @@ export function VisualLabPanel({ saveData }: { saveData: SaveData }) {
           stepDensity: score.stepDensity,
         }, `Visuel — ${project.name}`, 'Partition visuelle comptée sur les notes réelles.');
         setMsg('Partition visuelle enregistrée et interconnectée ✓');
-      }}>Garder la partition</button>
+      }}>Garder la partition</Btn>
     </div>
     <SentNote msg={msg} />
   </>;
