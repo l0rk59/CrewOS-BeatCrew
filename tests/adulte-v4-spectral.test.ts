@@ -207,7 +207,7 @@ describe('air d’intro amapiano différencié (v4)', () => {
       ],
     } as unknown as Project;
     const reps = representativePatterns(proj);
-    expect(reps.length).toBeLessThanOrEqual(4);
+    expect(reps.length).toBeLessThanOrEqual(6); // v16 : ≤6 (outro/pont mesurés, boue boom bap app)
     expect(reps.some((r) => r.sparse)).toBe(true);
     // verse + verse2 identiques : un seul rendu, mesures additionnées
     const verseRep = reps.find((r) => r.id === 'verse' || r.id === 'verse2');
@@ -257,11 +257,11 @@ describe('coût du garde-fou (v4)', () => {
         id: `s${i}`, name: id, patternId: id, bars: 8, muted: [], fx: {},
       })),
     } as unknown as Project;
-    const guardrailRenders: Array<{ toStep?: number }> = [];
+    const guardrailRenders: Array<{ fromStep?: number; toStep?: number }> = [];
     const ctx = {
       log: () => {},
       samples: {} as never,
-      render: async (_proj: Project, opts: { sampleRate?: number; toStep?: number }) => {
+      render: async (_proj: Project, opts: { sampleRate?: number; fromStep?: number; toStep?: number }) => {
         if (opts.sampleRate === 44100) guardrailRenders.push(opts);
         return fakeAudio(opts.sampleRate ?? 44100, s);
       },
@@ -270,17 +270,19 @@ describe('coût du garde-fou (v4)', () => {
     return guardrailRenders;
   };
 
-  it('petit écart : 1 passe, 6 rendus bornés (v13 : + patterns true-peak)', async () => {
+  it('petit écart : 1 passe pré + mesure post-drive, fenêtres bornées (v16)', async () => {
     const renders = await countingMaster(
       shares({ sub: 0.58, low: 0.17, lowMid: 0.13, mid: 0.07, presence: 0.04, air: 0.008, sideMid: 0.06 }));
-    expect(renders.length).toBe(6); // 3 garde-fou + 3 patterns TP v13
-    for (const r of renders) expect(r.toStep).toBeLessThanOrEqual(64);
+    // v16 : 3 reps x 2 fenêtres (début+fin, patterns 128 pas) en
+    // pré-drive + même mesure au master final (post-drive/TP)
+    expect(renders.length).toBe(14); // v17 : reps ≤4, livraison arrangements distincts, TP sans mesure reps dédiée (27 en inf12)
+    for (const r of renders) expect((r.toStep ?? 64) - (r.fromStep ?? 0)).toBeLessThanOrEqual(128); // v19 fenêtres livraison milieu-128 (MAE LUFS 0,24 contre 0,48 frontière-64), même nombre de rendus
   });
 
   it('gros écart : jusqu’à 4 passes (écart app/preuves), rendus toujours bornés à 4 mesures', async () => {
     const renders = await countingMaster(
       shares({ sub: 0.72, low: 0.08, lowMid: 0.1, mid: 0.05, presence: 0.03, air: 0.02, sideMid: 0.02 }));
-    expect(renders.length).toBe(15); // 4 passes x 3 reps garde-fou + 3 patterns TP v13
-    for (const r of renders) expect(r.toStep).toBeLessThanOrEqual(64);
-  });
+    expect(renders.length).toBe(32); // v18 : 3e passe post-drive en écart sévère persistant (29 en v17, 45 en inf12), toujours borné
+    for (const r of renders) expect((r.toStep ?? 64) - (r.fromStep ?? 0)).toBeLessThanOrEqual(128); // v19 fenêtres livraison milieu-128 (MAE LUFS 0,24 contre 0,48 frontière-64), même nombre de rendus
+  }, 120_000); // v16 it3 : 50 rendus fenêtres, CPU partagé
 });
