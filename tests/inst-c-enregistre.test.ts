@@ -209,7 +209,7 @@ describe('téléchargement auto : ordre anti-faux, refs épinglées, includes ga
     expect(complet.indexOf('karoryfer-shinyguitar')).toBeLessThan(complet.indexOf('vcsl'));
     expect(complet.indexOf('big-rusty-drums')).toBeLessThan(complet.indexOf('vcsl'));
     expect(planAutoDownloads({ ...base, tier: 'essentiel' }).map((i) => i.id))
-      .toEqual(['musescore-general-sf3', 'freepats-spanish-nylon', 'freepats-button-accordion-hn', 'greg-sullivan-epianos', 'jlearman-steeldrum', 'vcsl-lames', 'vcsl-lames2', 'freepats-upright-piano-kw', 'e5-small']);
+      .toEqual(['musescore-general-sf3', 'freepats-spanish-nylon', 'freepats-button-accordion-hn', 'greg-sullivan-epianos', 'jlearman-steeldrum', 'vcsl-lames', 'vcsl-lames2', 'freepats-upright-piano-kw', 'vcsl-harpe-clavecin', 'e5-small']);
   });
 
   it('arbre GitHub : .txt d’#include et FLAC gardés, GUI/PDF filtrés', () => {

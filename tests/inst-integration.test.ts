@@ -90,7 +90,9 @@ describe('round-robin audible des instruments modélisés', () => {
   it('compteur : jamais deux fois la même prise de suite, déterministe après reset', () => {
     const rr = new RoundRobin();
     const seq = Array.from({ length: 9 }, () => rr.next('piste|piano|60', MODEL_VARIANTS));
-    expect(seq).toEqual([0, 1, 2, 3, 0, 1, 2, 3, 0]);
+    // lot inst10 : pas de 3 — les prises d'index adjacent sont les
+    // plus proches en geste stratifié, jamais enchaînées de suite
+    expect(seq).toEqual([0, 3, 2, 1, 0, 3, 2, 1, 0]);
     rr.reset();
     expect(rr.next('piste|piano|60', MODEL_VARIANTS)).toBe(0);
     const seeds = [0, 1, 2, 3].map((v) => modelSeed('piano', 60, 0.66, v));
