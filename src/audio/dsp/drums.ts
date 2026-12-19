@@ -119,15 +119,31 @@ function classicDrum(p: DrumSound, sr: number): Float32Array {
       // 808 : le circuit réel saute à ~130 Hz pendant ~6 ms (le punch), puis
       // « soupire » lentement vers le bas dans la queue (fuite du bridged-T) —
       // deux mouvements, pas un glide de 30 ms qui sonne laser.
-      const fStart = f0 * (is808 ? 2.2 + p.punch * 1.1 : 2 + p.punch * 3.2);
-      const tauP = is808 ? 0.0075 : 0.008 + (1 - p.punch) * 0.02;
+      // lot inst9 : geste de batte seedé — avant, phase 0 et chute de
+      // hauteur identiques à chaque variante (corrélations kick
+      // 0,66 moy / 0,99 max mesurées) : point de frappe, vitesse de
+      // chute, longueur et balance clic/thump varient par coup.
+      const fStart = f0 * (is808 ? 2.2 + p.punch * 1.1 : 2 + p.punch * 3.2) * vary(0.09);
+      const tauP = (is808 ? 0.0075 : 0.008 + (1 - p.punch) * 0.02) * vary(0.28);
       const len = is808 ? 0.9 * decay + 0.35 : 0.32 * decay + 0.12;
-      const tauA = len * (is808 ? 0.42 : 0.33);
+      const tauA = len * (is808 ? 0.42 : 0.33) * vary(0.09);
+      // lot inst10 : balance clic/thump et sous-octave propres au
+      // coup (élargir phase/tau dégrade |corr| entre variantes,
+      // mesuré : paires inversées ou enveloppes réalignées).
+      // Intégration inf14 : plancher 0,7 (l'ancien minimum) — à
+      // 0,45× l'attaque d'un coup passait sous la détection
+      // d'onsets (densité kick listen 2,0 pour 3 coups écrits) ;
+      // la dispersion vers le haut, elle, est conservée.
+      const clickMul = Math.max(0.7, vary(0.55));
+      const thumpMul = Math.max(0.7, vary(0.55));
       const n = Math.floor(len * sr);
       const out = new Float32Array(n);
       const clickHp = new Biquad('highpass', 2500 + p.tone * 3000, 0.7, sr);
       const thumpBp = new Biquad('bandpass', 210 + p.tone * 160, 1.1, sr);
-      let phase = 0;
+      let phase = (rng.next() * 2 - 1) * 0.55;
+      // tiré après la phase : l'ordre RNG historique des autres
+      // paramètres du coup est préservé (intégration inf14)
+      const subMul = vary(0.5);
       for (let i = 0; i < n; i++) {
         const t = i / sr;
         const sigh = is808 ? 1 - 0.035 * (1 - Math.exp(-t / 0.3)) : 1;
@@ -136,7 +152,7 @@ function classicDrum(p: DrumSound, sr: number): Float32Array {
         const att = Math.min(1, t / 0.0006);
         let s = Math.sin(phase) * Math.exp(-t / tauA) * att;
         // sous-octave réduite (~0,08) : avant 0,25×tone gonflait le 20-40 Hz
-        if (!is808) s += 0.08 * Math.sin(phase * 0.5) * Math.exp(-t / (tauA * 0.7)) * (0.5 + 0.5 * p.tone);
+        if (!is808) s += 0.08 * subMul * Math.sin(phase * 0.5) * Math.exp(-t / (tauA * 0.7)) * (0.5 + 0.5 * p.tone);
         // 808 : la boucle de régénération sature un peu — harmoniques 2/3
         // faibles qui meurent bien avant le fondamental (le « grit » lisible
         // sur petit haut-parleur, absent d'une sinusoïde pure)
@@ -145,7 +161,7 @@ function classicDrum(p: DrumSound, sr: number): Float32Array {
         const click = clickHp.process(nz) * Math.exp(-t / 0.0035) * (0.35 + p.noise) * p.punch;
         // la batte sur la peau : un thump grave-bref sous le clic, pas que du HF
         const thump = thumpBp.process(nz) * Math.exp(-t / 0.006) * (0.25 + p.punch * 0.55);
-        out[i] = s + click * 0.6 + thump * 0.5;
+        out[i] = s + click * 0.6 * clickMul + thump * 0.5 * thumpMul;
       }
       return finish(out, sr, level, 0.1 + p.drive * 0.9);
     }
@@ -170,7 +186,7 @@ function classicDrum(p: DrumSound, sr: number): Float32Array {
         { f: 420 * tune, a: 0.11, t60: 0.06 * decay },
       ], 0, { hit: c, doubleDecay: 0.58 });
       // tension de peau sous le coup : la hauteur se pose depuis ~+25 %
-      addSweep(out, sr, f1, f1 * 1.25, 0.012, 0.03 * decay, 0.28);
+      addSweep(out, sr, f1, f1 * 1.25, 0.012, 0.03 * decay, 0.28, 0, 0, (rng.next() * 2 - 1) * 1.2);
       for (let i = 0; i < n; i++) {
         const t = i / sr;
         // les timbres rebondissent sur la peau inférieure au rythme du corps :
@@ -212,18 +228,21 @@ function classicDrum(p: DrumSound, sr: number): Float32Array {
       const len = 0.09 * decay + 0.05;
       const n = Math.floor(len * sr);
       const out = new Float32Array(n);
-      const fa = (isWood ? 1050 : 1700) * tune * (0.85 + p.tone * 0.3);
-      const fb = (isWood ? 2450 : 420) * tune;
+      // lot inst9 : modes seedés (rim corrélé 0,70/0,94 avant, phases
+      // et fréquences fixes) — point de frappe sur le cercle/bloc.
+      const fa = (isWood ? 1050 : 1700) * tune * (0.85 + p.tone * 0.3) * vary(0.012);
+      const fb = (isWood ? 2450 : 420) * tune * vary(0.012);
       const hp = new Biquad('highpass', 2000, 0.7, sr);
-      let pa = 0;
-      let pb = 0;
+      let pa = (rng.next() * 2 - 1) * Math.PI;
+      let pb = (rng.next() * 2 - 1) * Math.PI;
+      const ampB = 0.6 * vary(0.35);
       for (let i = 0; i < n; i++) {
         const t = i / sr;
         pa += (TWO_PI * fa) / sr;
         pb += (TWO_PI * fb) / sr;
         out[i] =
           Math.sin(pa) * Math.exp(-t / ((isWood ? 0.03 : 0.009) * decay)) +
-          Math.sin(pb) * 0.6 * Math.exp(-t / (isWood ? 0.012 : 0.016)) +
+          Math.sin(pb) * ampB * Math.exp(-t / ((isWood ? 0.012 : 0.016) * decay)) +
           hp.process(noise()) * Math.exp(-t / 0.003) * (0.3 + p.noise) * p.punch;
       }
       return finish(out, sr, level, p.drive);
@@ -304,8 +323,8 @@ function classicDrum(p: DrumSound, sr: number): Float32Array {
     case 'perc': {
       const base = p.type === 'tom' ? 110 : p.type === 'conga' ? 230 : 620;
       const f0 = base * tune * (0.88 + p.tone * 0.3);
-      const dropAmt = p.type === 'tom' ? 0.6 : p.type === 'conga' ? 0.3 : 0.5;
-      const tauDrop = p.type === 'tom' ? 0.06 : 0.015;
+      const dropAmt = (p.type === 'tom' ? 0.6 : p.type === 'conga' ? 0.3 : 0.5) * vary(0.18);
+      const tauDrop = (p.type === 'tom' ? 0.06 : 0.015) * vary(0.25);
       const tauA = (p.type === 'tom' ? 0.17 : p.type === 'conga' ? 0.11 : 0.05) * decay;
       const len = tauA * 5 + 0.03;
       const n = Math.floor(len * sr);
@@ -321,14 +340,20 @@ function classicDrum(p: DrumSound, sr: number): Float32Array {
       })), 0, { hit: c, doubleDecay: 0.7 });
       // résonance de fût (tom/conga : le bois chante sous la peau)
       if (p.type !== 'perc') addModes(out, sr, [{ f: f0 * 2.9, a: 0.07, t60: tauA * 1.6 }], 0, { hit: c });
-      let ph = 0;
+      // lot inst9 : phase du corps seedée — le sweep partait en phase
+      // 0 à chaque coup et verrouillait la forme d'onde (conga 0,32,
+      // tom paires à 0,99 mesurés)
+      let ph = (rng.next() * 2 - 1) * 2.4; // lot inst10 : conga moy 0,33/max 0,92
+      const envFast = 0.78 * vary(0.22);
+      const envSlow = 0.34 * vary(0.3);
       for (let i = 0; i < n; i++) {
         const t = i / sr;
         const f = f0 * (1 + dropAmt * Math.exp(-t / tauDrop));
         ph += (TWO_PI * f) / sr;
         const tri = p.type === 'perc' ? (2 / Math.PI) * Math.asin(Math.sin(ph)) : Math.sin(ph);
-        // double décroissance du corps : claque d'abord, sonne ensuite
-        const env = 0.78 * Math.exp(-t / (tauA * 0.55)) + 0.34 * Math.exp(-t / (tauA * 1.7));
+        // double décroissance du corps : claque d'abord, sonne ensuite ;
+        // balance rapide/lente propre au coup (main plus ou moins posée)
+        const env = envFast * Math.exp(-t / (tauA * 0.55)) + envSlow * Math.exp(-t / (tauA * 1.7));
         out[i] += tri * env;
       }
       // contact : main/baguette sur la peau (thump + claque), pas un clic HF
@@ -344,14 +369,17 @@ function classicDrum(p: DrumSound, sr: number): Float32Array {
       const len = 0.42 * decay + 0.1;
       const n = Math.floor(len * sr);
       const out = new Float32Array(n);
-      const fa = 562 * tune;
-      const fb = 845 * tune;
+      const fa = 562 * tune * vary(0.008);
+      const fb = 845 * tune * vary(0.008);
       const bp = new Biquad('bandpass', 1300 + p.tone * 1200, 1.4, sr);
+      const pha = rng.next(); // lot inst9 : phases de frappe (paires à 0,99 avant)
+      const phb = rng.next();
+      const tauRing = 0.11 * decay * vary(0.15);
       for (let i = 0; i < n; i++) {
         const t = i / sr;
-        const a = (fa * t) % 1 < 0.5 ? 1 : -1;
-        const b = (fb * t) % 1 < 0.5 ? 1 : -1;
-        const env = 0.6 * Math.exp(-t / 0.012) + 0.4 * Math.exp(-t / (0.11 * decay));
+        const a = (pha + fa * t) % 1 < 0.5 ? 1 : -1;
+        const b = (phb + fb * t) % 1 < 0.5 ? 1 : -1;
+        const env = 0.6 * Math.exp(-t / 0.012) + 0.4 * Math.exp(-t / tauRing);
         out[i] = bp.process((a + b) * 0.5) * env;
       }
       return finish(out, sr, level, 0.15 + p.drive);
@@ -499,7 +527,7 @@ function worldPerc(p: DrumSound, c: Ctx): Float32Array {
     // et discret : avant, ce sweep statique survivait aux modes et figeait
     // la hauteur (le gamak du bayan était inaudible). Au bayan il monte
     // avec les modes (sigh négatif = glide montant).
-    addSweep(out, c.sr, f0, f0 * spec.drop, 0.03, spec.dur * c.decay * 0.18, 0.34 * (spec.amps?.[0] ?? 1), 0, spec.glide ? -(spec.glide - 1) * 0.85 : 0);
+    addSweep(out, c.sr, f0, f0 * spec.drop * c.vary(0.06), 0.03 * c.vary(0.3), spec.dur * c.decay * 0.18, 0.34 * (spec.amps?.[0] ?? 1) * c.vary(0.25), 0, spec.glide ? -(spec.glide - 1) * 0.85 : 0, (c.rng.next() * 2 - 1) * 2.6);
     // bruit de peau : la membrane elle-même bruisse en vibrant (queue
     // organique sous les modes, niveau bas, suit la décroissance)
     addNoise(out, c, {
@@ -515,7 +543,7 @@ function worldPerc(p: DrumSound, c: Ctx): Float32Array {
   }
   addNoise(out, c, {
     amp: spec.slap[2] * (0.35 + p.punch * 0.85) * (0.6 + p.noise * 0.7),
-    tau: spec.slap[1], bp: [spec.slap[0] * (0.8 + p.tone * 0.5), 1.1],
+    tau: spec.slap[1] * c.vary(0.25), bp: [spec.slap[0] * (0.8 + p.tone * 0.5) * c.vary(0.18), 1.1],
   });
   // crack large bande : les doigts/baguette qui fouettent — un slap sans
   // ça n'est qu'une note de bongo accordée (mesuré : 1 % d'énergie > 2 kHz
@@ -680,25 +708,32 @@ function addModes(out: Float32Array, sr: number, modes: Mode[], from = 0, opts: 
     if (m.f <= 0 || m.f >= sr * 0.45 || m.a === 0) return;
     let f = m.f;
     let a = m.a;
+    let t60 = m.t60;
     // le fondamental garde une phase quasi nulle (le punch reste aligné),
     // les modes supérieurs partent où la frappe les laisse
     let phase = 0;
     if (opts.hit) {
       const r = opts.hit.rng;
-      f *= 1 + (r.next() * 2 - 1) * 0.004;
-      a *= 0.7 + r.next() * 0.6;
-      phase = (r.next() * 2 - 1) * (idx === 0 ? 1.15 : Math.PI);
+      f *= 1 + (r.next() * 2 - 1) * 0.006;
+      // lot inst9 : dispersion d'amplitude et phase du fondamental
+      // élargies — membranes monde encore corrélées 0,4-0,8 entre
+      // variantes (conga-muted 0,81, cajon-bass 0,70, tabla-bayan 0,68)
+      // lot inst10 : membranes monde encore moy 0,23-0,33 (conga/
+      // timbale/bongo) — dispersion du fondamental élargie
+      a *= idx === 0 ? 0.7 + r.next() * 0.6 : 0.5 + r.next() * 1.0;
+      t60 *= idx === 0 ? 0.8 + r.next() * 0.4 : 0.75 + r.next() * 0.5;
+      phase = (r.next() * 2 - 1) * (idx === 0 ? 2.6 : Math.PI);
     }
     const w = (TWO_PI * f) / sr;
     const cw = Math.cos(w);
     const sw = Math.sin(w);
     let c = Math.cos(phase);
     let s = Math.sin(phase);
-    const kSlow = Math.exp(Math.log(0.001) / Math.max(1, m.t60 * sr));
-    const kFast = Math.exp(Math.log(0.001) / Math.max(1, m.t60 * 0.32 * sr));
+    const kSlow = Math.exp(Math.log(0.001) / Math.max(1, t60 * sr));
+    const kFast = Math.exp(Math.log(0.001) / Math.max(1, t60 * 0.32 * sr));
     let ampSlow = a * (1 - dd);
     let ampFast = a * dd;
-    const n = Math.min(out.length - from, Math.ceil(m.t60 * sr * 1.1));
+    const n = Math.min(out.length - from, Math.ceil(t60 * sr * 1.1));
     if (opts.glide && opts.glide !== 1) {
       // fréquences intégrées échantillon par échantillon (le talon presse
       // la peau du bayan pendant qu'elle sonne) — réservé aux modes graves
@@ -755,8 +790,11 @@ function addNoise(out: Float32Array, c: Ctx, n: NoiseShape): void {
 }
 
 /** A sine whose pitch falls from start to f0 (kicks, toms, 808s). */
-function addSweep(out: Float32Array, sr: number, f0: number, start: number, tauP: number, tauA: number, amp: number, shape = 0, sigh = 0): void {
-  let ph = 0;
+function addSweep(out: Float32Array, sr: number, f0: number, start: number, tauP: number, tauA: number, amp: number, shape = 0, sigh = 0, phase0 = 0): void {
+  // lot inst9 : phase de départ seedée par l'appelant — le sweep de
+  // tension en phase 0 verrouillait les membranes monde (conga-muted
+  // encore 0,79 de corrélation moyenne |corr| après le geste modes)
+  let ph = phase0;
   const norm = shape > 0 ? Math.tanh(1 + shape * 3) : 1;
   for (let i = 0; i < out.length; i++) {
     const t = i / sr;
@@ -880,7 +918,7 @@ function analog(p: DrumSound, c: Ctx): Float32Array | null {
       // portait 54 % de l'énergie du mix, 92 % sous 60 Hz, tau ~0,21 s
       // fusionné avec la 808). Il claque dans 60-250 Hz, le sub
       // soutenu appartient à la basse.
-      addSweep(out, c.sr, f0, f0 * (long ? 2.4 + p.punch * 0.8 : 1.25 + p.punch * 0.7), long ? 0.0075 : 0.018 + (1 - p.punch) * 0.016, len * (long ? 0.38 : 0.28), 0.88, 0, long ? 0.035 : 0);
+      addSweep(out, c.sr, f0, f0 * (long ? 2.4 + p.punch * 0.8 : 1.25 + p.punch * 0.7), long ? 0.0075 : 0.018 + (1 - p.punch) * 0.016, len * (long ? 0.38 : 0.28), 0.88, 0, long ? 0.035 : 0, (c.rng.next() * 2 - 1) * 0.6);
       // le clic du trigger/tone : avant, le kick analog n'avait aucun bruit
       // d'attaque (0 % > 2 kHz) — une sinusoïde de sub qui démarre, fausse
       addNoise(out, c, { amp: (long ? 0.16 : 0.3) * (0.4 + p.punch) * (0.5 + p.noise * 0.7), tau: 0.0028, hp: 2200 + p.tone * 2600 });
@@ -891,7 +929,7 @@ function analog(p: DrumSound, c: Ctx): Float32Array | null {
       // filer en 120-500. Mesuré en boucle (4 coups/2 s, Welch) :
       // corps du kick analog 14,3 % → 17,4 % de son énergie, sub
       // 83,7 % → 80,6 %.
-      if (!long) addSweep(out, c.sr, f0 * 2, f0 * 2.6, 0.006, 0.06, 0.5);
+      if (!long) addSweep(out, c.sr, f0 * 2, f0 * 2.6, 0.006, 0.06, 0.5, 0, 0, (c.rng.next() * 2 - 1) * 1.2);
       return finish(out, c.sr, c.level, 0.05 + p.drive * 0.6);
     }
     case 'snare': {
@@ -944,7 +982,7 @@ function analog(p: DrumSound, c: Ctx): Float32Array | null {
       const f0 = base * c.tune * (0.88 + p.tone * 0.3);
       const tauA = (p.type === 'tom' ? 0.22 : p.type === 'perc' ? 0.06 : 0.12) * c.decay;
       const out = buf(c, tauA * 6 + 0.02);
-      addSweep(out, c.sr, f0, f0 * 1.15, 0.04, tauA, 1);
+      addSweep(out, c.sr, f0, f0 * 1.15, 0.04, tauA, 1, 0, 0, (c.rng.next() * 2 - 1) * 1.4);
       // modes de membrane + contact : le tom/conga analog n'était qu'un
       // sweep sinusoïdal (aucun bruit d'attaque mesuré)
       addModes(out, c.sr, [1.594, 2.136].map((r, i) => ({
@@ -980,10 +1018,10 @@ function digital(p: DrumSound, c: Ctx): Float32Array | null {
     case 'kick808': {
       const f0 = (p.type === 'kick808' ? 47 : 55) * c.tune * (0.9 + p.tone * 0.2);
       const out = buf(c, (p.type === 'kick808' ? 0.9 : 0.38) * c.decay + 0.12);
-      addSweep(out, c.sr, f0, f0 * (3 + p.punch * 2), 0.006 + (1 - p.punch) * 0.006, (out.length / c.sr) * 0.35, 1, 0.4);
+      addSweep(out, c.sr, f0, f0 * (3 + p.punch * 2), 0.006 + (1 - p.punch) * 0.006, (out.length / c.sr) * 0.35, 1, 0.4, 0, (c.rng.next() * 2 - 1) * 0.8);
       // knock d'octave (v4 corps 60-120) : le digital n'avait que le
       // clic et le sub façonné, corps mesuré ~9 % en boucle
-      if (p.type === 'kick') addSweep(out, c.sr, f0 * 2, f0 * 2.8, 0.005, 0.055, 0.5);
+      if (p.type === 'kick') addSweep(out, c.sr, f0 * 2, f0 * 2.8, 0.005, 0.055, 0.5, 0, 0, (c.rng.next() * 2 - 1) * 1.2);
       addNoise(out, c, { amp: 0.3 + p.punch * 0.5, tau: 0.0035, hp: 3000 + p.tone * 2000 });
       return finish(out, c.sr, c.level, 0.25 + p.drive * 0.7);
     }
@@ -1052,7 +1090,7 @@ function digital(p: DrumSound, c: Ctx): Float32Array | null {
       const f0 = (p.type === 'tom' ? 115 : 250) * c.tune * (0.88 + p.tone * 0.3);
       const tauA = (p.type === 'tom' ? 0.2 : 0.1) * c.decay;
       const out = buf(c, tauA * 6 + 0.02);
-      addSweep(out, c.sr, f0, f0 * 1.8, 0.04, tauA, 1, 0.3);
+      addSweep(out, c.sr, f0, f0 * 1.8, 0.04, tauA, 1, 0.3, 0, (c.rng.next() * 2 - 1) * 1.4);
       addModes(out, c.sr, [1.594, 2.136].map((r, i) => ({
         f: f0 * r, a: [0.28, 0.16][i], t60: tauA * 3.4 / (1 + i * 0.9),
       })), 0, { hit: c, doubleDecay: 0.7 });
@@ -1091,7 +1129,7 @@ function acoustic(p: DrumSound, c: Ctx): Float32Array | null {
       const amps = [1, 0.35, 0.18, 0.12, 0.08];
       const t60s = [0.5, 0.2, 0.13, 0.1, 0.08];
       addModes(out, c.sr, MEMBRANE.slice(0, 5).map((r, i) => ({ f: f0 * r, a: amps[i], t60: t60s[i] * c.decay })), 0, { hit: c, doubleDecay: 0.65 });
-      addSweep(out, c.sr, f0, f0 * 1.7, 0.012, 0.04, 0.6);
+      addSweep(out, c.sr, f0, f0 * 1.7, 0.012, 0.04, 0.6, 0, 0, (c.rng.next() * 2 - 1) * 1.4);
       // the beater (feutre sur peau : thump + claque), then shell and room
       addContact(out, c, p, { thumpHz: 260, tickHz: 2800 + p.tone * 1600, amp: 0.85 });
       addModes(out, c.sr, [
@@ -1128,7 +1166,7 @@ function acoustic(p: DrumSound, c: Ctx): Float32Array | null {
       const ratios = p.type === 'conga' || p.type === 'bongo' ? [1, 1.5, 1.98, 2.44] : MEMBRANE.slice(0, 4);
       addModes(out, c.sr, ratios.map((r, i) => ({ f: f0 * r, a: [1, 0.45, 0.25, 0.15][i], t60: long * c.decay / (1 + i * 0.8) })), 0, { hit: c, doubleDecay: 0.68 });
       // the head tightens under the hit: the pitch settles from a little above
-      addSweep(out, c.sr, f0, f0 * 1.08, 0.05, long * c.decay * 0.3, 0.35);
+      addSweep(out, c.sr, f0, f0 * 1.08, 0.05, long * c.decay * 0.3, 0.35, 0, 0, (c.rng.next() * 2 - 1) * 1.4);
       // hands slap, sticks click : thump de paume + claque de doigts/baguette
       addContact(out, c, p, {
         thumpHz: p.type === 'tom' ? 320 : 640,
@@ -1257,12 +1295,12 @@ function hard(p: DrumSound, c: Ctx): Float32Array | null {
       const f0 = (p.type === 'kick808' ? 45 : 50) * c.tune * (0.9 + p.tone * 0.2);
       const out = buf(c, (p.type === 'kick808' ? 1.1 : 0.4) * c.decay + 0.1);
       // même dé-fusion que l'analog : sub plus court, le knock porte
-      addSweep(out, c.sr, f0, f0 * (p.type === 'kick808' ? 2.3 : 1.4), p.type === 'kick808' ? 0.0075 : 0.02, (out.length / c.sr) * (p.type === 'kick808' ? 0.36 : 0.28), 0.88, 0, p.type === 'kick808' ? 0.035 : 0);
+      addSweep(out, c.sr, f0, f0 * (p.type === 'kick808' ? 2.3 : 1.4), p.type === 'kick808' ? 0.0075 : 0.02, (out.length / c.sr) * (p.type === 'kick808' ? 0.36 : 0.28), 0.88, 0, p.type === 'kick808' ? 0.035 : 0, (c.rng.next() * 2 - 1) * 0.6);
       // knock recentré dans le corps (v4) : 140 Hz/tau 0,018 mettait
       // l'énergie en 120-500 (corps mesuré 3,4 % en boucle, le plus
       // faible des machines) ; ~100 Hz/tau 0,06 la met en 60-120
       // (corps 10,6 %, sub 91,4 % → 84,2 %), sans regonfler le sub.
-      addSweep(out, c.sr, 100 * c.tune, 260, 0.005, 0.06, 0.7);
+      addSweep(out, c.sr, 100 * c.tune, 260, 0.005, 0.06, 0.7, 0, 0, (c.rng.next() * 2 - 1) * 1.2);
       addNoise(out, c, { amp: 0.5 + p.punch * 0.4, tau: 0.003, hp: 3500 });
       return finish(out, c.sr, c.level, 0.55 + p.drive * 0.45);
     }
