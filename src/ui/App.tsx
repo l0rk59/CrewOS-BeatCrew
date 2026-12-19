@@ -1,4 +1,4 @@
-import { Component, Suspense, lazy, useEffect, useRef, type ReactNode } from 'react';
+import { Component, Suspense, lazy, useEffect, useRef, useState, type ReactNode } from 'react';
 import { useStore, type View } from '../state/store';
 import { stopCrew } from '../state/session';
 import { DEMO, onNativeDeepLink } from '../platform';
@@ -9,23 +9,34 @@ import { togglePlay } from './Transport';
 import './studio.css';
 import { AgentsView } from './views/AgentsView';
 import './views/studio-b.css';
+import { Btn } from './Chip';
 
 // Code-splitting (audit P2) : seule la vue d'accueil (Agents, la vue par
 // défaut) est dans le chunk d'entrée. Les autres écrans sont des chunks
 // séparés, chargés à leur première ouverture ; ce sont des fichiers locaux
 // de dist/, donc chargeables hors ligne sur Android (Capacitor) comme en
 // file:// (Electron), avec la même base relative './' que le reste.
-const SequencerView = lazy(() => import('./views/SequencerView').then((m) => ({ default: m.SequencerView })));
-const PianoRollView = lazy(() => import('./views/PianoRollView').then((m) => ({ default: m.PianoRollView })));
-const PadsView = lazy(() => import('./views/PadsView').then((m) => ({ default: m.PadsView })));
-const SamplerView = lazy(() => import('./views/SamplerView').then((m) => ({ default: m.SamplerView })));
-const MixerView = lazy(() => import('./views/MixerView').then((m) => ({ default: m.MixerView })));
-const SongView = lazy(() => import('./views/SongView').then((m) => ({ default: m.SongView })));
-const VersionsLiveView = lazy(() => import('./views/VersionsLiveView').then((m) => ({ default: m.VersionsLiveView })));
-const ProjectView = lazy(() => import('./views/ProjectView').then((m) => ({ default: m.ProjectView })));
-const SettingsView = lazy(() => import('./views/SettingsView').then((m) => ({ default: m.SettingsView })));
-const CrewOSView = lazy(() => import('./views/CrewOSView').then((m) => ({ default: m.CrewOSView })));
-const StudioOSView = lazy(() => import('./views/StudioOSView').then((m) => ({ default: m.StudioOSView })));
+// Fabriques recréables (lot inf12, même cause que fiab2 côté coquille) :
+// React.lazy met en cache la promesse rejetée — avec des lazy figés au
+// niveau module, un chunk d'écran mort restait mort jusqu'au rechargement
+// complet, le « Réessayer » de la coquille n'y changeait rien (le module
+// App est en cache, ses lazy internes aussi). Réessayer recrée les vues.
+function makeViews() {
+  return {
+    SequencerView: lazy(() => import('./views/SequencerView').then((m) => ({ default: m.SequencerView }))),
+    PianoRollView: lazy(() => import('./views/PianoRollView').then((m) => ({ default: m.PianoRollView }))),
+    PadsView: lazy(() => import('./views/PadsView').then((m) => ({ default: m.PadsView }))),
+    SamplerView: lazy(() => import('./views/SamplerView').then((m) => ({ default: m.SamplerView }))),
+    MixerView: lazy(() => import('./views/MixerView').then((m) => ({ default: m.MixerView }))),
+    SongView: lazy(() => import('./views/SongView').then((m) => ({ default: m.SongView }))),
+    VersionsLiveView: lazy(() => import('./views/VersionsLiveView').then((m) => ({ default: m.VersionsLiveView }))),
+    ProjectView: lazy(() => import('./views/ProjectView').then((m) => ({ default: m.ProjectView }))),
+    SettingsView: lazy(() => import('./views/SettingsView').then((m) => ({ default: m.SettingsView }))),
+    CrewOSView: lazy(() => import('./views/CrewOSView').then((m) => ({ default: m.CrewOSView }))),
+    StudioOSView: lazy(() => import('./views/StudioOSView').then((m) => ({ default: m.StudioOSView }))),
+  };
+}
+type Views = ReturnType<typeof makeViews>;
 
 /**
  * Five destinations, as mobile guidelines recommend (Material 3: three to
@@ -85,7 +96,7 @@ function ViewLoading() {
  * fichier manquant) : un message clair et un rechargement, plutôt qu'un
  * écran blanc. Le projet ouvert est autosauvegardé, rien n'est perdu.
  */
-class ViewErrorBoundary extends Component<{ children: ReactNode }, { failed: boolean }> {
+class ViewErrorBoundary extends Component<{ children: ReactNode; onRetry: () => void }, { failed: boolean }> {
   state = { failed: false };
 
   static getDerivedStateFromError(): { failed: boolean } {
@@ -100,40 +111,41 @@ class ViewErrorBoundary extends Component<{ children: ReactNode }, { failed: boo
         <div className="row wrap">
           {/* Sortie sans tout recharger (lot fiab5) : Créer est dans le
               chunk principal, il s’ouvre même si un écran paresseux est mort. */}
-          <button className="btn primary" onClick={() => useStore.getState().setView('agents')}>Retour à Créer</button>
-          <button className="btn" onClick={() => window.location.reload()}>Recharger l’app</button>
+          <Btn cls="primary" onClick={() => { this.setState({ failed: false }); this.props.onRetry(); }}>Réessayer cet écran</Btn>
+          <Btn onClick={() => useStore.getState().setView('agents')}>Retour à Créer</Btn>
+          <Btn onClick={() => window.location.reload()}>Recharger l’app</Btn>
         </div>
       </div>
     );
   }
 }
 
-function CurrentView({ view }: { view: View }) {
+function CurrentView({ view, views }: { view: View; views: Views }) {
   switch (view) {
     case 'agents':
       return <AgentsView />;
     case 'sequencer':
-      return <SequencerView />;
+      return <views.SequencerView />;
     case 'pianoroll':
-      return <PianoRollView />;
+      return <views.PianoRollView />;
     case 'pads':
-      return <PadsView />;
+      return <views.PadsView />;
     case 'sampler':
-      return <SamplerView />;
+      return <views.SamplerView />;
     case 'mixer':
-      return <MixerView />;
+      return <views.MixerView />;
     case 'song':
-      return <SongView />;
+      return <views.SongView />;
     case 'versions':
-      return <VersionsLiveView />;
+      return <views.VersionsLiveView />;
     case 'project':
-      return <ProjectView />;
+      return <views.ProjectView />;
     case 'crewos':
-      return <CrewOSView />;
+      return <views.CrewOSView />;
     case 'studio':
-      return <StudioOSView />;
+      return <views.StudioOSView />;
     case 'settings':
-      return <SettingsView />;
+      return <views.SettingsView />;
   }
 }
 
@@ -142,6 +154,7 @@ export function App({ embedded = false }: { embedded?: boolean } = {}) {
   const busy = useStore((s) => s.busy);
   const busyLabel = useStore((s) => s.busyLabel);
   const mainRef = useRef<HTMLElement>(null);
+  const [views, setViews] = useState(makeViews);
 
   // every screen opens at its top (the scroll area is shared)
   useEffect(() => {
@@ -218,9 +231,9 @@ export function App({ embedded = false }: { embedded?: boolean } = {}) {
             Démo web : les agents locaux, le séquenceur, le piano roll, les pads, le sampler (import de sons, digger) et le mixeur marchent ici. Exports, micro et agents Claude sont dans l’app Android et Windows.
           </div>
         )}
-        <ViewErrorBoundary key={view}>
+        <ViewErrorBoundary key={view} onRetry={() => setViews(makeViews())}>
           <Suspense fallback={<ViewLoading />}>
-            <CurrentView view={view} />
+            <CurrentView view={view} views={views} />
           </Suspense>
         </ViewErrorBoundary>
       </MainTag>
@@ -228,7 +241,7 @@ export function App({ embedded = false }: { embedded?: boolean } = {}) {
         <div className="busy" role="status">
           <span className="spinner" />
           {busyLabel}
-          <button className="btn small" onClick={() => stopCrew()}>Arrêter</button>
+          <Btn cls="small" onClick={() => stopCrew()}>Arrêter</Btn>
         </div>
       )}
       {/* Toasts rendus par la coquille unifiée (visibles partout). */}

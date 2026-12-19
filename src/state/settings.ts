@@ -5,6 +5,7 @@ import { DEFAULT_AI_GATEWAY, type AiPolicy, type AiProviderId } from '../integra
 import { quarantineRaw } from './quarantine';
 import { currentDeviceBudgetProfile } from '../integration/device-budgets';
 import { isSubgenreId } from '../agents/subgenre-ids';
+import { clamp } from '../core/util'; // clamp unique (lot inf12, factorisation bundle)
 
 export type AgentMode = 'local' | 'claude' | 'gateway';
 
@@ -19,6 +20,15 @@ export interface Settings {
   maxCostPerRequestUsd: number;
   agentMode: AgentMode;
   metronome: boolean;
+  /**
+   * Nom d'artiste écrit dans les métadonnées des exports (WAV/MP3/
+   * FLAC/un tap/pro/promo). Réglable dans Préférences ; vide = défaut
+   * neutre « BeatCrew » (jamais un prénom codé en dur). Les
+   * installations existantes d'avant ce réglage gardent « Lorenzo »
+   * par migration douce (voir loadSettings) : rien ne change pour
+   * elles tant que le champ n'est pas touché.
+   */
+  artistName: string;
   /** note names in the piano roll: C D E or Do Ré Mi */
   frenchNotes: boolean;
   /** the crew may play the recorded instruments and kits of the imported banks */
@@ -94,6 +104,7 @@ export const DEFAULT_SETTINGS: Settings = {
   maxCostPerRequestUsd: DEFAULT_MAX_COST_PER_REQUEST_USD,
   agentMode: 'local',
   metronome: false,
+  artistName: '',
   frenchNotes: true,
   // Consentement explicite requis avant tout envoi cloud (hybride
   // disponible en un tap dans Réglages, jamais présumé).
@@ -144,7 +155,7 @@ export function normalizeSettings(raw: unknown): Settings {
     typeof v === 'string' && (EFFORTS as readonly string[]).includes(v) ? (v as Effort) : fallback;
   const bool = (v: unknown, fallback: boolean): boolean => (typeof v === 'boolean' ? v : fallback);
   const num = (v: unknown, lo: number, hi: number, fallback: number): number =>
-    typeof v === 'number' && Number.isFinite(v) ? Math.max(lo, Math.min(hi, v)) : fallback;
+    typeof v === 'number' && Number.isFinite(v) ? clamp(v, lo, hi) : fallback;
   const settings: Settings = {
     apiKey: typeof p.apiKey === 'string' ? p.apiKey.slice(0, 1024) : '',
     model: model(p.model),
@@ -153,11 +164,14 @@ export function normalizeSettings(raw: unknown): Settings {
     specialistEffort: effort(p.specialistEffort, DEFAULT_SETTINGS.specialistEffort),
     maxTurns:
       typeof p.maxTurns === 'number' && Number.isFinite(p.maxTurns)
-        ? Math.max(5, Math.min(120, Math.round(p.maxTurns)))
+        ? clamp(Math.round(p.maxTurns), 5, 120)
         : DEFAULT_SETTINGS.maxTurns,
     maxCostPerRequestUsd: sanitizeMaxCostPerRequestUsd(p.maxCostPerRequestUsd),
     agentMode: p.agentMode === 'claude' ? 'claude' : p.agentMode === 'gateway' ? 'gateway' : 'local',
     metronome: bool(p.metronome, DEFAULT_SETTINGS.metronome),
+    // Pas de trim ici : la saisie contrôlée perdrait l'espace en cours
+    // (« Jean Luc » deviendrait « JeanLuc ») ; resolveArtistName trimme.
+    artistName: typeof p.artistName === 'string' ? p.artistName.slice(0, 120) : '',
     frenchNotes: p.frenchNotes !== false, // Do Ré Mi par défaut ; seul un choix explicite repasse en C D E
     freeCloudReinforcement: p.freeCloudReinforcement === true,
     useBanks: bool(p.useBanks, DEFAULT_SETTINGS.useBanks),
@@ -211,7 +225,16 @@ export function loadSettings(): Settings {
   try {
     raw = localStorage.getItem(KEY);
     if (!raw) return { ...DEFAULT_SETTINGS };
-    const settings = normalizeSettings(JSON.parse(raw) as unknown);
+    const parsed = JSON.parse(raw) as unknown;
+    const settings = normalizeSettings(parsed);
+    // Migration douce artiste (audit vécu) : une installation qui avait
+    // déjà des réglages exportait sous « Lorenzo » codé en dur ; on le
+    // garde comme valeur réglable au lieu de changer ses tags en
+    // silence. Nouvelle installation (aucun réglage) = défaut neutre.
+    if (typeof parsed === 'object' && parsed !== null && !Array.isArray(parsed)
+      && !('artistName' in parsed)) {
+      settings.artistName = 'Lorenzo';
+    }
     // Migration douce (audit S4) : une clé déjà gardée en clair par une
     // version précédente reste gardée — l'utilisateur l'avait saisie, même
     // si l'avertissement d'alors était discret. L'écran des réglages montre
@@ -316,4 +339,16 @@ export async function loadSecretAiKey(clearConsent?: boolean): Promise<string | 
   if (secretStoreKind() === 'none') return null;
   if (secretStoreKind() === 'basic' && clearConsent === false) return null;
   return secretGet(AI_SECRET);
+}
+
+/** Défaut neutre du tag artiste quand aucun nom n'est réglé. */
+export const NEUTRAL_ARTIST_NAME = 'BeatCrew';
+
+/**
+ * Nom d'artiste effectif des exports : le réglage s'il est rempli,
+ * sinon le défaut neutre. Jamais de prénom codé en dur dans un tag.
+ */
+export function resolveArtistName(settings?: Pick<Settings, 'artistName'>): string {
+  const name = (settings ?? loadSettings()).artistName?.trim();
+  return name || NEUTRAL_ARTIST_NAME;
 }

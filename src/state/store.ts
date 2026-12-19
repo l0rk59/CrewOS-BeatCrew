@@ -215,7 +215,10 @@ export const useStore = create<AppState>()((set, get) => {
       // Erreurs dites en FR à la source unique : aucun toast ne montre
       // plus un « Failed to fetch… » brut du navigateur (lot fiab4).
       set((s) => ({ toasts: [...s.toasts.slice(-3), { id, text: kind === 'error' ? errorFr(text) : text, kind }] }));
-      setTimeout(() => get().dismissToast(id), kind === 'error' ? 7000 : 3500);
+      // Erreur persistante jusqu'à fermeture (lot inf12) : 7 s ne
+      // suffisaient pas à lire un message long, l'échec devenait muet.
+      // Le bouton fermer (40 px) est toujours là ; max 4 toasts gardés.
+      if (kind !== 'error') setTimeout(() => get().dismissToast(id), 3500);
     },
     dismissToast: (id) => set((s) => ({ toasts: s.toasts.filter((t) => t.id !== id) })),
     bumpSamples: () => set((s) => ({ sampleRev: s.sampleRev + 1 })),
@@ -227,6 +230,14 @@ export const useStore = create<AppState>()((set, get) => {
     setRadio: (radio) => set({ radio }),
   };
 });
+
+/**
+ * Toast hors composant, source unique (lot inf12, factorisation) :
+ * remplace les copies `useStore.getState().toast(...)` et le helper
+ * local de SettingsView. Même comportement, erreurs en FR comprises.
+ */
+export const toast = (text: string, kind?: 'info' | 'error'): void =>
+  useStore.getState().toast(text, kind);
 
 export function currentPattern(s: AppState) {
   return s.project.patterns.find((p) => p.id === s.patternId) ?? s.project.patterns[0];

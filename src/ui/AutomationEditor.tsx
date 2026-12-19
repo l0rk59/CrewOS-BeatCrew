@@ -7,7 +7,8 @@ import type { AutoParam, AutoPoint, Track } from '../core/types';
 import { AUTO_PARAMS, AUTO_PARAM_LIST, autoLabel, autoShape, laneOf, setLane, type AutoShape } from '../core/automation';
 import { currentPattern, useStore } from '../state/store';
 import { Icon } from './Icon';
-import { Tgl } from './Chip';
+import { Btn, Tgl } from './Chip';
+import { clamp } from '../core/util'; // clamp unique (lot inf12, factorisation bundle)
 
 const H = 96;
 const PAD = 5;
@@ -61,8 +62,8 @@ export function AutomationEditor({ track }: { track: Track }) {
   const pointAt = (e: ReactPointerEvent): AutoPoint => {
     const { x, y, w } = local(e);
     // a quarter of a step is the finest grid (a sixteenth split in four)
-    const step = Math.max(0, Math.min(L, Math.round(((x / w) * L) * 4) / 4));
-    const value = Math.max(0, Math.min(1, 1 - (y - PAD) / (H - 2 * PAD)));
+    const step = clamp(Math.round(((x / w) * L) * 4) / 4, 0, L);
+    const value = clamp(1 - (y - PAD) / (H - 2 * PAD));
     return { step, value: Math.round(value * 100) / 100 };
   };
   const nearest = (e: ReactPointerEvent) => {
@@ -96,7 +97,7 @@ export function AutomationEditor({ track }: { track: Track }) {
     const lo = chosen > 0 ? points[chosen - 1].step : 0;
     const hi = chosen + 1 < points.length ? points[chosen + 1].step : L;
     const p = points[chosen];
-    const moved = { step: Math.max(lo, Math.min(hi, p.step + dStep)), value: Math.round(Math.max(0, Math.min(1, p.value + dValue)) * 100) / 100 };
+    const moved = { step: clamp(p.step + dStep, lo, hi), value: Math.round(clamp(p.value + dValue) * 100) / 100 };
     write(points.map((x, k) => (k === chosen ? moved : x)), `auto:${track.id}:${param}`);
     setReadout(autoLabel(param, moved.value));
   };
@@ -138,7 +139,7 @@ export function AutomationEditor({ track }: { track: Track }) {
     // a point stays between its neighbours
     const lo = i > 0 ? points[i - 1].step : 0;
     const hi = i + 1 < points.length ? points[i + 1].step : L;
-    const moved = points.map((p, k) => (k === i ? { step: Math.max(lo, Math.min(hi, pt.step)), value: pt.value } : p));
+    const moved = points.map((p, k) => (k === i ? { step: clamp(pt.step, lo, hi), value: pt.value } : p));
     write(moved, `auto:${track.id}:${param}`);
     setReadout(autoLabel(param, pt.value));
   };
@@ -200,11 +201,11 @@ export function AutomationEditor({ track }: { track: Track }) {
       {chosen !== null && (
         <div className="row wrap" role="toolbar" aria-label="Point choisi">
           <span className="small">Point {chosen + 1} : <b>{autoLabel(param, points[chosen].value)}</b></span>
-          <button className="btn icon small" onClick={() => nudge(-1, 0)} aria-label="Plus tôt"><Icon name="chevronL" /></button>
-          <button className="btn icon small" onClick={() => nudge(1, 0)} aria-label="Plus tard"><Icon name="chevronR" /></button>
-          <button className="btn icon small" onClick={() => nudge(0, 0.05)} aria-label="Plus haut">▲</button>
-          <button className="btn icon small" onClick={() => nudge(0, -0.05)} aria-label="Plus bas">▼</button>
-          <button className="btn small danger" onClick={removeChosen}><Icon name="trash" /> Enlever</button>
+          <Btn cls="icon small" onClick={() => nudge(-1, 0)} aria-label="Plus tôt"><Icon name="chevronL" /></Btn>
+          <Btn cls="icon small" onClick={() => nudge(1, 0)} aria-label="Plus tard"><Icon name="chevronR" /></Btn>
+          <Btn cls="icon small" onClick={() => nudge(0, 0.05)} aria-label="Plus haut">▲</Btn>
+          <Btn cls="icon small" onClick={() => nudge(0, -0.05)} aria-label="Plus bas">▼</Btn>
+          <Btn cls="small danger" onClick={removeChosen}><Icon name="trash" /> Enlever</Btn>
         </div>
       )}
       <p className="tiny muted">
