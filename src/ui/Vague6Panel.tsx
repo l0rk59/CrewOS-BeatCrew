@@ -2,7 +2,7 @@
 // master et routage mix. Automatique par défaut (presets, comping auto,
 // groupes auto), tout reste touchable au bouton/clavier — aucun drag requis.
 import { useEffect, useRef, useState } from 'react';
-import { frNum } from '../core/util';
+import { clamp, errorFr, frNum } from '../core/util';
 import type {
   AudioData, AudioTrackSettings, AutoParam, MixBus, Project, Track, VoicePresetId,
 } from '../core/types';
@@ -26,7 +26,7 @@ import { useStore } from '../state/store';
 import { pickFile, saveFile } from '../platform';
 import { encodeWav } from '../audio/dsp/wav';
 import { Icon } from './Icon';
-import { Chip, Slider as Range, pctLabel as pct, signedDbLabel } from './Chip';
+import { Btn, Chip, Slider as Range, pctLabel as pct, signedDbLabel } from './Chip';
 import { barsLabel } from './format';
 
 const stepSecOf = (bpm: number) => 60 / Math.max(20, bpm) / 4;
@@ -112,7 +112,7 @@ export function AudioVoicePanel() {
           ? `traitée auto (${report.steps.join(' · ')})${report.warnings.length ? ` — ${report.warnings.join(' ; ')}` : ''}`
           : 'aucun traitement applicable';
       } catch (e) {
-        processNote = `traitement auto impossible (${(e as Error).message}) : prise brute posée`;
+        processNote = `traitement auto impossible (${errorFr(e)}) : prise brute posée`;
       }
     }
     const rawMeta = samples.add(audio, { name, source, bpm: clipBpm });
@@ -160,7 +160,7 @@ export function AudioVoicePanel() {
       addAudioAsTake(audio, file.name.replace(/\.[^.]+$/, '').slice(0, 80) || 'Clip', 'import',
         settings.punch.enabled ? win.recordFromStep : 0);
     } catch (e) {
-      setMessage((e as Error).message);
+      setMessage(errorFr(e));
     } finally { setBusy(''); }
   };
 
@@ -189,7 +189,7 @@ export function AudioVoicePanel() {
         `Prise ${new Date().toLocaleTimeString('fr-FR', { hour: '2-digit', minute: '2-digit' })}`,
         'mic', meta.fromStep);
     } catch (e) {
-      setMessage((e as Error).message);
+      setMessage(errorFr(e));
     } finally { setBusy(''); }
   };
 
@@ -232,7 +232,7 @@ export function AudioVoicePanel() {
         : `Enregistrement après décompte ${settings.countInBars} mesure(s) — touche Stop quand tu as fini.`);
     } catch (e) {
       recorder.cancel();
-      setMessage((e as Error).message);
+      setMessage(errorFr(e));
     } finally { setBusy(''); }
   };
 
@@ -258,7 +258,7 @@ export function AudioVoicePanel() {
       setMessage('Monitoring direct actif : casque recommandé, sinon larsen.');
     } catch (e) {
       editSettings(track.id, 'monitor', (s) => ({ ...s, monitor: false }));
-      setMessage(`Monitoring impossible : ${(e as Error).message}`);
+      setMessage(`Monitoring impossible : ${errorFr(e)}`);
     }
   };
 
@@ -286,7 +286,7 @@ export function AudioVoicePanel() {
         ? `Voix retraitée depuis la prise brute (${report.steps.join(' · ')}). F0 médiane ${report.medianF0 ? `${Math.round(report.medianF0)} Hz` : 'non voisée'}, crête ${frNum(report.peakBeforeDb, 1)} → ${frNum(report.peakAfterDb, 1)} dB.${report.warnings.length ? ` ${report.warnings.join(' ; ')}.` : ''} Original conservé dans la prise.`
         : 'Preset brute : aucun traitement appliqué, clip inchangé en substance.');
     } catch (e) {
-      setMessage((e as Error).message);
+      setMessage(errorFr(e));
     } finally { setBusy(''); }
   };
 
@@ -300,7 +300,7 @@ export function AudioVoicePanel() {
         encodeWav(entry.data, 24), 'audio/wav');
       setMessage(where ? `Voix exportée en WAV 24 bits (${where}). Le morceau complet et les stems restent dans Projet.` : 'Export annulé.');
     } catch (e) {
-      setMessage((e as Error).message);
+      setMessage(errorFr(e));
     }
   };
 
@@ -347,7 +347,7 @@ export function AudioVoicePanel() {
       useStore.getState().selectPattern(pattern.id);
       setMessage(`${msg} Nouvelle piste mélodie éditable dans le piano-roll.`);
     } catch (e) {
-      setMessage((e as Error).message);
+      setMessage(errorFr(e));
     } finally { setBusy(''); }
   };
 
@@ -355,8 +355,8 @@ export function AudioVoicePanel() {
     <section className="card col sb-card" aria-label="Piste audio et voix">
       <div className="row wrap">
         <h2 className="h3 grow">Audio / voix</h2>
-        <button className="btn small" onClick={() => create('voice')}><Icon name="plus" /> Piste voix</button>
-        <button className="btn small" onClick={() => create('audio')}><Icon name="plus" /> Piste audio</button>
+        <Btn cls="small" onClick={() => create('voice')}><Icon name="plus" /> Piste voix</Btn>
+        <Btn cls="small" onClick={() => create('audio')}><Icon name="plus" /> Piste audio</Btn>
       </div>
       <p className="small muted">
         La voix est une piste audio : correction vers la gamme, harmonies et vocoder maison, sans atelier de paroles.
@@ -402,18 +402,18 @@ export function AudioVoicePanel() {
           </div>
           <div className="row wrap">
             {!recording ? (
-              <button className="btn accent" disabled={!!busy} onClick={() => void startRecording()}>
+              <Btn cls="accent" disabled={!!busy} onClick={() => void startRecording()}>
                 <Icon name="record" /> Enregistrer
-              </button>
+              </Btn>
             ) : (
-              <button className="btn danger" onClick={() => void stopRecording()}>
+              <Btn cls="danger" onClick={() => void stopRecording()}>
                 <Icon name="stop" /> Stop ({Math.round(level * 100)} %)
-              </button>
+              </Btn>
             )}
-            <button className="btn" disabled={!!busy} onClick={() => void importClip()}><Icon name="upload" /> Importer un clip</button>
-            <button className="btn" disabled={!!busy} onClick={processSelected}><Icon name="wand" /> Retraiter depuis la prise brute</button>
-            <button className="btn" disabled={!!busy} onClick={() => void exportVoiceWav()}><Icon name="download" /> Exporter la voix (WAV)</button>
-            <button className="btn" disabled={!!busy} onClick={toMidi}><Icon name="piano" /> Audio → MIDI</button>
+            <Btn disabled={!!busy} onClick={() => void importClip()}><Icon name="upload" /> Importer un clip</Btn>
+            <Btn disabled={!!busy} onClick={processSelected}><Icon name="wand" /> Retraiter depuis la prise brute</Btn>
+            <Btn disabled={!!busy} onClick={() => void exportVoiceWav()}><Icon name="download" /> Exporter la voix (WAV)</Btn>
+            <Btn disabled={!!busy} onClick={toMidi}><Icon name="piano" /> Audio → MIDI</Btn>
           </div>
           <div className="row wrap">
             <Chip on={settings.punch.enabled}
@@ -435,8 +435,8 @@ export function AudioVoicePanel() {
           {settings.align && (
             <div className="row wrap" role="status">
               <span className="small">{settings.align.reason} (confiance {Math.round(settings.align.confidence * 100)} %)</span>
-              <button className="btn small accent" onClick={applyAlign}>Appliquer</button>
-              <button className="btn small" onClick={() => editSettings(track.id, 'align', (s) => ({ ...s, align: undefined }))}>Non merci</button>
+              <Btn cls="small accent" onClick={applyAlign}>Appliquer</Btn>
+              <Btn cls="small" onClick={() => editSettings(track.id, 'align', (s) => ({ ...s, align: undefined }))}>Non merci</Btn>
             </div>
           )}
           <details>
@@ -479,16 +479,16 @@ export function AudioVoicePanel() {
                   onClick={() => editSettings(track.id, 'clipmute', (s) => ({ ...s, clips: s.clips.map((c) => c.id === clip.id ? { ...c, muted: !c.muted } : c) }))}>Muet</Chip>
               </div>
               <div className="row wrap">
-                <button className="btn small" aria-label="Reculer le clip d’une mesure" onClick={() => editSettings(track.id, 'clipmove', (s) => ({ ...s, clips: s.clips.map((c) => c.id === clip.id ? moveClip(c, -16) : c) }))}>−1 mes.</button>
-                <button className="btn small" aria-label="Avancer le clip d’une mesure" onClick={() => editSettings(track.id, 'clipmove', (s) => ({ ...s, clips: s.clips.map((c) => c.id === clip.id ? moveClip(c, 16) : c) }))}>+1 mes.</button>
-                <button className="btn small" onClick={() => editSettings(track.id, 'clipsplit', (s) => {
+                <Btn cls="small" aria-label="Reculer le clip d’une mesure" onClick={() => editSettings(track.id, 'clipmove', (s) => ({ ...s, clips: s.clips.map((c) => c.id === clip.id ? moveClip(c, -16) : c) }))}>−1 mes.</Btn>
+                <Btn cls="small" aria-label="Avancer le clip d’une mesure" onClick={() => editSettings(track.id, 'clipmove', (s) => ({ ...s, clips: s.clips.map((c) => c.id === clip.id ? moveClip(c, 16) : c) }))}>+1 mes.</Btn>
+                <Btn cls="small" onClick={() => editSettings(track.id, 'clipsplit', (s) => {
                   const parts = splitClip(clip, clip.startStep + clip.lenSteps / 2, 1, stepSec);
                   return parts ? { ...s, clips: s.clips.flatMap((c) => c.id === clip.id ? parts : [c]) } : s;
-                })}>Couper au milieu + crossfade</button>
-                <button className="btn small" onClick={() => editSettings(track.id, 'cliptrim', (s) => ({ ...s, clips: s.clips.map((c) => c.id === clip.id ? trimClip(c, 1, 0, stepSec) : c) }))}>Rogner début</button>
-                <button className="btn small" onClick={() => editSettings(track.id, 'cliptrim', (s) => ({ ...s, clips: s.clips.map((c) => c.id === clip.id ? trimClip(c, 0, -1, stepSec) : c) }))}>Rogner fin</button>
-                <button className="btn small" onClick={() => editSettings(track.id, 'clipdup', (s) => ({ ...s, clips: [...s.clips, makeClip(clip.sampleId, clip.startStep + clip.lenSteps, clip.lenSteps, { ...clip, id: uid('clip') })] }))}>Dupliquer</button>
-                <button className="btn small danger" onClick={() => editSettings(track.id, 'clipdel', (s) => ({ ...s, clips: s.clips.filter((c) => c.id !== clip.id) }))}>Jeter</button>
+                })}>Couper au milieu + crossfade</Btn>
+                <Btn cls="small" onClick={() => editSettings(track.id, 'cliptrim', (s) => ({ ...s, clips: s.clips.map((c) => c.id === clip.id ? trimClip(c, 1, 0, stepSec) : c) }))}>Rogner début</Btn>
+                <Btn cls="small" onClick={() => editSettings(track.id, 'cliptrim', (s) => ({ ...s, clips: s.clips.map((c) => c.id === clip.id ? trimClip(c, 0, -1, stepSec) : c) }))}>Rogner fin</Btn>
+                <Btn cls="small" onClick={() => editSettings(track.id, 'clipdup', (s) => ({ ...s, clips: [...s.clips, makeClip(clip.sampleId, clip.startStep + clip.lenSteps, clip.lenSteps, { ...clip, id: uid('clip') })] }))}>Dupliquer</Btn>
+                <Btn cls="small danger" onClick={() => editSettings(track.id, 'clipdel', (s) => ({ ...s, clips: s.clips.filter((c) => c.id !== clip.id) }))}>Jeter</Btn>
               </div>
               <Range label="Gain clip" value={clip.gainDb} min={-24} max={12} step={0.5} fmt={signedDbLabel}
                 onChange={(v) => editSettings(track.id, 'clipgain', (s) => ({ ...s, clips: s.clips.map((c) => c.id === clip.id ? { ...c, gainDb: v } : c) }))} />
@@ -501,27 +501,27 @@ export function AudioVoicePanel() {
           {settings.takes.map((take) => (
             <div key={take.id} className="row wrap">
               <span className="small grow">{take.name} · à {bars(take.startStep)} · note {Math.round((take.rating ?? 0) * 100)} %</span>
-              <button className="btn small" onClick={() => editSettings(track.id, 'comp', (s) => ({
+              <Btn cls="small" onClick={() => editSettings(track.id, 'comp', (s) => ({
                 ...s,
                 comp: [...s.comp.filter((r) => r.endStep <= take.startStep || r.startStep >= take.startStep + take.lenSteps),
                   { id: uid('comp'), startStep: take.startStep, endStep: take.startStep + take.lenSteps, takeId: take.id }],
-              }))}>Garder cette prise ici</button>
-              <button className="btn small danger" onClick={() => editSettings(track.id, 'takedel', (s) => ({
+              }))}>Garder cette prise ici</Btn>
+              <Btn cls="small danger" onClick={() => editSettings(track.id, 'takedel', (s) => ({
                 ...s, takes: s.takes.filter((t) => t.id !== take.id), comp: s.comp.filter((r) => r.takeId !== take.id),
-              }))}>Jeter</button>
+              }))}>Jeter</Btn>
             </div>
           ))}
           {settings.takes.length > 1 && (
             <div className="row wrap">
-              <button className="btn small accent" onClick={() => editSettings(track.id, 'autocomp', (s) =>
+              <Btn cls="small accent" onClick={() => editSettings(track.id, 'autocomp', (s) =>
                 autoComp(s, settings.punch.enabled ? settings.punch.startStep : 0,
                   settings.punch.enabled ? settings.punch.endStep : Math.max(64, songSteps(project))))}>
                 Comping auto (meilleure prise)
-              </button>
+              </Btn>
               {settings.comp.length > 0 && (
-                <button className="btn small" onClick={() => editSettings(track.id, 'compclear', (s) => ({ ...s, comp: [] }))}>
+                <Btn cls="small" onClick={() => editSettings(track.id, 'compclear', (s) => ({ ...s, comp: [] }))}>
                   Effacer le comping
-                </button>
+                </Btn>
               )}
             </div>
           )}
@@ -587,18 +587,18 @@ export function SongMapsPanel() {
           <label className="small">mes. →
             <input className="input" type="number" min={20} max={400} step={1} style={{ width: 72 }} value={point.bpm}
               aria-label="BPM du point tempo"
-              onChange={(e) => writeTempo(tempoMap.map((x, k) => k === i ? { ...x, bpm: Math.max(20, Math.min(400, +e.target.value || 120)) } : x))} />
+              onChange={(e) => writeTempo(tempoMap.map((x, k) => k === i ? { ...x, bpm: clamp(+e.target.value || 120, 20, 400) } : x))} />
           </label>
           <span className="small">BPM</span>
-          <button className="btn small danger" onClick={() => writeTempo(tempoMap.filter((_, k) => k !== i))}>Enlever</button>
+          <Btn cls="small danger" onClick={() => writeTempo(tempoMap.filter((_, k) => k !== i))}>Enlever</Btn>
         </div>
       ))}
       <div className="row wrap">
-        <button className="btn small" onClick={() => writeTempo([...tempoMap,
+        <Btn cls="small" onClick={() => writeTempo([...tempoMap,
           { step: tempoMap.length ? Math.min(total, (tempoMap[tempoMap.length - 1]!.step + 64)) : 0, bpm: project.bpm }])}>
           <Icon name="plus" /> Point tempo
-        </button>
-        {tempoMap.length > 0 && <button className="btn small" onClick={() => writeTempo([])}>Tempo constant</button>}
+        </Btn>
+        {tempoMap.length > 0 && <Btn cls="small" onClick={() => writeTempo([])}>Tempo constant</Btn>}
       </div>
       <h3 className="h3">Carte signature</h3>
       {timeSigMap.length === 0 && <p className="small muted">4/4 partout (16 pas par mesure).</p>}
@@ -620,15 +620,15 @@ export function SongMapsPanel() {
             <option value={28}>7/8 (28 pas)</option>
             <option value={32}>8/4 (32 pas)</option>
           </select>
-          <button className="btn small danger" onClick={() => writeSig(timeSigMap.filter((_, k) => k !== i))}>Enlever</button>
+          <Btn cls="small danger" onClick={() => writeSig(timeSigMap.filter((_, k) => k !== i))}>Enlever</Btn>
         </div>
       ))}
       <div className="row wrap">
-        <button className="btn small" onClick={() => writeSig([...timeSigMap,
+        <Btn cls="small" onClick={() => writeSig([...timeSigMap,
           { step: timeSigMap.length ? Math.min(total, timeSigMap[timeSigMap.length - 1]!.step + 64) : 0, stepsPerBar: 16 }])}>
           <Icon name="plus" /> Point signature
-        </button>
-        {timeSigMap.length > 0 && <button className="btn small" onClick={() => writeSig([])}>4/4 partout</button>}
+        </Btn>
+        {timeSigMap.length > 0 && <Btn cls="small" onClick={() => writeSig([])}>4/4 partout</Btn>}
       </div>
       <h3 className="h3">Automation master</h3>
       <div className="row wrap" role="group" aria-label="Paramètre master automatisé">
@@ -655,14 +655,14 @@ export function SongMapsPanel() {
           <Range label={AUTO_PARAMS[param].label} value={point.value} min={0} max={1}
             fmt={pct}
             onChange={(v) => writeLane(points.map((x, k) => k === i ? { ...x, value: v } : x))} />
-          <button className="btn small danger" onClick={() => writeLane(points.filter((_, k) => k !== i))}>Enlever</button>
+          <Btn cls="small danger" onClick={() => writeLane(points.filter((_, k) => k !== i))}>Enlever</Btn>
         </div>
       ))}
       <div className="row wrap">
-        <button className="btn small" onClick={() => writeLane([...points,
+        <Btn cls="small" onClick={() => writeLane([...points,
           { step: points.length ? Math.min(total, points[points.length - 1]!.step + 64) : 0, value: AUTO_PARAMS[param].neutral }])}>
           <Icon name="plus" /> Point
-        </button>
+        </Btn>
         <span className="small muted">Points éditables au clavier/boutons, formes prêtes en un toucher.</span>
       </div>
     </section>
@@ -740,7 +740,7 @@ export function RoutingPanel() {
         setMessage(`« ${track.name} » gelée : le rendu figé joue à la place, dégel possible sans perte.`);
       }
     } catch (e) {
-      setMessage((e as Error).message);
+      setMessage(errorFr(e));
     } finally { setBusy(''); }
   };
 
@@ -749,10 +749,10 @@ export function RoutingPanel() {
       <div className="row wrap">
         <h2 className="h3 grow">Routage : groupes, aux, envois, sidechain</h2>
         {buses.length === 0 && (
-          <button className="btn small accent" onClick={createDefaults}><Icon name="wand" /> Groupes auto</button>
+          <Btn cls="small accent" onClick={createDefaults}><Icon name="wand" /> Groupes auto</Btn>
         )}
-        <button className="btn small" onClick={() => addBus('group')}><Icon name="plus" /> Groupe</button>
-        <button className="btn small" onClick={() => addBus('aux')}><Icon name="plus" /> Aux</button>
+        <Btn cls="small" onClick={() => addBus('group')}><Icon name="plus" /> Groupe</Btn>
+        <Btn cls="small" onClick={() => addBus('aux')}><Icon name="plus" /> Aux</Btn>
       </div>
       <p className="small muted">
         Sorties vers groupe ou master, envois multiples pré/post-fader, sidechain depuis la piste
@@ -781,7 +781,7 @@ export function RoutingPanel() {
               onClick={() => editBus(bus.id, 'mute', (b) => { b.mixer.mute = !b.mixer.mute; })}>Muet</Chip>
             <Chip on={bus.mixer.solo}
               onClick={() => editBus(bus.id, 'solo', (b) => { b.mixer.solo = !b.mixer.solo; })}>Solo</Chip>
-            <button className="btn small danger" onClick={() => deleteBus(bus.id)}>Supprimer</button>
+            <Btn cls="small danger" onClick={() => deleteBus(bus.id)}>Supprimer</Btn>
           </div>
           <Range label={`Volume ${bus.name}`} value={bus.mixer.volume} min={-40} max={6} step={0.5}
             fmt={signedDbLabel}
@@ -812,9 +812,9 @@ export function RoutingPanel() {
                 ))}
               </select>
             </label>
-            <button className="btn small" disabled={!!busy} onClick={() => void freeze()}>
+            <Btn cls="small" disabled={!!busy} onClick={() => void freeze()}>
               {track.frozen ? 'Dégeler la piste' : 'Geler / bounce la piste'}
-            </button>
+            </Btn>
           </div>
           {track.routing?.sidechainSourceId && (
             <Range label="Profondeur sidechain" value={track.routing.sidechainAmount ?? 0.5} min={0} max={1}

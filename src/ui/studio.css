@@ -174,7 +174,11 @@
 .sec .fill { position: absolute; left: 0; bottom: 0; height: 3px; background: var(--accent-2); border-radius: 2px; }
 
 
-.busy { position: fixed; top: calc(var(--top-h) + 10px); left: 50%; transform: translateX(-50%); max-width: calc(100vw - 24px); box-sizing: border-box; flex-wrap: wrap; justify-content: center; text-align: center; background: var(--panel3); border: 1px solid var(--accent); border-radius: 999px; padding: 6px 8px 6px 14px; display: flex; align-items: center; gap: 10px; z-index: 40; font-size: 0.85rem; box-shadow: 0 6px 24px rgba(0, 0, 0, 0.5); }
+/* Lot inf12 : la pilule ne capte plus les clics du contenu dessous
+   (elle recouvre le haut de l'écran pendant une génération) ; seul
+   le bouton Arrêter reste cliquable. */
+.busy { pointer-events: none; position: fixed; top: calc(var(--top-h) + 10px); left: 50%; transform: translateX(-50%); max-width: calc(100vw - 24px); box-sizing: border-box; flex-wrap: wrap; justify-content: center; text-align: center; background: var(--panel3); border: 1px solid var(--accent); border-radius: 999px; padding: 6px 8px 6px 14px; display: flex; align-items: center; gap: 10px; z-index: 40; font-size: 0.85rem; box-shadow: 0 6px 24px rgba(0, 0, 0, 0.5); }
+.busy button { pointer-events: auto; }
 .spinner { width: 16px; height: 16px; border-radius: 50%; border: 2px solid var(--line); border-top-color: var(--accent-2); animation: spin 0.8s linear infinite; }
 @keyframes spin { to { transform: rotate(360deg); } }
 .kv { display: grid; grid-template-columns: auto 1fr; gap: 4px 12px; font-size: 0.86rem; }

@@ -4,6 +4,7 @@
 // dépendance au DOM. Barrel : ./a11y (tests).
 
 import type { Note } from '../core/types';
+import { clamp } from '../core/util'; // clamp unique (lot inf12, factorisation bundle)
 
 // ------------------------------------------------------------- piano roll
 //
@@ -33,8 +34,8 @@ export interface RollBounds {
 /** Ramène le curseur dans la grille, aligné sur le pas de grille. */
 export function clampRollCursor(cursor: RollCursor, bounds: RollBounds): RollCursor {
   const maxStep = Math.max(0, bounds.length - bounds.snap);
-  const step = Math.min(maxStep, Math.max(0, Math.round(cursor.step / bounds.snap) * bounds.snap));
-  const pitch = Math.min(bounds.high, Math.max(bounds.low, Math.round(cursor.pitch)));
+  const step = clamp(Math.round(cursor.step / bounds.snap) * bounds.snap, 0, maxStep);
+  const pitch = clamp(Math.round(cursor.pitch), bounds.low, bounds.high);
   // éviter les -0 et les flottants de grille ternaire dans les comparaisons
   return { step: Math.round(step * 1000) / 1000, pitch };
 }
@@ -84,7 +85,7 @@ export function noteFromCursor(
   bounds: RollBounds,
   opts: { len: number; vel: number; slide?: boolean },
 ): Note {
-  const len = Math.max(bounds.snap, Math.min(opts.len, bounds.length - cursor.step));
+  const len = clamp(bounds.length - cursor.step, bounds.snap, opts.len);
   return { step: cursor.step, len, pitch: cursor.pitch, vel: opts.vel, ...(opts.slide ? { slide: true } : {}) };
 }
 

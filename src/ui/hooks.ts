@@ -51,7 +51,10 @@ export function useSamples(): SampleMeta[] {
 
 /** The SoundFont banks imported on this device (re-renders when one is added or removed). */
 export function useBanks(): BankInfo[] {
-  return useSyncExternalStore((fn) => banks.subscribe(fn), () => banks.list());
+  // getServerSnapshot = même lecture (référence stable `infos`) :
+  // sans lui, tout rendu serveur/pré-rendu de PlayerB plantait
+  // (audit vécu inf13, harnais de rendu des surfaces).
+  return useSyncExternalStore((fn) => banks.subscribe(fn), () => banks.list(), () => banks.list());
 }
 
 export function fmtPos(step: number): string {
