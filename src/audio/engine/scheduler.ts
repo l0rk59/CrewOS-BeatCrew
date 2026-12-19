@@ -12,7 +12,7 @@ import { sliceEnd } from '../dsp/edit';
 import { drumVariant, hitVariant } from '../dsp/drums';
 import { dbToGain } from '../../core/theory';
 import {
-  modelVariants, RoundRobin, SUSTAINED_VARIANTS, hashKey, modelSeed, sustainedKind, sustainedLayer,
+  modelVariants, RoundRobin, SUSTAINED_VARIANTS, hashKey, modelBaseSeed, sustainedKind, sustainedLayer,
   type BufferCache,
 } from './buffers';
 import { modelVariantSeed } from '../dsp/instruments';
@@ -323,8 +323,9 @@ export class Scheduler {
       // round-robin audible : prise suivante à chaque répétition de
       // la même note sur la piste, graine dans la clé de cache
       const take = this.rr.next(`${trackKey}|${track.synth.model}|${root}|${layer}|${Math.round(e.pitch)}`, modelVariants(track.synth.model));
-      const seed = modelSeed(track.synth.model, root, layer, take);
-      const buf = this.cache.model(track.synth.model, root, layer, seed);
+      // base + index de prise : geste stratifié anti-paires-clones (inst10)
+      const buf = this.cache.model(track.synth.model, root, layer,
+        modelBaseSeed(track.synth.model, root, layer), take);
       return playModel(this.ctx, dest, track.synth, { when, end, pitch: tunedPitch, vel: e.vel, variant: noteVariant(trackKey, e.step, e.pitch), ...orn }, buf, root);
     }
     // cordes/vents soutenus : modèle physique pré-rendu bouclé

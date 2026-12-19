@@ -4,7 +4,7 @@
 import type { AudioData, Project, Track } from '../../core/types';
 import { collectAudioSegments, collectEvents, playLength, type PlayMode } from '../../core/timeline';
 import { stepToSeconds } from '../../core/tempo-map';
-import { BufferCache, fromAudioBuffer, warmInstruments } from './buffers';
+import { BufferCache, fromAudioBuffer, warmEvents, warmInstruments } from './buffers';
 import { MixGraph } from './graph';
 import { Scheduler } from './scheduler';
 import { banks } from '../banks';
@@ -23,13 +23,36 @@ export interface RenderOptions {
   tail?: number;
   /** master processing off (stems) */
   neutralMaster?: boolean;
-  /** schedule notes two bars at a time while rendering (default true; false = all at once) */
+  /**
+   * schedule notes two bars at a time while rendering (suspend/resume).
+   * Default: only in a browser-like environment (window present —
+   * Chromium/WebView/Electron renderer, where offline suspend is
+   * reliable). Outside a browser (Node harness), suspend/resume of
+   * node-web-audio-api panics intermittently in native code
+   * (GenericFailure, uncatchable, reproduced minimal 2026-12-19:
+   * 3 suspends on a 14 s render kill the process within a few
+   * tries, worse under CPU contention) — notes are scheduled all
+   * at once instead. Same notes at same times: identical audio,
+   * only node-creation timing differs.
+   */
   progressive?: boolean;
   /** read sample audio from this library instead of the live one (a staged generation) */
   samples?: SampleStore;
   /** limit the render to [fromStep, toStep) */
   fromStep?: number;
   toStep?: number;
+  /**
+   * Pré-rendu des instruments modélisés (inf14) : 'full' (défaut,
+   * export/lecture) rend tout le pool round-robin avant le rendu ;
+   * 'essential' (rendus de mesure de la génération) ne rend avant
+   * le rendu que les prises que les événements de la fenêtre
+   * demanderont réellement (warmEvents) : les variantes jamais
+   * atteintes ne sont pas payées pendant la génération, aucun
+   * buffer ne se crée pendant le rendu progressif, mêmes graines,
+   * audio identique (le moteur live complète le pool en tranches
+   * budgétées à la lecture).
+   */
+  warm?: 'full' | 'essential';
   /**
    * Avertissement de rendu à montrer à l'utilisateur (export sans inserts
    * worklet…). Sans callback, l'avertissement part en console.warn :
@@ -47,7 +70,58 @@ export function canRender(): boolean {
   return typeof OfflineAudioContext !== 'undefined';
 }
 
+/** Le suspend offline est-il fiable dans cet environnement ? Exporté (tests). */
+export function progressiveByDefault(): boolean {
+  return typeof window !== 'undefined';
+}
+
 export async function renderProject(project: Project, opts: RenderOptions): Promise<AudioData> {
+  try {
+    return await renderAttempt(project, opts, opts.progressive ?? progressiveByDefault());
+  } catch (e) {
+    // Un échec du rendu progressif (suspend/resume) ne doit pas
+    // tuer la production : une relance en scheduling complet.
+    // Le panic natif Node n'est pas rattrapable (processus tué),
+    // d'où le défaut non-progressif hors navigateur ci-dessus ;
+    // ce retry couvre les rejets propres (Chromium).
+    if ((opts.progressive ?? progressiveByDefault()) === false) throw e;
+    return renderAttempt(project, opts, false);
+  }
+}
+
+/**
+ * Plan de rendu segmenté (v18) : sans suspend fiable (Node), un
+ * morceau complet schedulé d'un coup rend en temps quadratique
+ * (variante jerseyclub : >25 min en Node contre ~5 min progressif
+ * contendu) et ~1 Go de RSS. On rend par segments de 128 pas avec
+ * 64 pas de pré-roll jetés : le graphe de chaque segment reste
+ * borné, l'état compresseur/limiteur/reverb est stabilisé par le
+ * pré-roll avant la jonction, automation/sections/clips sont déjà
+ * fenêtrés par le scheduler. Résidus assumés aux jonctions :
+ * queues de reverb antérieures au pré-roll (décroissantes),
+ * phase des LFO chorus/side, bruit vinyle — niveau faible,
+ * seulement hors navigateur ou en relance après échec progressif.
+ * Exporté (tests).
+ */
+export function segmentPlan(
+  from: number, to: number,
+): Array<{ fromStep: number; toStep: number; keepFromStep: number }> {
+  const CHUNK = 128;
+  const PREROLL = 64;
+  const out: Array<{ fromStep: number; toStep: number; keepFromStep: number }> = [];
+  for (let c = from; c < to; c += CHUNK) {
+    out.push({
+      fromStep: Math.max(from, c - PREROLL),
+      toStep: Math.min(to, c + CHUNK),
+      keepFromStep: c,
+    });
+  }
+  return out;
+}
+
+async function renderAttempt(
+  project: Project, opts: RenderOptions, progressiveWanted: boolean,
+): Promise<AudioData> {
   const sr = opts.sampleRate ?? 44100;
   if (!Number.isFinite(sr) || sr < 8000 || sr > 192000) throw new Error(`Rendu impossible : fréquence ${sr} Hz invalide.`);
   if (!Number.isFinite(project.bpm) || project.bpm < 20 || project.bpm > 400) throw new Error('Rendu impossible : tempo du projet invalide.');
@@ -66,6 +140,40 @@ export async function renderProject(project: Project, opts: RenderOptions): Prom
   if (!Number.isFinite(seconds) || seconds > 1800) {
     throw new Error(`Rendu trop long (${Math.round(seconds / 60)} min, maximum 30 min) : raccourcis le morceau ou exporte par sections.`);
   }
+  if (!progressiveWanted && to - from > 256) {
+    const plan = segmentPlan(from, to);
+    const parts: AudioData[] = [];
+    for (let i = 0; i < plan.length; i++) {
+      const seg = plan[i];
+      const audio = await renderAttempt(project, {
+        ...opts,
+        fromStep: seg.fromStep,
+        toStep: seg.toStep,
+        tail: i === plan.length - 1 ? tail : 0,
+        progressive: false,
+      }, false);
+      if (i === 0) {
+        parts.push(audio);
+      } else {
+        // garder à partir du pas keepFromStep : son instant dans
+        // le segment = 0,005 + absSec(keep) - absSec(fromStep)
+        const trim = Math.round((0.005 + absSec(seg.keepFromStep) - absSec(seg.fromStep)) * sr);
+        parts.push({
+          sampleRate: audio.sampleRate,
+          channels: audio.channels.map((ch) => ch.slice(trim)),
+        });
+      }
+    }
+    const totalLen = parts.reduce((a, p) => a + p.channels[0].length, 0);
+    const channels = [new Float32Array(totalLen), new Float32Array(totalLen)];
+    let offset = 0;
+    for (const part of parts) {
+      channels[0].set(part.channels[0], offset);
+      channels[1].set(part.channels[1] ?? part.channels[0], offset);
+      offset += part.channels[0].length;
+    }
+    return { sampleRate: sr, channels };
+  }
   const length = Math.ceil(seconds * sr);
   const ctx = new OfflineAudioContext({ numberOfChannels: 2, length, sampleRate: sr });
   const graph = new MixGraph(ctx);
@@ -78,12 +186,6 @@ export async function renderProject(project: Project, opts: RenderOptions): Prom
     else console.warn(EXPORT_WITHOUT_WORKLET_INSERTS_WARNING);
   }
   graph.sync(project, { immediate: true, audible: opts.tracks, neutralMaster: opts.neutralMaster, onlyAudible: true });
-  // modelled instruments: every note rendered before the clock starts; bank samples decoded
-  warmInstruments(project);
-  await banks.warm(project);
-  const scheduler = new Scheduler(ctx, graph, new BufferCache(ctx, opts.samples));
-  const start = 0.005;
-  const toTime = (s: number) => start + (absSec(s) - absSec(from));
   const events = collectEvents(project, {
     mode: opts.mode,
     patternId: opts.patternId,
@@ -91,6 +193,15 @@ export async function renderProject(project: Project, opts: RenderOptions): Prom
     to,
     tracks: opts.tracks,
   });
+  // modelled instruments: every note rendered before the clock starts
+  // (essential = prises réellement demandées par la fenêtre) ;
+  // bank samples decoded
+  if (opts.warm === 'essential') warmEvents(project, events);
+  else warmInstruments(project);
+  await banks.warm(project);
+  const scheduler = new Scheduler(ctx, graph, new BufferCache(ctx, opts.samples));
+  const start = 0.005;
+  const toTime = (s: number) => start + (absSec(s) - absSec(from));
   // Notes are scheduled two bars at a time while the render runs: a graph
   // holding every note of a song at once makes the render quadratic.
   const CHUNK = 32;
@@ -101,7 +212,7 @@ export async function renderProject(project: Project, opts: RenderOptions): Prom
     while (next < events.length && events[next].step < limit) batch.push(events[next++]);
     if (batch.length) scheduler.schedule(project, batch, toTime);
   };
-  const progressive = opts.progressive !== false && typeof ctx.suspend === 'function' && to - from > CHUNK * 2;
+  const progressive = progressiveWanted && typeof ctx.suspend === 'function' && to - from > CHUNK * 2;
   if (progressive) {
     scheduleUntil(from + CHUNK);
     for (let b = from + CHUNK; b < to; b += CHUNK) {
