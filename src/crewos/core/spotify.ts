@@ -1,6 +1,7 @@
 import { sanitizeImportedText } from '../../unified/trustGuards';
 import { readBoundedBody } from '../../integration/ai-gateway';
 import { bytesToBase64Url } from '../../core/base64';
+import { clamp } from '../../core/util'; // clamp unique (lot inf12)
 /**
  * Scopes minimaux : seuls les endpoints réellement appelés
  * (/me/top/tracks, /me/player/recently-played). Pas de bibliothèque, pas
@@ -229,7 +230,7 @@ async function spotifyJson(
   url: string, init: RequestInit, fetchImpl: typeof fetch, timeoutMs = 15000,
 ): Promise<{ status: number; headers: Headers; data: Record<string, unknown> }> {
   const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), Math.max(1000, Math.min(60000, timeoutMs)));
+  const timer = setTimeout(() => controller.abort(), clamp(timeoutMs, 1000, 60000));
   try {
     const res = await fetchImpl(url, { ...init, redirect: 'manual', signal: controller.signal });
     if (res.status >= 300 && res.status < 400) {
@@ -272,7 +273,7 @@ function parseSpotifyToken(data: Record<string, unknown>): SpotifyTokenResponse 
     access_token: token.access_token,
     token_type: token.token_type,
     expires_in: typeof token.expires_in === 'number' && Number.isFinite(token.expires_in)
-      ? Math.max(0, Math.min(86400, Math.floor(token.expires_in))) : 0,
+      ? clamp(Math.floor(token.expires_in), 0, 86400) : 0,
     scope: typeof token.scope === 'string' ? token.scope.slice(0, 512) : undefined,
     // Refresh token : uniquement vers le coffre système de l'appelant.
     refresh_token: typeof token.refresh_token === 'string'

@@ -12,7 +12,7 @@ import type {
 } from './types';
 import { MODULE_COLLECTIONS, appIdForCollection } from './module-collections';
 import { APP_LABELS } from './types';
-import { foldText as fold, isRecord as isObj } from '../../core/util';
+import { clamp, foldText as fold, isRecord as isObj } from '../../core/util';
 
 let counter = 0;
 export function newId(prefix: string): string {
@@ -33,7 +33,7 @@ function demoPeaks(seed: number, n = 72): number[] {
   for (let i = 0; i < n; i++) {
     x = (x * 1103515245 + 12345) % 2147483648;
     const env = Math.exp(-i / (n * 0.55));
-    out.push(Math.min(1, Math.max(0.04, env * (0.35 + (x / 2147483648) * 0.75))));
+    out.push(clamp(env * (0.35 + (x / 2147483648) * 0.75), 0.04, 1));
   }
   return out;
 }

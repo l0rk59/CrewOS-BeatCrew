@@ -8,7 +8,7 @@
 // Aucune parole, aucun réseau, aucune mesure inventée.
 
 import { SCALES, isMinorScale, mod } from '../../core/theory';
-import { clamp01 } from '../../core/util';
+import { clamp, clamp01 } from '../../core/util';
 import { mulberry32 as seededRng } from '../../core/random';
 import type { KeySignature, Project } from '../../core/types';
 import type { MidiNote } from './phase';
@@ -134,8 +134,8 @@ export interface QuantizedTake {
 export function quantizeTake(
   hits: PadHit[], bpm: number, bars = 1, strength = 1,
 ): QuantizedTake {
-  const safeBpm = Math.max(40, Math.min(240, bpm || 120));
-  const safeBars = Math.max(1, Math.min(8, Math.round(bars)));
+  const safeBpm = clamp(bpm || 120, 40, 240);
+  const safeBars = clamp(Math.round(bars), 1, 8);
   const s = clamp01(strength);
   const stepMs = 60000 / safeBpm / 4;
   const totalSteps = safeBars * 16;
@@ -151,7 +151,7 @@ export function quantizeTake(
     const gridStep = Math.round(step) % totalSteps;
     const accent = gridStep % 4 === 0 ? 112 : gridStep % 2 === 0 ? 92 : 70;
     const velocity = hit.velocity !== undefined
-      ? Math.max(1, Math.min(127, Math.round(clamp01(hit.velocity) * 127)))
+      ? clamp(Math.round(clamp01(hit.velocity) * 127), 1, 127)
       : accent;
     const key = `${hit.pad}:${gridStep}`;
     const prev = byKey.get(key);
@@ -249,9 +249,9 @@ export function jamResponse(opts: {
   bars?: number;
   seed?: number;
 }): JamResponse {
-  const round = Math.max(1, Math.min(12, Math.round(opts.round ?? 1)));
-  const bars = Math.max(1, Math.min(4, Math.round(opts.bars ?? 2)));
-  const bpm = Math.max(40, Math.min(240, opts.bpm || 120));
+  const round = clamp(Math.round(opts.round ?? 1), 1, 12);
+  const bars = clamp(Math.round(opts.bars ?? 2), 1, 4);
+  const bpm = clamp(opts.bpm || 120, 40, 240);
   const rng = seededRng((opts.seed ?? 7) ^ (round * 0x9e37));
   const minor = isMinorScale(opts.key.scale);
   const degrees = minor ? [0, 8, 3, 10] : [0, 7, 9, 5];
@@ -288,8 +288,7 @@ export function jamResponse(opts: {
       const userBusy = !!opts.userSteps[s] || !!opts.userSteps[s + 1];
       const p = userBusy ? density * 0.25 : density;
       if (rng() >= p) continue;
-      degreeCursor = Math.max(0, Math.min(scalePcs.length * 2 - 1,
-        degreeCursor + Math.floor(rng() * 5) - 2));
+      degreeCursor = clamp(degreeCursor + Math.floor(rng() * 5) - 2, 0, scalePcs.length * 2 - 1);
       const pc = scalePcs[degreeCursor % scalePcs.length]!;
       const octave = 60 + Math.floor(degreeCursor / scalePcs.length) * 12;
       melody.push({
@@ -410,12 +409,12 @@ export function promoClipPlan(
   durationSec = 15,
 ): PromoClipPlan {
   const dims = FORMAT_DIMS[format];
-  const duration = Math.max(7, Math.min(30, Math.round(durationSec)));
+  const duration = clamp(Math.round(durationSec), 7, 30);
   const sections = sectionDensities(project);
   const hook = sections.length
     ? sections.reduce((best, s) => (s.density > best.density ? s : best), sections[0]!)
     : { name: 'Boucle', patternId: project.patterns[0]?.id ?? '', density: 0, bars: 4, notes: 0, energy01: 0, mutedCount: 0 };
-  const beatSec = 60 / Math.max(40, Math.min(240, project.bpm || 120));
+  const beatSec = 60 / clamp(project.bpm || 120, 40, 240);
   const beatTimesSec: number[] = [];
   for (let t = 0; t < duration; t += beatSec) beatTimesSec.push(Math.round(t * 1000) / 1000);
   const totalBars = Math.max(1, sections.reduce((n, s) => n + s.bars, 0));

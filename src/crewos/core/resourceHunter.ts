@@ -12,6 +12,7 @@
  * un 429 se traduit par « réessaie plus tard », pas par un retry.
  */
 import { licenceAllowed, quarantineCheck } from './spotify';
+import { clamp } from '../../core/util'; // clamp unique (lot inf12)
 
 export interface HuntedResource {
   /** id stable source:item */
@@ -207,7 +208,7 @@ export async function searchFreeResources(
   const q = query.trim().slice(0, 120);
   if (!q) throw new ResourceHuntError('empty-query', 'Recherche vide : décris le son cherché (ex. « drum loop », « piano »).');
   const fetchFn = opts.fetchFn ?? ((input, init) => fetch(input, init));
-  const limit = Math.max(1, Math.min(24, opts.limit ?? 12));
+  const limit = clamp(opts.limit ?? 12, 1, 24);
   const timeoutMs = opts.timeoutMs ?? 15000;
   const openverseUrl = 'https://api.openverse.org/v1/audio/?'
     + new URLSearchParams({
