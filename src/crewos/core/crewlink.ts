@@ -19,7 +19,7 @@ import type {
   AgentTask, EntityRef, Idea, ModuleCollection, ModuleRecord, Note, Release, Sample, WorkspaceState,
 } from './types';
 import { MODULE_COLLECTIONS, moduleByCollection } from './modules';
-import { isRecord as isObj } from '../../core/util';
+import { clamp, isRecord as isObj } from '../../core/util';
 
 export interface CrewLinkDoc {
   app: 'CrewOS' | 'BeatCrew';
@@ -659,7 +659,7 @@ export function parseBeatcrewZip(bytes: Uint8Array): BeatcrewResult {
   const num = (...keys: string[]): number | undefined => {
     for (const k of keys) {
       const v = project[k];
-      if (typeof v === 'number' && Number.isFinite(v)) return Math.max(20, Math.min(400, v));
+      if (typeof v === 'number' && Number.isFinite(v)) return clamp(v, 20, 400);
     }
     return undefined;
   };

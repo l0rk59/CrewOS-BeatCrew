@@ -7,7 +7,7 @@
  * score. Chaque valeur porte sa source (`sources`) pour l'affichage.
  */
 import type { WorldExternalEvidence } from './worldMusic';
-import { clamp01 } from '../../core/util';
+import { clamp, clamp01 } from '../../core/util';
 
 const finite = (v: unknown): v is number => typeof v === 'number' && Number.isFinite(v);
 
@@ -45,7 +45,7 @@ export function feedbackScoreFromTasteWeights(
 export function qcScoreFromScores(scores: Iterable<number>): number | undefined {
   const values = [...scores].filter((v) => finite(v));
   if (!values.length) return undefined;
-  return clamp01(values.reduce((a, v) => a + Math.min(100, Math.max(0, v)), 0) / values.length / 100);
+  return clamp01(values.reduce((a, v) => a + clamp(v, 0, 100), 0) / values.length / 100);
 }
 
 /**
