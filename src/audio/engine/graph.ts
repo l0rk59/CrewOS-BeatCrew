@@ -278,25 +278,39 @@ export function driveCurve(amount: number, ceiling = 1): Float32Array<ArrayBuffe
  * smooth bend that never goes past the ceiling.
  */
 function clipCurve(ceiling: number, kneeRatio = 0.8): Float32Array<ArrayBuffer> {
-  const n = 8192;
-  const c = new Float32Array(new ArrayBuffer(n * 4));
-  const knee = kneeRatio * ceiling;
-  for (let i = 0; i < n; i++) {
-    const x = ((i / (n - 1)) * 2 - 1) * 2;
-    const a = Math.abs(x);
-    let y = a;
-    if (a > knee) y = knee + (ceiling - knee) * Math.tanh((a - knee) / (ceiling - knee));
-    c[i] = Math.sign(x) * y;
+  // inf15 : même cache LRU que tape/drive/crush — avant, chaque
+  // graphe de mesure recalculait 3-5 courbes de 8192 tanh (clip,
+  // clip2, pré-clip) alors que l'argument d'assignCurve est évalué
+  // même quand la clé est déjà posée. Même tableau partagé, valeurs
+  // au bit près (le moteur copie la courbe à l'assignation).
+  const key = `clip|${ceiling.toFixed(6)}|${kneeRatio.toFixed(6)}`;
+  let c = curves.get(key);
+  if (!c) {
+    const n = 8192;
+    c = new Float32Array(new ArrayBuffer(n * 4));
+    const knee = kneeRatio * ceiling;
+    for (let i = 0; i < n; i++) {
+      const x = ((i / (n - 1)) * 2 - 1) * 2;
+      const a = Math.abs(x);
+      let y = a;
+      if (a > knee) y = knee + (ceiling - knee) * Math.tanh((a - knee) / (ceiling - knee));
+      c[i] = Math.sign(x) * y;
+    }
+    curves.set(key, c);
   }
   return c;
 }
 
 /** Courbe identité sur [-2, 2] (pré-clip désactivé, jamais de null). */
+let identityCurveCache: Float32Array<ArrayBuffer> | null = null;
 function identityCurve(): Float32Array<ArrayBuffer> {
-  const n = 8192;
-  const c = new Float32Array(new ArrayBuffer(n * 4));
-  for (let i = 0; i < n; i++) c[i] = ((i / (n - 1)) * 2 - 1) * 2;
-  return c;
+  if (!identityCurveCache) {
+    const n = 8192;
+    const c = new Float32Array(new ArrayBuffer(n * 4));
+    for (let i = 0; i < n; i++) c[i] = ((i / (n - 1)) * 2 - 1) * 2;
+    identityCurveCache = c;
+  }
+  return identityCurveCache;
 }
 
 /**
