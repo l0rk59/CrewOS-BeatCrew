@@ -1174,7 +1174,10 @@ export function spectralGuardrail(
         : opts.blueprint === 'maghreb-levant' ? 230
         : amapianoMud || afroMud ? 290
         : flamencoMud ? undefined
-        : opts.blueprint ? 210 : 290;
+        // v21 : boom bap centre 230 dès le pré-drive (boue mesurée
+        // 120-160 Hz dominante au morceau v20, voir
+        // postDriveMudTargets) au lieu de 290 générique.
+        : opts.blueprint ? 210 : genre.id === 'boombap' ? 230 : 290;
       if (mudFreq) master.eqLowMidFreq = mudFreq;
       moved = true;
       lines.push(`boue 120-500 Hz à ${(shares.lowMid * 100).toFixed(1)} % de l’énergie → eqLowMid master ${(master.eqLowMid ?? 0) >= 0 ? '+' : ''}${master.eqLowMid.toFixed(1)} dB${mudFreq ? ` à ${mudFreq} Hz (étage de boue mesuré de la famille)` : ''} (coupe bornée, le corps reste).`);
@@ -1422,12 +1425,113 @@ export function postDriveMudTargets(
   // morceau) sous le seuil générique 24 % — jamais corrigée. Cibles
   // douces par genre (le caractère chaud lofi / sample jersey reste :
   // cap et plancher bornés, visée au-dessus des autres familles club).
-  if (!blueprint && genreId === 'lofi') return { threshold: 0.185, aim: 0.165, freq: 290, cap: 1.4, floor: -2.5 };
+  // v22 (inf18) : lofi v21 boue morceau 15,8 % en recul, eqLowMid
+  // resté -0,2 (fenêtres sous le seuil 18,5 %, jamais coupée) —
+  // bandes fines WAV v21 : résidu 350-500 Hz (4,9 % du morceau,
+  // étage dominant de sa boue). Seuil/visée resserrés, centre
+  // 320 Hz, plancher -3 (caractère chaud gardé).
+  if (!blueprint && genreId === 'lofi') return { threshold: 0.17, aim: 0.15, freq: 320, cap: 1.6, floor: -3 };
   if (!blueprint && genreId === 'jerseyclub') return { threshold: 0.16, aim: 0.14, freq: 290, cap: 1.6, floor: -3 };
+  // v22 : ukg v21 boue 20,9 % en recul (+0,5 pt) sous le seuil
+  // générique 24 % — cible dédiée comme lofi/jerseyclub. Bandes
+  // fines WAV v21 : 260-500 Hz = 13,3 % du morceau (64 % de la
+  // boue) ; simulation -1 dB @300 Hz → boue 20,8 → 18,3 %.
+  if (!blueprint && genreId === 'ukg') return { threshold: 0.21, aim: 0.19, freq: 300, cap: 1.6, floor: -3.5 };
+  // v21 (inf17) : boom bap app graine 20261218 boue morceau
+  // 27,2 % (visée 21) eqLowMid au plancher -4 @290 — bandes fines
+  // du WAV v20 : 120-160 Hz = 13,3 % du morceau (47 % de la boue,
+  // fondamentales des accords du sample Cmaj7/Am7/Dm7 + harmonique
+  // 2 de la sub), 200-350 = 10,6 % : le peaking Q0,8 à 290 Hz
+  // manquait l'étage dominant. Centre 210 Hz, plancher -4,8,
+  // cap 2,4 (simulation EQ sur le WAV v20 : -5 @200 → boue
+  // 27,3 → 24,4 %, corps 25,0 → 22,9 ; -4 @230 → 26,5 %).
+  // v22 : boom bap v21 boue 25,0 % (visée 21) eqLowMid au nouveau
+  // plancher -4,8 @210 aussi — bandes fines WAV v21 : 120-160 Hz
+  // 10,1 % + 200-350 Hz 10,5 % du morceau. Simulation sur le WAV :
+  // -1 dB @210 → boue 25,2 → 22,8 %, -1,5 @180 → 21,9 %, présence
+  // 7,8 → 8,7 % (le caractère sample vit au-dessus, pas effacé
+  // comme l'it1 -5 @290 qui avait ramené la présence de 10,3 %).
+  // Plancher -5,4, cap 3,0 ; le canal sample suit (coupe-bas
+  // plafond 230 Hz et eqLow -1,5/passe en boombap, voir garde-fou).
+  // v25 : visée fenêtres 0,20 (avant 0,21) — biais fenêtres/
+  // morceau mesuré deux vagues de suite : boucle arrêtée à
+  // visée fenêtres, morceau livré boue 21,8 % (v24) puis
+  // 22,0 % (v25 premier essai, eqLowMid -5,2 pour plancher
+  // -5,4, leviers canal épuisés). La visée morceau reste 21 ;
+  // c'est l'estimateur fenêtres qu'on corrige, pas la cible.
+  // v26 (inf22) : boom bap v25 boue morceau 21,5 % (visée 21),
+  // eqLowMid au plancher -5,4 @210, canal épuisé (chops
+  // lowCut 230/eqLow -6, snare lowCut 140) — la boucle s'arrête
+  // au plancher, pas à la visée fenêtres 20 (fenêtres finales
+  // 21,5 %). Bandes fines WAV v25 : 120-160 5,9 + 200-350 10,8
+  // + 350-500 3,2 %. Simulation peaking Q0,8 sur le WAV :
+  // -0,6 dB @210 → boue 21,5 → 20,2 %, présence 7,0 → 7,2,
+  // médium 4,7 → 4,8 (caractère sample non effacé, sub
+  // +1,0 pt relatif dit). Plancher -6,0 : la coupe par passe
+  // reste dimensionnée par l'écart à la visée, le plancher ne
+  // fait que cesser de fermer la boucle avant elle.
+  if (!blueprint && genreId === 'boombap') return { threshold: 0.24, aim: 0.2, freq: 210, cap: 3.0, floor: -6.0 };
+  // v26 : amapiano GENRE libre sans blueprint (variante 6 app,
+  // amapiano 0,52 + ukg 0,48) tombait sur la cible générique
+  // visée fenêtres 21 % : boucle arrêtée à 21,0 % fenêtres,
+  // morceau boue 19,7 %, eqLowMid -1,0 seulement, jamais
+  // corrigée vers la famille (blueprint amapiano visée
+  // 13,5 %). Visée genre 17 % fenêtres (fusion ukg/handpan,
+  // médium morceau 15,5 % sain : pas la visée blueprint pur),
+  // biais fenêtres→morceau mesuré -1,3 pt sur cette graine.
+  // Simulation WAV v25 : -2 dB @290 → boue 19,7 → 15,7 %,
+  // corps 42,9 → 44,8 % (déménagement relatif dit, log drum
+  // intact), médium stable 15,6 %. Balance accords/contre
+  // amapiano étendue au genre (postDriveGuardrail).
+  if (!blueprint && genreId === 'amapiano') return { threshold: 0.19, aim: 0.17, freq: 290, cap: 2.2, floor: -4 };
   if (blueprint === 'inde') return { threshold: 0.2, aim: 0.17, freq: 270, cap: 2, floor: -5 };
-  if (blueprint === 'maghreb-levant') return { threshold: 0.2, aim: 0.17, freq: 230, cap: 2, floor: -5 };
+  // v21 : maqâm sombre boue 17,9 % (visée 17) eqLowMid -4,7 @230
+  // — bandes fines WAV v20 : le résidu vit en 260-500 Hz (11,6 %
+  // du morceau, 63 % de la boue ; 120-200 seulement 5,5 % après
+  // les coupes canal/percussions v20). Centre post-drive 260 Hz
+  // (simulation : boue 18,0 → 17,2 %, corps +1,1, médium -0,7 ;
+  // 290 Hz → 16,9 % mais médium -1,5). Le pré-drive garde 230 Hz
+  // (boue reps historique 120-200).
+  // Visée 0,165 : à 0,17, la condition muddy (> visée+1 pt)
+  // laissait passer 17,9 % morceau sans coupe (test v21).
+  // v22 : maqâm v21 boue 17,1 % (visée 17 quasi atteinte),
+  // eqLowMid -4,8 @260 — bandes fines : 260-350 Hz = 6,8 % du
+  // morceau, étage dominant restant. Centre 280 Hz, visée 16 %,
+  // plancher -5,4 (simulation -0,7 @290 → boue 17,2 → 15,8 %,
+  // médium 20,0 → 20,1 % : l'oud/qanun ne perdent rien).
+  // v27 (inf23) : maqâm v26 morceau complet boue 19,1 % pour
+  // fenêtres finales 15,1 % (biais fenêtres→morceau -4,0 pts,
+  // eqLowMid livré -0,7 seulement, boucle fermée par la porte
+  // visée+0,5, pas par le plancher -5,4). Visée fenêtres
+  // 16 -> 13,5 % : c'est l'estimateur qu'on corrige, la visée
+  // morceau reste ~17 %. Simulation peaking Q0,8 sur le WAV
+  // v26 : -0,9 dB @280 supplémentaire (coupe dimensionnée par
+  // l'écart 18,4 -> 13,5 à la 1re passe) -> boue morceau
+  // ~17,3 %, médium stable, sub/corps relatifs +~1 pt dits.
+  if (blueprint === 'maghreb-levant') return { threshold: 0.165, aim: 0.135, freq: 280, cap: 2.4, floor: -5.4 };
   if (blueprint === 'amapiano') return { threshold: 0.15, aim: 0.135, freq: 290, cap: 2.6, floor: -4 }; // v19 : boue v18 15,1 % arrêtée au-dessus de la visée 14, seuil/visée resserrés
-  if (blueprint === 'afrobeat') return { threshold: 0.22, aim: 0.19, freq: 290, cap: 2.2, floor: -4 }; // v19 : dnb app boue morceau 30,6 % (fenêtres frontière 21,3 : jamais coupée), visée/cap renforcés
+  // v22 : dnb afrobeat v21 boue 27,5 % en recul (+0,5 pt),
+  // eqLowMid au plancher -4 @290 — bandes fines WAV v21 :
+  // 260-350 Hz = 11,6 % du morceau. Simulation -1 dB @300 →
+  // boue 27,5 → 24,9 %, corps 45,1 → 46,3 % (déménagement
+  // relatif dit). Plancher -4,6, cap 2,6, visée 18,5 %.
+  // v26 : dnb/afrobeat v25 boue morceau 26,4 % (fenêtres
+  // 28,3), eqLowMid au plancher -4,6 @290 dès la 1re passe
+  // post-drive, corps morceau 46,7 %. Simulation WAV v25 :
+  // -1 dB @290 → boue 26,4 → 23,8 % mais corps 46,7 → 47,9
+  // (part relative) ; shelf master -1 @90 → corps 45,5 mais
+  // boue 28,0 : l'EQ master seul échange corps et boue, le
+  // corps se traite au canal (voir bodyHigh djembe-bass).
+  // Plancher -5,2 pour que la coupe boue suive le recul
+  // canal du corps au lieu de s'arrêter au plancher.
+  // v27 (inf23) : dnb/afrobeat v26 boue morceau 26,6 % (fenêtres
+  // 28,4), eqLowMid au plancher -5,2, corps 44,3 %. Bandes fines
+  // WAV v26 : 120-200 10,8 + 200-350 13,3 + 350-500 2,2 %.
+  // Simulation peaking Q0,8 : -0,8 dB @290 -> boue ~24,5 %,
+  // corps +0,8 pt relatif, présence +0,4. Plancher -6,0 (aligné
+  // boom bap) + leviers canal afrobeat renforcés (postDrive-
+  // Guardrail) plutôt qu'un scoop master seul plus profond.
+  if (blueprint === 'afrobeat') return { threshold: 0.22, aim: 0.185, freq: 290, cap: 2.6, floor: -6.0 };
   if (blueprint) return { threshold: 0.26, aim: 0.22, freq: 210, cap: 2, floor: -4 };
   // v18 : seuil 28 -> 24 %, visée 25 -> 21 %, cap 1,4 -> 1,8,
   // plancher -2,4 -> -3,0 — ukg app boue morceau 26,1 % sous
@@ -1469,7 +1573,30 @@ export function deliveryLufsAim(target: number): number {
   // la fourchette de caractère (1,2 LU) devenait la première
   // source d'écart entre appuis ; 0,8 LU garde lofi plus doux
   // que club sans loterie de niveau.
-  return Math.max(-12.4, Math.min(-11.6, target));
+  // v21 (inf17) : [-12,2 ; -11,8] — écart v20 mesuré 1,1 LU hors
+  // jerseyclub (1,2 avec) : ukg/jersey visée -11,6 livrés
+  // -11,2/-11,1, lofi visée -12,4 livré -12,3, dnb visée -12,0
+  // livré -12,1. La fourchette de caractère (0,8 LU) reste la
+  // première source d'écart ; 0,4 LU garde l'ordre lofi doux /
+  // club fort sans loterie de niveau entre appuis.
+  // v24 (inf20) : [-12,1 ; -11,8] — le trim post-limiteur v23
+  // atterrit désormais exact sur la visée (lofi v24 mesuré -12,2
+  // pour -12,2 visés, ukg/jersey -11,8 pour -11,8) : la
+  // fourchette de caractère de 0,4 LU devient elle-même l'écart
+  // livré entre appuis, au-dessus des 0,3 LU tenus en v23 par
+  // chance d'arrondi. 0,3 LU de fourchette = écart livré ≤0,3
+  // par construction, ordre lofi doux / club fort conservé.
+  // v25 (inf21) : [-12,03 ; -11,87] — l'écart v24 mesuré 0,2 LU
+  // tenait à l'arrondi, pas à la construction : fourchette 0,3
+  // + zone morte du trim morceau ±0,1 (lofi/reggaeton v24
+  // trimDb=0, livrés -12,0/-11,9 pour visées -12,1/-11,9)
+  // autorisaient 0,5 LU au pire cas. Fourchette 0,16 + zone
+  // morte resserrée à 0,02 (songTrimDb, trim linéaire sans
+  // re-rendu : la zone morte ne protégeait rien) = écart livré
+  // ≤0,20 LU par construction, hors cap TP/±1,5 dB du trim.
+  // L'ordre lofi doux / club fort survit, à 0,16 LU près —
+  // déjà inaudible à 0,3, dit franchement.
+  return Math.max(-12.03, Math.min(-11.87, target));
 }
 
 /**
@@ -1515,6 +1642,127 @@ export function nextDeliveryDrive(drive: number, deltaLufs: number, cap: number)
   return Math.round(bounded * 10) / 10;
 }
 
+/**
+ * Trim sur LUFS morceau complet mesuré (v22, inf18 ; v23 inf19 :
+ * post-limiteur). L'estimateur fenêtres garde un biais résiduel
+ * selon la graine (v21 : ukg visée fenêtres -12,2 livré -11,4
+ * morceau, jerseyclub -11,8 → -11,2, dnb -12,0 → -12,3) : une
+ * mesure du morceau entier à 44,1 kHz en fin de livraison
+ * (v23 : le 22,05 kHz sous-lisait ~0,5 LU, voir autoMaster)
+ * corrige le niveau livré, pas l'estimateur.
+ * v22 corrigeait le DRIVE (gain dans le limiteur) : ukg livré
+ * -11,5 pour -12,2 visés malgré le recul de drive — la
+ * saturation/limitation compense une part du recul, la pente
+ * LUFS/drive n'est pas 1 et varie selon la graine, un trim
+ * boucle ouverte ne peut pas atterrir juste. v23 corrige en
+ * trimDb POST-limiteur (MasterSettings.trimDb) : linéaire,
+ * 1 dB = 1 LU = 1 dBTP, punch/crest inchangés, caractère de
+ * limitation intact. Borné ±2,0 dB (v26, avant ±1,5),
+ * poussée plafonnée par la crête vraie du morceau rendu
+ * (v26 : mesurée sur le même rendu, plus l'estimation
+ * fenêtres — soleá v26 morceau -13,6 LUFS pour -12,03 visés,
+ * trim plafonné à +0,39 par le TP fenêtres estimé -1,59
+ * alors que le TP morceau réel valait -3,08 avant trim,
+ * livré -13,21 : écart 1,34 LU, la construction v25 ne
+ * tenait que hors cap TP estimé), jamais au-dessus de
+ * -1,2 dBTP, delta <0,02 LU (v25) : aucun mouvement.
+ * Retourne le trim. Exporté (tests).
+ */
+export function songTrimDb(
+  songLufs: number, aim: number, tpEst: number,
+): number {
+  const delta = aim - songLufs;
+  // v25 : zone morte 0,1 -> 0,02 (voir deliveryLufsAim) : le
+  // trim est linéaire et sans re-rendu, la zone morte large ne
+  // faisait que laisser ±0,1 LU de loterie entre appuis.
+  if (!Number.isFinite(delta) || Math.abs(delta) < 0.02) return 0;
+  let move = Math.max(-2.0, Math.min(2.0, delta));
+  if (move > 0) move = Math.min(move, Math.max(0, -1.2 - tpEst));
+  return Math.round(move * 100) / 100;
+}
+
+/**
+ * Estimation livraison après un trim de DRIVE seul (v24, inf20
+ * coût génération) : avant, chaque trim re-rendait toutes les
+ * fenêtres livraison à 22,05 kHz (5-8 rendus de 128 pas) pour ne
+ * relire que le LUFS — parts et TP étaient déjà repris tels quels.
+ * Compté sur les journaux v23 : jusqu'à 6 re-mesures par
+ * autoMaster (passes post-drive + trims finaux), ~22 % du travail
+ * de rendu d'une prise, pour un niveau que la vérification
+ * morceau complet + trim post-limiteur (v23) rend de toute façon
+ * exact au dixième. La pente LUFS/drive observée sur ces mêmes
+ * journaux vaut 0,5-1,0 (ukg/lofi/reggaeton/jerseyclub ~1,0,
+ * dnb 0,5-0,8 sous fort drive) : estimation à 0,85, erreur ≤0,1 LU
+ * sur les trims finaux (≤0,5 dB), absorbée par le trim morceau.
+ * Le TP suit le delta drive, borné par le plafond v25 (voir ci-dessous).
+ * La re-mesure après plafond adaptatif est CONSERVÉE : plafond +
+ * compensation drive y déplace le LUFS de façon non linéaire
+ * (dnb v23 : +1,3 LU pour +0,8 dB de drive). Exporté (tests).
+ */
+export function estimateAfterDriveTrim<T extends { lufs: number; tp: number }>(
+  reps: T, driveDelta: number, ceiling?: number,
+): T & { lufsEstimated: true } {
+  // v25 (inf21) : le TP ne suit plus le delta drive entier quand
+  // le limiteur cape déjà la crête échantillon au plafond
+  // (reps.tp au-dessus du plafond = inter-échantillon d'un signal
+  // plafonné). Cause du recul lofi v24 (TP -1,7 -> -2,1, LUFS
+  // +0,1) : plafond -3,1 -> -3,5 pendant que le drive montait
+  // -6,4 -> -6,1 — le TP estimé gonflé du delta entier faisait
+  // re-descendre le plafond adaptatif sur une crête que le
+  // limiteur tenait déjà. À plafond fixe, pousser le drive ne
+  // regonfle le TP que par la saturation HF : crédit 0,25 du
+  // delta au-delà du plafond, delta entier sous le plafond
+  // (marge réelle). Delta négatif inchangé (dnb v24 : aucun
+  // recul à risquer sur un comportement mesuré tenu).
+  let tpDelta = driveDelta;
+  if (driveDelta > 0 && ceiling !== undefined && Number.isFinite(ceiling)) {
+    const headroom = ceiling - reps.tp;
+    tpDelta = headroom <= 0
+      ? driveDelta * 0.25
+      : Math.min(driveDelta, headroom)
+        + Math.max(0, driveDelta - headroom) * 0.25;
+  }
+  return {
+    ...reps,
+    lufs: reps.lufs + driveDelta * 0.85,
+    tp: reps.tp + tpDelta,
+    lufsEstimated: true,
+  };
+}
+
+/**
+ * Porte des passes post-drive 3 et 4 (index 2 et 3, v23 inf19).
+ * Avant : 3e passe seulement si boue > visée+2 pts, 4e si
+ * > visée+3 — calibré quand la boue morceau valait 27-34 %.
+ * Boom bap v22 : boue morceau 22,4 % pour visée 21, eqLowMid
+ * arrêté à -4,9 (plancher -5,4 non atteint), eqLow chops -4,5
+ * (plancher -6) : les leviers n'étaient pas épuisés, la porte
+ * fermait la boucle sur un résidu connu. Porte resserrée à
+ * visée+1 pt (3e) et visée+0,5 pt (4e, = porte muddy du
+ * garde-fou) : la boucle reste bornée à 4 passes et ne continue
+ * que si la boue mesurée reste au-dessus de la visée. Présence
+ * sévère / image quasi mono gardent leur accès à la 3e passe.
+ * Exporté (tests).
+ */
+export function postDrivePassAllowed(
+  post: number, shares: BandShares, mudAim: number, fifthPass = false,
+): boolean {
+  if (post < 2) return true;
+  if (post === 2) {
+    return shares.lowMid > mudAim + 0.01
+      || shares.presence > 0.09 || shares.sideMid < 0.02;
+  }
+  if (post === 3) return shares.lowMid > mudAim + 0.005;
+  // v25 : 5e passe seulement en boue encore > visée+1 pt après
+  // 4 passes (boom bap v24 boue morceau 21,8 % pour visée 21,
+  // eqLowMid -5,1 pour plancher -5,4 et eqLow snare -1,2 :
+  // leviers non épuisés, boucle fermée par le compte de passes).
+  // Boom bap seul : en dnb v25 mesuré, la 5e passe a coûté
+  // corps 47,1 -> 45,6 % et +12 rendus pour boue 26,5 -> 26,4
+  // — recul corps sans gain boue, la passe y est refermée.
+  return fifthPass && shares.lowMid > mudAim + 0.01;
+}
+
 export function postDriveGuardrail(
   p: Project,
   genre: GenreProfile,
@@ -1525,12 +1773,20 @@ export function postDriveGuardrail(
   const r1 = (x: number) => Math.round(x * 10) / 10;
   const clamp = (x: number, lo: number, hi: number) => Math.max(lo, Math.min(hi, x));
   const drone = opts.blueprint === 'maghreb-levant' || opts.blueprint === 'inde';
-  const amapiano = opts.blueprint === 'amapiano';
+  // v26 : genre amapiano libre sans blueprint = même famille
+  // (balance accords/contre, plafond coupe-bas) — variante 6
+  // app boue morceau 19,7 % jamais corrigée en famille, voir
+  // postDriveMudTargets.
+  const amapiano = opts.blueprint === 'amapiano'
+    || (!opts.blueprint && genre.id === 'amapiano');
   const flamenco = opts.blueprint === 'flamenco-celtique-balkan';
+  const afrobeat = opts.blueprint === 'afrobeat';
   // v17 : la 2e passe continue tant que la boue reste au-dessus de
   // visée+1 pt (maqâm v16 arrêté à 19,0 % pour visée 17 car le
   // seuil d'entrée 20 % n'était plus franchi après la 1re coupe).
-  const muddy = !!t && shares.lowMid > Math.min(t.threshold, t.aim + 0.01);
+  // v22 : porte visée+0,5 pt (avant +1) — lofi v21 boue 15,8 %
+  // pour visée 15 % restait sous l'ancienne porte, jamais coupée.
+  const muddy = !!t && shares.lowMid > Math.min(t.threshold, t.aim + 0.005);
   const midCreux = muddy && shares.mid < 0.035;
   // Profil de livraison (audit vécu 5 appuis libre, voir
   // deliveryLufsAim) : la variance entre graines app venait de
@@ -1573,12 +1829,21 @@ export function postDriveGuardrail(
   // pas le fader/shelf.
   const subLow = (club || ['boombap', 'lofi'].includes(genre.id))
     && shares.sub < 0.16 && !flamenco && !drone;
-  const subLayerLever = subLow && shares.low >= 0.45;
+  // v21 : corps afrobeat >42 % aussi — sinon corps 42-45 % +
+  // sub <16 % relevait le fader basse (+1,5) contre le levier
+  // corps (-0,7), net +0,8 dans le corps dominant (test v21).
+  const subLayerLever = subLow
+    && (shares.low >= 0.45 || (opts.blueprint === 'afrobeat' && shares.low > 0.42));
   // v20 : corps afrobeat — dnb app (blueprint afrobeat) corps
   // morceau 46,1 % (stems : basse pick fondamentale 104-117 Hz
   // 76 % du corps, djembe-bass 19 %) sous l'ancien seuil 52 %
   // fenêtres, jamais reculé ; cible corps blueprint [14,32] %.
-  const bodyHigh = shares.low > (opts.blueprint === 'afrobeat' ? 0.44 : 0.52)
+  // v21 (inf17) : seuil afrobeat 0,44 -> 0,42 — dnb v20 corps
+  // fenêtres 48,6 % / morceau 49,1 % en hausse malgré le levier
+  // (basse pick fondamentale 90-120 Hz = 39,3 % du morceau en
+  // bandes fines, eqLow basse/kick déjà aux planchers -5/-6,
+  // subLayer au plafond 0,75) : le levier part plus tôt.
+  const bodyHigh = shares.low > (opts.blueprint === 'afrobeat' ? 0.42 : 0.52)
     && !flamenco && !amapiano;
   const widthLow = shares.sideMid < 0.035;
   const widthHigh = shares.sideMid > 0.11;
@@ -1594,7 +1859,11 @@ export function postDriveGuardrail(
     const cut = Math.min(t.cap, -shareDb(shares.lowMid, t.aim) * 0.9);
     if (cut > 0.15) {
       const before = master.eqLowMid ?? 0;
-      master.eqLowMid = r1(clamp(before - cut, t.floor, 1.2));
+      // v25 : jamais de remontée — si le pré-drive a déjà coupé
+      // sous le plancher post-drive (dnb eqLowMid -4,6 pour
+      // plancher générique -4), le clamp relevait la coupe au
+      // lieu de la tenir.
+      master.eqLowMid = Math.min(before, r1(clamp(before - cut, t.floor, 1.2)));
       master.eqLowMidFreq = t.freq;
       if (master.eqLowMid !== before) moved = true;
     }
@@ -1609,12 +1878,12 @@ export function postDriveGuardrail(
   if (presenceHigh) {
     const before = master.eqPresence ?? 0;
     // v18 : présence sévère (ukg app 12,7 % morceau) coupe 1,5 dB
-    master.eqPresence = r1(clamp(before - (presenceSevere ? 1.5 : 1), -4, 4));
+    master.eqPresence = Math.min(before, r1(clamp(before - (presenceSevere ? 1.5 : 1), -4, 4)));
     if (master.eqPresence !== before) moved = true;
   }
   if (airHigh) {
     const before = master.eqHigh;
-    master.eqHigh = r1(clamp(master.eqHigh - 1.2, -2, 5));
+    master.eqHigh = Math.min(before, r1(clamp(master.eqHigh - 1.2, -2, 5)));
     if (master.eqHigh !== before) moved = true;
   }
   if (airLow) {
@@ -1668,15 +1937,35 @@ export function postDriveGuardrail(
           // v20 stems : accords pluck reggaeton 86 % de boue solo
           // (25 % de la boue du mix), brass dnb 87 % — plafond
           // accords/pad/contre 220 -> 260, sample inchangé.
-          : ['sample', 'chops'].includes(track.role) && !opts.blueprint ? 200 : 260;
+          // v22 : boom bap sample/chops plafond 230 Hz (v21 :
+          // lowCut au plafond 200, eqLow -4,5, boue morceau
+          // 25,0 % portée par les fondamentales 120-160 Hz du
+          // sample) ; autres genres sans blueprint inchangés.
+          : ['sample', 'chops'].includes(track.role) && !opts.blueprint
+            ? (genre.id === 'boombap' ? 230 : 200) : 260;
         m.lowCut = Math.round(Math.min(capLow,
           Math.max(m.lowCut * 1.35, amapiano ? 200 : 180)));
       }
-      if (!locked?.has('eqLow')) m.eqLow = r1(clamp(m.eqLow - (['sample', 'chops'].includes(track.role) && !opts.blueprint ? 1 : 1), -6, 6)); // v19 : -1/passe sample (avant -0,5)
+      // v19 : -1/passe sample (avant -0,5) ; v22 : -1,5/passe en
+      // boom bap (eqLow sample -4,5 après 4 passes v21, plancher
+      // canal -6 jamais atteint, boue encore 25,0 %).
+      // v27 : afrobeat -1,5/passe (dnb v26 counter brass eqLow
+      // -4 après 4 passes, plancher canal -6 jamais atteint,
+      // boue morceau 26,6 % : même logique que sample boom bap).
+      if (!locked?.has('eqLow')) m.eqLow = r1(clamp(m.eqLow - (afrobeat || (['sample', 'chops'].includes(track.role) && genre.id === 'boombap') ? 1.5 : 1), -6, 6));
       if (!locked?.has('reverb')) m.reverb = Math.round(m.reverb * 0.88 * 1000) / 1000;
     }
     if (muddy && ['melody', 'arp'].includes(track.role) && !locked?.has('lowCut')) {
-      m.lowCut = Math.round(Math.min(200, m.lowCut * 1.25));
+      // v27 : plafond 260 en afrobeat (dnb v26 mélodie eguitar
+      // lowCut au plafond générique 200, eqLow 0, jamais touchée
+      // alors que chords/counter sont à 260 ; fondamentales
+      // guitare 120-200 = 10,8 % du morceau en bandes fines).
+      m.lowCut = Math.round(Math.min(afrobeat ? 260 : 200, m.lowCut * 1.25));
+      // v27 it.2 : eqLow mélodie/arpège -0,75/passe en afrobeat
+      // (1er essai v27 dnb : boue 26,6 -> 25,3 % seulement,
+      // eqLowMid au plancher -6,0, eqLow counter/perc au
+      // plancher canal -6, mélodie eguitar eqLow resté 0).
+      if (afrobeat && !locked?.has('eqLow')) m.eqLow = r1(clamp(m.eqLow - 0.75, -6, 6));
     }
     // v20 stems (projets v18b, fenêtre pleine, master neutre) : les
     // percussions et la snare portent une part majeure de la boue
@@ -1696,7 +1985,9 @@ export function postDriveGuardrail(
       if (!locked?.has('lowCut')) {
         m.lowCut = Math.round(Math.min(drone ? 300 : 260, Math.max(m.lowCut * 1.35, 180)));
       }
-      if (!locked?.has('eqLow')) m.eqLow = r1(clamp(m.eqLow - 1, -6, 6));
+      // v27 : -1,5/passe en afrobeat (djembe-tone/shekere dnb
+      // v26 eqLow -4 après 4 passes, plancher -6 non atteint).
+      if (!locked?.has('eqLow')) m.eqLow = r1(clamp(m.eqLow - (afrobeat ? 1.5 : 1), -6, 6));
     }
     if (muddy && ['snare', 'clap'].includes(track.role)) {
       // Adouci après itérations boom bap mesurées (boue morceau
@@ -1730,7 +2021,10 @@ export function postDriveGuardrail(
     // basse/kick intacts — même logique que le piano amapiano.
     if (muddy && opts.blueprint === 'afrobeat'
       && ['counter', 'perc'].includes(track.role) && !locked?.has('volume')) {
-      m.volume = r1(clamp(m.volume - 0.6, -40, 6));
+      // v27 : -1,0/passe (avant -0,6 ; it.1 -0,8 : boue dnb
+      // 26,6 -> 25,3 % seulement) — contre brass porteur
+      // mesuré aux stems, percussions djembe/shekere avec.
+      m.volume = r1(clamp(m.volume - 1.0, -40, 6));
     }
     // balance piano amapiano : accords/contre reculent, la mélodie
     // lead et le log drum (basse) ne bougent pas
@@ -1816,8 +2110,25 @@ export function postDriveGuardrail(
     if (bodyHigh && ['bass', 'kick'].includes(track.role)) {
       // v19 : pas d'eqLow basse quand la couche sub est le levier
       // (le shelf 110 Hz couperait la couche qu'on vient de poser)
-      if (!locked?.has('eqLow') && !(subLayerLever && track.role === 'bass')) m.eqLow = r1(clamp(m.eqLow - 1, -6, 6));
+      // v26 : exception corps sévère afrobeat (dnb v25 corps
+      // fenêtres 51-54 %, morceau 46,7 %, basse pick eqLow -5
+      // jamais coupée post-drive à cause de l'exemption, couche
+      // sub déjà au plafond 0,75) : le shelf canal 110 Hz vise
+      // la fondamentale 90-120 (33,7 % du morceau en bandes
+      // fines), la couche sinus 40-60 % y perd moins que le
+      // corps. Borné au plancher canal -6.
+      const severeBody = opts.blueprint === 'afrobeat' && shares.low > 0.48;
+      if (!locked?.has('eqLow') && (!(subLayerLever && track.role === 'bass') || severeBody)) m.eqLow = r1(clamp(m.eqLow - 1, -6, 6));
       if (!locked?.has('volume')) m.volume = r1(clamp(m.volume - 0.7, -40, 6));
+    }
+    // v26 : djembe-bass porteur de corps mesuré aux stems
+    // (19 % du corps solo dnb, basse pick 76 %) jamais touché
+    // par bodyHigh (basse/kick seuls) : recul borné en corps
+    // afrobeat, l'accent percussif reste (pas de coupe-bas).
+    if (bodyHigh && opts.blueprint === 'afrobeat' && track.role === 'perc'
+      && track.drum?.type === 'djembe-bass') {
+      if (!locked?.has('eqLow')) m.eqLow = r1(clamp(m.eqLow - 1, -6, 6));
+      if (!locked?.has('volume')) m.volume = r1(clamp(m.volume - 0.5, -40, 6));
     }
     if (widthLow) {
       const wTarget = WIDTH_TARGET[track.role];
@@ -1863,8 +2174,11 @@ export function postDriveGuardrail(
     return { ...track, mixer: m };
   });
   if (muddy && fx.fxMode !== 'manual') {
-    const revTarget = drone ? 420 : 320;
-    const delTarget = drone ? 440 : 340;
+    // v27 it.2 : retours afrobeat 460/480 (avant 320/340) —
+    // la queue de reverb des guitares/cuivres vit en 120-500,
+    // leviers canal/master déjà aux planchers sur dnb v27 it.1.
+    const revTarget = drone ? 420 : afrobeat ? 460 : 320;
+    const delTarget = drone ? 440 : afrobeat ? 480 : 340;
     if ((fx.reverbLowCut ?? 220) < revTarget || (fx.delayLowCut ?? 280) < delTarget) {
       fx.reverbLowCut = Math.max(fx.reverbLowCut ?? 220, revTarget);
       fx.delayLowCut = Math.max(fx.delayLowCut ?? 280, delTarget);
@@ -1948,7 +2262,13 @@ export function sectionWindows(
  * Même couverture de tous les arrangements, moins de rendus
  * (génération plus rapide sans perdre de constance : c'est la
  * mesure qui devient plus représentative, pas plus pauvre).
- * Borné à 6 arrangements distincts (les plus longs ; au-delà, les arrangements courts pèsent <5 % du morceau). Exporté.
+ * Borné à 8 arrangements distincts (v21 inf17 : le cap 6
+ * écartait un arrangement entier des morceaux app à 7-8
+ * arrangements — ukg v20 pool fenêtres -11,54 pour -11,2
+ * morceau, reggaeton/lofi/boom bap 8 arrangements ; découpes
+ * des 6 WAV v20 aux fenêtres : MAE LUFS 0,22 -> 0,11, max
+ * 0,32 -> 0,23, MAE boue 0,9 -> 0,7 pt, +20 % de pas rendus
+ * par mesure). Exporté.
  */
 export function deliveryWindows(
   spans: Array<{
@@ -1971,7 +2291,7 @@ export function deliveryWindows(
   if (!groups.size) return songWindows(0).map((w) => ({ ...w, weight: 1 }));
   const windows = [...groups.values()]
     .sort((a, b) => b.weight - a.weight)
-    .slice(0, 6)
+    .slice(0, 8)
     .map(({ weight, best }) => {
       // v19 (inf15) : fenêtre MILIEU 128 pas. Diagnostic mesuré
       // sur les 6 WAV v18 (découpes aux fenêtres, mêmes graines) :
@@ -2135,6 +2455,10 @@ ceiling: blueprint?.id === 'amapiano' ? -1.8
     eqPresence: sigClamp((palette ? palette.presenceDb : 0) + (sig.eqPresence ?? 0), -6, 6),
     eqHigh: sigClamp((palette ? palette.airDb : 0) + (sig.eqHigh ?? 0), -6, 6),
     volume: 0,
+    // v23 : trim de livraison remis à zéro — un re-mastering
+    // (retouche, tournoi) ne doit pas hériter du trim précédent,
+    // la vérification morceau complet le repose sur mesure.
+    trimDb: 0,
   };
   let p: Project = { ...project, master };
   const lines: string[] = [`Chaîne master : glue ${Math.round(master.glue * 100)} %, saturation ${Math.round(master.saturation * 100)} %${master.lofi ? `, vinyle ${Math.round(master.lofi * 100)} %` : ''}, plafond ${master.ceiling} dBFS${palette ? `, largeur ×${master.width.toFixed(2)}, présence ${palette.presenceDb >= 0 ? '+' : ''}${palette.presenceDb} dB, air ${palette.airDb >= 0 ? '+' : ''}${palette.airDb} dB — palette du blueprint « ${blueprint!.name} » (compression ${palette.compression.ratio}:1 @ ${palette.compression.thresholdDb} dB, mono sous ${palette.monoBelowHz} Hz, cible ${palette.loudnessTargetLufsApprox} LUFS)` : ''}.`];
@@ -2249,7 +2573,11 @@ ceiling: blueprint?.id === 'amapiano' ? -1.8
   // d'énergie intro v4 diluait la boue des sections pleines dans
   // le combiné ; l'air d'intro reste mesuré à part, sparseAir).
   // Sert pré-drive, post-drive et true-peak : une seule définition.
-  const measureReps = async () => {
+  // v24 : le LUFS reps n'est lu qu'à la première passe (offset
+  // hook→morceau) ; aux passes suivantes seule la part spectrale
+  // décide — pondération K/blocs morte, sautée (décisions
+  // identiques, lufs rendu -70 non lu).
+  const measureReps = async (wantLufs = true) => {
     checkAborted(ctx.signal);
     const jobs = tpReps.flatMap((rep, i) => {
       const pat = p.patterns.find((x) => x.id === rep.id);
@@ -2266,8 +2594,10 @@ ceiling: blueprint?.id === 'amapiano' ? -1.8
       // (garde-fou = parts/LUFS poolé ; le TP livré vient des
       // fenêtres morceau) — FIR 4× mort sur chaque fenêtre reps,
       // décisions strictement identiques sans lui.
-      const loud = measureLoudness(audio, { shortTerm: false, truePeak: false });
-      return { ...job, shares: bandShares(audio), blocks: loud.blocks };
+      const blocks = wantLufs
+        ? measureLoudness(audio, { shortTerm: false, truePeak: false }).blocks
+        : [];
+      return { ...job, shares: bandShares(audio), blocks };
     });
     const shares = combineBandShares(measured.map(({ rep, shares: sh, nWindows }) => ({
       shares: sh, weight: rep.bars / nWindows,
@@ -2284,10 +2614,10 @@ ceiling: blueprint?.id === 'amapiano' ? -1.8
       lufs,
     };
   };
-  // rate 22050 = re-mesure loudness seule après trim drive (v17
-  // coût) : shares/TP repris de la mesure 44,1 kHz précédente
-  // (un changement de drive seul ne déplace pas le profil, le TP
-  // est ajusté du delta drive par l'appelant, conservateur).
+  // rate 22050 = re-mesure loudness seule après plafond adaptatif
+  // (v17 coût ; v24 : après un trim drive seul on estime, voir
+  // estimateAfterDriveTrim) : shares/TP repris de la mesure
+  // 44,1 kHz précédente.
   const measureDelivery = async (
     rate: 44100 | 22050 = 44100,
     carry?: { shares: BandShares; tp: number },
@@ -2340,7 +2670,7 @@ ceiling: blueprint?.id === 'amapiano' ? -1.8
         }
       }
     }
-    return { shares, sparseAir: undefined, tp, lufs, bright };
+    return { shares, sparseAir: undefined, tp, lufs, bright, lufsEstimated: false as boolean };
   };
   const hookLufs0 = m.loud.lufs;
   let firstRepsLufs: number | undefined;
@@ -2354,7 +2684,7 @@ ceiling: blueprint?.id === 'amapiano' ? -1.8
     for (let pass = 0; pass < GUARDRAIL_MAX_PASSES; pass++) {
       let measuredReps: Awaited<ReturnType<typeof measureReps>>;
       try {
-        measuredReps = await measureReps();
+        measuredReps = await measureReps(firstRepsLufs === undefined);
       } catch (e) {
         if ((e as Error).name === 'AbortError') throw e;
         lines.push('Mesure du garde-fou spectral impossible (moteur audio, relance incluse) : corrections déjà appliquées conservées, passe arrêtée.');
@@ -2473,7 +2803,7 @@ ceiling: blueprint?.id === 'amapiano' ? -1.8
     // est supprimée ; marge brightCap + garde TP finale couvrent
     // le transitoire hors fenêtres (dnb audit).
     let reps = await measureDelivery(44100, undefined, true);
-    const adj = adaptiveCeiling(reps.tp, master.ceiling, master.drive);
+    const adj = adaptiveCeiling(reps.tp, master.ceiling, master.drive, reps.bright, blueprint ? undefined : genre.id);
     if (adj.delta > 0) {
       lines.push(`True-peak fenêtres mesuré ${reps.tp.toFixed(2)} dBTP à 44,1 kHz (cible ≤-1) → plafond adaptatif ${master.ceiling.toFixed(1)} → ${adj.ceiling.toFixed(1)} dBFS, drive ${master.drive >= 0 ? '+' : ''}${master.drive.toFixed(1)} → ${adj.drive >= 0 ? '+' : ''}${adj.drive.toFixed(1)} dB (loudness tenu, seules les crêtes inter-échantillons reculent).`);
       master.ceiling = adj.ceiling;
@@ -2503,20 +2833,30 @@ ceiling: blueprint?.id === 'amapiano' ? -1.8
       const next = nextDeliveryDrive(master.drive, delta, cap);
       if (next === master.drive) return 0;
       const driveDelta = Math.round((next - master.drive) * 10) / 10;
-      lines.push(`Loudness livraison fenêtres ${from.lufs.toFixed(1)} LUFS pour ${deliveryAim.toFixed(1)} visés (fourchette -12,4/-11,6, cible genre ${target.toFixed(1)}) → drive ${master.drive >= 0 ? '+' : ''}${master.drive.toFixed(1)} → ${next >= 0 ? '+' : ''}${next.toFixed(1)} dB (cap selon crest fenêtres).`);
+      lines.push(`Loudness livraison fenêtres ${from.lufs.toFixed(1)} LUFS${from.lufsEstimated ? ' estimé' : ''} pour ${deliveryAim.toFixed(1)} visés (fourchette -12,03/-11,87, cible genre ${target.toFixed(1)}) → drive ${master.drive >= 0 ? '+' : ''}${master.drive.toFixed(1)} → ${next >= 0 ? '+' : ''}${next.toFixed(1)} dB (cap selon crest fenêtres).`);
       master.drive = next;
       p = { ...p, master: { ...master } };
       mDirty = true;
       return driveDelta;
     };
     const mudAim = postDriveMudTargets(blueprint?.id ?? false, genre.id)?.aim ?? 1;
-    for (let post = 0; post < 3; post++) {
+    for (let post = 0; post < 5; post++) {
       // v18 : 3e passe seulement en écart sévère persistant (boom
       // bap boue 33,8 % / image 0,009, maqâm boue 19,1 % pour 17
       // visés après 2 passes v17) — coût fenêtres seulement là.
-      if (post === 2 && !(reps.shares.lowMid > mudAim + 0.02
-        || reps.shares.presence > 0.09 || reps.shares.sideMid < 0.02)) break;
-      lines.push(`Mesure post-drive (fenêtres morceau au master final) : boue 120-500 ${(reps.shares.lowMid * 100).toFixed(1)} %, médium 500-2k ${(reps.shares.mid * 100).toFixed(1)} %, présence ${(reps.shares.presence * 100).toFixed(1)} %, air ${(reps.shares.air * 100).toFixed(2)} %, corps ${(reps.shares.low * 100).toFixed(1)} %, sub ${(reps.shares.sub * 100).toFixed(1)} %, side/mid ${reps.shares.sideMid.toFixed(3)}, LUFS fenêtres ${reps.lufs.toFixed(1)}.`);
+      // v21 (inf17) : 4e passe en écart très sévère persistant
+      // (boom bap v20 boue fenêtres 27,3 % pour 21 visés après
+      // 3 passes, eqLowMid au plancher mais eqLow sample/snare,
+      // reverb et eqMid encore en mouvement ; dnb corps fenêtres
+      // 48,6 % / boue 23,3 pour 19 visés) — les leviers canal
+      // continuent au lieu d'arrêter la boucle sur un écart connu.
+      // v22 : 4e passe dès boue > visée+3 pts (boom bap v21
+      // fenêtres ~24 % pour 21 visés : la porte +4 fermait la
+      // boucle avec eqLow sample à -4,5, loin de son plancher).
+      // v23 : portes visée+1 / +0,5 pt (voir postDrivePassAllowed
+      // — boom bap v22 boue 22,4 % visée 21, leviers non épuisés).
+      if (!postDrivePassAllowed(post, reps.shares, mudAim, genre.id === 'boombap' && !blueprint)) break;
+      lines.push(`Mesure post-drive (fenêtres morceau au master final) : boue 120-500 ${(reps.shares.lowMid * 100).toFixed(1)} %, médium 500-2k ${(reps.shares.mid * 100).toFixed(1)} %, présence ${(reps.shares.presence * 100).toFixed(1)} %, air ${(reps.shares.air * 100).toFixed(2)} %, corps ${(reps.shares.low * 100).toFixed(1)} %, sub ${(reps.shares.sub * 100).toFixed(1)} %, side/mid ${reps.shares.sideMid.toFixed(3)}, LUFS fenêtres ${reps.lufs.toFixed(1)}${reps.lufsEstimated ? ' estimé' : ''}.`);
       const g = postDriveGuardrail(p, genre, reps.shares, {
         blueprint: blueprint?.id ?? false, lockedOf,
       });
@@ -2524,8 +2864,9 @@ ceiling: blueprint?.id === 'amapiano' ? -1.8
         const dd = await trimLoudness(reps, 0.45);
         if (dd !== 0) {
           postMoved = true;
-          checkAborted(ctx.signal);
-          reps = await measureDelivery(22050, { shares: reps.shares, tp: reps.tp + dd });
+          // v24 : LUFS estimé après trim drive (voir
+          // estimateAfterDriveTrim), pas de re-rendu des fenêtres.
+          reps = estimateAfterDriveTrim(reps, dd, master.ceiling);
           continue;
         }
         lines.push('Profil livraison post-drive dans les cibles : aucune correction.');
@@ -2541,9 +2882,8 @@ ceiling: blueprint?.id === 'amapiano' ? -1.8
       // v17 : sans trim, repsNow EST la mesure de la passe
       // suivante — pas de re-rendu des mêmes fenêtres.
       const dd = await trimLoudness(repsNow, 0.35);
-      reps = dd !== 0
-        ? await measureDelivery(22050, { shares: repsNow.shares, tp: repsNow.tp + dd })
-        : repsNow;
+      // v24 : estimation après trim drive, fenêtres non re-rendues.
+      reps = dd !== 0 ? estimateAfterDriveTrim(repsNow, dd, master.ceiling) : repsNow;
     }
     // v20 (inf16) ordre final : plafond adaptatif/brillant/garde
     // TP D'ABORD, trim loudness ENSUITE. Avant, le trim final
@@ -2559,7 +2899,7 @@ ceiling: blueprint?.id === 'amapiano' ? -1.8
     const ceilingBefore = master.ceiling;
     if (postMoved) {
       lines.push(`Après passe(s) post-drive : boue fenêtres ${(reps.shares.lowMid * 100).toFixed(1)} %, médium ${(reps.shares.mid * 100).toFixed(1)} %, true-peak fenêtres ${reps.tp.toFixed(2)} dBTP.`);
-      const adj2 = adaptiveCeiling(reps.tp, master.ceiling, master.drive);
+      const adj2 = adaptiveCeiling(reps.tp, master.ceiling, master.drive, reps.bright, blueprint ? undefined : genre.id);
       if (adj2.delta > 0) {
         lines.push(`True-peak post-drive ${reps.tp.toFixed(2)} dBTP → plafond adaptatif ${master.ceiling.toFixed(1)} → ${adj2.ceiling.toFixed(1)} dBFS, drive ${master.drive >= 0 ? '+' : ''}${master.drive.toFixed(1)} → ${adj2.drive >= 0 ? '+' : ''}${adj2.drive.toFixed(1)} dB.`);
         master.ceiling = adj2.ceiling;
@@ -2596,12 +2936,66 @@ ceiling: blueprint?.id === 'amapiano' ? -1.8
     // Trim final vérifié (v17, seuil v20 0,15 : lofi v19 arrêté à
     // -12,6 fenêtres pour -12,4 visés, écart 0,2 sous l'ancien
     // seuil 0,3, morceau -12,5 pendant qu'ukg dépassait en haut).
-    const finalDd = await trimLoudness(reps, 0.15, true);
-    if (finalDd !== 0) {
+    // v21 (inf17) : seconde itération bornée, seuil 0,1 — le
+    // facteur 0,85 de nextDeliveryDrive sous-atterrit (reggaeton
+    // v20 fenêtres -11,8 → -11,6 visés, dnb -11,6 → -11,8 pour
+    // -12,0) et le résidu mesuré n'était jamais corrigé ; ukg
+    // arrêté à -11,7 pour -11,6 (delta 0,1 sous le seuil 0,15)
+    // livré -11,2 morceau. v24 : le résidu de la 2e itération est
+    // estimé (pente 0,85), plus re-mesuré — voir
+    // estimateAfterDriveTrim.
+    for (let trim = 0; trim < 2; trim++) {
+      const finalDd = await trimLoudness(reps, trim === 0 ? 0.12 : 0.1, true);
+      if (finalDd === 0) break;
       postMoved = true;
-      checkAborted(ctx.signal);
-      reps = await measureDelivery(22050, { shares: reps.shares, tp: reps.tp + finalDd });
-      lines.push(`Après trim final : LUFS fenêtres ${reps.lufs.toFixed(1)} (visée ${deliveryAim.toFixed(1)}), true-peak fenêtres ${reps.tp.toFixed(2)} dBTP.`);
+      // v24 : LUFS estimé (pente 0,85) au lieu de re-rendre les
+      // fenêtres à 22,05 kHz ; la vérification morceau complet
+      // ci-dessous mesure le niveau livré et le trim
+      // post-limiteur atterrit exact, estimation ou non.
+      reps = estimateAfterDriveTrim(reps, finalDd, master.ceiling);
+      lines.push(`Après trim final : LUFS fenêtres estimé ${reps.lufs.toFixed(1)} (visée ${deliveryAim.toFixed(1)}, vérifié au morceau complet), true-peak fenêtres estimé ${reps.tp.toFixed(2)} dBTP.`);
+    }
+    // v22 vérification morceau complet, v23 trim post-limiteur
+    // (voir songTrimDb) : un rendu song entier, loudness seul,
+    // trim borné sans re-rendu. Borné aux morceaux ≤2048 pas ;
+    // échec moteur = master fenêtres gardé.
+    // v23 taux 44,1 kHz (avant 22,05) : jerseyclub variante 3
+    // avant inf19 mesuré -11,7 LUFS au rendu morceau 22,05 kHz
+    // pour -11,8 visés (aucun trim), livré -11,2 au WAV 44,1 —
+    // le rendu demi-taux sous-lit le loudness livré de ~0,5 LU
+    // (voix/filtres/saturation rendus à Nyquist 11 kHz), le trim
+    // exact sur mesure biaisée laissait le résidu. Mesurer au
+    // taux de livraison supprime le biais à la source ; coût :
+    // un rendu morceau 44,1 par autoMaster au lieu de 22,05.
+    const spansAll = sectionSpans(p);
+    const totalSteps = spansAll.length ? spansAll[spansAll.length - 1].end : 0;
+    if (totalSteps > 0 && totalSteps <= 2048 && ctx.render) {
+      try {
+        checkAborted(ctx.signal);
+        const songAudio = await renderWithRetry(() => ctx.render!(p, {
+          mode: 'song', sampleRate: 44100, tail: 0.5,
+          fromStep: 0, toStep: totalSteps, warm: 'essential',
+        }), ctx.signal);
+        const songLoud = measureLoudness(songAudio, { shortTerm: false, truePeak: true });
+        const songLufs = songLoud.lufs;
+        // v23 : trim post-limiteur exact (voir songTrimDb) au lieu
+        // du recul de drive compensé par la limitation (ukg v22).
+        // v26 : cap TP sur la crête vraie MESURÉE du morceau
+        // rendu (soleá : estimation fenêtres -1,59 contre réel
+        // -3,08, trim étranglé, LUFS livré -13,21).
+        const trimDb = songTrimDb(songLufs, deliveryAim, songLoud.truePeakDb);
+        if (trimDb !== 0) {
+          lines.push(`LUFS morceau complet mesuré ${songLufs.toFixed(1)} pour ${deliveryAim.toFixed(1)} visés (fenêtres ${reps.lufs.toFixed(1)} : biais estimateur corrigé sur le morceau entier) → trim post-limiteur ${trimDb >= 0 ? '+' : ''}${trimDb.toFixed(2)} dB (linéaire, punch inchangé), borné.`);
+          master.trimDb = trimDb;
+          p = { ...p, master: { ...master } };
+          mDirty = true;
+        } else {
+          lines.push(`LUFS morceau complet mesuré ${songLufs.toFixed(1)} pour ${deliveryAim.toFixed(1)} visés : dans la tolérance, aucun trim.`);
+        }
+      } catch (e) {
+        if ((e as Error).name === 'AbortError') throw e;
+        lines.push('Vérification LUFS morceau complet impossible (moteur audio) : trim fenêtres conservé.');
+      }
     }
     if (mDirty) {
       checkAborted(ctx.signal);
@@ -2662,9 +3056,34 @@ export function tpAfterCeilingDrop(tpDb: number, dropDb: number): number {
   return tpDb - Math.max(0, dropDb) * 0.5;
 }
 
-export function adaptiveCeiling(tpDb: number, ceiling: number, drive: number): { ceiling: number; drive: number; delta: number } {
-  if (!Number.isFinite(tpDb) || tpDb <= -3.0) return { ceiling, drive, delta: 0 };
-  const delta = Math.round(Math.min(3.0, tpDb + 3.0) * 10) / 10;
+export function adaptiveCeiling(
+  tpDb: number, ceiling: number, drive: number, brightShare?: number,
+  genreId?: string,
+): { ceiling: number; drive: number; delta: number } {
+  // v26 (inf22) : marge fenêtres→morceau selon la matière
+  // brillante mesurée (présence+air fenêtres/sonde). Lofi v25 :
+  // bright ~3,7 %, plafond -3,2, TP morceau -1,9 à LUFS égal
+  // (v23 : plafond -3,1, TP -1,7) — la visée fenêtres -3,0
+  // calibre la sous-lecture des univers brillants (ukg/dnb
+  // bright 8-11 %, transitoire HF hors fenêtres). Bright
+  // <5 % : visée fenêtres -2,7 (0,3 dB de marge rendue, la
+  // garde TP finale -1,2 et le cap trim restent) ; sinon
+  // -3,0 inchangé. Jerseyclub (bright ~2,5 %, TP morceau
+  // -3,4) est l'autre variante concernée, dans le sens sûr.
+  // v27 (inf23) : lofi v26 TP morceau -2,9 (objectif -1,7 de
+  // v23, plafond livré -2,8) malgré la visée bright -2,7 : la
+  // matière brillante fenêtres/sonde du lofi v26 vaut ~5,0 %
+  // (présence 4,1 + air 0,93 à la 1re mesure post-drive), juste
+  // au-dessus du seuil 5 % — la visée -3,0 des univers brillants
+  // s'appliquait encore. Lofi/jerseyclub (highCut ~9 kHz,
+  // matière HF pauvre par genre, TP morceau v25/v26 -2,9/-3,4
+  // sous les fenêtres) : visée fenêtres -2,1 dédiée famille,
+  // garde TP finale -1,2 et cap trim inchangés. Autres genres :
+  // règle bright v26 inchangée.
+  const aimTp = genreId === 'lofi' || genreId === 'jerseyclub' ? -2.1
+    : brightShare !== undefined && brightShare < 0.05 ? -2.7 : -3.0;
+  if (!Number.isFinite(tpDb) || tpDb <= aimTp) return { ceiling, drive, delta: 0 };
+  const delta = Math.round(Math.min(3.0, tpDb - aimTp) * 10) / 10;
   if (delta <= 0) return { ceiling, drive, delta: 0 };
   return {
     ceiling: Math.round((ceiling - delta) * 10) / 10,
