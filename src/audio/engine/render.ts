@@ -2,6 +2,7 @@
 // agents (the mix and mastering engineers listen to renders).
 
 import type { AudioData, Project, Track } from '../../core/types';
+import { audibleTracks } from '../../core/project';
 import { collectAudioSegments, collectEvents, playLength, type PlayMode } from '../../core/timeline';
 import { stepToSeconds } from '../../core/tempo-map';
 import { BufferCache, fromAudioBuffer, warmEvents, warmInstruments } from './buffers';
@@ -68,6 +69,63 @@ export const EXPORT_WITHOUT_WORKLET_INSERTS_WARNING =
 
 export function canRender(): boolean {
   return typeof OfflineAudioContext !== 'undefined';
+}
+
+/**
+ * Ensemble audible d'un rendu hors ligne (inf22) : les pistes
+ * entendues (mute/solo ou stems) QUI SONNENT dans la fenêtre
+ * (événement ou clip collecté), plus les bus qu'elles alimentent
+ * (sortie routée ou envoi > 0, en chaîne bus→bus). Avant, chaque
+ * fenêtre de mesure créait le strip complet (~25 nœuds, plugins,
+ * envois branchés sur les retours partagés) de chaque piste
+ * audible du projet, même muette dans la fenêtre — intro/outro
+ * trap : 4-5 strips sur 7 traitaient du silence, et leurs envois
+ * maintenaient convolver/delay en vie. Une piste sans événement ni
+ * clip dans la fenêtre reçoit un signal exactement nul pendant
+ * tout le rendu (les queues d'avant fenêtre ne sont déjà pas
+ * rendues : collectEvents/collectAudioSegments bornent la
+ * fenêtre) : ne pas créer son strip ne change aucun échantillon.
+ * L'automation dessinée/plugin d'une piste absente est déjà sautée
+ * par le scheduler (inf21), le duck sidechain ne vise que les
+ * strips présents (signal nul de toute façon). Exporté (tests).
+ */
+export function renderAudibleSet(
+  project: Project,
+  activeIds: Set<string>,
+  heard: Set<string>,
+): Set<string> {
+  const out = new Set<string>();
+  for (const t of project.tracks) {
+    if (heard.has(t.id) && activeIds.has(t.id)) out.add(t.id);
+  }
+  const buses = project.buses ?? [];
+  if (buses.length) {
+    const busIds = new Set(buses.map((b) => b.id));
+    const feeds = (item: { routing?: Track['routing'] }) => {
+      const targets: string[] = [];
+      const output = item.routing?.outputId;
+      if (output && busIds.has(output)) targets.push(output);
+      for (const send of item.routing?.sends ?? []) {
+        if (send.level > 0.001 && busIds.has(send.busId)) targets.push(send.busId);
+      }
+      return targets;
+    };
+    // point fixe : un bus alimenté peut lui-même alimenter un bus
+    let grew = true;
+    while (grew) {
+      grew = false;
+      for (const item of [...project.tracks, ...buses]) {
+        if (!out.has(item.id)) continue;
+        for (const target of feeds(item)) {
+          if (target !== item.id && !out.has(target)) {
+            out.add(target);
+            grew = true;
+          }
+        }
+      }
+    }
+  }
+  return out;
 }
 
 /** Le suspend offline est-il fiable dans cet environnement ? Exporté (tests). */
@@ -185,13 +243,28 @@ async function renderAttempt(
     if (opts.onWarning) opts.onWarning(EXPORT_WITHOUT_WORKLET_INSERTS_WARNING);
     else console.warn(EXPORT_WITHOUT_WORKLET_INSERTS_WARNING);
   }
-  graph.sync(project, { immediate: true, audible: opts.tracks, neutralMaster: opts.neutralMaster, onlyAudible: true });
   const events = collectEvents(project, {
     mode: opts.mode,
     patternId: opts.patternId,
     from,
     to,
     tracks: opts.tracks,
+  });
+  // clips audio/voix/gel : planifiés en une fois (sources longues, peu
+  // nombreuses), chevauchement du début de plage inclus (offset avancé)
+  const clipSegs = collectAudioSegments(project, {
+    mode: opts.mode, patternId: opts.patternId, from, to, tracks: opts.tracks,
+  });
+  // inf22 : seuls les strips des pistes qui sonnent dans la fenêtre
+  // (et les bus qu'elles alimentent) sont créés — voir renderAudibleSet.
+  const activeIds = new Set<string>();
+  for (const e of events) activeIds.add(e.track.id);
+  for (const seg of clipSegs) activeIds.add(seg.trackId);
+  graph.sync(project, {
+    immediate: true,
+    audible: renderAudibleSet(project, activeIds, opts.tracks ?? audibleTracks(project)),
+    neutralMaster: opts.neutralMaster,
+    onlyAudible: true,
   });
   // modelled instruments: every note rendered before the clock starts
   // (essential = prises réellement demandées par la fenêtre) ;
@@ -227,11 +300,6 @@ async function renderAttempt(
   } else {
     scheduleUntil(Infinity);
   }
-  // clips audio/voix/gel : planifiés en une fois (sources longues, peu
-  // nombreuses), chevauchement du début de plage inclus (offset avancé)
-  const clipSegs = collectAudioSegments(project, {
-    mode: opts.mode, patternId: opts.patternId, from, to, tracks: opts.tracks,
-  });
   if (clipSegs.length) scheduler.scheduleClips(project, clipSegs, from, toTime);
   scheduler.scheduleSections(project, opts.mode, from, to, toTime);
   scheduler.scheduleAutomation(project, opts.mode, opts.patternId, from, to, toTime, true);
