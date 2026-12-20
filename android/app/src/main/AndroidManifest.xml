@@ -47,7 +47,9 @@
              (lot dlfg) : type dataSync = transfert de données
              (téléchargement), doc Android des types de FGS. Démarré
              uniquement app au premier plan quand la file démarre,
-             arrêté en pause/attente réseau/fin. exported=false :
+             arrêté en pause/fin, gardé verrou relâché en attente
+             Wi-Fi (reprise écran éteint sans redémarrage refusé).
+             exported=false :
              seules ses actions de notification (PendingIntent de
              l'app) et le pont Capacitor peuvent le piloter.
              Lot inf15 : watchdog anti-gel natif (notification

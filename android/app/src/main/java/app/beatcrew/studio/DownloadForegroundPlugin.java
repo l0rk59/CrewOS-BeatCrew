@@ -43,13 +43,19 @@ import com.getcapacitor.annotation.Permission;
 )
 public class DownloadForegroundPlugin extends Plugin {
 
+    /** Écouteur de CETTE instance (inf18) : un ancien plugin détruit
+     *  après le chargement du nouveau ne doit pas effacer le sien,
+     *  sinon Pause/Annuler écran éteint n'atteint plus le JS. */
+    private DownloadForegroundService.Listener ownListener;
+
     @Override
     public void load() {
-        DownloadForegroundService.setListener(new DownloadForegroundService.Listener() {
+        ownListener = new DownloadForegroundService.Listener() {
             @Override
-            public void onAction(String action) {
+            public void onAction(String action, long pauseRequestedAtMs) {
                 JSObject data = new JSObject();
                 data.put("action", action);
+                data.put("pauseRequestedAtMs", pauseRequestedAtMs);
                 notifyListeners("action", data);
             }
 
@@ -57,21 +63,25 @@ public class DownloadForegroundPlugin extends Plugin {
             public void onStateChanged() {
                 notifyListeners("state", stateObject());
             }
-        });
+        };
+        DownloadForegroundService.setListener(ownListener);
     }
 
     @Override
     protected void handleOnDestroy() {
-        DownloadForegroundService.setListener(null);
+        if (DownloadForegroundService.listener == ownListener) {
+            DownloadForegroundService.setListener(null);
+        }
         super.handleOnDestroy();
     }
 
-    private Intent serviceIntent(String action, PluginCall call) {
+    private Intent serviceIntent(String action, PluginCall call, long epoch) {
         Intent intent = new Intent(getContext(), DownloadForegroundService.class);
         intent.setAction(action);
         String title = call.getString("title", "");
         String detail = call.getString("detail", "");
         Long received = call.getLong("received", 0L);
+        Long rawReceived = call.getLong("rawReceived", received);
         Long total = call.getLong("total", -1L);
         Boolean actions = call.getBoolean("actions", false);
         intent.putExtra(DownloadForegroundService.EXTRA_TITLE,
@@ -80,10 +90,16 @@ public class DownloadForegroundPlugin extends Plugin {
             detail == null ? "" : detail.substring(0, Math.min(detail.length(), 240)));
         intent.putExtra(DownloadForegroundService.EXTRA_RECEIVED,
             received == null ? 0L : Math.max(0L, received));
+        intent.putExtra(DownloadForegroundService.EXTRA_RAW_RECEIVED,
+            rawReceived == null ? 0L : Math.max(0L, rawReceived));
         intent.putExtra(DownloadForegroundService.EXTRA_TOTAL,
             total == null ? -1L : total);
         intent.putExtra(DownloadForegroundService.EXTRA_ACTIONS,
             actions != null && actions);
+        String waiting = call.getString("waiting", "");
+        intent.putExtra(DownloadForegroundService.EXTRA_WAITING,
+            "network".equals(waiting));
+        intent.putExtra(DownloadForegroundService.EXTRA_EPOCH, epoch);
         return intent;
     }
 
@@ -106,14 +122,19 @@ public class DownloadForegroundPlugin extends Plugin {
             DownloadForegroundService.lastError = null;
             DownloadForegroundService.lastStopReason = null;
         }
+        DownloadForegroundService.startEpoch++;
+        long epoch = DownloadForegroundService.startEpoch;
+        DownloadForegroundService.startPending = true;
+        DownloadForegroundService.stopRequestedWhileStarting = false;
         try {
             // minSdk 26 : startForegroundService existe partout ici.
             context.startForegroundService(
-                serviceIntent(DownloadForegroundService.ACTION_START, call));
+                serviceIntent(DownloadForegroundService.ACTION_START, call, epoch));
             JSObject ret = stateObject();
             ret.put("accepted", true);
             call.resolve(ret);
         } catch (RuntimeException e) {
+            DownloadForegroundService.startPending = false;
             DownloadForegroundService.noteStartFailure(
                 e.getClass().getSimpleName()
                     + (e.getMessage() != null ? " : " + e.getMessage() : ""));
@@ -131,25 +152,52 @@ public class DownloadForegroundPlugin extends Plugin {
      */
     @PluginMethod
     public void update(PluginCall call) {
-        if (DownloadForegroundService.running) {
+        boolean accepted = DownloadForegroundService.running;
+        if (accepted) {
             try {
                 getContext().startService(
-                    serviceIntent(DownloadForegroundService.ACTION_UPDATE, call));
-            } catch (RuntimeException ignored) {
-                // service en cours d'arrêt : getState dira la vérité
+                    serviceIntent(DownloadForegroundService.ACTION_UPDATE, call, 0L));
+            } catch (RuntimeException e) {
+                // Update refusé (inf20 : startService depuis
+                // l'arrière-plan) : dit au JS au lieu d'un faux
+                // « accepté » qui laissait la notification périmée
+                // jusqu'au watchdog.
+                accepted = false;
+                DownloadForegroundService.lastError = e.getClass().getSimpleName()
+                    + (e.getMessage() != null ? " : " + e.getMessage() : "");
             }
         }
         JSObject ret = stateObject();
-        ret.put("accepted", DownloadForegroundService.running);
+        ret.put("accepted", accepted);
         call.resolve(ret);
     }
 
     @PluginMethod
     public void stop(PluginCall call) {
+        // Tous les START dispatchés jusque-là sont annulés (inf20) :
+        // un second START encore en file ne ressuscitera pas le
+        // service après cet arrêt.
+        DownloadForegroundService.cancelledStartEpoch =
+            DownloadForegroundService.startEpoch;
+        // Arrêt explicite du JS : la pause en attente est traitée
+        // ou sans objet, on l'efface (un arrêt système, lui, la
+        // conserve pour récupération, inf17).
+        DownloadForegroundService.pauseRequested = false;
+        DownloadForegroundService.pauseAction = null;
+        DownloadForegroundService.pauseRequestedAtMs = 0L;
         // Ne pas écraser la vraie raison (timeout, balayage…) si le
         // service était déjà mort : l'état doit dire la vérité.
         if (DownloadForegroundService.running) {
             DownloadForegroundService.lastStopReason = "stopped-by-js";
+        }
+        if (DownloadForegroundService.startPending) {
+            // Démarrage dispatché pas encore traité : stopService
+            // ici risquerait l'exception « did not call
+            // startForeground ». Le service promeut puis s'arrête
+            // proprement dès le START traité (inf17).
+            DownloadForegroundService.stopRequestedWhileStarting = true;
+            call.resolve(stateObject());
+            return;
         }
         try {
             getContext().stopService(
@@ -179,8 +227,12 @@ public class DownloadForegroundPlugin extends Plugin {
         ret.put("lastProgressAtMs", DownloadForegroundService.lastProgressAtMs);
         ret.put("stalled", DownloadForegroundService.stalled);
         ret.put("pauseRequested", DownloadForegroundService.pauseRequested);
+        ret.put("waitingNetwork", DownloadForegroundService.waitingNetwork);
+        ret.put("startEpoch", DownloadForegroundService.startEpoch);
         ret.put("pauseAction", DownloadForegroundService.pauseAction == null
             ? JSObject.NULL : DownloadForegroundService.pauseAction);
+        ret.put("pauseRequestedAtMs",
+            DownloadForegroundService.pauseRequestedAtMs);
         ret.put("lastStopReason", DownloadForegroundService.lastStopReason == null
             ? JSObject.NULL : DownloadForegroundService.lastStopReason);
         ret.put("lastError", DownloadForegroundService.lastError == null
@@ -198,6 +250,16 @@ public class DownloadForegroundPlugin extends Plugin {
         NotificationManager nm =
             (NotificationManager) context.getSystemService(Context.NOTIFICATION_SERVICE);
         ret.put("notificationsEnabled", nm != null && nm.areNotificationsEnabled());
+        // Canal coupé par l'utilisateur (inf18) : permission accordée
+        // mais notification masquée, l'étiquette doit le dire.
+        boolean channelEnabled = true;
+        if (nm != null) {
+            android.app.NotificationChannel channel =
+                nm.getNotificationChannel(DownloadForegroundService.CHANNEL_ID);
+            channelEnabled = channel == null
+                || channel.getImportance() != NotificationManager.IMPORTANCE_NONE;
+        }
+        ret.put("notificationsChannelEnabled", channelEnabled);
 
         // Optimisation batterie : si l'app n'est pas exemptée, un
         // constructeur agressif (Xiaomi…) peut quand même tuer le

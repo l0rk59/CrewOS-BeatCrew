@@ -60,10 +60,13 @@ public class DownloadForegroundService extends Service {
     static final String EXTRA_TITLE = "title";
     static final String EXTRA_DETAIL = "detail";
     static final String EXTRA_RECEIVED = "received";
+    static final String EXTRA_RAW_RECEIVED = "rawReceived";
     static final String EXTRA_TOTAL = "total";
     static final String EXTRA_ACTIONS = "actions";
+    static final String EXTRA_WAITING = "waitingNetwork";
+    static final String EXTRA_EPOCH = "epoch";
 
-    private static final String CHANNEL_ID = "crewos-downloads";
+    static final String CHANNEL_ID = "crewos-downloads";
     private static final int NOTIFICATION_ID = 4201;
     /** Verrou CPU renouvelé à chaque progression (plafond anti-fuite). */
     private static final long WAKE_LOCK_TIMEOUT_MS = 15 * 60_000L;
@@ -73,11 +76,11 @@ public class DownloadForegroundService extends Service {
 
     /** Relais des événements natifs vers le plugin Capacitor. */
     interface Listener {
-        void onAction(String action);
+        void onAction(String action, long pauseRequestedAtMs);
         void onStateChanged();
     }
 
-    private static volatile Listener listener;
+    static volatile Listener listener;
 
     static void setListener(Listener l) {
         listener = l;
@@ -107,6 +110,34 @@ public class DownloadForegroundService extends Service {
      *  Capacitor est perdu (WebView en rechargement), le JS la
      *  récupère via getState/reconcile au lieu d'ignorer le tap. */
     static volatile String pauseAction = null;
+    /** Horodatage du tap Pause/Annuler (inf17) : le JS distingue
+     *  une reprise rapide (même tap déjà livré) d'un nouveau tap. */
+    static volatile long pauseRequestedAtMs = 0L;
+    /** Octets bruts avant clamp d'affichage (watchdog, inf17). */
+    static volatile long lastRawReceived = 0L;
+    /** Base du progrès significatif (inf21) : octets au dernier
+     *  progrès réel reconnu par le watchdog. */
+    static volatile long progressBaselineReceived = 0L;
+    static volatile long progressBaselineRawReceived = 0L;
+    /** Démarrage dispatché pas encore traité (inf17) : un stop JS
+     *  pendant cette fenêtre ne doit pas empêcher startForeground
+     *  (exception système « did not start in time »), le service
+     *  promeut puis s'arrête proprement. */
+    static volatile boolean startPending = false;
+    /** Attente Wi-Fi (inf18) : service gardé pour reprendre écran
+     *  éteint (un redémarrage FGS depuis l'arrière-plan serait
+     *  refusé), mais verrou CPU relâché et watchdog en pause :
+     *  l'immobilité est voulue et dite dans la notification. */
+    static volatile boolean waitingNetwork = false;
+    /** Époque de démarrage (inf18) : incrémentée à chaque START
+     *  dispatché par le plugin, pour que le JS ignore un événement
+     *  de mort de l'ancien service livré après le redémarrage. */
+    static volatile long startEpoch = 0L;
+    /** Époques de START annulées par un stop JS (inf20). */
+    static volatile long cancelledStartEpoch = 0L;
+    /** Dernier START réellement traité (inf20). */
+    static volatile long lastProcessedStartEpoch = 0L;
+    static volatile boolean stopRequestedWhileStarting = false;
 
     static void noteStartFailure(String message) {
         lastError = message;
@@ -134,13 +165,28 @@ public class DownloadForegroundService extends Service {
     private final Runnable wakeRenewal = new Runnable() {
         @Override
         public void run() {
-            if (!running) return;
+            wakeScheduled = false;
+            if (!running || waitingNetwork || pauseRequested) return;
             acquireWakeLock();
-            wakeHandler.postDelayed(this, WAKE_LOCK_RENEW_MS);
+            scheduleWakeRenewal();
         }
     };
     private long lastNotifyAtMs = 0L;
     private String lastNotifyKey = "";
+    private boolean wakeScheduled = false;
+    private boolean stallScheduled = false;
+    private boolean notifyTrailingScheduled = false;
+    // Trailing notification (inf17) : avant, une mise à jour dans
+    // l'intervalle anti-spam était perdue — le flush JS avant
+    // arrière-plan pouvait laisser une notification périmée écran
+    // éteint. Elle part maintenant à l'expiration de l'intervalle.
+    private final Runnable notifyTrailing = new Runnable() {
+        @Override
+        public void run() {
+            notifyTrailingScheduled = false;
+            if (running) showNotification(true);
+        }
+    };
     // Watchdog anti-gel (inf15) : avant, si le JS se gelait en
     // arrière-plan profond, la notification restait figée à x % en
     // prétendant que ça avançait, indéfiniment. Le service vérifie
@@ -152,9 +198,11 @@ public class DownloadForegroundService extends Service {
     private final Runnable stallCheck = new Runnable() {
         @Override
         public void run() {
+            stallScheduled = false;
             if (!running) return;
             boolean nowStalled = DownloadProgressLogic.isStalled(
-                running, pauseRequested, lastProgressAtMs, System.currentTimeMillis());
+                running, pauseRequested, waitingNetwork,
+                lastProgressAtMs, System.currentTimeMillis());
             if (nowStalled != stalled) {
                 stalled = nowStalled;
                 showNotification(true);
@@ -164,9 +212,62 @@ public class DownloadForegroundService extends Service {
                 // contrôle est déjà borné à 1/min.
                 showNotification(true);
             }
-            wakeHandler.postDelayed(this, STALL_CHECK_MS);
+            scheduleStallCheck();
         }
     };
+
+    // Programmation non repoussée par les updates (inf17) : avant,
+    // chaque update JS décalait le watchdog d'une minute — des
+    // updates identiques répétés pouvaient masquer un gel.
+    private void scheduleWakeRenewal() {
+        if (wakeScheduled) return;
+        wakeScheduled = true;
+        wakeHandler.postDelayed(wakeRenewal, WAKE_LOCK_RENEW_MS);
+    }
+
+    private void scheduleStallCheck() {
+        if (stallScheduled) return;
+        stallScheduled = true;
+        wakeHandler.postDelayed(stallCheck, STALL_CHECK_MS);
+    }
+
+    private void cancelWakeAndStall() {
+        wakeHandler.removeCallbacks(wakeRenewal);
+        wakeHandler.removeCallbacks(stallCheck);
+        wakeScheduled = false;
+        stallScheduled = false;
+    }
+
+    // Pause/annulation non appliquée bornée (inf19) : JS gelé après
+    // le tap notification, le service s'arrête passé le délai au
+    // lieu de rester indéfiniment en « Pause demandée » (budget
+    // dataSync brûlé, notification figée). stopCleanly conserve
+    // pauseRequested/pauseAction : le JS récupère le tap au réveil.
+    private final Runnable pauseUnappliedStop = new Runnable() {
+        @Override
+        public void run() {
+            if (DownloadProgressLogic.shouldStopUnappliedPause(
+                    running, pauseRequested, pauseRequestedAtMs,
+                    System.currentTimeMillis())) {
+                // START dispatché pas encore traité (inf23) :
+                // annulé par époque, il promouvra puis s'arrêtera
+                // proprement au lieu d'être tué par stopSelf().
+                cancelledStartEpoch = startEpoch;
+                startPending = false;
+                stopCleanly("pause-unapplied");
+            }
+        }
+    };
+
+    private void cancelHandlers() {
+        wakeHandler.removeCallbacks(wakeRenewal);
+        wakeHandler.removeCallbacks(stallCheck);
+        wakeHandler.removeCallbacks(notifyTrailing);
+        wakeHandler.removeCallbacks(pauseUnappliedStop);
+        wakeScheduled = false;
+        stallScheduled = false;
+        notifyTrailingScheduled = false;
+    }
 
     static void ensureChannel(Context context) {
         NotificationManager nm =
@@ -201,33 +302,111 @@ public class DownloadForegroundService extends Service {
                 ? "Pause demandée — reprise depuis l’app"
                 : "Annulation demandée…";
             pauseRequested = true;
+            waitingNetwork = false;
             pauseAction = ACTION_PAUSE.equals(action) ? "pause" : "cancel";
+            pauseRequestedAtMs = System.currentTimeMillis();
             stalled = false;
-            wakeHandler.removeCallbacks(wakeRenewal);
-            wakeHandler.removeCallbacks(stallCheck);
+            cancelHandlers();
+            // Borne anti-service-éternel si le JS ne traite jamais
+            // le tap (gelé) : arrêt propre passé le délai (inf19).
+            if (running) {
+                wakeHandler.postDelayed(pauseUnappliedStop,
+                    DownloadProgressLogic.PAUSE_UNAPPLIED_STOP_MS);
+            }
             releaseWakeLock();
             if (running) showNotification(true);
             Listener l = listener;
-            if (l != null) l.onAction(ACTION_PAUSE.equals(action) ? "pause" : "cancel");
+            if (l != null) {
+                l.onAction(ACTION_PAUSE.equals(action) ? "pause" : "cancel",
+                    pauseRequestedAtMs);
+            }
             // Action orpheline (service déjà arrêté) : ne pas laisser
-            // un service d'arrière-plan vide derrière.
-            if (!running) stopSelf();
+            // un service d'arrière-plan vide derrière. stopSelf borné
+            // au startId (inf21) : un START plus récent déjà en file
+            // ne doit pas être tué par cet arrêt périmé.
+            if (!running) stopSelf(startId);
             return START_NOT_STICKY;
         }
         if (intent == null || (!ACTION_START.equals(action) && !ACTION_UPDATE.equals(action))) {
             // Redémarrage système sans demande JS (processus tué) :
             // aucun service vide, la reprise JS se fera à l'ouverture.
-            stopSelf();
+            stopSelf(startId);
+            return START_NOT_STICKY;
+        }
+        if (ACTION_UPDATE.equals(action) && !running) {
+            // Update tardif après mort du service (timeout, balayage,
+            // arrêt JS en vol) : ne jamais ressusciter un foreground
+            // service orphelin depuis un update d'arrière-plan (inf17).
+            // Seul un START explicite du JS promeut.
+            stopSelf(startId);
+            return START_NOT_STICKY;
+        }
+        if (ACTION_UPDATE.equals(action) && pauseRequested) {
+            // Update en vol après Pause/Annuler : il ne doit ni
+            // écraser le détail « Pause demandée », ni réveiller le
+            // CPU, ni repousser le watchdog. Le JS lèvera la pause
+            // par un START frais s'il reste un bail protégé.
             return START_NOT_STICKY;
         }
         boolean isStart = ACTION_START.equals(action);
         if (isStart) {
+            long epoch = intent.getLongExtra(EXTRA_EPOCH, 0L);
+            int decision = DownloadProgressLogic.startDecision(
+                epoch, cancelledStartEpoch, lastProcessedStartEpoch);
+            if (decision == 2) {
+                // START périmé après un plus récent : re-promotion
+                // idempotente (obligation des ~5 s), rien d'arrêté.
+                // startPending levé (inf21) : il restait vrai et un
+                // stop JS ultérieur attendait un START déjà traité.
+                // Seulement si aucun START plus récent n'est en file.
+                if (epoch >= startEpoch) startPending = false;
+                if (running) {
+                    try {
+                        promoteToForeground();
+                    } catch (RuntimeException ignored) {
+                        showNotification(true);
+                    }
+                } else {
+                    stopSelf(startId);
+                }
+                return START_NOT_STICKY;
+            }
+            if (decision == 1) {
+                // START annulé par un stop JS pendant son dispatch
+                // (inf20, double START) : promouvoir (obligation
+                // système) puis arrêter proprement, jamais
+                // ressusciter un orphelin.
+                startPending = false;
+                if (!running) {
+                    try {
+                        promoteToForeground();
+                        running = true;
+                    } catch (RuntimeException e) {
+                        lastError = e.getClass().getSimpleName()
+                            + (e.getMessage() != null ? " : " + e.getMessage() : "");
+                        lastStopReason = "start-failed";
+                        notifyListenerState();
+                        stopSelf(startId);
+                        return START_NOT_STICKY;
+                    }
+                }
+                stopCleanly("stopped-by-js", startId);
+                return START_NOT_STICKY;
+            }
+            if (epoch > lastProcessedStartEpoch) lastProcessedStartEpoch = epoch;
+            startPending = false;
+            // START frais = pause appliquée/levée par le JS : la
+            // borne d'arrêt de la pause non appliquée tombe (inf19).
+            wakeHandler.removeCallbacks(pauseUnappliedStop);
             // (Re)démarrage explicite du JS : la pause demandée depuis
             // la notification est levée, le watchdog repart de zéro.
             pauseRequested = false;
             pauseAction = null;
+            pauseRequestedAtMs = 0L;
             stalled = false;
             lastProgressAtMs = System.currentTimeMillis();
+            progressBaselineReceived = received;
+            progressBaselineRawReceived = lastRawReceived;
         }
         readExtras(intent);
         if (!running) {
@@ -245,14 +424,12 @@ public class DownloadForegroundService extends Service {
                     + (e.getMessage() != null ? " : " + e.getMessage() : "");
                 lastStopReason = "start-failed";
                 notifyListenerState();
-                stopSelf();
+                stopSelf(startId);
                 return START_NOT_STICKY;
             }
             running = true;
-            wakeHandler.removeCallbacks(wakeRenewal);
-            wakeHandler.postDelayed(wakeRenewal, WAKE_LOCK_RENEW_MS);
-            wakeHandler.removeCallbacks(stallCheck);
-            wakeHandler.postDelayed(stallCheck, STALL_CHECK_MS);
+            scheduleWakeRenewal();
+            scheduleStallCheck();
             startedAtMs = System.currentTimeMillis();
             lastStopReason = null;
             lastError = null;
@@ -273,16 +450,28 @@ public class DownloadForegroundService extends Service {
         } else {
             showNotification(false);
         }
-        if (!pauseRequested) {
+        if (waitingNetwork && !pauseRequested) {
+            // Attente Wi-Fi (inf18) : CPU relâché, watchdog en
+            // pause, mais service et notification restent — la
+            // reprise au retour du réseau écran éteint n'aura pas
+            // à redémarrer un FGS depuis l'arrière-plan (refusé).
+            cancelWakeAndStall();
+            releaseWakeLock();
+        } else if (!pauseRequested) {
             // Renouvellement du verrou CPU (idempotent si déjà
             // programmé). Après une pause demandée depuis la
             // notification, un update JS tardif ne réveille pas le
             // CPU : seul un START explicite (reprise) le relance.
-            wakeHandler.removeCallbacks(wakeRenewal);
-            wakeHandler.postDelayed(wakeRenewal, WAKE_LOCK_RENEW_MS);
-            wakeHandler.removeCallbacks(stallCheck);
-            wakeHandler.postDelayed(stallCheck, STALL_CHECK_MS);
+            scheduleWakeRenewal();
+            scheduleStallCheck();
             acquireWakeLock();
+        }
+        if (isStart && stopRequestedWhileStarting) {
+            // Stop JS reçu pendant le dispatch : startForeground a
+            // été honoré ci-dessus, arrêt propre immédiat (inf17),
+            // borné à ce startId (inf23).
+            stopRequestedWhileStarting = false;
+            stopCleanly("stopped-by-js", startId);
         }
         return START_NOT_STICKY;
     }
@@ -317,11 +506,36 @@ public class DownloadForegroundService extends Service {
             title, intent.getLongExtra(EXTRA_RECEIVED, received), newTotal);
         total = newTotal;
         actionsEnabled = intent.getBooleanExtra(EXTRA_ACTIONS, actionsEnabled);
-        // Watchdog : seul un changement réel compte comme progression
-        // (un update identique répété ne masque pas un gel).
-        if (!title.equals(previousTitle) || received != previousReceived
-                || total != previousTotal || !detail.equals(previousDetail)) {
+        boolean wasWaitingNetwork = waitingNetwork;
+        waitingNetwork = intent.getBooleanExtra(EXTRA_WAITING, false);
+        if (waitingNetwork) stalled = false;
+        // Sortie d'attente Wi-Fi (inf19) : la base du watchdog
+        // repart de maintenant, sinon faux gel immédiat après une
+        // longue attente (lastProgressAtMs d'avant l'attente).
+        lastProgressAtMs = DownloadProgressLogic.progressBaselineAfterWait(
+            wasWaitingNetwork, waitingNetwork, lastProgressAtMs,
+            System.currentTimeMillis());
+        if (wasWaitingNetwork && !waitingNetwork) {
+            stalled = false;
+            progressBaselineReceived = received;
+            progressBaselineRawReceived = lastRawReceived;
+        }
+        long rawReceived = Math.max(0L,
+            intent.getLongExtra(EXTRA_RAW_RECEIVED, received));
+        lastRawReceived = rawReceived;
+        // Watchdog (inf21) : seul un progrès significatif compte
+        // (>= 64 Kio depuis la base, ou étape/titre/total qui
+        // change) — un goutte-à-goutte d'octets ne réarme plus le
+        // délai de gel, un transfert lent mais réel le franchit
+        // par accumulation depuis la base.
+        if (DownloadProgressLogic.isMeaningfulProgress(
+                previousTitle, title, previousDetail, detail,
+                progressBaselineReceived, received,
+                progressBaselineRawReceived, rawReceived,
+                previousTotal, total)) {
             lastProgressAtMs = System.currentTimeMillis();
+            progressBaselineReceived = received;
+            progressBaselineRawReceived = rawReceived;
             if (stalled) {
                 stalled = false;
                 notifyListenerState();
@@ -342,7 +556,19 @@ public class DownloadForegroundService extends Service {
         String key = notifyKey();
         long now = System.currentTimeMillis();
         if (!force && key.equals(lastNotifyKey)) return;
-        if (!force && now - lastNotifyAtMs < NOTIFY_MIN_INTERVAL_MS) return;
+        long delay = force ? 0L : DownloadProgressLogic.notifyDelayMs(
+            lastNotifyAtMs, now, NOTIFY_MIN_INTERVAL_MS);
+        if (delay > 0L) {
+            if (!notifyTrailingScheduled) {
+                notifyTrailingScheduled = true;
+                wakeHandler.postDelayed(notifyTrailing, delay + 10L);
+            }
+            return;
+        }
+        if (notifyTrailingScheduled) {
+            wakeHandler.removeCallbacks(notifyTrailing);
+            notifyTrailingScheduled = false;
+        }
         lastNotifyKey = key;
         lastNotifyAtMs = now;
         NotificationManager nm =
@@ -435,13 +661,28 @@ public class DownloadForegroundService extends Service {
     }
 
     private void stopCleanly(String reason) {
+        stopCleanly(reason, -1);
+    }
+
+    /**
+     * Arrêt borné au startId (inf23) : stopSelf() sans borne tuait
+     * aussi un START plus récent déjà en file (reprise rapide
+     * après un stop JS) — son obligation startForeground sous ~5 s
+     * était perdue avec le service. stopSelf(startId) ne stoppe
+     * que si ce startId est le dernier reçu ; un START plus récent
+     * sera traité et promouvra normalement. -1 = arrêt total
+     * (timeout système, balayage : époques déjà annulées).
+     */
+    private void stopCleanly(String reason, int startId) {
         lastStopReason = reason;
         running = false;
+        waitingNetwork = false;
         stalled = false;
-        pauseRequested = false;
-        pauseAction = null;
-        wakeHandler.removeCallbacks(wakeRenewal);
-        wakeHandler.removeCallbacks(stallCheck);
+        // pauseRequested/pauseAction conservés (inf17) : un timeout
+        // dataSync ou un balayage avant traitement JS ne doit pas
+        // perdre le tap Pause/Annuler. Seuls un START frais (reprise
+        // JS) ou le stop explicite du plugin les effacent.
+        cancelHandlers();
         releaseWakeLock();
         try {
             stopForeground(STOP_FOREGROUND_REMOVE);
@@ -449,7 +690,8 @@ public class DownloadForegroundService extends Service {
             // service déjà arrêté par le système (timeout)
         }
         notifyListenerState();
-        stopSelf();
+        if (startId >= 0) stopSelf(startId);
+        else stopSelf();
     }
 
     /**
@@ -462,12 +704,18 @@ public class DownloadForegroundService extends Service {
      */
     @Override
     public void onTimeout(int startId) {
-        stopCleanly("timeout-datasync");
+        // START encore en file (inf21) : annulé, sinon il
+        // repromouvait un service que le système vient de plafonner.
+        cancelledStartEpoch = startEpoch;
+        startPending = false;
+        stopCleanly("timeout-datasync", startId);
     }
 
     @Override
     public void onTimeout(int startId, int fgsType) {
-        stopCleanly("timeout-datasync");
+        cancelledStartEpoch = startEpoch;
+        startPending = false;
+        stopCleanly("timeout-datasync", startId);
     }
 
     @Override
@@ -475,7 +723,12 @@ public class DownloadForegroundService extends Service {
         // App balayée des récentes : la WebView (donc la file JS) est
         // détruite, garder le service serait mentir sur un
         // téléchargement qui n'avance plus. Arrêt net, reprise à la
-        // réouverture depuis le cache OPFS.
+        // réouverture depuis le cache OPFS. Les START encore en
+        // file sont annulés (inf21) : dispatchés avant le balayage
+        // et traités après, ils ressuscitaient un orphelin sans
+        // file JS (verrou CPU renouvelé, budget dataSync brûlé).
+        cancelledStartEpoch = startEpoch;
+        startPending = false;
         stopCleanly("task-removed");
         super.onTaskRemoved(rootIntent);
     }
@@ -484,11 +737,12 @@ public class DownloadForegroundService extends Service {
     public void onDestroy() {
         boolean wasRunning = running;
         running = false;
+        waitingNetwork = false;
         stalled = false;
-        pauseRequested = false;
-        pauseAction = null;
-        wakeHandler.removeCallbacks(wakeRenewal);
-        wakeHandler.removeCallbacks(stallCheck);
+        // Pause conservée comme dans stopCleanly (inf17) : le JS la
+        // récupérera au reconcile/prochain bail, ou le plugin l'a
+        // déjà effacée si l'arrêt venait de lui.
+        cancelHandlers();
         releaseWakeLock();
         if (wasRunning && lastStopReason == null) lastStopReason = "stopped";
         notifyListenerState();
