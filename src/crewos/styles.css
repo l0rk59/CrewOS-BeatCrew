@@ -64,6 +64,13 @@ code { background: var(--panel-2); padding: 0.05rem 0.35rem; border-radius: 6px;
   background: #5b4bdb; color: #fff; border-color: #5b4bdb;
 }
 .btn.primary:hover { background: #4a3bc4; }
+/* inf18 a11y (ModelLab) : .btn.accent n'existait que dans ui/styles.css ;
+   .crewos-scope .btn (spécificité égale, chunk chargé après) écrasait son
+   fond teal par --panel-2 sans toucher sa couleur sombre #04261d =
+   contraste 1,01:1 sur les boutons Activer/Tester de l'IA locale, selon
+   l'état du modèle. La variante vit donc aussi dans ce scope. */
+.btn.accent { background: #2dd4bf; border-color: #2dd4bf; color: #04261d; }
+.btn.accent:hover { background: #5eead4; }
 .btn.ghost { background: var(--panel); }
 .btn.danger { background: transparent; border-color: #8a2e42; color: var(--danger); }
 .btn.small { padding: 0.32rem 0.65rem; font-size: 0.88rem; min-height: 40px; }
@@ -106,6 +113,11 @@ legend { font-weight: 700; padding: 0 0.4rem; }
   display: flex; flex-direction: column; gap: 0.8rem;
 }
 .panel h2 { margin: 0; font-size: 1.15rem; }
+/* inf18 a11y (ModelLab, details ouverts) : noms de la matrice de
+   complétude en un seul mot à barres obliques (« Phase 4 BassLab/… »)
+   = débordement horizontal +924px à 320px. Même remède que .card (ui) :
+   coupure seulement quand le mot ne tient pas. */
+.panel p, .panel li, .panel summary, .card p, .card li { overflow-wrap: anywhere; }
 .panel-head { display: flex; justify-content: space-between; align-items: center; gap: 1rem; }
 .cards { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 0.9rem; }
 .card {
@@ -349,7 +361,9 @@ legend { font-weight: 700; padding: 0 0.4rem; }
 .crewos-scope .hub-family{margin-top:1rem}
 .crewos-scope .hub-family h3{margin:0 0 .55rem;font-size:.92rem;color:var(--muted);
   text-transform:uppercase;letter-spacing:.06em}
-.crewos-scope .hub-filter input{min-height:44px;min-width:min(280px,70vw)}
+/* inf17 a11y : 70vw à 320px = 224px forcés, débordement Hub +20px */
+.crewos-scope .hub-filter{min-width:0}
+.crewos-scope .hub-filter input{min-height:44px;min-width:min(280px,100%);max-width:100%}
 .crewos-scope .empty{display:flex;flex-direction:column;align-items:center;gap:.35rem;line-height:1.5}
 .crewos-scope .empty-icon{font-size:1.4rem;color:var(--muted)}
 .crewos-scope .status-select{flex-direction:row;align-items:center;gap:.45rem;font-size:.85rem;color:var(--muted)}

@@ -40,6 +40,17 @@ export function autoCrewBannerMode(status: AutoCrewStatus): 'full' | 'compact' {
     : 'compact';
 }
 
+/** Temps écoulé de création, dit honnêtement (audit inf18 : sur
+ * machine lente la bannière restait figée plusieurs minutes sans
+ * aucun repère — ni pourcentage inventé, juste le temps réel). */
+export function creationElapsedLabel(startedAt: number, now: number): string {
+  const s = Math.max(0, Math.floor((now - startedAt) / 1000));
+  if (s < 5) return '';
+  if (s < 60) return ` · depuis ${s} s`;
+  const m = Math.floor(s / 60);
+  return ` · depuis ${m} min${s % 60 ? ` ${String(s % 60).padStart(2, '0')} s` : ''}`;
+}
+
 /** Clé de fermeture : jour + état + instance (proposition/erreur). */
 export function autoCrewDismissKey(state: AutoCrewState, day: string): string {
   return [day, state.status, state.at ?? '', state.proposalName ?? '', state.message].join('|');
@@ -62,4 +73,19 @@ export function autoCrewCompactSub(status: AutoCrewStatus, message: string): str
     return message.replace(/^La crew crée un morceau toute seule\s*/, '');
   }
   return message.replace(/^Crew autonome (?:active|en pause) : /, '');
+}
+
+/**
+ * Ligne crew de l'accueil Écouter (audit inf17) : pendant une
+ * création autonome, la bannière au-dessus du lecteur porte déjà le
+ * détail et l'arrêt — cette ligne dit la présence et où suivre le
+ * détail, pas une deuxième copie du libellé. Un autre travail
+ * (retouche…) n'a pas de bannière : son libellé reste dit ici.
+ */
+export function homeCrewStatusLine(
+  autoWorking: boolean, busy: boolean, busyLabel: string, agentCount: number,
+): string {
+  if (autoWorking) return `${agentCount} agents à l’œuvre — détail en direct dans Créer.`;
+  if (busy) return busyLabel || 'La crew travaille…';
+  return `${agentCount} agents au repos — prêts à créer.`;
 }

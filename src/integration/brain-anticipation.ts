@@ -25,8 +25,16 @@ export type AnticipationKind = 'prochain' | 'suite-album' | 'variante';
  * génération. Le proxy review n'est pas l'oreille de Lorenzo — la
  * variante reste une proposition à écouter/garder/jeter. */
 export function isStrongTake(reviewScores: Record<string, number> | undefined): boolean {
-  const scores = Object.values(reviewScores ?? {})
-    .filter((v) => typeof v === 'number' && Number.isFinite(v));
+  // Scores impossibles (inf20) : 200/100 importés déclenchaient
+  // une variante « prise forte » sur une mesure qui n'existe pas.
+  const raw = Object.values(reviewScores ?? {});
+  // Critère impossible présent (inf23) : 101/-5/NaN à côté de trois
+  // 88 était filtré et la variante partait sur une review corrompue.
+  // Une mesure impossible invalide la prise, elle ne s'efface pas.
+  if (raw.some((v) => typeof v !== 'number' || !Number.isFinite(v) || v < 0 || v > 100)) {
+    return false;
+  }
+  const scores = raw;
   if (scores.length < 3) return false;
   const mean = scores.reduce((a, v) => a + v, 0) / scores.length;
   return mean >= 88 && Math.min(...scores) >= 70;
@@ -62,6 +70,9 @@ export type AnticipationDecision =
 
 export function decideAnticipation(ctx: AnticipationContext): AnticipationDecision {
   const skip = (reason: string): AnticipationDecision => ({ action: 'skip', reason });
+  // Horloge illisible (inf17) : now NaN rendait la fenêtre 6 h
+  // incomparable et préparait quand même — report, comme l'autonomie NaN.
+  if (!Number.isFinite(ctx.now) || ctx.now < 0) return skip('Horloge illisible : anticipation reportée.');
   if (ctx.killSwitch) return skip('Kill switch actif : aucune anticipation.');
   if (ctx.paused) return skip('Autonomie en pause : aucune anticipation.');
   // NaN ne contourne aucune borne (inf16) : autonomie NaN passait le
@@ -75,8 +86,11 @@ export function decideAnticipation(ctx: AnticipationContext): AnticipationDecisi
   if (ctx.hasPendingProposal) {
     return skip('Une proposition attend déjà ton écoute : je n’empile pas, je n’écrase rien.');
   }
+  // Batterie impossible importée (inf21) : -1 était bornée à 0 et
+  // reportait avec un faux « Batterie 0 % » ; hors 0..1 = inconnue,
+  // comme NaN/null (PC), jamais un niveau inventé.
   const battery = ctx.batteryLevel !== null && Number.isFinite(ctx.batteryLevel)
-    ? Math.max(0, Math.min(1, ctx.batteryLevel)) : null;
+    && ctx.batteryLevel >= 0 && ctx.batteryLevel <= 1 ? ctx.batteryLevel : null;
   if (battery !== null && battery < 0.3 && ctx.charging !== true) {
     return skip(`Batterie ${Math.round(battery * 100)} % non branchée : anticipation reportée pour préserver l’appareil.`);
   }
@@ -104,16 +118,19 @@ export function decideAnticipation(ctx: AnticipationContext): AnticipationDecisi
     // le « aucun déclencheur » générique, et une variante sans projet
     // promettait une comparaison impossible (brief libre déguisé).
     if (!ctx.currentProject || !album
-      || !Number.isFinite(album.index) || !Number.isFinite(album.total)
+      || !Number.isInteger(album.index) || !Number.isInteger(album.total)
       || album.total < 1 || album.index < 1) {
       return skip('Album ouvert sans titre d’album identifiable : aucune suite anticipée.');
     }
+    // Titre d'album vide importé (inf20) : raison « Album «  » »
+    // illisible — repli sur le nom du morceau ouvert, fait réel.
+    const albumTitle = album.title?.trim() ? album.title : ctx.currentProject.name;
     if (album.index >= album.total) {
-      return skip(`Album « ${album.title} » complet (${album.index}/${album.total}) : aucune suite à préparer.`);
+      return skip(`Album « ${albumTitle} » complet (${album.index}/${album.total}) : aucune suite à préparer.`);
     }
     return {
       action: 'prepare', kind: 'suite-album',
-      reason: `Album « ${album.title} » : titre ${album.index}/${album.total} ouvert, je prépare la suite (même univers, projet intact).`,
+      reason: `Album « ${albumTitle} » : titre ${album.index}/${album.total} ouvert, je prépare la suite (même univers, projet intact).`,
     };
   }
   if (ctx.trigger === 'strong-take') {
@@ -150,14 +167,20 @@ export function anticipationBrief(
   now: number,
   trigger?: 'kept' | 'discarded' | 'album-open' | 'strong-take',
 ): { brief: Brief; label: string } {
-  const window = Math.floor(now / ANTICIPATION_MIN_INTERVAL_MS);
+  const safeNow = Number.isFinite(now) && now > 0 ? now : 0;
+  const window = Math.floor(safeNow / ANTICIPATION_MIN_INTERVAL_MS);
   const seed = (window * 104729 + kind.length * 7919 + 31) >>> 0;
   const insights = reflectMemory(memory);
   const calmKept = insights.find((i) => i.label === 'énergie calme' && i.keepRate > 0.6);
   const strongKept = insights.find((i) => i.label === 'énergie forte' && i.keepRate > 0.6);
   // Cible = centroïde des gardés quand il est mesuré (borné), sinon
   // réflexions, sinon neutre — jamais un goût inventé.
-  const lean = episodicLean(memory, now);
+  const lean = episodicLean(memory, safeNow);
+  // Traits illisibles du projet ouvert (inf17) : énergie/BPM NaN
+  // hérités tels quels dans le brief préparé — repli sur le penchant
+  // mesuré ou omission, jamais un NaN présenté comme un réglage.
+  const finite = (v: number | undefined): v is number =>
+    v !== undefined && Number.isFinite(v);
   const clamp01 = (v: number) => Math.max(0.25, Math.min(0.88, v));
   // Goût bimodal : alterner les deux zones gardées par fenêtre (6 h)
   // plutôt que préparer le milieu rejeté entre les modes.
@@ -166,7 +189,7 @@ export function anticipationBrief(
   // le neutre 0,6/0,55 en prétendant « autre direction » était faux.
   // Direction opposée bornée aux traits du morceau jeté, étiquetée.
   const discardedContrast = trigger === 'discarded' && !mode && !lean.target
-    && current?.crew?.energy !== undefined;
+    && finite(current?.crew?.energy);
   const away = (v: number) => clamp01(v + (v >= 0.55 ? -0.14 : 0.14));
   const energy = mode ? clamp01(mode.energy)
     : lean.target ? clamp01(lean.target.energy)
@@ -174,37 +197,52 @@ export function anticipationBrief(
         : calmKept ? 0.45 : strongKept ? 0.72 : 0.6;
   const complexity = mode ? clamp01(mode.complexity)
     : lean.target ? clamp01(lean.target.complexity)
-      : discardedContrast && current?.crew?.complexity !== undefined
-        ? away(current.crew.complexity) : 0.55;
+      : discardedContrast && finite(current?.crew?.complexity)
+        ? away(current!.crew!.complexity!) : 0.55;
   const eco = { maxCandidates: 2, maxRounds: 1, budgetMs: 1500 };
   if ((kind === 'suite-album' || kind === 'variante') && current) {
     const album = current.crew?.album;
     return {
       label: kind === 'suite-album'
-        ? `suite de l’album « ${album?.title ?? current.name} » préparée d’avance`
+        ? `suite de l’album « ${album?.title?.trim() ? album.title : current.name} » préparée d’avance`
         : `variante de « ${current.name} » préparée d’avance`,
       brief: {
         genre: current.genre ?? '', mood: current.mood ?? '',
-        bpm: current.bpm, key: current.key,
+        // BPM hérité borné (inf18) : 9999 importé partait tel quel
+        // dans le brief préparé ; hors 30..300, omis, pas inventé.
+        ...(finite(current.bpm) && current.bpm >= 30 && current.bpm <= 300
+          ? { bpm: current.bpm } : {}), key: current.key,
         structure: 'song', sampling: 'auto',
         // Arc d'album anticipé : ouverture contenue, montée, sommet
         // vers 70 % du parcours, relâchement final — borné ±0,08
         // autour de l'énergie du titre ouvert, BPM/clé hérités.
         // Variante : contraste borné sur la complexité (comparable).
+        // Traits hérités toujours bornés 0,15..0,95 (inf18) :
+        // énergie 5 / complexité -3 importées partaient telles
+        // quelles dans le brief variante/suite.
         energy: (() => {
-          const base = current.crew?.energy ?? energy;
-          if (kind === 'variante') return base;
-          const pos = album && album.total > 1
-            ? Math.min(1, album.index / (album.total - 1)) : 0.5;
+          const base = finite(current.crew?.energy) ? current.crew!.energy! : energy;
+          if (kind === 'variante') return Math.max(0.15, Math.min(0.95, base));
+          const pos = album && finite(album.index) && finite(album.total) && album.total > 1
+            ? Math.min(1, Math.max(0, album.index / (album.total - 1))) : 0.5;
           const arc = pos < 0.7 ? -0.05 + (pos / 0.7) * 0.13 : 0.08 - ((pos - 0.7) / 0.3) * 0.12;
           return Math.max(0.15, Math.min(0.95, base + arc));
         })(),
         complexity: kind === 'variante'
-          ? Math.max(0.15, Math.min(0.95, (current.crew?.complexity ?? complexity)
-            + ((current.crew?.complexity ?? complexity) > 0.55 ? -0.08 : 0.08)))
-          : current.crew?.complexity ?? complexity,
+          ? Math.max(0.15, Math.min(0.95, (finite(current.crew?.complexity) ? current.crew!.complexity! : complexity)
+            + ((finite(current.crew?.complexity) ? current.crew!.complexity! : complexity) > 0.55 ? -0.08 : 0.08)))
+          : Math.max(0.15, Math.min(0.95,
+            finite(current.crew?.complexity) ? current.crew!.complexity! : complexity)),
         seed, tournament: eco,
-        ...(kind === 'suite-album' && album
+        // Index fractionnaire importé (inf19) : jamais « Alb — 2.5 »,
+        // decideAnticipation reporte déjà, le brief direct omet le nom.
+        // Index hors album (inf20) : complet (3/3) ou négatif, le
+        // brief direct inventait « Alb — 4 » / « Alb — 0 » ; titre
+        // vide : pas de nom «  — 2 ». Nom seulement si la suite
+        // existe dans l'album déclaré.
+        ...(kind === 'suite-album' && album && album.title?.trim()
+          && Number.isInteger(album.index) && Number.isInteger(album.total)
+          && album.index >= 1 && album.index < album.total
           ? { name: `${album.title} — ${album.index + 1}` } : {}),
       },
     };

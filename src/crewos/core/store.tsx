@@ -215,7 +215,9 @@ export function StoreProvider({ children }: { children: ReactNode }) {
   if (!ready) {
     return (
       <div role="status" aria-live="polite" style={{ padding: '2rem', textAlign: 'center' }}>
-        Chargement du workspace CrewOS…
+        {/* inf18 a11y : titre de page présent dès le chargement (chunk/IDB lents) */}
+        <h1>CrewOS BeatCrew</h1>
+        <p>Chargement du workspace CrewOS…</p>
       </div>
     );
   }
@@ -234,14 +236,20 @@ export function StoreProvider({ children }: { children: ReactNode }) {
           }}
         >
           <span style={{ flex: 1 }}>
-            {status.phase === 'quota' || status.phase === 'error' || status.phase === 'conflict' ? '⚠️ ' : 'ℹ️ '}
+            <span aria-hidden="true">{status.phase === 'quota' || status.phase === 'error' || status.phase === 'conflict' ? '⚠️ ' : 'ℹ️ '}</span>
             {status.message}
             {status.quarantineCount > 0 &&
               ` (${status.quarantineCount} entrée(s) en quarantaine, exportables depuis SyncBridge.)`}
           </span>
           {status.phase !== 'quota' && status.phase !== 'readonly-future' && status.phase !== 'conflict' && (
-            <button onClick={() => setDismissed(status.message)} aria-label="Masquer l’alerte de stockage">
-              ✕
+            <button onClick={() => setDismissed(status.message)} aria-label="Masquer l’alerte de stockage" style={{ minWidth: 24, minHeight: 24 }}>
+              {/* SVG, pas un glyphe ✕ seul : axe classe le glyphe en contraste
+                  incomplete non vérifié (inf17/inf18), échec dès que l'alerte
+                  stockage est visible (état dégradé/récupéré). */}
+              <svg viewBox="0 0 24 24" width={16} height={16} fill="none" stroke="currentColor"
+                strokeWidth={1.8} strokeLinecap="round" aria-hidden="true">
+                <path d="M6 6l12 12M18 6L6 18" />
+              </svg>
             </button>
           )}
         </div>
