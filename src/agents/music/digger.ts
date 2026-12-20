@@ -224,7 +224,11 @@ export async function digRecord(opts: DigOptions, rng: Rng, ctx: AgentContext): 
   const comp = composeRecord(opts, rng);
   await yieldAndCheckAborted(ctx.signal);
   ctx.log('digger', 'info', `Je presse un disque ${style === 'break' ? 'de batterie (break)' : RECIPES[style].label} à ${comp.bpm} BPM${style === 'break' ? '' : `, en ${keyLabel(comp.key)}`}…`);
-  const raw = await ctx.render(comp.project, { mode: 'pattern', loops: 1, tail: style === 'break' ? 0.6 : 1.6 });
+  // inf21 : warm essential — seules les prises réellement jouées du
+  // disque sont pré-rendues (avant : pool round-robin complet des
+  // instruments du disque, variantes jamais entendues payées à
+  // chaque création avec sample). Audio identique (voir render.ts).
+  const raw = await ctx.render(comp.project, { mode: 'pattern', loops: 1, tail: style === 'break' ? 0.6 : 1.6, warm: 'essential' });
   await yieldAndCheckAborted(ctx.signal);
   const aged = normalizeAudio(vinylize(raw, { amount: style === 'break' ? 0.6 : RECIPES[style].vinyl, seed: rng.int(1, 9999) }), 0.94);
   const tempo = estimateBpm(aged, 60, 180);
