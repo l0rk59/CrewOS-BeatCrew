@@ -586,6 +586,7 @@ function cleanMaster(x: unknown): MasterSettings {
     eqHigh: num(r.eqHigh, d.eqHigh, -12, 12),
     ceiling: num(r.ceiling, d.ceiling, -6, 0),
     width: num(r.width, d.width, 0, 2),
+    ...(r.trimDb !== undefined ? { trimDb: num(r.trimDb, 0, -3, 3) } : {}),
     ...(loudness ? { loudness } : {}),
   };
 }
