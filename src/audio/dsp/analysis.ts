@@ -386,14 +386,17 @@ export function peakDbOf(audio: AudioData): number {
  * frontière livraison, inf16). */
 export function truePeakDbOf(audio: AudioData): number {
   let peak = 0;
+  let allFinite = true;
   for (const ch of audio.channels) {
     for (let i = 0; i < ch.length; i++) {
-      const raw = Number.isFinite(ch[i]) ? ch[i] : 0;
+      const v = ch[i];
+      const raw = Number.isFinite(v) ? v : 0;
+      if (raw !== v) allFinite = false;
       const abs = Math.abs(raw);
       if (abs > peak) peak = abs;
     }
   }
-  const tpDb = approximateTruePeakDb(audio);
+  const tpDb = approximateTruePeakDb(audio, { peak, allFinite });
   const tp = Number.isFinite(tpDb) ? Math.pow(10, tpDb / 20) : peak;
   return 20 * Math.log10(Math.max(tp, 1e-9));
 }
@@ -458,6 +461,7 @@ export function measureLoudness(audio: AudioData, opts: LoudnessOptions = {}): L
   // d'addition par bloc qu'avant : résultats au bit près) ; la crête
   // échantillon est relevée dans la même boucle.
   let peak = 0;
+  let allFinite = true;
   const [[ab0, ab1, ab2, aa1, aa2], [bb0, bb1, bb2, ba1, ba2]] = kWeightingCoeffs(sr);
   for (const ch of audio.channels) {
     let az1 = 0; let az2 = 0; let bz1 = 0; let bz2 = 0;
@@ -473,7 +477,9 @@ export function measureLoudness(audio: AudioData, opts: LoudnessOptions = {}): L
     }
     c[0] = 0;
     for (let i = 0; i < ch.length; i++) {
-      const raw = Number.isFinite(ch[i]) ? ch[i] : 0;
+      const v = ch[i];
+      const raw = Number.isFinite(v) ? v : 0;
+      if (raw !== v) allFinite = false;
       const abs = Math.abs(raw);
       if (abs > peak) peak = abs;
       // Biquad.process en ligne, même arithmétique (voir kWeightingCoeffs)
@@ -527,7 +533,7 @@ export function measureLoudness(audio: AudioData, opts: LoudnessOptions = {}): L
   // drive ne lisent que LUFS ou crête échantillon)
   let truePeakDb = toDb(peak);
   if (opts.truePeak !== false) {
-    const tpDb = approximateTruePeakDb(audio);
+    const tpDb = approximateTruePeakDb(audio, { peak, allFinite });
     const tp = Number.isFinite(tpDb) ? Math.pow(10, tpDb / 20) : peak;
     truePeakDb = toDb(tp);
   }
@@ -687,9 +693,15 @@ function bandEnergies(
   const power = new Float64Array(size / 2);
   let num = 0;
   let den = 0;
+  // inf21 : sans centroïde (bandShares), seuls les bins des bandes
+  // comptent — à 44,1 kHz les bins >20 kHz et <20 Hz (~10 % de la
+  // boucle par trame) n'ajoutaient rien. Même ordre d'addition.
+  const kMin = wantCentroid ? 1 : Math.max(1, Math.floor(Math.min(...bands.map((b) => b[1])) / binHz));
+  const kMax = wantCentroid ? size / 2
+    : Math.min(size / 2, Math.ceil(Math.max(...bands.map((b) => b[2])) / binHz));
   for (let start = 0; start + size <= data.length; start += hop) {
     realFramePower(data, start, size, w, re, im, power);
-    for (let k = 1; k < size / 2; k++) {
+    for (let k = kMin; k < kMax; k++) {
       const e = power[k];
       if (e === 0) continue;
       // inf16 : bandShares ne lit ni centroïde ni dénominateur —

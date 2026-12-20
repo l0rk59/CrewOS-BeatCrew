@@ -177,15 +177,24 @@ const TP_HALF = 12;
 const TP_PHASES: Float64Array[] = [0.25, 0.5, 0.75]
   .map((phase) => Float64Array.from(interpTaps(phase, TP_HALF)));
 
-export function approximateTruePeakDb(audio: AudioData): number {
-  let peak = 0;
-  let allFinite = true;
-  for (const ch of audio.channels) {
-    for (let i = 0; i < ch.length; i++) {
-      const x = ch[i];
-      if (!Number.isFinite(x)) { allFinite = false; continue; }
-      const a = Math.abs(x);
-      if (a > peak) peak = a;
+export function approximateTruePeakDb(
+  audio: AudioData,
+  // inf21 : crête déjà relevée par l'appelant dans sa propre passe
+  // (measureLoudness/truePeakDbOf) — le re-scan complet des canaux
+  // avant le FIR était payé à chaque fenêtre de mesure. Même gate,
+  // même FIR, résultat au bit près.
+  known?: { peak: number; allFinite: boolean },
+): number {
+  let peak = known?.peak ?? 0;
+  let allFinite = known?.allFinite ?? true;
+  if (!known) {
+    for (const ch of audio.channels) {
+      for (let i = 0; i < ch.length; i++) {
+        const x = ch[i];
+        if (!Number.isFinite(x)) { allFinite = false; continue; }
+        const a = Math.abs(x);
+        if (a > peak) peak = a;
+      }
     }
   }
   if (peak <= 0) return -Infinity;

@@ -165,7 +165,22 @@ export function checkAborted(signal?: AbortSignal): void {
  */
 export async function yieldAndCheckAborted(signal?: AbortSignal): Promise<void> {
   checkAborted(signal);
-  await new Promise<void>((resolve) => setTimeout(resolve, 0));
+  // Laisser PEINDRE la phase/compteur d'attente avant la prochaine
+  // phase synchrone (audit inf20 : setTimeout(0) rendait la main aux
+  // timers mais pas toujours au rendu — bannière gelée, attente qui
+  // avait l'air bloquée). rAF borné par un timeout : onglet masqué
+  // (rAF en pause) ou environnement sans rAF (tests) ne bloque rien.
+  await new Promise<void>((resolve) => {
+    let done = false;
+    const finish = () => { if (!done) { done = true; resolve(); } };
+    setTimeout(finish, 50);
+    if (typeof requestAnimationFrame === 'function'
+      && typeof document !== 'undefined' && document.visibilityState === 'visible') {
+      requestAnimationFrame(() => requestAnimationFrame(finish));
+    } else {
+      setTimeout(finish, 0);
+    }
+  });
   checkAborted(signal);
 }
 
