@@ -73,7 +73,7 @@ class FakeNative implements DownloadForegroundNativePlugin {
     else this.stateCb = cb;
     return { remove: async () => undefined };
   }
-  emitAction(action: string) { this.actionCb?.({ action }); }
+  emitAction(action: string, pauseRequestedAtMs?: number) { this.actionCb?.({ action, pauseRequestedAtMs } as never); }
   emitState(state: DownloadForegroundNativeState) {
     this.state = { ...this.state, ...state };
     this.stateCb?.({ ...this.state });
@@ -121,7 +121,11 @@ describe('dlfg : quand le service doit vivre', () => {
   it('running/retrying oui ; pause, attente Wi-Fi, fin, échec non (budget dataSync)', () => {
     expect(shouldKeepDownloadForeground('running')).toBe(true);
     expect(shouldKeepDownloadForeground('retrying')).toBe(true);
-    for (const phase of ['paused', 'waiting-network', 'done', 'error', 'idle', 'disabled'] as const) {
+    // inf18 : attente Wi-Fi service gardé (verrou CPU relâché côté
+    // natif) — sinon reprise Wi-Fi écran éteint = redémarrage FGS
+    // refusé depuis l'arrière-plan (Android 12+).
+    expect(shouldKeepDownloadForeground('waiting-network')).toBe(true);
+    for (const phase of ['paused', 'done', 'error', 'idle', 'disabled'] as const) {
       expect(shouldKeepDownloadForeground(phase)).toBe(false);
       expect(foregroundPayloadFromAutoState(autoState({ phase }))).toBeNull();
     }
@@ -625,5 +629,436 @@ describe('inf16 : orphelin, course démarrage, action perdue, texte monotone', (
     const javaTest = src(
       'android/app/src/test/java/app/beatcrew/studio/DownloadProgressLogicTest.java');
     expect(javaTest).toContain('reconcilePercentText_texteSuitLaBarre');
+  });
+});
+
+describe('inf17 : pause/installation, courses démarrage/arrêt, reprise', () => {
+  it('pause pendant décompression : service gardé, étape dite, pas de faux arrêt', () => {
+    const pausedInstalling = foregroundPayloadFromAutoState(autoState({
+      phase: 'paused', received: 6000,
+      step: 'Décompression — copie des fichiers', stepDetail: 'fichier 10/700',
+    }));
+    expect(pausedInstalling).not.toBeNull();
+    expect(pausedInstalling?.detail).toMatch(/Pause demandée/);
+    expect(pausedInstalling?.detail).toContain('Décompression');
+    expect(pausedInstalling?.detail).toContain('10/700');
+    expect(pausedInstalling?.total).toBeNull();
+    // Pause pendant le transfert : le service s'arrête (budget dataSync).
+    expect(foregroundPayloadFromAutoState(autoState({ phase: 'paused' }))).toBeNull();
+  });
+
+  it('total estimé : jamais 100 % affiché avant la fin réelle', () => {
+    const p = foregroundPayloadFromAutoState(autoState({
+      received: 6000, total: 6000, totalApprox: true,
+    }));
+    expect(p?.detail).toContain('99 %');
+    expect(p?.detail).not.toContain('100 %');
+    expect(p!.received).toBeLessThan(6000);
+  });
+
+  it('préparation (liste officielle GitHub) : étape distincte, pas « installation »', () => {
+    const patch = manualPackForegroundPatch({
+      phase: 'preparation', received: 0, total: 6000,
+      current: 'liste officielle sfzinstruments/karoryfer.meatbass',
+    });
+    expect(patch.detail).toContain('Préparation');
+    expect(patch.detail).not.toContain('Installation');
+    expect(patch.detail).not.toContain('%');
+    expect(patch.total).toBeNull();
+  });
+
+  it('arrêt pendant le démarrage (permission/état en vol) : aucun service orphelin', async () => {
+    const native = new FakeNative();
+    let releaseState!: () => void;
+    const gate = new Promise<void>((r) => { releaseState = r; });
+    const realGetState = native.getState.bind(native);
+    let first = true;
+    native.getState = async () => {
+      if (first) { first = false; await gate; }
+      return realGetState();
+    };
+    const h = harness(native);
+    const starting = h.controller.syncLease('auto', payload());
+    await h.controller.syncLease('auto', null); // pause/annulation immédiate
+    releaseState();
+    await starting;
+    expect(native.starts).toHaveLength(0); // jamais démarré après l'arrêt
+  });
+
+  it('progression pendant le démarrage : la dernière valeur part, pas la première', async () => {
+    const native = new FakeNative();
+    let releaseState!: () => void;
+    const gate = new Promise<void>((r) => { releaseState = r; });
+    const realGetState = native.getState.bind(native);
+    let first = true;
+    native.getState = async () => {
+      if (first) { first = false; await gate; }
+      return realGetState();
+    };
+    const h = harness(native);
+    const starting = h.controller.syncLease('auto', payload());
+    const progress = h.controller.syncLease('auto',
+      payload({ detail: '50 %', received: 500 }));
+    releaseState();
+    await starting; await progress;
+    const sent = [...native.starts, ...native.updates];
+    expect(sent.at(-1)?.received).toBe(500);
+    expect(sent.at(-1)?.detail).toBe('50 %');
+  });
+
+  it('pause notification avec manuel en cours : le manuel repart protégé (verrou + actions)', async () => {
+    const h = harness();
+    h.controller.setActionHandler((a) => {
+      if (a === 'pause') void h.controller.syncLease('auto', null);
+    });
+    await h.controller.syncLease('manual:vcsl',
+      payload({ title: 'Manuel', actions: false }));
+    h.advance(2_000);
+    await h.controller.syncLease('auto', payload({ title: 'Auto' }));
+    expect(h.native.starts).toHaveLength(1);
+    h.native.emitAction('pause');
+    for (let i = 0; i < 10; i++) await Promise.resolve();
+    // Redémarrage frais du service pour le bail manuel restant :
+    // un simple update laisserait pauseRequested natif (verrou CPU
+    // libéré, actions masquées) pendant tout le manuel.
+    expect(h.native.starts).toHaveLength(2);
+    expect(h.native.starts.at(-1)?.title).toBe('Manuel');
+    expect(h.native.starts.at(-1)?.actions).toBe(false);
+    expect(h.native.stops).toBe(0);
+  });
+
+  it('reprise rapide après pause notification, arrêt natif pas encore traité : redémarre', async () => {
+    const h = harness();
+    h.controller.setActionHandler((a) => {
+      if (a === 'pause') void h.controller.syncLease('auto', null);
+    });
+    await h.controller.syncLease('auto', payload());
+    h.native.emitAction('pause');
+    for (let i = 0; i < 10; i++) await Promise.resolve();
+    // Le natif n'a pas encore traité le stop : il vit, pause en attente.
+    h.native.state = {
+      ...h.native.state, running: true,
+      pauseRequested: true, pauseAction: 'pause',
+    };
+    await h.controller.syncLease('auto', payload({ detail: '3 %', received: 30 }));
+    expect(h.native.starts).toHaveLength(2); // reprise réelle, pas un update ignoré
+  });
+
+  it('pause puis reprise dans la minute : pas de cooldown hérité du démarrage réussi', async () => {
+    const h = harness();
+    await h.controller.syncLease('auto', payload());
+    await h.controller.syncLease('auto', null);
+    h.advance(5_000);
+    await h.controller.syncLease('auto', payload());
+    expect(h.native.starts).toHaveLength(2); // immédiat, geste utilisateur
+  });
+
+  it('deux jobs manuels même id : le premier fini ne coupe pas le second', async () => {
+    const h = harness();
+    let finishFirst!: () => void;
+    let finishSecond!: () => void;
+    const first = withDownloadForeground('manual:x', 'Pack X',
+      () => new Promise<void>((r) => { finishFirst = r; }), h.controller);
+    const second = withDownloadForeground('manual:x', 'Pack X',
+      () => new Promise<void>((r) => { finishSecond = r; }), h.controller);
+    for (let i = 0; i < 20; i++) await Promise.resolve();
+    finishFirst();
+    await first;
+    expect(h.native.stops).toBe(0);
+    finishSecond();
+    await second;
+    expect(h.native.stops).toBe(1);
+  });
+
+  it('reprise sous le plancher monotone : le brut alimente le watchdog natif', async () => {
+    const h = harness();
+    await h.controller.syncLease('auto',
+      payload({ received: 120, total: 6000, detail: '2 %' }));
+    h.advance(2_000);
+    await h.controller.syncLease('auto',
+      payload({ received: 60, total: 6000, detail: '1 %' }));
+    const last = h.native.updates.at(-1) as
+      (DownloadForegroundPayload & { rawReceived?: number }) | undefined;
+    expect(last?.received).toBe(120); // affiché monotone
+    expect(last?.detail).toContain('2 %');
+    expect(last?.rawReceived).toBe(60); // brut réel pour l'anti-gel
+  });
+
+  it('contrat natif inf17 : update ne ressuscite pas, pause survit au timeout, trailing', () => {
+    const service = src(
+      'android/app/src/main/java/app/beatcrew/studio/DownloadForegroundService.java');
+    expect(service).toContain('ACTION_UPDATE.equals(action) && !running');
+    expect(service).toContain('EXTRA_RAW_RECEIVED');
+    expect(service).toContain('notifyTrailing');
+    expect(service).toContain('startPending');
+    const plugin = src(
+      'android/app/src/main/java/app/beatcrew/studio/DownloadForegroundPlugin.java');
+    expect(plugin).toContain('EXTRA_RAW_RECEIVED');
+    expect(plugin).toContain('pauseRequested = false');
+    const auto = src('src/packs/auto.ts');
+    expect(auto).toContain('waitPauseThenNetwork');
+    const banner = src('src/unified/AutoDownloadBanner.tsx');
+    expect(banner).toContain('pause après l’étape en cours');
+  });
+});
+
+describe('inf18 : attente Wi-Fi, pause périmée, monotonie par élément, courses', () => {
+  it('attente Wi-Fi : payload waiting, progression conservée, reprise dite', () => {
+    const p = foregroundPayloadFromAutoState(autoState({
+      phase: 'waiting-network', received: 120,
+      message: 'En attente : données mobiles détectées. Reprise sur Wi-Fi ou « Continuer quand même ».',
+    }));
+    expect(p).not.toBeNull();
+    expect(p?.waiting).toBe('network');
+    expect(p?.received).toBe(120);
+    expect(p?.detail).toMatch(/données mobiles/);
+    expect(p?.actions).toBe(true);
+  });
+
+  it('reprise (retrying) : pas de compte à rebours périmé dans la notification', () => {
+    const p = foregroundPayloadFromAutoState(autoState({
+      phase: 'retrying',
+      message: 'Coupure pendant « VCSL » : réseau. Reprise automatique dans ~300 s (ou dès le retour au premier plan / du réseau), progression conservée.',
+    }));
+    expect(p?.waiting).toBe('retry');
+    expect(p?.detail).toMatch(/reprise automatique/i);
+    expect(p?.detail).not.toMatch(/300 s/);
+    expect(p?.received).toBe(120);
+  });
+
+  it('manuel prime sur auto en attente (Wi-Fi/reprise) : le watchdog voit le vrai travail', async () => {
+    const h = harness();
+    await h.controller.syncLease('manual:x',
+      payload({ title: 'Manuel', actions: false, detail: '50 %', received: 500 }));
+    h.advance(2_000);
+    await h.controller.syncLease('auto',
+      payload({ title: 'Auto', detail: 'En attente Wi-Fi', waiting: 'network' }));
+    // L'auto attend : la notification doit montrer le manuel qui
+    // avance, sinon watchdog « sans progression » mensonger.
+    await h.controller.syncLease('manual:x',
+      payload({ title: 'Manuel', actions: false, detail: '60 %', received: 600 }));
+    expect(h.native.updates.at(-1)?.title).toBe('Manuel');
+    expect(h.native.updates.at(-1)?.detail).toBe('60 %');
+    h.advance(2_000);
+    await h.controller.syncLease('auto',
+      payload({ title: 'Auto', detail: '10 %', received: 100 }));
+    expect(h.native.updates.at(-1)?.title).toBe('Auto'); // auto reparti : il prime
+  });
+
+  it('pause notification traitée après l’arrêt JS : ne bloque pas le téléchargement suivant', async () => {
+    const h = harness();
+    const actions: string[] = [];
+    h.controller.setActionHandler((a) => actions.push(a));
+    await h.controller.syncLease('auto', payload());
+    await h.controller.syncLease('auto', null); // arrêt JS (fin/annulation app)
+    // L'intent Pause tapé avant est traité seulement maintenant,
+    // service déjà arrêté, plus aucun bail auto : tap périmé.
+    h.native.state = {
+      ...h.native.state, running: false,
+      pauseRequested: true, pauseAction: 'pause', pauseRequestedAtMs: 4242,
+    };
+    h.native.emitAction('pause', 4242);
+    await h.controller.syncLease('auto', payload({ detail: '3 %', received: 30 }));
+    expect(h.native.starts).toHaveLength(2); // pas de blocage silencieux sans service
+    expect(h.labels.at(-1)).toMatch(/actif/);
+  });
+
+  it('pause orpheline sans file auto : un manuel n’est pas bloqué sans étiquette', async () => {
+    const native = new FakeNative();
+    native.state = {
+      ...native.state, running: false,
+      pauseRequested: true, pauseAction: 'cancel', pauseRequestedAtMs: 99,
+    };
+    const h = harness(native);
+    // Aucun gestionnaire d'action (file auto jamais démarrée dans
+    // cette session JS, service orphelin d'un rechargement).
+    await h.controller.syncLease('manual:x',
+      payload({ title: 'Manuel', actions: false }));
+    expect(native.starts).toHaveLength(1);
+    expect(h.labels.at(-1)).toMatch(/actif/);
+  });
+
+  it('gestionnaire d’action posé après un démarrage bloqué : action livrée, reprise possible', async () => {
+    const native = new FakeNative();
+    native.state = {
+      ...native.state, running: true,
+      pauseRequested: true, pauseAction: 'pause', pauseRequestedAtMs: 7,
+    };
+    const h = harness(native);
+    await h.controller.syncLease('auto', payload());
+    expect(native.starts).toHaveLength(0); // pause non livrable : on ne la vole pas
+    const actions: string[] = [];
+    h.controller.setActionHandler((a) => {
+      actions.push(a);
+      void h.controller.syncLease('auto', null);
+    });
+    for (let i = 0; i < 20; i++) await Promise.resolve();
+    expect(actions).toEqual(['pause']);
+    native.state = {
+      ...native.state, running: false,
+      pauseRequested: true, pauseAction: 'pause', pauseRequestedAtMs: 7,
+    };
+    await h.controller.syncLease('auto', payload({ detail: '3 %', received: 30 }));
+    expect(native.starts).toHaveLength(1);
+  });
+
+  it('monotonie par élément : un autre titre entre-temps ne réautorise pas la rebascule', async () => {
+    const h = harness();
+    await h.controller.syncLease('manual:a',
+      payload({ title: 'Pack A', actions: false, detail: '50 %', received: 500, total: 1000 }));
+    h.advance(2_000);
+    await h.controller.syncLease('manual:b',
+      payload({ title: 'Pack B', actions: false, detail: '1 %', received: 10, total: 1000 }));
+    expect(h.native.updates.at(-1)?.title).toBe('Pack B');
+    // A repart plus bas pendant que B est affiché, puis B finit :
+    await h.controller.syncLease('manual:a',
+      payload({ title: 'Pack A', actions: false, detail: '10 %', received: 100, total: 1000 }));
+    h.advance(2_000);
+    await h.controller.syncLease('manual:b', null);
+    const last = h.native.updates.at(-1);
+    expect(last?.title).toBe('Pack A');
+    expect(last?.received).toBeGreaterThanOrEqual(500);
+    expect(last?.detail).toContain('50 %');
+  });
+
+  it('total qui change (estimé → exact plus petit) : le pourcentage ne recule ni ne saute à 100', async () => {
+    const h = harness();
+    await h.controller.syncLease('auto',
+      payload({ detail: '90 %', received: 900, total: 1000 }));
+    h.advance(2_000);
+    await h.controller.syncLease('auto',
+      payload({ detail: '88 %', received: 700, total: 800 }));
+    const last = h.native.updates.at(-1);
+    expect(last?.received).toBeLessThanOrEqual(800);
+    expect(last?.detail).toContain('90 %');
+    expect(last?.detail).not.toContain('100 %');
+  });
+
+  it('confirmation périmée (arrêt + redémarrage entre-temps) : ne tue pas le nouveau service', async () => {
+    const native = new FakeNative();
+    let releaseConfirm!: () => void;
+    const gate = new Promise<void>((r) => { releaseConfirm = r; });
+    const realGetState = native.getState.bind(native);
+    let calls = 0;
+    native.getState = async () => {
+      calls++;
+      if (calls === 2) { // la confirmation ~3 s du premier démarrage
+        await gate;
+        return { ...native.state, running: false, lastStopReason: 'timeout-datasync' };
+      }
+      return realGetState();
+    };
+    const h = harness(native);
+    await h.controller.syncLease('auto', payload());
+    h.advance(3_000); // confirmation en vol, getState bloqué
+    await Promise.resolve();
+    await h.controller.syncLease('auto', null);
+    await h.controller.syncLease('auto', payload({ detail: '5 %', received: 50 }));
+    expect(native.starts).toHaveLength(2);
+    releaseConfirm();
+    for (let i = 0; i < 20; i++) await Promise.resolve();
+    expect(h.labels.at(-1)).toMatch(/actif/); // pas d'étiquette dégradée périmée
+    h.advance(2_000);
+    await h.controller.syncLease('auto', payload({ detail: '6 %', received: 60 }));
+    expect(native.updates.at(-1)?.detail).toBe('6 %'); // toujours démarré, pas un 3e start
+    expect(native.starts).toHaveLength(2);
+  });
+
+  it('update perdu (pont en erreur) : la même progression est réémise, pas dédupliquée à vie', async () => {
+    const native = new FakeNative();
+    let failOnce = true;
+    const realUpdate = native.update.bind(native);
+    native.update = async (p) => {
+      if (failOnce) { failOnce = false; native.updates.push(p); throw new Error('pont coupé'); }
+      return realUpdate(p);
+    };
+    const h = harness(native);
+    await h.controller.syncLease('auto', payload());
+    h.advance(2_000);
+    await h.controller.syncLease('auto', payload({ detail: '3 %', received: 30 }));
+    expect(native.updates).toHaveLength(1);
+    h.advance(2_000);
+    await h.controller.syncLease('auto', payload({ detail: '3 %', received: 30 }));
+    expect(native.updates).toHaveLength(2); // réémis après échec
+  });
+
+  it('gel résolu vu par un update : l’étiquette redevient active sans attendre le premier plan', async () => {
+    const h = harness();
+    await h.controller.syncLease('auto', payload());
+    h.native.emitState({ running: true, stalled: true });
+    expect(h.labels.at(-1)).toMatch(/sans progression/);
+    h.native.state = { ...h.native.state, running: true, stalled: false };
+    h.advance(2_000);
+    await h.controller.syncLease('auto', payload({ detail: '3 %', received: 30 }));
+    expect(h.labels.at(-1)).toMatch(/actif \(notification/);
+  });
+
+  it('canal de notification coupé par l’utilisateur : dit, pas « notification de progression »', async () => {
+    const native = new FakeNative();
+    native.state = {
+      ...native.state, notificationsGranted: true, notificationsEnabled: true,
+      notificationsChannelEnabled: false,
+    } as DownloadForegroundNativeState;
+    const h = harness(native);
+    await h.controller.syncLease('auto', payload());
+    expect(h.labels.at(-1)).toMatch(/notifications refusées|notification masquée/);
+  });
+
+  it('manuel total estimé : 99 % (total estimé), jamais 100 % avant la fin', () => {
+    const patch = manualPackForegroundPatch({
+      phase: 'telechargement', received: 100, total: 100, totalApprox: true,
+    } as Parameters<typeof manualPackForegroundPatch>[0]);
+    expect(patch.detail).toContain('99 %');
+    expect(patch.detail).toContain('total estimé');
+    expect(patch.received).toBeLessThan(100);
+    const exact = manualPackForegroundPatch({
+      phase: 'telechargement', received: 100, total: 100, totalApprox: false,
+    } as Parameters<typeof manualPackForegroundPatch>[0]);
+    expect(exact.detail).toContain('100 %');
+  });
+
+  it('contrat inf18 : attente native, listener identité, canal, Wi-Fi en cours, panneau sans ref partagée', () => {
+    const service = src(
+      'android/app/src/main/java/app/beatcrew/studio/DownloadForegroundService.java');
+    expect(service).toContain('EXTRA_WAITING');
+    expect(service).toContain('waitingNetwork');
+    const plugin = src(
+      'android/app/src/main/java/app/beatcrew/studio/DownloadForegroundPlugin.java');
+    expect(plugin).toContain('EXTRA_WAITING');
+    expect(plugin).toContain('notificationsChannelEnabled');
+    expect(plugin).toContain('ownListener');
+    const logic = src(
+      'android/app/src/main/java/app/beatcrew/studio/DownloadProgressLogic.java');
+    expect(logic).toContain('waitingNetwork');
+    const auto = src('src/packs/auto.ts');
+    expect(auto).toContain('waitPauseAndNetworkDuringTransfer');
+    // Orphelin auto désactivé : écouteurs installés avant le retour
+    // « disabled », sinon un service survivant n'est jamais arrêté.
+    expect(auto.indexOf('installWakeListeners();'))
+      .toBeLessThan(auto.indexOf("phase: 'disabled'"));
+    const panel = src('src/packs/PacksPanel.tsx');
+    expect(panel).not.toContain('foregroundReportRef');
+    const banner = src('src/unified/AutoDownloadBanner.tsx');
+    expect(banner).toContain("'waiting-network'");
+    const github = src('src/packs/github.ts');
+    expect(github).toContain('totalApprox');
+  });
+});
+
+describe('inf18 : événement natif périmé', () => {
+  it('mort de l’ancien service livrée après redémarrage : ignorée (époque)', async () => {
+    const native = new FakeNative();
+    native.startResult = { accepted: true, running: true, startEpoch: 2 } as never;
+    const h = harness(native);
+    await h.controller.syncLease('auto', payload());
+    expect(h.labels.at(-1)).toMatch(/actif/);
+    native.emitState({
+      running: false, lastStopReason: 'timeout-datasync', startEpoch: 1,
+    } as never);
+    expect(h.labels.at(-1)).toMatch(/actif/);
+    native.emitState({
+      running: false, lastStopReason: 'timeout-datasync', startEpoch: 2,
+    } as never);
+    expect(h.labels.at(-1)).toMatch(/plafond Android dataSync/);
   });
 });

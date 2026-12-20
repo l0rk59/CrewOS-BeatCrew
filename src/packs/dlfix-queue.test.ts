@@ -103,3 +103,78 @@ describe('dlfix : file qui reprend toute seule, sans geste', () => {
     expect(result.failed).toEqual([]);
   });
 });
+
+describe('inf17 : pause pendant attente réseau', () => {
+  it('pause posée pendant l’attente Wi-Fi : pas de départ au retour du réseau', async () => {
+    const { waitPauseThenNetwork } = await import('./auto');
+    let paused = false;
+    let networkWaits = 0;
+    let pauseWaits = 0;
+    const ok = await waitPauseThenNetwork({
+      isPaused: () => paused,
+      isCancelled: () => false,
+      waitIfPaused: async () => { pauseWaits++; paused = false; },
+      waitForNetwork: async () => {
+        networkWaits++;
+        if (networkWaits === 1) paused = true; // pause pendant l'attente
+        return true; // réseau revenu
+      },
+    });
+    expect(ok).toBe(true);
+    expect(networkWaits).toBe(2); // reboucle par la pause, pas de départ direct
+    expect(pauseWaits).toBe(2);
+  });
+
+  it('annulation pendant l’attente : false, pas de départ', async () => {
+    const { waitPauseThenNetwork } = await import('./auto');
+    const ok = await waitPauseThenNetwork({
+      isPaused: () => false,
+      isCancelled: () => true,
+      waitIfPaused: async () => undefined,
+      waitForNetwork: async () => true,
+    });
+    expect(ok).toBe(false);
+  });
+});
+
+describe('inf18 : Wi-Fi perdu en plein transfert, reprise après annulation', () => {
+  it('waitPauseAndNetworkDuringTransfer : attend seulement si pause/réseau l’exige, dit l’attente', async () => {
+    const { waitPauseAndNetworkDuringTransfer } = await import('./auto');
+    const events: string[] = [];
+    let networkOk = false;
+    const ok = await waitPauseAndNetworkDuringTransfer({
+      isPaused: () => false,
+      isCancelled: () => false,
+      networkOk: () => networkOk,
+      waitPauseThenNetwork: async () => { networkOk = true; return true; },
+      onWaitStart: () => events.push('start'),
+      onWaitEnd: () => events.push('end'),
+    });
+    expect(ok).toBe(true);
+    expect(events).toEqual(['start', 'end']);
+    // Réseau OK et pas de pause : aucun détour par l'attente (par chunk).
+    const fast = await waitPauseAndNetworkDuringTransfer({
+      isPaused: () => false,
+      isCancelled: () => false,
+      networkOk: () => true,
+      waitPauseThenNetwork: async () => { throw new Error('ne doit pas attendre'); },
+    });
+    expect(fast).toBe(true);
+    // Annulé pendant l'attente : false, l'appelant avorte proprement.
+    const cancelled = await waitPauseAndNetworkDuringTransfer({
+      isPaused: () => false,
+      isCancelled: () => true,
+      networkOk: () => false,
+      waitPauseThenNetwork: async () => false,
+    });
+    expect(cancelled).toBe(false);
+  });
+
+  it('shouldQueueAutoRestart : Reprendre pendant la fin d’annulation n’est pas perdu', async () => {
+    const { shouldQueueAutoRestart } = await import('./auto');
+    expect(shouldQueueAutoRestart(true, true, true)).toBe(true);
+    expect(shouldQueueAutoRestart(true, false, true)).toBe(false);
+    expect(shouldQueueAutoRestart(false, true, true)).toBe(false);
+    expect(shouldQueueAutoRestart(true, true, false)).toBe(false);
+  });
+});

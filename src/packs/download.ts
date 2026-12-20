@@ -12,16 +12,20 @@ import {
   type PackStore,
 } from './store';
 import { fetchWithHeaderTimeout, responseChunksWithStall, sleepAbortable } from './net';
+import { runExclusiveDownload } from './inflight';
 
 export interface PackProgress {
   received: number;
   total: number | null;
-  phase: 'telechargement' | 'extraction' | 'indexation' | 'verification' | 'calibration' | 'installation' | 'termine';
+  phase: 'telechargement' | 'preparation' | 'extraction' | 'indexation' | 'verification' | 'calibration' | 'installation' | 'termine';
   current?: string;
   /** avancement en fichiers pendant l'installation (lot pcfix :
    *  après 100 % téléchargé, la copie x/y doit rester visible) */
   filesDone?: number;
   filesTotal?: number;
+  /** total estimé (catalogue) vs exact (arbre/Content-Length,
+   *  inf18) : estimé = plafond 99 % affiché, exact = vrai %. */
+  totalApprox?: boolean;
 }
 
 export interface PackInstallResult {
@@ -44,10 +48,20 @@ export interface PackInstallResult {
 
 async function* streamChunks(stream: ReadableStream<Uint8Array>): AsyncGenerator<Uint8Array> {
   const reader = stream.getReader();
-  for (;;) {
-    const { done, value } = await reader.read();
-    if (done) return;
-    if (value?.byteLength) yield value;
+  let finished = false;
+  try {
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) {
+        finished = true;
+        return;
+      }
+      if (value?.byteLength) yield value;
+    }
+  } finally {
+    // Sortie anticipée (inf19) : flux annulé, pas laissé ouvert.
+    if (!finished) await reader.cancel().catch(() => undefined);
+    reader.releaseLock();
   }
 }
 
@@ -85,6 +99,38 @@ export function resultOfManifest(
   };
 }
 
+/** Annulation honorée autour de banks.import (inf22) : l'import
+ *  SF2/SF3 (lecture + parse + IndexedDB) ne prend pas de signal ;
+ *  avant, Annuler pendant cette phase installait quand même la
+ *  banque, puis le toast disait « annulé, rien installé ». Signal
+ *  vérifié avant, et banque retirée si l'annulation est arrivée
+ *  pendant l'import. */
+async function importBankHonoringCancel(
+  file: File, packId: string | undefined, signal?: AbortSignal,
+): Promise<Awaited<ReturnType<typeof banks.import>>> {
+  if (signal?.aborted) throw new DOMException('Installation annulée', 'AbortError');
+  // Réimport du même pack (inf23) : banks.import crée un id
+  // aléatoire à chaque fois, les anciennes banques même packId
+  // restaient en IndexedDB en double (retrait d'une seule =
+  // l'autre toujours « installée »). On capture les anciennes
+  // avant, on ne les retire qu'après succès prouvé et sans
+  // annulation : un import annulé garde l'ancienne banque.
+  const previous = packId
+    ? banks.list().filter((b) => b.packId === packId)
+    : [];
+  const result = await banks.import(file, packId ? { packId } : {});
+  if (signal?.aborted) {
+    await banks.remove(result.info.id).catch(() => undefined);
+    throw new DOMException('Installation annulée', 'AbortError');
+  }
+  for (const old of previous) {
+    if (old.id !== result.info.id) {
+      await banks.remove(old.id).catch(() => undefined);
+    }
+  }
+  return result;
+}
+
 async function installSfzStream(
   pack: PackIdentity,
   source: AsyncIterable<Uint8Array>,
@@ -92,6 +138,7 @@ async function installSfzStream(
   onProgress: (p: PackProgress) => void,
   signal?: AbortSignal,
   detected?: string,
+  totalApprox = false,
 ): Promise<PackInstallResult> {
   const store = await banks.packStore();
   if (!store) {
@@ -106,7 +153,7 @@ async function installSfzStream(
     attribution: pack.attribution,
     source: pack.source,
     signal,
-    onProgress: (p) => onProgress({ received: p.bytes, total, phase: p.phase, current: p.current, filesDone: p.files }),
+    onProgress: (p) => onProgress({ received: p.bytes, total, totalApprox, phase: p.phase, current: p.current, filesDone: p.files }),
   });
   return resultOfManifest(manifest, detected);
 }
@@ -120,7 +167,7 @@ export async function importPackZip(
 ): Promise<PackInstallResult> {
   if (pack.format === 'sf2' || pack.format === 'sf3') {
     onProgress({ received: 0, total: file.size, phase: 'installation' });
-    const { info, stored } = await banks.import(file, { packId: pack.id });
+    const { info, stored } = await importBankHonoringCancel(file, pack.id, signal);
     onProgress({ received: file.size, total: file.size, phase: 'termine' });
     return { bankName: info.name, presets: info.presets.length, stored };
   }
@@ -155,6 +202,27 @@ export interface DirectDownloadDeps {
   retryBaseMs?: number;
 }
 
+/**
+ * Progression de téléchargement monotone (inf20) : une reprise
+ * Range ignorée (200) repart de zéro côté octets, l'affichage
+ * manuel ne doit pas reculer pour autant. Seule la phase
+ * téléchargement est planchée ; décompression/installation disent
+ * leur étape avec leurs propres compteurs.
+ */
+export function monotoneDownloadProgress(
+  onProgress: (p: PackProgress) => void,
+): (p: PackProgress) => void {
+  let floor = 0;
+  return (p) => {
+    if (p.phase !== 'telechargement') {
+      onProgress(p);
+      return;
+    }
+    floor = Math.max(floor, p.received);
+    onProgress(floor === p.received ? p : { ...p, received: floor });
+  };
+}
+
 export async function downloadAndInstallPack(
   pack: ContentPack,
   onProgress: (p: PackProgress) => void,
@@ -162,14 +230,32 @@ export async function downloadAndInstallPack(
   onWarning?: (message: string) => void,
   deps: DirectDownloadDeps = {},
 ): Promise<PackInstallResult> {
-  // Quota accordé à l'app : persist + ré-estimation + avertissement
-  // non bloquant, jamais un refus (voir store.ts (quota)).
-  if (pack.url) await warnIfQuotaLow(pack.name, pack.sizeBytes, 1.2, onWarning);
-  try {
-    return await downloadAndInstallPackInner(pack, onProgress, signal, deps);
-  } catch (e) {
-    throw asQuotaError(e, pack.name) ?? e;
-  }
+  // Exclusivité par pack (inf20) : file automatique et tap manuel
+  // sur le même pack écrivaient en concurrence dans le même cache
+  // de reprise. Le second est refusé en français, la file retente.
+  return runExclusiveDownload(`pack:${pack.id}`, pack.name, async () => {
+    // Déjà installé (inf20) : une tentative précédente a pu
+    // commettre l'installation après un gel détecté par la file
+    // (zombie) ; la reprise ne retélécharge pas tout pour rien.
+    const installed = banks.list().find((b) => b.packId === pack.id);
+    if (installed) {
+      onProgress({ received: pack.sizeBytes, total: pack.sizeBytes, phase: 'termine' });
+      return {
+        bankName: installed.name, presets: installed.presets.length,
+        stored: !banks.temporary(installed.id),
+      };
+    }
+    // Quota accordé à l'app : persist + ré-estimation + avertissement
+    // non bloquant, jamais un refus (voir store.ts (quota)).
+    if (pack.url) await warnIfQuotaLow(pack.name, pack.sizeBytes, 1.2, onWarning);
+    try {
+      return await downloadAndInstallPackInner(
+        pack, monotoneDownloadProgress(onProgress), signal, deps,
+      );
+    } catch (e) {
+      throw asQuotaError(e, pack.name) ?? e;
+    }
+  });
 }
 
 async function downloadAndInstallPackInner(
@@ -182,9 +268,14 @@ async function downloadAndInstallPackInner(
   const fetchFn = deps.fetchFn ?? fetch;
   if (pack.format === 'sfz' || pack.format === 'zip') {
     const res = await fetchWithHeaderTimeout(fetchFn, pack.url, {}, { signal, headerMs: deps.stallMs });
-    if (!res.ok) throw new Error(`Téléchargement refusé par la source (HTTP ${res.status}). Réessaie plus tard ou importe le fichier depuis ${pack.source}.`);
+    if (!res.ok) {
+      await res.body?.cancel().catch(() => undefined);
+      throw new Error(`Téléchargement refusé par la source (HTTP ${res.status}). Réessaie plus tard ou importe le fichier depuis ${pack.source}.`);
+    }
     const totalHeader = Number(res.headers.get('content-length'));
-    const total = Number.isFinite(totalHeader) && totalHeader > 0 ? totalHeader : pack.sizeBytes;
+    const totalExact = Number.isFinite(totalHeader) && totalHeader > 0;
+    const total = totalExact ? totalHeader : pack.sizeBytes;
+    const totalApprox = !totalExact && pack.sizeApprox;
     if (!res.body) throw new Error('Réponse sans flux : impossible d’installer ce pack proprement.');
     let received = 0;
     const counted = (async function* () {
@@ -192,11 +283,11 @@ async function downloadAndInstallPackInner(
         await deps.waitIfPaused?.();
         if (signal?.aborted) throw new DOMException('Téléchargement annulé', 'AbortError');
         received += chunk.byteLength;
-        onProgress({ received, total, phase: 'telechargement' });
+        onProgress({ received, total, totalApprox, phase: 'telechargement' });
         yield chunk;
       }
     })();
-    return installSfzStream(pack, counted, total, onProgress, signal);
+    return installSfzStream(pack, counted, total, onProgress, signal, undefined, totalApprox);
   }
   if (pack.format !== 'sf2' && pack.format !== 'sf3') {
     throw new Error(pack.blockedReason ?? `Format ${pack.format} non installable par l’app aujourd’hui.`);
@@ -204,7 +295,7 @@ async function downloadAndInstallPackInner(
   const bytes = await fetchDirectBank(pack, onProgress, signal, deps);
   onProgress({ received: bytes.byteLength, total: bytes.byteLength, phase: 'installation' });
   const file = new File([bytes as BlobPart], pack.fileName, { type: 'application/octet-stream' });
-  const { info, stored } = await banks.import(file, { packId: pack.id });
+  const { info, stored } = await importBankHonoringCancel(file, pack.id, signal);
   onProgress({ received: bytes.byteLength, total: bytes.byteLength, phase: 'termine' });
   return { bankName: info.name, presets: info.presets.length, stored };
 }
@@ -264,6 +355,7 @@ export async function fetchDirectBank(
       onProgress({
         received: part,
         total: expected ?? pack.sizeBytes,
+        totalApprox: expected === null && pack.sizeApprox,
         phase: 'telechargement',
       });
     }
@@ -288,29 +380,52 @@ export async function fetchDirectBank(
         }
       }
       let res: Response | null = null;
+      let rangeEnd: number | null = null;
+      let rangeTotal: number | null = null;
       for (let restart = 0; restart < 2 && !res; restart++) {
         const r = await fetchWithHeaderTimeout(fetchFn, pack.url!, {
           ...(offset > 0 ? { headers: { Range: `bytes=${offset}-` } } : {}),
         }, { signal, headerMs: deps.stallMs });
         if (offset > 0 && r.status === 416) {
           await r.body?.cancel().catch(() => undefined);
+          // Taille non épinglée (inf20) : 416 sur une reprise prouve
+          // que l'offset est au-delà de la fin — le partiel est le
+          // fichier complet (fenêtre 206 sans total, voir plus bas),
+          // pas un partiel périmé à jeter. Taille épinglée : le
+          // partiel est plus petit que le total, 416 = périmé.
+          if (expected === null && canResume) {
+            await store!.commitPart!(cachePath);
+            const bytes = await readCached();
+            if (bytes) {
+              await store!.remove(cacheDir).catch(() => undefined);
+              return bytes;
+            }
+          }
           await store?.remove(`${cachePath}.part`).catch(() => undefined);
           offset = 0;
           continue;
         }
         if (!r.ok) {
+          await r.body?.cancel().catch(() => undefined);
           throw new Error(`Téléchargement refusé par la source (HTTP ${r.status}). Réessaie plus tard ou importe le fichier depuis ${pack.source}.`);
         }
-        if (offset > 0 && r.status === 206) {
+        if (r.status === 206) {
+          // 206 validé même sans Range demandé (inf23) : avant,
+          // offset=0 acceptait une fenêtre décalée sur parole —
+          // de la bonne longueur, elle était commise comme fichier
+          // complet alors que son début manquait.
           const range = parseContentRange(r.headers.get('content-range'));
           if (!range || range.start !== offset
             || (expected !== null && range.total !== null && range.total !== expected)
             || range.end < range.start
+            || (range.total !== null && range.end >= range.total)
             || (expected !== null && range.end >= expected)) {
             await r.body?.cancel().catch(() => undefined);
             offset = 0;
             continue;
           }
+          rangeEnd = range.end;
+          rangeTotal = range.total;
         } else if (offset > 0) {
           offset = 0; // Range ignoré (200) : tout arrive
         }
@@ -318,30 +433,67 @@ export async function fetchDirectBank(
       }
       if (!res) throw new Error('reprise Range refusée par le serveur');
       const totalHeader = Number(res.headers.get('content-length'));
-      const total = expected
-        ?? (Number.isFinite(totalHeader) && totalHeader > 0 ? offset + totalHeader : pack.sizeBytes);
+      const contentLength = Number.isFinite(totalHeader) && totalHeader > 0
+        ? totalHeader : null;
+      // Taille totale CONNUE (inf19) : épinglée, ou Content-Range,
+      // ou Content-Length de cette réponse. Avant, seule la taille
+      // épinglée était comparée avant commitPart : un flux tronqué
+      // proprement (fermeture sans erreur) avec Content-Length
+      // connu mais taille catalogue approximative était basculé et
+      // installé comme complet.
+      // Un 206 ne prouve le total que par Content-Range (inf20) :
+      // rangeEnd+1 / offset+Content-Length décrivent la fenêtre
+      // servie, pas le fichier — un serveur qui sert une fenêtre
+      // partielle (end < taille-1, total *) faisait basculer un
+      // fichier tronqué comme complet quand la taille catalogue
+      // était approximative.
+      const knownTotal = expected
+        ?? (rangeEnd !== null ? rangeTotal
+          : contentLength !== null ? offset + contentLength : null);
+      const total = knownTotal ?? pack.sizeBytes;
+      const totalApprox = knownTotal === null && pack.sizeApprox;
       let received = offset;
+      // Plafond prouvé (inf21) : un corps plus long que la fenêtre
+      // 206 / le total connu empoisonnait le partiel — la reprise
+      // suivante recevait 416 et commettait l'excédent comme
+      // fichier complet. L'excédent est ignoré, le préfixe prouvé
+      // seul entre dans le cache (taille/parse font foi ensuite).
+      // Plafond = fin de la fenêtre 206 prouvée (inf23), pas
+      // seulement le total : un corps plus long que sa fenêtre
+      // remplissait le fichier d'octets non prouvés jusqu'à la
+      // taille exacte, commise comme complète.
+      const provenLimit = rangeEnd !== null
+        ? Math.min(rangeEnd + 1, knownTotal ?? rangeEnd + 1)
+        : knownTotal;
       const counted = (async function* () {
-        if (!res!.body) {
-          const buf = new Uint8Array(await res!.arrayBuffer());
-          received += buf.byteLength;
-          onProgress({ received, total, phase: 'telechargement' });
-          yield buf;
-          return;
-        }
         for await (const chunk of responseChunksWithStall(res!, deps.stallMs)) {
           await deps.waitIfPaused?.();
           if (signal?.aborted) throw new DOMException('Téléchargement annulé', 'AbortError');
+          if (provenLimit !== null && received + chunk.byteLength > provenLimit) {
+            const keep = provenLimit - received;
+            if (keep > 0) {
+              received = provenLimit;
+              onProgress({ received, total, totalApprox, phase: 'telechargement' });
+              yield chunk.subarray(0, keep);
+            }
+            return; // flux annulé par responseChunksWithStall
+          }
           received += chunk.byteLength;
-          onProgress({ received, total, phase: 'telechargement' });
+          onProgress({ received, total, totalApprox, phase: 'telechargement' });
           yield chunk;
         }
       })();
       if (canResume) {
         await store!.writePart!(cachePath, counted, offset);
-        if (expected !== null && received !== expected) {
-          if (received > expected) await store!.remove(`${cachePath}.part`).catch(() => undefined);
-          throw new Error(`téléchargement incomplet (${received} / ${expected} octets) : la reprise repartira de là`);
+        if (knownTotal !== null && received !== knownTotal) {
+          if (received > knownTotal) await store!.remove(`${cachePath}.part`).catch(() => undefined);
+          throw new Error(`téléchargement incomplet (${received} / ${knownTotal} octets) : la reprise repartira de là`);
+        }
+        if (knownTotal === null && rangeEnd !== null) {
+          // Fenêtre 206 sans total prouvé (inf20) : partiel gardé,
+          // la tentative suivante reprend à rangeEnd+1 ; un 416
+          // prouvera la fin (voir plus haut). Jamais basculé tel quel.
+          throw new Error(`téléchargement incomplet (${received} octets, total non annoncé par la source) : la reprise repartira de là`);
         }
         await store!.commitPart!(cachePath);
         const bytes = await readCached();
@@ -352,8 +504,11 @@ export async function fetchDirectBank(
       const parts: Uint8Array[] = [];
       for await (const chunk of counted) parts.push(chunk);
       if (received === 0) throw new Error('Téléchargement vide : la source n’a rien envoyé. Rien n’a été installé.');
-      if (expected !== null && received !== expected) {
-        throw new Error(`téléchargement incomplet (${received} / ${expected} octets) : rien n’a été installé, réessaie`);
+      if (knownTotal !== null && received !== knownTotal) {
+        throw new Error(`téléchargement incomplet (${received} / ${knownTotal} octets) : rien n’a été installé, réessaie`);
+      }
+      if (knownTotal === null && rangeEnd !== null) {
+        throw new Error('téléchargement incomplet (fenêtre partielle sans total annoncé) : rien n’a été installé, réessaie');
       }
       const all = new Uint8Array(received);
       let at = 0;
@@ -439,7 +594,7 @@ async function identityFor(fileName: string): Promise<PackIdentity> {
  * flux (le fichier est relu ensuite pour l'installation réelle).
  * Décide SFZ / SoundFont embarquée / samples seuls / inconnu.
  */
-export async function sniffZip(file: File): Promise<{
+export async function sniffZip(file: File, signal?: AbortSignal): Promise<{
   sfz: number; soundfonts: string[]; audio: number; entries: number;
 }> {
   const { Unzip, UnzipInflate, UnzipPassThrough } = await import('fflate');
@@ -458,13 +613,20 @@ export async function sniffZip(file: File): Promise<{
   });
   unzip.register(UnzipPassThrough);
   unzip.register(UnzipInflate);
-  for await (const chunk of fileChunks(file)) unzip.push(chunk, false);
+  // Annulation entre chunks (inf22) : sniffer un zip de plusieurs
+  // Go ignorait Annuler jusqu'à la fin de la lecture complète.
+  for await (const chunk of fileChunks(file)) {
+    if (signal?.aborted) throw new DOMException('Installation annulée', 'AbortError');
+    unzip.push(chunk, false);
+  }
   unzip.push(new Uint8Array(0), true);
   return { sfz, soundfonts, audio, entries };
 }
 
 /** Extrait une entrée d'un zip en File (banque SF2/SF3 embarquée). */
-async function extractZipEntry(file: File, entryName: string): Promise<File> {
+async function extractZipEntry(
+  file: File, entryName: string, signal?: AbortSignal,
+): Promise<File> {
   const { Unzip, UnzipInflate, UnzipPassThrough } = await import('fflate');
   const parts: Uint8Array[] = [];
   let found = false;
@@ -478,7 +640,10 @@ async function extractZipEntry(file: File, entryName: string): Promise<File> {
   });
   unzip.register(UnzipPassThrough);
   unzip.register(UnzipInflate);
-  for await (const chunk of fileChunks(file)) unzip.push(chunk, false);
+  for await (const chunk of fileChunks(file)) {
+    if (signal?.aborted) throw new DOMException('Installation annulée', 'AbortError');
+    unzip.push(chunk, false);
+  }
   unzip.push(new Uint8Array(0), true);
   if (!found || !parts.length) throw new Error(`« ${entryName} » introuvable dans le zip.`);
   return new File(parts as BlobPart[], entryName.split('/').pop() ?? entryName, {
@@ -530,7 +695,10 @@ async function importOneZip(
     throw new Error(`« ${file.name} » n’est pas un zip lisible. Rien n’a été installé pour ce fichier.`);
   }
   onProgress({ received: 0, total: file.size, phase: 'indexation', current: file.name });
-  const sniff = await sniffZip(file).catch(() => null);
+  const sniff = await sniffZip(file, signal).catch((e: unknown) => {
+    if (e instanceof DOMException && e.name === 'AbortError') throw e;
+    return null;
+  });
   if (!sniff || sniff.entries === 0) {
     throw new Error(`« ${file.name} » : zip vide ou illisible. Rien n’a été installé pour ce fichier.`);
   }
@@ -542,9 +710,9 @@ async function importOneZip(
     );
   }
   if (sniff.soundfonts.length) {
-    const inner = await extractZipEntry(file, sniff.soundfonts[0]);
+    const inner = await extractZipEntry(file, sniff.soundfonts[0], signal);
     onProgress({ received: file.size, total: file.size, phase: 'installation', current: inner.name });
-    const { info, stored } = await banks.import(inner, { packId: identity.id });
+    const { info, stored } = await importBankHonoringCancel(inner, identity.id, signal);
     return {
       bankName: info.name, presets: info.presets.length, stored,
       detected: `banque SoundFont détectée dans le zip (${inner.name})`,
@@ -588,7 +756,26 @@ export async function importAnything(
       errors.push(`${label} : ${quotaText(e, label)}`);
     }
   };
+  // Annulation après des succès (inf23) : avant, l'AbortError
+  // remontait et l'écran disait « rien n'a été installé » alors
+  // que les premiers éléments étaient bien installés. Le résultat
+  // partiel est rendu et dit ; rien d'installé = annulation franche.
+  const runAttempts = async (jobs: () => Promise<void>): Promise<void> => {
+    try {
+      await jobs();
+    } catch (e) {
+      if (e instanceof DOMException && e.name === 'AbortError' && installed.length) {
+        errors.push(
+          `Import annulé après ${installed.length} élément(s) installé(s) : `
+          + 'ils sont gardés et utilisables, le reste n’a pas été importé.',
+        );
+        return;
+      }
+      throw e;
+    }
+  };
 
+  await runAttempts(async () => {
   for (const path of plan.zips) {
     const file = byPath.get(path)!;
     await attempt(file.name, () => importOneZip(file, onProgress, signal));
@@ -598,7 +785,7 @@ export async function importAnything(
     await attempt(file.name, async () => {
       const identity = catalogIdentityFor(file.name);
       onProgress({ received: 0, total: file.size, phase: 'installation', current: file.name });
-      const { info, stored } = await banks.import(file, identity ? { packId: identity.id } : {});
+      const { info, stored } = await importBankHonoringCancel(file, identity?.id, signal);
       onProgress({ received: file.size, total: file.size, phase: 'termine' });
       return {
         bankName: info.name, presets: info.presets.length, stored,
@@ -639,6 +826,7 @@ export async function importAnything(
       });
     });
   }
+  });
   if (!installed.length && !errors.length) {
     throw new Error(
       'Rien de reconnaissable dans la sélection : ni zip SFZ, ni banque .sf2/.sf3, ni .sfz, ni samples audio. Rien n’a été installé.',
