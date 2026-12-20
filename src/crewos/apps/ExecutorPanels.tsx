@@ -93,7 +93,7 @@ export function ArrangementPanel({ saveData }: { saveData: SaveData }) {
         <Btn onClick={() => requestUnifiedNavigate({ beatView: 'song' })}>Voir le Morceau</Btn>
       </div>
       {sections.length > 0 && (
-        <div className="energy-row" aria-label="Énergie mesurée par section">
+        <div className="energy-row" role="img" aria-label="Énergie mesurée par section">
           {sections.map((s, i) => (
             <span key={`${s.name}-${i}`} style={{ height: `${Math.max(4, s.energy * 12)}px` }}
               title={`${s.name} · ${s.bars} mesures · densité ${s.density}`} />
@@ -264,7 +264,7 @@ function MeasuredHearing() {
   const { state, settings, levelDbA, summary } = hearingStatus();
   const today = hearingToday(state);
   return (
-    <div className="notice" id="panneau-sante" tabIndex={-1} aria-label="Santé auditive : dose d’écoute mesurée">
+    <div className="notice" id="panneau-sante" tabIndex={-1} role="group" aria-label="Santé auditive : dose d’écoute mesurée">
       <p><strong>🦻 Dose mesurée (automatique)</strong> — {summary}</p>
       <p className="muted">
         Dose du jour : {Math.round(today.dosePercent)} % · écoute continue : {Math.round(state.continuousSeconds / 60)} min
@@ -929,7 +929,7 @@ export function EnginePanel({ appId, records, saveData }: {
                 ));
               });
             }} /></label>
-        <ul className="feed">{searchHits.map((h) => (
+        <ul className="feed" tabIndex={0}>{searchHits.map((h) => (
           <li key={`${h.kind}-${h.id}`}><div className="feed-item static">
             <strong>{h.label}</strong><span>{h.kind} · score {h.score} · {h.snippet}</span>
           </div></li>
