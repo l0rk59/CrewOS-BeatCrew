@@ -78,6 +78,9 @@
 
 /* ---------- sequencer ---------- */
 .seq { display: flex; flex-direction: column; gap: 4px; position: relative; }
+/* inf17 a11y : pas ≥ 24px partout, le conteneur défile si la colonne
+   (rail + inspecteur à 1280px) ne peut pas les loger. */
+.seq-scroll { overflow-x: auto; }
 .seq-row { display: grid; grid-template-columns: 150px 1fr; gap: 8px; align-items: center; }
 .track-head { display: flex; align-items: center; gap: 6px; min-width: 0; background: var(--panel2); border: 1px solid var(--line); border-radius: 9px; padding: 0 6px; height: 40px; }
 .track-head.sel { border-color: var(--accent); }
@@ -197,7 +200,11 @@
 .refcard .energy line { stroke: var(--text); stroke-width: 0.25; opacity: 0.6; vector-effect: non-scaling-stroke; }
 
 /* third-party licences */
-.notices { max-height: 320px; overflow: auto; white-space: pre-wrap; font-size: 0.72rem; background: var(--panel2); border: 1px solid var(--line); border-radius: var(--radius-s); padding: 10px; }
+/* overflow-wrap:anywhere (inf20) : en mobile le scroll interne est
+   supprimé (overflow:visible ci-dessous), un jeton incassable des
+   licences (URL, ligne de séparation) débordait de 205 px à 320 px
+   details ouvert. */
+.notices { max-height: 320px; overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere; font-size: 0.72rem; background: var(--panel2); border: 1px solid var(--line); border-radius: var(--radius-s); padding: 10px; }
 .bubble .report { margin-top: 4px; }
 
 

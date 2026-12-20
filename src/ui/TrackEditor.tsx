@@ -119,7 +119,7 @@ export function TrackEditor({ track }: { track: Track }) {
         <Btn cls="icon small" onClick={duplicate} title="Dupliquer" aria-label={`Dupliquer la piste ${track.name}`}><Icon name="copy" /></Btn>
         <Btn cls="icon small danger" onClick={remove} title="Supprimer" aria-label={`Supprimer la piste ${track.name}`}><Icon name="trash" /></Btn>
       </div>
-      <p className="muted small" aria-label="Source du son de la piste">
+      <p className="muted small">
         Source du son : {source.label}
       </p>
 

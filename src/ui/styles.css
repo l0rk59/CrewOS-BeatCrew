@@ -68,8 +68,11 @@ button.link:disabled { color: var(--faint); cursor: default; }
 
 
 /* ---------- controls ---------- */
-.btn { display: inline-flex; align-items: center; justify-content: center; gap: 7px; height: 40px; padding: 0 14px; border-radius: 12px; border: 1px solid var(--line); background: var(--panel2); color: var(--text); cursor: pointer; white-space: nowrap; font-weight: 550; transition: background 0.12s, border-color 0.12s, transform 0.05s; }
-.btn { flex-shrink: 0; }
+/* inf17 a11y (run #24) : nowrap + hauteur fixe + flex-shrink:0 faisaient
+   déborder tout libellé long à 320px (Projet +424, Réglages +96,
+   Synchro +68, Spotify…). Texte qui passe à la ligne quand contraint,
+   hauteur plancher 40px, jamais plus large que le conteneur. */
+.btn { display: inline-flex; align-items: center; justify-content: center; gap: 7px; min-height: 40px; padding: 6px 14px; border-radius: 12px; border: 1px solid var(--line); background: var(--panel2); color: var(--text); cursor: pointer; white-space: normal; max-width: 100%; overflow-wrap: anywhere; text-align: center; font-weight: 550; transition: background 0.12s, border-color 0.12s, transform 0.05s; }
 .btn:hover { background: var(--panel3); }
 .btn:active { transform: scale(0.98); }
 .btn:disabled { opacity: 0.45; cursor: default; transform: none; }
@@ -85,11 +88,11 @@ button.link:disabled { color: var(--faint); cursor: default; }
    quel que soit le panneau dessous, jamais transparent (CI #16) */
 .btn.ghost { background: var(--panel2); border-color: transparent; }
 .btn.ghost:hover { background: var(--panel3); }
-.btn.small { height: 40px; padding: 0 10px; font-size: 0.82rem; border-radius: 8px; }
+.btn.small { min-height: 40px; padding: 4px 10px; font-size: 0.82rem; border-radius: 8px; }
 .btn.icon { width: 40px; padding: 0; }
 .btn.icon.small { width: 40px; }
 .btn.on { border-color: var(--accent); color: var(--text); background: #2a2350; }
-.btn.big { height: 50px; font-size: 1.05rem; padding: 0 22px; border-radius: 14px; }
+.btn.big { min-height: 50px; font-size: 1.05rem; padding: 8px 22px; border-radius: 14px; }
 
 .chip { display: inline-flex; align-items: center; gap: 6px; min-height: 40px; padding: 6px 12px; border-radius: 999px; border: 1px solid var(--line); background: var(--panel2); cursor: pointer; font-size: 0.86rem; color: var(--muted); }
 .chip:hover { color: var(--text); }
@@ -97,17 +100,33 @@ button.link:disabled { color: var(--faint); cursor: default; }
 
 .field { display: flex; flex-direction: column; gap: 5px; }
 .field > label, .label { font-size: 0.76rem; color: var(--muted); text-transform: uppercase; letter-spacing: 0.05em; font-weight: 600; }
-.input, select, textarea { background: var(--bg); border: 1px solid var(--line); border-radius: 10px; padding: 9px 11px; outline: none; min-width: 0; }
+.input, select, textarea { background: var(--bg); border: 1px solid var(--line); border-radius: 10px; padding: 9px 11px; min-width: 0; }
 .input:focus, select:focus, textarea:focus { border-color: var(--accent); }
+/* inf22 a11y : outline:none écrasait le :focus-visible global (même
+   spécificité, règle plus tardive) — au clavier, seul le bord changeait
+   de couleur, invisible pour beaucoup. Le contour revient, explicite. */
+.input:focus-visible, select:focus-visible, textarea:focus-visible { outline: 3px solid #8ee6b0; outline-offset: 2px; }
+/* inf22 : mode contraste forcé (Windows) — le focus et les bordures
+   suivent les couleurs système au lieu de disparaître. */
+@media (forced-colors: active) {
+  :focus-visible { outline: 3px solid Highlight; outline-offset: 2px; }
+  .input, select, textarea, .btn, .chip { border: 1px solid ButtonText; }
+}
 textarea { resize: vertical; min-height: 64px; line-height: 1.4; }
 select { cursor: pointer; }
 
-input[type='range'] { -webkit-appearance: none; appearance: none; width: 100%; height: 26px; background: transparent; cursor: pointer; }
+/* min-width 24 (inf17 a11y, run #24) : un slider écrasé dans une grille
+   étroite tombait à 10px de large (Mixeur zoom 320) — cible WCAG 2.5.8. */
+input[type='range'] { -webkit-appearance: none; appearance: none; width: 100%; min-width: 24px; height: 26px; background: transparent; cursor: pointer; }
 input[type='range']::-webkit-slider-runnable-track { height: 5px; background: var(--panel3); border-radius: 5px; }
 input[type='range']::-webkit-slider-thumb { -webkit-appearance: none; width: 18px; height: 18px; border-radius: 50%; background: var(--text); margin-top: -6.5px; border: 3px solid var(--accent); }
 input[type='range']::-moz-range-track { height: 5px; background: var(--panel3); border-radius: 5px; }
 input[type='range']::-moz-range-thumb { width: 14px; height: 14px; border-radius: 50%; background: var(--text); border: 3px solid var(--accent); }
-.slider { display: grid; grid-template-columns: 92px 1fr 52px; align-items: center; gap: 8px; font-size: 0.84rem; }
+/* Colonnes compressibles (inf17 a11y) : libellé/valeur cèdent avant le
+   slider, qui garde ≥ 24px ; les 92/52 fixes écrasaient le range à
+   10px dans le rack Mixeur à 320px (run #24). */
+.slider { display: grid; grid-template-columns: minmax(0, 92px) minmax(24px, 1fr) minmax(0, 52px); align-items: center; gap: 8px; font-size: 0.84rem; }
+.slider > span { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 /* Passe tactile (lot C) : au doigt, aucune cible principale sous 40px,
    44px pour les actions courantes. Desktop souris inchangé. */
 @media (pointer: coarse) {
@@ -131,17 +150,35 @@ input[type='range']::-moz-range-thumb { width: 14px; height: 14px; border-radius
 .card { background: var(--panel); border: 1px solid var(--line); border-radius: var(--radius); padding: 16px; min-width: 0; }
 .card.tight { padding: 10px; }
 .card h3 + *, .card h2.h3 + * { margin-top: 10px; }
-.grid2 { display: grid; grid-template-columns: repeat(auto-fill, minmax(260px, 1fr)); gap: 12px; }
+/* min(260px,100%) (inf17 a11y) : à 320px la colonne forcée à 260px
+   débordait de son conteneur (Mixeur +63px au run #24). */
+.grid2 { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(260px, 100%), 1fr)); gap: 12px; }
+/* inf17 a11y (Réglages zoom320 +17px restants) : un item de grille/flex
+   ne doit pas imposer son min-content (hôte API long, select à option
+   longue) au conteneur ; les champs en rangée cèdent et se replient. */
+.grid2 > * { min-width: 0; }
+.row > .field { flex: 1 1 160px; min-width: 0; }
+.row > span { min-width: 0; overflow-wrap: anywhere; }
+.input, select, textarea { max-width: 100%; }
+/* URL/hôtes longs dans les cartes (source packs « github.com/… ») :
+   texte incassable = débordement scrollWidth à 320px (Réglages +17px) */
+.card p, .card span, .card li, .card dd { overflow-wrap: anywhere; }
 .sep { height: 1px; background: var(--line); margin: 4px 0; }
+/* Cibles ≥ 24px aussi à la souris (inf17 a11y, run #24) : les summary
+   n'avaient de plancher qu'en tactile (44px coarse) — « Option avancée :
+   genre, sous-genre… » mesurait ~20px en desktop/zoom320. Le titre
+   ancre « Tes goûts » (tabIndex -1, cible de navigation) faisait 16-18px. */
+summary { min-height: 24px; }
+#panneau-gouts { min-height: 24px; display: flex; align-items: center; }
 .badge { display: inline-flex; align-items: center; padding: 2px 8px; border-radius: 999px; font-size: 0.72rem; background: var(--panel3); color: var(--muted); }
 .dot { width: 9px; height: 9px; border-radius: 50%; flex: none; }
 .empty { padding: 28px 16px; text-align: center; color: var(--muted); border: 1px dashed var(--line); border-radius: var(--radius); background: var(--panel); line-height: 1.5; }
 
 /* ---------- seg (lecteur Écouter + Studio) ---------- */
-.seg { display: inline-flex; background: var(--bg); border: 1px solid var(--line); border-radius: 10px; padding: 3px; }
+.seg { display: inline-flex; flex-wrap: wrap; max-width: 100%; background: var(--bg); border: 1px solid var(--line); border-radius: 10px; padding: 3px; }
 /* fond plein --bg = fond du conteneur .seg : même rendu que transparent,
    contraste mesurable par axe (CI #6/#7, boutons seg Réglages/agents) */
-.seg button { border: 0; background: var(--bg); color: var(--muted); min-height: 40px; padding: 5px 10px; border-radius: 7px; cursor: pointer; font-size: 0.82rem; font-weight: 600; white-space: nowrap; }
+.seg button { border: 0; background: var(--bg); color: var(--muted); min-height: 40px; padding: 5px 10px; border-radius: 7px; cursor: pointer; font-size: 0.82rem; font-weight: 600; white-space: normal; overflow-wrap: anywhere; }
 .seg button.on { background: var(--panel3); color: var(--text); }
 
 /* ---------- misc ---------- */

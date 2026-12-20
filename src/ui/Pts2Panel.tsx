@@ -60,8 +60,15 @@ export function Pts2Panel({ genre, mood, energy, complexity }: Props) {
   // fredonnement) vit ici, fermer/rouvrir ne perd rien. Les ancres
   // panneau-album / panneau-fusion ouvrent le <details> (seek shell).
   const [openCards, setOpenCards] = useState<Record<string, boolean>>({});
-  const cardToggle = (id: string) => (e: SyntheticEvent<HTMLDetailsElement>) =>
-    setOpenCards((o) => (o[id] === e.currentTarget.open ? o : { ...o, [id]: e.currentTarget.open }));
+  // inf23 a11y : lire `open` AVANT setState — l'updater peut tourner
+  // après la fin du dispatch, currentTarget vaut alors null et
+  // l'ouverture d'une carte (album/fusion…, ou ancre shell qui pose
+  // el.open) crashait en console (« reading 'open' », mesuré harnais
+  // details-ouverts aux 3 largeurs, jamais ouvert avant inf23).
+  const cardToggle = (id: string) => (e: SyntheticEvent<HTMLDetailsElement>) => {
+    const open = e.currentTarget.open;
+    setOpenCards((o) => (o[id] === open ? o : { ...o, [id]: open }));
+  };
 
   // ---- fusion
   const [fusionSource, setFusionSource] = useState('world:flamenco-celtique-balkan');
@@ -309,7 +316,7 @@ export function Pts2Panel({ genre, mood, energy, complexity }: Props) {
         <details className="card pts2-card cv-fold" id="panneau-album" tabIndex={-1} aria-label="Album automatique"
           open={!!openCards.album} onToggle={cardToggle('album')}>
           <summary><span>Album complet automatique</span>
-            <span className="cv-fold-value">{albumTracks.length ? `${albumTracks.length} titres prêts` : savedAlbums.length ? `${savedAlbums.length} album(s) dans Mes projets` : '8 à 12 titres, les agents décident'}</span>
+            <span className="cv-fold-value">{albumTracks.length ? `${albumTracks.length} titres prêts` : savedAlbums.length ? `${savedAlbums.length} album${savedAlbums.length > 1 ? 's' : ''} dans Mes projets` : '8 à 12 titres, les agents décident'}</span>
           </summary>
           {!!openCards.album && (<>
           <p className="tiny muted">
@@ -505,7 +512,7 @@ export function Pts2Panel({ genre, mood, energy, complexity }: Props) {
             </Chip>
           </div>
           <p className="tiny muted">
-            {hits} frappe(s) jouée(s). Si une automation master dessinée joue, elle prime
+            {hits} frappe{hits > 1 ? 's' : ''} jouée{hits > 1 ? 's' : ''}. Si une automation master dessinée joue, elle prime
             sur l’inclinaison pendant la lecture.
           </p>
         </>)}
@@ -514,7 +521,7 @@ export function Pts2Panel({ genre, mood, energy, complexity }: Props) {
         <details className="card pts2-card cv-fold" aria-label="Fredonner ou taper"
           open={!!openCards.fredonner} onToggle={cardToggle('fredonner')}>
           <summary><span>Fredonner / taper → mélodie et beat</span>
-            <span className="cv-fold-value">{recording ? 'Enregistrement du fredonnement…' : taps.length ? `${taps.length} frappe(s) tapée(s)` : 'Micro ou pad de rythme'}</span>
+            <span className="cv-fold-value">{recording ? 'Enregistrement du fredonnement…' : taps.length ? `${taps.length} frappe${taps.length > 1 ? 's' : ''} tapée${taps.length > 1 ? 's' : ''}` : 'Micro ou pad de rythme'}</span>
           </summary>
           {!!openCards.fredonner && (<>
           <p className="tiny muted">
@@ -536,10 +543,10 @@ export function Pts2Panel({ genre, mood, energy, complexity }: Props) {
             className="pts2-tappad"
             onPointerDown={(e) => tapPad(e.pressure)}
             onClick={(e) => { if (e.detail === 0) tapPad(); }}
-            aria-label={`Pad de rythme : tape ton rythme ici (${taps.length} frappes)`}
+            aria-label={`Tape ton rythme ici — pad de rythme, ${taps.length} frappe${taps.length > 1 ? 's' : ''}`}
           >
             Tape ton rythme ici
-            <span>{taps.length} frappe(s)</span>
+            <span>{taps.length} frappe{taps.length > 1 ? 's' : ''}</span>
           </button>
           <div className="row wrap">
             <Btn cls="primary" disabled={taps.length < 2} onClick={applyTaps}>
