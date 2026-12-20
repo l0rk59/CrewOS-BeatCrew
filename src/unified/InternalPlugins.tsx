@@ -264,7 +264,7 @@ export function InternalPlugins() {
                 ? 'Déverrouiller : automation et agents reprennent la main sur ce paramètre'
                 : 'Verrouiller : ni agent ni automation ne toucheront ce paramètre'}
               onClick={() => update(togglePluginLock(inst, spec.id))}>
-              {inst.locked.includes(spec.id) ? '🔒 déverrouiller' : '🔓 verrouiller'}
+              <span aria-hidden="true">{inst.locked.includes(spec.id) ? '🔒' : '🔓'}</span> {inst.locked.includes(spec.id) ? 'déverrouiller' : 'verrouiller'}
             </button>
             <button className={learnArmed === spec.id ? 'chip on' : 'chip'}
               aria-pressed={learnArmed === spec.id}
@@ -278,12 +278,12 @@ export function InternalPlugins() {
               {learnArmed === spec.id ? 'MIDI Learn… bouge un CC' : inst.midiLearn[spec.id] !== undefined ? `MIDI CC ${inst.midiLearn[spec.id]}` : 'MIDI Learn'}
             </button>
             {inst.midiLearn[spec.id] !== undefined && (
-              <button className="chip" aria-label={`✕ CC — Effacer l’assignation MIDI de ${spec.label}`}
+              <button className="chip" aria-label={`CC : effacer l’assignation MIDI de ${spec.label}`}
                 onClick={() => {
                   const midiLearn = { ...inst.midiLearn };
                   delete midiLearn[spec.id];
                   update({ ...inst, midiLearn });
-                }}>✕ CC</button>
+                }}><span aria-hidden="true">✕</span> CC</button>
             )}
           </div>
           );

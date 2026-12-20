@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useRef, useState, type ReactNode } from 'react';
 import { toast, useStore as useBeatCrewStore } from '../state/store';
 import { keyLabel } from '../core/theory';
 import { formatClock, isEmptyProject, songDurationSeconds } from '../core/project';
@@ -7,7 +7,9 @@ import { A11Y_OPTIONS, sameSurface, type NavTab, type Surface } from './navigati
 import { foldSearchText } from './shortcuts';
 import { clamp, errorFr, withDeadline } from '../core/util';
 import { PlayerB } from '../ui/views/PlayerB';
+import { homeCrewStatusLine } from '../integration/auto-crew-state';
 import { Tgl } from '../ui/Chip';
+import { Icon } from '../ui/Icon';
 import { AutoDownloadBanner } from './AutoDownloadBanner';
 import { HearingBanner } from './HearingBanner';
 import { UpdateBanner } from './UpdateBanner';
@@ -137,17 +139,31 @@ export function MiniTransport({ onAgents }: { onAgents?: () => void }) {
   };
   return (
     <div className="unified-transport-mini" role="region" aria-label="Transport">
+      {/* Projet vide (audit inf17, desktop) : « Aucun morceau » côtoyait
+          le BPM par défaut du projet de départ (140, éditable),
+          Pattern/Morceau, Pattern A, Tap et Métronome — les contrôles
+          d'un morceau qui n'existe pas, et un tempo que la création en
+          cours écraserait de toute façon. Tant qu'il n'y a aucune note,
+          le transport dit seulement l'état vide ; tous les contrôles
+          reviennent dès le premier morceau (le tempo manuel se choisit
+          dans le brief Créer). Annuler/Rétablir et la crew restent :
+          l'historique et la navigation sont réels même à vide. */}
       <button className={`unified-play${playing && !paused ? ' on' : ''}`}
-        aria-label={paused ? 'Reprendre' : playing ? 'Pause' : 'Lecture'}
+        disabled={emptyProject && !playing}
+        aria-label={emptyProject && !playing ? 'Lecture (aucun morceau pour l’instant)' : paused ? 'Reprendre' : playing ? 'Pause' : 'Lecture'}
+        title={emptyProject && !playing ? 'Aucun morceau pour l’instant' : undefined}
         onPointerDown={() => { void import('../ui/Transport'); }}
         onClick={() => transport((m) => m.togglePlay())}>
-        <span aria-hidden="true">{playing && !paused ? '❚❚' : '▶'}</span>
+        <Icon name={playing && !paused ? 'pause' : 'play'} size={20} />
       </button>
       <span className="unified-transport-title" title={emptyProject ? 'Aucun morceau pour l’instant' : name}>{emptyProject ? 'Aucun morceau' : name}</span>
+      {emptyProject ? (
+        <span className="unified-transport-empty">projet vide</span>
+      ) : (<>
       <span className="unified-transport-bpm">
         <button className="unified-transport-step" aria-label="Moins vite" disabled={bpm <= 40}
           title={bpm <= 40 ? 'Tempo minimum (40 BPM)' : undefined}
-          onClick={() => setBpm(bpm - 1)}><span aria-hidden="true">−</span></button>
+          onClick={() => setBpm(bpm - 1)}><Icon name="minus" size={16} /></button>
         <input value={bpmText} inputMode="decimal" aria-label="BPM (40 à 240)" min={40} max={240}
           title="BPM, entre 40 et 240"
           onChange={(e) => setBpmText(e.target.value)} onBlur={commitBpm}
@@ -155,7 +171,7 @@ export function MiniTransport({ onAgents }: { onAgents?: () => void }) {
         <span aria-hidden="true">BPM</span>
         <button className="unified-transport-step" aria-label="Plus vite" disabled={bpm >= 240}
           title={bpm >= 240 ? 'Tempo maximum (240 BPM)' : undefined}
-          onClick={() => setBpm(bpm + 1)}><span aria-hidden="true">+</span></button>
+          onClick={() => setBpm(bpm + 1)}><Icon name="plus" size={16} /></button>
       </span>
       <span className="unified-transport-seg" role="group" aria-label="Mode de lecture">
         <Tgl on={playMode === 'pattern'}
@@ -163,9 +179,10 @@ export function MiniTransport({ onAgents }: { onAgents?: () => void }) {
         <Tgl on={playMode === 'song'}
           onClick={() => transport((m) => m.switchPlayMode('song'))}>Morceau</Tgl>
       </span>
+      </>)}
       {/* Desktop : transport complet omniprésent (masqué en mobile compact) */}
       <span className="unified-transport-extra">
-        {playMode === 'pattern' && (
+        {!emptyProject && playMode === 'pattern' && (
           <select className="unified-transport-pattern" value={patternId} aria-label="Pattern"
             onChange={(e) => transport((m) => m.pickPattern(e.target.value))}>
             {/* Pattern courant absent de la liste (supprimé/restauré) :
@@ -177,26 +194,34 @@ export function MiniTransport({ onAgents }: { onAgents?: () => void }) {
             {patterns.map((pt) => <option key={pt.id} value={pt.id}>{pt.name}</option>)}
           </select>
         )}
+        {!emptyProject && (<>
         <button onClick={tap} title="Tape le tempo (trois fois ou plus)">{tapCount > 0 && tapCount < 3 ? `Tap ${tapCount}/3` : 'Tap'}</button>
         <span className="unified-transport-pos" title="Position (mesure.temps)">{posLabel}</span>
-        <span className="unified-transport-key">{emptyProject ? 'projet vide' : `${keyLabel(musicalKey)} · swing ${Math.round(swing)} %`}</span>
+        <span className="unified-transport-key">{`${keyLabel(musicalKey)} · swing ${Math.round(swing)} %`}</span>
         <Tgl
           on={metronome}
           onClick={() => useBeatCrewStore.getState().setSettings({ metronome: !metronome })}>
           Métronome
         </Tgl>
+        </>)}
         {/* aria-label obligatoire : entre 821 et 1349 px le libellé visible
             est masqué (CSS) et le glyphe est aria-hidden — sans lui le
             bouton n'a aucun nom accessible (axe button-name, CI #16) */}
         <button disabled={!canUndo} aria-label="Annuler" title="Annuler (Ctrl+Z)" onClick={() => useBeatCrewStore.getState().undo()}>
-          <span aria-hidden="true">↩</span><span className="unified-transport-btn-label"> Annuler</span>
+          <Icon name="undo" size={16} /><span className="unified-transport-btn-label"> Annuler</span>
         </button>
         <button disabled={!canRedo} aria-label="Rétablir" title="Rétablir (Ctrl+Shift+Z)" onClick={() => useBeatCrewStore.getState().redo()}>
-          <span aria-hidden="true">↪</span><span className="unified-transport-btn-label"> Rétablir</span>
+          <Icon name="redo" size={16} /><span className="unified-transport-btn-label"> Rétablir</span>
         </button>
-        <button className={`unified-transport-crew${busy ? ' working' : ''}`} disabled={!onAgents} onClick={onAgents}>
+        {/* État court seulement (audit inf17) : le libellé détaillé
+            (busyLabel) est déjà dit par la surface — bannière crew sur
+            Écouter, ligne crew de l'accueil, barre d'activité Studio.
+            Le répéter ici faisait la troisième copie du même texte à
+            l'écran. Le détail reste en title et dans Créer (clic). */}
+        <button className={`unified-transport-crew${busy ? ' working' : ''}`} disabled={!onAgents} onClick={onAgents}
+          title={busy ? (busyLabel || 'La crew travaille — ouvrir Créer') : 'Ouvrir Créer'}>
           <span className="daw-status-dot" aria-hidden="true" />
-          {busy ? (busyLabel || 'La crew travaille') : 'Crew au repos'}
+          {busy ? 'Crew au travail' : 'Crew au repos'}
         </button>
       </span>
     </div>
@@ -233,16 +258,19 @@ function relativeDay(ts: number): string {
  * cartes) — ils vivent en option avancée dans Créer, rien de perdu.
  * Le Hub CrewOS n'est plus doublé ici (Plus/Écouter -> Vue d'ensemble).
  */
-export function DawHome({ sessionReady, onGo, onCreate, onCapture, onOpenRecent }: {
+export function DawHome({ sessionReady, onGo, onCreate, onCapture, onOpenRecent, afterPlayer }: {
   sessionReady: boolean;
   onGo: (surface: Surface, dest: string) => void;
   onCreate: () => void;
   onCapture: () => void;
   onOpenRecent: (id: string) => void;
+  /** Bannières/onboarding : après le lecteur, avant les récents. */
+  afterPlayer?: ReactNode;
 }) {
   const project = useBeatCrewStore((s) => s.project);
   const busy = useBeatCrewStore((s) => s.busy);
   const busyLabel = useBeatCrewStore((s) => s.busyLabel);
+  const autoWorking = useBeatCrewStore((s) => s.autoCrew.status === 'working');
   const [recents, setRecents] = useState<RecentProject[] | null>(null);
   const [learned, setLearned] = useState<string[] | null>(null);
   // Vide ≠ erreur (ent-fiab) : un échec de lecture ne doit pas se
@@ -303,10 +331,14 @@ export function DawHome({ sessionReady, onGo, onCreate, onCapture, onOpenRecent 
                 inf13 : « Aucun morceau pour l’instant » deux fois). */}
             <h1>{empty ? 'Ton studio libre' : project.name}</h1>
             <p className="daw-save">
+              {/* Vide : pas de « la crew crée toute seule » ici (audit
+                  inf17) — la bannière au-dessus le dit avec le détail
+                  et l'arrêt, et l'affirmation était fausse crew en
+                  pause ou en erreur. L'en-tête dit le cadre, pas l'état. */}
               {!sessionReady
                 ? 'Restauration de ton dernier projet…'
                 : empty
-                  ? 'La crew crée toute seule à l’ouverture · sauvegarde locale auto'
+                  ? 'Libre par défaut, aucun style à choisir · sauvegarde locale auto'
                   : `${Math.round(project.bpm)} BPM · ${keyLabel(project.key)} · ${formatClock(seconds)} · sauvegarde locale auto, modifié ${relativeDay(project.updatedAt)}`}
             </p>
           </div>
@@ -319,17 +351,22 @@ export function DawHome({ sessionReady, onGo, onCreate, onCapture, onOpenRecent 
               au-dessus et il n'y a rien à retoucher (audit inf13 :
               même bouton deux fois de suite). */}
           {((empty ? [
-            ['+ Idée express', onCapture],
+            ['+ Idée express', onCapture, 'daw-action-capture'],
           ] : [
             ['Créer un morceau', onCreate, 'daw-cta'],
             ['Retoucher avec la crew', () => onGo({ kind: 'beatcrew', view: 'agents', anchor: 'panneau-discussion' }, 'creer')],
-            ['+ Idée express', onCapture],
+            ['+ Idée express', onCapture, 'daw-action-capture'],
           ]) as Array<[string, () => void, string?]>).map(([label, fn, cls]) => (
             <button key={label} className={cls} onClick={fn}>{label}</button>
           ))}
         </div>
         <p className="daw-crew-status" role="status">
-          {busy ? (busyLabel || 'La crew travaille…') : `${Object.keys(CREW).length} agents au repos — prêts à créer.`}
+          {/* Création autonome en cours : la bannière au-dessus du
+              lecteur porte déjà le détail et l'arrêt (audit inf17,
+              triple copie du même état). Cette ligne dit la présence
+              et où suivre le détail. Un autre travail (retouche…)
+              n'a pas de bannière : son libellé reste dit ici. */}
+          {homeCrewStatusLine(autoWorking, busy, busyLabel, Object.keys(CREW).length)}
           {' '}<button className="daw-link" onClick={() => onGo({ kind: 'beatcrew', view: 'agents' }, 'creer')}>Ouvrir Créer</button>
         </p>
         {/* Crew en présence, pas en boutons : 12 boutons identiques
@@ -347,6 +384,8 @@ export function DawHome({ sessionReady, onGo, onCreate, onCapture, onOpenRecent 
         </ul>
       </section>
 
+      {afterPlayer}
+
       <section className="daw-panel" aria-label="Projets récents">
         <div className="daw-panel-head">
           <h2>Projets récents</h2>
@@ -363,7 +402,13 @@ export function DawHome({ sessionReady, onGo, onCreate, onCapture, onOpenRecent 
         ) : recents.length === 0 && recentsError ? (
           <p className="daw-empty" role="alert">Lecture des projets locaux impossible pour l’instant — tes projets ne sont pas perdus. <button className="daw-link" onClick={() => { setRecents(null); setReload((n) => n + 1); }}>Réessayer</button></p>
         ) : recents.length === 0 ? (
-          <p className="daw-empty">Aucun morceau sauvegardé pour l’instant : dès que la crew crée ou que tu modifies, la sauvegarde locale automatique l’enregistre ici, sans geste de ta part.</p>
+          /* Création en cours (audit inf18) : la liste lue vide
+             basculait de « la crew travaille » à « aucun morceau
+             sauvegardé… dès que la crew crée » alors qu'elle crée
+             déjà — l'état vide dit la création, pas un faux vide. */
+          <p className="daw-empty">{autoWorking || busy
+            ? 'La crew crée ton morceau : il s’enregistrera ici tout seul dès qu’il est prêt, sans geste de ta part.'
+            : 'Aucun morceau sauvegardé pour l’instant : dès que la crew crée ou que tu modifies, la sauvegarde locale automatique l’enregistre ici, sans geste de ta part.'}</p>
         ) : (
           <ul className="daw-recents">
             {recents.map((r) => (
@@ -428,7 +473,7 @@ export function MenuPanel({ captureOpen, onCapture, a11y, onA11y, showHelp, onHe
           ))}
       </fieldset>
       <button aria-expanded={showHelp} onClick={onHelp}>Aide</button>
-      <p className="unified-menu-local">Local-first : fonctionne hors ligne, cloud seulement en renfort consenti.</p>
+      <p className="unified-menu-local">Sur ton appareil : fonctionne hors ligne, le cloud ne sert qu’en renfort, avec ton accord.</p>
     </div>
   );
 }
@@ -466,7 +511,11 @@ export function TabList({ tab, current, sessionReady, onGo }: {
       </div>
       {groups.length === 0 && (
         <p className="tab-list-empty" role="status">Aucun écran pour « {filter.trim()} » dans {tab.label}.{' '}
-          <button type="button" className="daw-link" onClick={() => setFilter('')}>Effacer le filtre</button>
+          <button type="button" className="daw-link" onClick={() => {
+          setFilter('');
+          // Le bouton disparaît avec le filtre vide : focus au champ.
+          document.getElementById(`tab-filter-${tab.id}`)?.focus();
+        }}>Effacer le filtre</button>
           {' '}ou essaie la recherche globale en haut.</p>
       )}
       {groups.map((g) => (
@@ -507,7 +556,7 @@ export function TabList({ tab, current, sessionReady, onGo }: {
  */
 export function HelpPanel({ onClose }: { onClose: () => void }) {
   return (
-    <section className="unified-help" aria-label="Aide rapide">
+    <section className="unified-help" id="unified-help" tabIndex={-1} aria-label="Aide rapide">
       <h2>Aide rapide</h2>
       <ul>
         <li className="unified-help-touch"><strong>Au doigt</strong> : 5 onglets en bas : Écouter (lecteur, garder/retoucher/jeter), Créer (brief + discussion crew), Studio, Bibliothèque, Plus (sorties, appareils, réglages). Chaque onglet ouvre une liste groupée ou son écran ; re-tape l’onglet actif pour sa liste. Recherche en haut, « ⋯ » pour l’idée express, les réglages et l’accessibilité.</li>
@@ -538,17 +587,30 @@ export function OnboardingPanel({ onCreate, onCapture, onStudio, onDismiss }: {
   onStudio: () => void;
   onDismiss: () => void;
 }) {
+  // Audit inf18, premier lancement frais : la crew crée déjà, mais
+  // l'onboarding proposait « Créer mon premier morceau » (contradit
+  // « rien à lancer » juste au-dessus), « Capturer une idée » en
+  // double du « + Idée express » du lecteur, et disait d'écouter
+  // « depuis la bannière » alors que l'écoute vit dans le lecteur.
+  // Pendant la création, seuls les gestes non doublés restent ;
+  // créer/capturer reviennent si la crew est en pause ou en erreur.
+  const autoWorking = useBeatCrewStore((s) => s.autoCrew.status === 'working');
   const steps: Array<[string, string]> = [
     ['1 · Ouvre', 'l’app : la crew crée un morceau complet toute seule (composition, effets, mix, mastering).'],
-    ['2 · Écoute', 'depuis la bannière 🤖, puis garde, retouche ou jette.'],
+    ['2 · Écoute', 'dans le lecteur en haut de cet écran dès qu’il est prêt, puis garde, retouche ou jette.'],
     ['3 · Exporte', 'en WAV/MP3 quand il te plaît — ou décris ton propre morceau dans Créer.'],
   ];
-  const actions: Array<[string, () => void]> = [
-    ['Créer mon premier morceau', onCreate],
-    ['Capturer une idée', onCapture],
-    ['Ouvrir le studio', onStudio],
-    ['J’ai compris', onDismiss],
-  ];
+  const actions: Array<[string, () => void]> = autoWorking
+    ? [
+      ['Ouvrir le studio', onStudio],
+      ['J’ai compris', onDismiss],
+    ]
+    : [
+      ['Créer mon premier morceau', onCreate],
+      ['Capturer une idée', onCapture],
+      ['Ouvrir le studio', onStudio],
+      ['J’ai compris', onDismiss],
+    ];
   return (
     <section className="unified-onboarding" aria-label="Bienvenue">
       <div>
@@ -575,10 +637,13 @@ export function CaptureForm({ text, error, onText, onSubmit, onCancel }: {
   onText: (v: string) => void; onSubmit: () => void; onCancel: () => void;
 }) {
   return (
-    <form className="unified-capture" aria-label="Capture express d’idée"
+    // inf22 a11y : nom de landmark unique — « Capture express d’idée »
+    // existe déjà sur l'écran Capturer une idée (IdeaCatcher) et ce
+    // formulaire global peut s'ouvrir par-dessus (landmark-unique axe).
+    <form className="unified-capture" aria-label="Capture express d’idée — raccourci global"
       onSubmit={(e) => { e.preventDefault(); onSubmit(); }}>
       <label htmlFor="unified-capture-input">Ton idée, en une ligne</label>
-      <input id="unified-capture-input" type="text" autoComplete="off"
+      <input id="unified-capture-input" type="text" autoComplete="off" autoFocus
         placeholder="Boucle nocturne 92bpm #sombre"
         value={text} onChange={(e) => onText(e.target.value)}
         aria-invalid={error ? true : undefined}

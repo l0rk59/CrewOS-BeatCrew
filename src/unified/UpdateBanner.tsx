@@ -9,6 +9,7 @@ import {
   type UpdateCheck,
 } from '../platform/update';
 import { Btn } from '../ui/Chip';
+import { Icon } from '../ui/Icon';
 
 const DISMISS_KEY = 'crewos-beatcrew:update-dismissed-version';
 
@@ -76,12 +77,13 @@ export function UpdateBanner() {
   };
 
   return (
-    <div role="status" className="unified-update-banner" style={{
+    <div role="region" aria-label="Mise à jour" className="unified-update-banner" style={{
       display: 'flex', flexWrap: 'wrap', gap: 12, alignItems: 'center', padding: '10px 14px',
       background: 'var(--panel, #171a21)', borderBottom: '1px solid var(--line, #2a2f3a)',
     }}>
-      <span aria-hidden="true">⬆️</span>
-      <span style={{ flex: '1 1 220px', minWidth: 0 }}>
+      <Icon name="upload" size={18} />
+      {/* inf23 : annonce du résultat (msg), pas des boutons avec. */}
+      <span role="status" style={{ flex: '1 1 220px', minWidth: 0 }}>
         {msg || `${check.message}${check.manifest?.notes ? ` ${check.manifest.notes}` : ''}`}
       </span>
       {!done && (
@@ -98,6 +100,11 @@ export function UpdateBanner() {
           try { localStorage.setItem(DISMISS_KEY, check.manifest?.version ?? ''); } catch { /* session seulement */ }
         }
         setDismissed(true);
+        requestAnimationFrame(() => {
+          if (!document.activeElement || document.activeElement === document.body) {
+            document.getElementById('unified-main')?.focus({ preventScroll: true });
+          }
+        });
       }}>{done ? 'Fermer' : 'Plus tard'}</Btn>
     </div>
   );

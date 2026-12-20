@@ -73,7 +73,7 @@ function loadA11y(): A11yPrefs {
 }
 
 class SurfaceBoundary extends Component<
-  { children: ReactNode; onRetry: () => void },
+  { children: ReactNode; onRetry: () => void; heading?: boolean },
   { error: string | null }
 > {
   state = { error: null as string | null };
@@ -82,9 +82,14 @@ class SurfaceBoundary extends Component<
   }
   render() {
     if (this.state.error) {
+      // heading (inf19 a11y, même patron que Loading inf18) : quand
+      // l'erreur EST le contenu principal (surface, boot), elle porte
+      // le h1 — sinon chunk mort = page sans titre (page-has-heading-one
+      // mesuré). Les zones auxiliaires gardent un h2 sous le h1 de l'écran.
+      const Title = this.props.heading ? 'h1' : 'h2';
       return (
         <section className="unified-state" role="alert">
-          <h2>Ce module n’a pas pu s’ouvrir</h2>
+          <Title>Ce module n’a pas pu s’ouvrir</Title>
           <p>{this.state.error}</p>
           <p>Tes projets locaux ne sont pas effacés. Réessaie, recharge l’app, ou reviens à l’accueil.</p>
           {/* Réessayer recrée les composants lazy : un import() rejeté est
@@ -108,10 +113,16 @@ class SurfaceBoundary extends Component<
  * voit où il va atterrir. Texte FR annoncé, formes aria-hidden,
  * aucun faux bouton cliquable pendant l'attente.
  */
-function Loading({ label }: { label: string }) {
+function Loading({ label, heading = false }: { label: string; heading?: boolean }) {
+  // heading (inf18 a11y) : quand le squelette EST le contenu principal
+  // (surface/liste/boot), il porte le h1 de la page — sinon, chunk lent
+  // = écran sans titre pour les lecteurs d'écran et page-has-heading-one
+  // en échec selon la charge (ModelLab, premier module paresseux de la
+  // séquence e2e). Les zones auxiliaires (aide, lecteur) gardent un <p> :
+  // l'écran derrière porte déjà son h1.
   return (
     <div className="unified-state unified-loading" role="status" aria-live="polite" aria-busy="true">
-      <p>Chargement de {label}…</p>
+      {heading ? <h1>Chargement de {label}…</h1> : <p>Chargement de {label}…</p>}
       <div className="unified-skeleton" aria-hidden="true">
         <span className="unified-skeleton-title" />
         <span className="unified-skeleton-player" />
@@ -121,6 +132,42 @@ function Loading({ label }: { label: string }) {
     </div>
   );
 }
+
+/** Croix de fermeture en SVG (inf18 a11y) : un glyphe × seul est classé
+ *  contraste « incomplete » par axe (non-text characters) — non vérifié,
+ *  donc échec du harnais dès que la notice/toast est visible. Même tracé
+ *  que ui/Icon « close », en local pour ne pas tirer Icon dans l'entrée. */
+function CloseIcon() {
+  return <ShellIcon d="M6 6l12 12M18 6L6 18" size={16} />;
+}
+
+/** Icônes de coquille en SVG local (inf21 a11y, même raison que
+ *  CloseIcon) : les glyphes texte seuls (☰ ⋯ ▶ ✦ ▦ ▤ 🎛️) sont
+ *  classés par axe contraste « incomplete » non vérifié et
+ *  label-content-name-mismatch sur CHAQUE écran — le bruit masquait
+ *  les vrais incomplete. Tracés repris de ui/Icon, en local pour ne
+ *  pas tirer le dictionnaire complet dans l'entrée. */
+const SHELL_ICONS: Record<string, string> = {
+  menu: 'M4 6h16M4 12h16M4 18h16',
+  dots: 'M5 12h.01M12 12h.01M19 12h.01',
+  sliders: 'M6 3v18M12 3v18M18 3v18M3.5 15h5M9.5 8h5M15.5 13h5',
+  ecouter: 'M7 4.5v15l12-7.5z',
+  creer: 'M12 3l1.8 4.2L18 9l-4.2 1.8L12 15l-1.8-4.2L6 9l4.2-1.8z',
+  studio: 'M4 4h4v4H4zM10 4h4v4h-4zM16 4h4v4h-4zM4 10h4v4H4zM10 10h4v4h-4zM16 10h4v4h-4zM4 16h4v4H4zM10 16h4v4h-4zM16 16h4v4h-4z',
+  bibliotheque: 'M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z',
+  plus: 'M5 12h.01M12 12h.01M19 12h.01',
+};
+function ShellIcon({ d, size = 20 }: { d: string; size?: number }) {
+  return (
+    <svg viewBox="0 0 24 24" width={size} height={size} fill="none" stroke="currentColor"
+      strokeWidth={1.8} strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+      <path d={d} />
+    </svg>
+  );
+}
+const TabIcon = ({ id, size }: { id: string; size?: number }) => (
+  <ShellIcon d={SHELL_ICONS[id] ?? SHELL_ICONS.dots} size={size} />
+);
 
 /**
  * Largeur réelle, suivie en direct (audit inf14, navigation doublée) :
@@ -158,6 +205,26 @@ function Zone({ onRetry, fallback = null, children }: {
 }
 
 const focusId = (id: string) => document.getElementById(id)?.focus();
+// inf23 a11y (audit vécu fermetures) : fermer aide/capture/notice/
+// toast/bannière démontait le bouton focalisé, focus perdu sur BODY
+// aux 3 largeurs (mesuré). Chaque fermeture rend le focus à son
+// ouvreur, ou au contenu principal à défaut. Panneau paresseux :
+// réessayer jusqu'à son montage au lieu d'un rAF unique trop tôt
+// (capture depuis le menu mobile : focus BODY mesuré).
+const focusSoon = (id: string) => {
+  let tries = 0;
+  const seek = () => {
+    const el = document.getElementById(id);
+    if (el) el.focus({ preventScroll: true });
+    else if (++tries < 20) window.setTimeout(seek, 50);
+  };
+  requestAnimationFrame(seek);
+};
+const focusMainSoon = () => requestAnimationFrame(() => {
+  if (!document.activeElement || document.activeElement === document.body) {
+    document.getElementById('unified-main')?.focus({ preventScroll: true });
+  }
+});
 
 function Shell() {
   const [tabId, setTabId] = useState('ecouter');
@@ -240,7 +307,10 @@ function Shell() {
         // revient au bouton menu qui les héberge, pas dans le vide.
         else if (captureOpen) { setCaptureOpen(false); setCaptureError(''); focusId(document.getElementById('unified-capture-btn') ? 'unified-capture-btn' : 'unified-menu-btn'); }
         else if (showHelp) { setShowHelp(false); focusId(document.getElementById('unified-help-btn') ? 'unified-help-btn' : 'unified-menu-btn'); }
-        else if (listOpen && tab.home) { setListOpen(false); }
+        // Liste groupée : Échap la referme quel que soit l'onglet
+        // (Studio/Bibliothèque/Plus : Échap était mort, mesuré inf23)
+        // et rend le focus à l'onglet, la ligne focalisée disparaît.
+        else if (listOpen) { setListOpen(false); focusId(`unified-tab-${tabId}`); }
         return;
       }
       if (e.altKey && !mod && !isTypingTarget(e.target)) {
@@ -251,11 +321,20 @@ function Shell() {
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, [captureOpen, showHelp, query, menuOpen, listOpen, tab]);
+  }, [captureOpen, showHelp, query, menuOpen, listOpen, tab, tabId]);
 
   const dismissOnboarding = () => {
     setOnboarded(true);
     persistLocal(ONBOARDING_KEY, 'done', 'l’onboarding unifié');
+    // inf22 a11y : « J’ai compris » démontait le panneau sous le focus
+    // (retour BODY mesuré desktop+mobile, clavier perdu en haut de
+    // page). Le focus revient au contenu principal ; les chemins
+    // créer/studio/capture refocalisent ensuite leur cible.
+    requestAnimationFrame(() => {
+      if (!document.querySelector('.unified-onboarding')) {
+        document.getElementById('unified-main')?.focus({ preventScroll: true });
+      }
+    });
   };
 
   const go = (next: Surface, nextDest?: string, hit?: SearchHit): boolean => {
@@ -340,6 +419,14 @@ function Shell() {
     return () => window.removeEventListener('pointerdown', onPointer);
   }, [searching]);
 
+  // Option active toujours visible dans la liste défilante (inf19) :
+  // au clavier, aria-activedescendant déplace le curseur sans focus DOM,
+  // rien ne faisait défiler la liste jusqu'à l'option choisie.
+  useEffect(() => {
+    if (!searching) return;
+    document.getElementById(`unified-hit-${hitCursor}`)?.scrollIntoView({ block: 'nearest' });
+  }, [searching, hitCursor]);
+
   // Destination demandée pendant la restauration : l'ouvrir dès que prêt.
   useEffect(() => {
     if (sessionReady && pendingGoRef.current) {
@@ -423,11 +510,22 @@ function Shell() {
     setCaptureError('');
     setMenuOpen(false);
     scrollTop();
-    requestAnimationFrame(() => focusId('unified-capture-input'));
+    focusSoon('unified-capture-input');
+  };
+  // Fermeture capture/aide : focus rendu à l'ouvreur (bouton desktop,
+  // sinon bouton menu mobile qui les héberge), jamais BODY.
+  const closeCapture = () => {
+    setCaptureOpen(false);
+    setCaptureError('');
+    focusId(document.getElementById('unified-capture-btn') ? 'unified-capture-btn' : 'unified-menu-btn');
+  };
+  const closeHelp = () => {
+    setShowHelp(false);
+    focusId(document.getElementById('unified-help-btn') ? 'unified-help-btn' : 'unified-menu-btn');
   };
   const toggleHelp = () => {
     setMenuOpen(false);
-    if (!showHelp) scrollTop();
+    if (!showHelp) { scrollTop(); focusSoon('unified-help'); }
     setShowHelp((v) => !v);
   };
   useEffect(() => { openCaptureRef.current = openCapture; });
@@ -450,6 +548,7 @@ function Shell() {
     });
     setCaptureText('');
     setCaptureOpen(false);
+    focusId(document.getElementById('unified-capture-btn') ? 'unified-capture-btn' : 'unified-menu-btn');
     setNotice(`Idée capturée : « ${parsed.title} »${parsed.bpm ? ` · ${parsed.bpm} BPM` : ''}. Retrouve-la dans Créer → Capturer une idée.`);
   };
 
@@ -480,7 +579,7 @@ function Shell() {
           {!listOpen && !wide && (
             <button type="button" className="unified-list-btn" aria-label={`Tous les écrans : ${tab.label}`}
               onClick={() => { setListOpen(true); scrollTop(); }}>
-              <span aria-hidden="true">☰</span>
+              <ShellIcon d={SHELL_ICONS.menu} />
             </button>
           )}
           <span className="unified-brand-text">
@@ -501,13 +600,17 @@ function Shell() {
           {searching && (
             <div id="unified-search-results" className="unified-hits-wrap">
               {hits.length > 0 ? (
-                <ul className="unified-hits" role="listbox" aria-label="Résultats de recherche">
+                <ul className="unified-hits" role="listbox" aria-label="Résultats de recherche" tabIndex={-1}>
                   {hits.map((h, i) => (
-                    <li key={`${h.label}-${i}`} id={`unified-hit-${i}`} role="option" aria-selected={i === hitCursor}>
-                      <button type="button" tabIndex={-1} className={i === hitCursor ? 'active' : ''}
-                        onMouseEnter={() => setActiveHit(i)}
-                        onClick={() => openHit(h)}>{h.label}<small>{h.detail}</small></button>
-                    </li>
+                    // inf19 a11y : l'option EST l'élément cliquable (patron
+                    // combobox, focus dans le champ + aria-activedescendant).
+                    // Un <button> dans li[role=option] = nested-interactive
+                    // axe ×12 dès que la recherche a des résultats.
+                    <li key={`${h.label}-${i}`} id={`unified-hit-${i}`} role="option" aria-selected={i === hitCursor} tabIndex={-1}
+                      className={i === hitCursor ? 'active' : ''}
+                      onMouseEnter={() => setActiveHit(i)}
+                      onMouseDown={(e) => e.preventDefault()}
+                      onClick={() => openHit(h)}>{h.label}<small>{h.detail}</small></li>
                   ))}
                 </ul>
               ) : (
@@ -528,11 +631,18 @@ function Shell() {
         </div>
         {!mobile && (<>
         <button type="button" id="unified-capture-btn" className="unified-help-btn unified-desktop-only" aria-expanded={captureOpen}
-          title="Capture express d’idée (Alt+I)" onClick={() => (captureOpen ? setCaptureOpen(false) : openCapture())}>
+          title="Capture express d’idée (Alt+I)" onClick={() => (captureOpen ? closeCapture() : openCapture())}>
           + Idée express
         </button>
-        <span className="unified-offline unified-desktop-only" title="Local-first : fonctionne hors ligne, cloud seulement en renfort consenti">Local-first</span>
-        <details className="unified-a11y unified-desktop-only">
+        {/* Audit inf19 : « Local-first » en jargon d'en-tête dès le
+            premier écran ; la conséquence en français, le détail en title. */}
+        <span className="unified-offline unified-desktop-only" title="Fonctionne hors ligne, sur ton appareil ; le cloud ne sert qu'en renfort, avec ton accord">Sur ton appareil</span>
+        <details className="unified-a11y unified-desktop-only"
+          onKeyDown={(e) => {
+            if (e.key !== 'Escape' || !e.currentTarget.open) return;
+            e.currentTarget.open = false;
+            e.currentTarget.querySelector('summary')?.focus();
+          }}>
           <summary>Accessibilité</summary>
           <span className="unified-a11y-panel">
           {A11Y_OPTIONS.map(([key, label]) => (
@@ -547,7 +657,7 @@ function Shell() {
         {mobile && (
         <button type="button" id="unified-menu-btn" className="unified-menu-btn" aria-label="Menu"
           aria-expanded={menuOpen} onClick={() => setMenuOpen((v) => !v)}>
-          <span aria-hidden="true">⋯</span>
+          <ShellIcon d={SHELL_ICONS.dots} />
         </button>
         )}
       </div>
@@ -555,26 +665,34 @@ function Shell() {
       {menuOpen && (
         <Zone onRetry={regenChrome}>
           <MenuPanel captureOpen={captureOpen}
-            onCapture={() => (captureOpen ? setCaptureOpen(false) : openCapture())}
+            onCapture={() => (captureOpen ? closeCapture() : openCapture())}
             a11y={a11y} onA11y={updateA11y} showHelp={showHelp} onHelp={toggleHelp}
             onSettings={() => goView('settings', 'plus')} />
         </Zone>
       )}
 
       {notice && (
-        <p className="unified-notice" role="status" aria-live="polite">
-          <span>{notice}</span>
-          <button type="button" aria-label="Fermer ce message" onClick={() => setNotice('')}>×</button>
+        <p className="unified-notice">
+          {/* Live sur le texte seul : le bouton de fermeture dans la
+              région live était annoncé avec le message (inf23). */}
+          <span role="status" aria-live="polite">{notice}</span>
+          <button type="button" aria-label="Fermer ce message" onClick={() => { setNotice(''); focusMainSoon(); }}><CloseIcon /></button>
         </p>
       )}
 
       {/* Rail PC : mêmes 5 onglets que le mobile, groupes dépliés sous
           l'actif. Mobile : bottom nav 5 onglets + listes groupées.
-          Zéro chip de navigation, une seule hiérarchie. */}
+          Zéro chip de navigation, une seule hiérarchie.
+          Audit inf19 : liste principale ouverte (Studio/Bibliothèque/
+          Plus), le rail ne redéplie pas les mêmes destinations à
+          gauche — chaque écran existait deux fois à l'écran et les
+          onglets suivants passaient sous le pli. La liste (avec son
+          filtre) fait foi ; le rail déplie de nouveau dès qu'un écran
+          est ouvert, pour passer d'un écran à l'autre. */}
       {!mobile && (
       <nav className="unified-nav" aria-label="Navigation principale">
         <div className="unified-rail-brand">
-          <span aria-hidden="true">🎛️</span>
+          <ShellIcon d={SHELL_ICONS.sliders} />
           <span className="unified-rail-brand-text">
             <strong>CrewOS BeatCrew</strong>
             <small>Écouter, créer, en local</small>
@@ -584,18 +702,20 @@ function Shell() {
           const active = t.id === tabId;
           return (
             <div key={t.id} className="unified-rail-group">
-              <button type="button" className={active ? 'on' : ''}
+              <button type="button" id={`unified-tab-${t.id}`} className={active ? 'on' : ''}
                 aria-current={active ? 'page' : undefined}
-                aria-expanded={active}
+                aria-expanded={active && wide && !listOpen}
                 title={`${t.label} (Alt+${i + 1})`}
                 onClick={() => openTab(t.id)}>
-                <span className="unified-rail-icon" aria-hidden="true">{t.icon}</span>
+                <span className="unified-rail-icon" aria-hidden="true"><TabIcon id={t.id} /></span>
                 <span className="unified-rail-text">
                   <span className="unified-rail-label">{t.label}</span>
                   <small>{t.sub}</small>
                 </span>
               </button>
-              {active && wide && t.groups.map((g) => (
+              {active && wide && !listOpen && (
+              <div className="unified-subnav-wrap">
+              {t.groups.map((g) => (
                 <div key={g.label} className="unified-subnav-rail" role="group" aria-label={`${t.label} : ${g.label}`}>
                   <p className="unified-rail-group-label">{g.label}</p>
                   {g.surfaces.map((sf) => {
@@ -614,6 +734,8 @@ function Shell() {
                   })}
                 </div>
               ))}
+              </div>
+              )}
             </div>
           );
         })}
@@ -628,13 +750,13 @@ function Shell() {
         <Zone onRetry={regenChrome}>
           <CaptureForm text={captureText} error={captureError}
             onText={(v) => { setCaptureText(v); setCaptureError(''); }}
-            onSubmit={saveCapture} onCancel={() => setCaptureOpen(false)} />
+            onSubmit={saveCapture} onCancel={closeCapture} />
         </Zone>
       )}
 
       {showHelp && (
         <Zone onRetry={regenChrome} fallback={<Loading label="l’aide" />}>
-          <HelpPanel onClose={() => setShowHelp(false)} />
+          <HelpPanel onClose={closeHelp} />
         </Zone>
       )}
 
@@ -648,7 +770,7 @@ function Shell() {
           au premier lancement, bannières sur tous les onglets). */}
       <Zone onRetry={regenChrome}><HearingBanner /></Zone>
       {listOpen ? (
-        <Zone onRetry={regenChrome} fallback={<Loading label={tab.label} />}>
+        <Zone onRetry={regenChrome} fallback={<Loading label={tab.label} heading />}>
           {/* key par onglet : le filtre d'un onglet ne doit pas vider la liste du suivant */}
           <TabList key={tab.id} tab={tab} current={surface} sessionReady={sessionReady} onGo={(s, id) => go(s, id)} />
         </Zone>
@@ -657,6 +779,23 @@ function Shell() {
           <Zone onRetry={regenChrome}><AutoCrewBanner /></Zone>
           <Zone onRetry={regenChrome} fallback={<Loading label="ton lecteur" />}>
             <DawHome sessionReady={sessionReady}
+              afterPlayer={<>
+                {/* Après le lecteur, avant les récents (inf23, audit
+                    vécu premier lancement) : rendus après tout DawHome,
+                    l'onboarding démarrait à 1190px sur phone (viewport
+                    839) et la bannière téléchargement aussi bas —
+                    invisibles sans défiler. Lecteur toujours premier. */}
+                <Zone onRetry={regenChrome}><ShellBanners /></Zone>
+                {!onboarded && (
+                  <Zone onRetry={regenChrome}>
+                    <OnboardingPanel
+                      onCreate={() => { if (goView('agents', 'creer')) dismissOnboarding(); }}
+                      onCapture={() => { dismissOnboarding(); openCapture(); }}
+                      onStudio={() => { if (goView('sequencer', 'studio')) dismissOnboarding(); }}
+                      onDismiss={dismissOnboarding} />
+                  </Zone>
+                )}
+              </>}
               onGo={(s, d) => go(s, d)}
               onCreate={() => goView('agents', 'creer')}
               onCapture={openCapture}
@@ -667,23 +806,13 @@ function Shell() {
                   .catch((e: unknown) => setNotice(`Projet non ouvert : ${errorFr(e)}. Tes autres projets locaux sont intacts.`));
               }} />
           </Zone>
-          {/* Après le lecteur, pas avant : ouvrir → écouter d'abord.
-              Téléchargement/mise à jour et onboarding ne vivent que
-              sur cet accueil, jamais sur les autres onglets. */}
-          <Zone onRetry={regenChrome}><ShellBanners /></Zone>
-          {!onboarded && (
-            <Zone onRetry={regenChrome}>
-              <OnboardingPanel
-                onCreate={() => { if (goView('agents', 'creer')) dismissOnboarding(); }}
-                onCapture={() => { dismissOnboarding(); openCapture(); }}
-                onStudio={() => { if (goView('sequencer', 'studio')) dismissOnboarding(); }}
-                onDismiss={dismissOnboarding} />
-            </Zone>
-          )}
+          {/* Téléchargement/mise à jour et onboarding : slot afterPlayer
+              de DawHome (après le lecteur, avant les récents), jamais
+              sur les autres onglets. */}
         </>
       ) : (
-        <SurfaceBoundary key={surface.kind === 'crewos' ? 'crewos' : JSON.stringify(surface)} onRetry={() => setSurfaces(makeSurfaces())}>
-          <Suspense fallback={<Loading label={tab.label} />}>
+        <SurfaceBoundary key={surface.kind === 'crewos' ? 'crewos' : JSON.stringify(surface)} heading onRetry={() => setSurfaces(makeSurfaces())}>
+          <Suspense fallback={<Loading label={tab.label} heading />}>
             {surface.kind === 'unified'
               ? (surface.id === 'plugin-suite' ? <surfaces.InternalPlugins /> : <surfaces.VoiceSampleLab />)
               : surface.kind === 'beatcrew'
@@ -698,11 +827,19 @@ function Shell() {
       )}
       </main>
 
-      <div className="toasts" role="region" aria-label="Messages" aria-live="polite">
+      {/* inf23 : pas d'aria-live sur le conteneur + role=alert imbriqué
+          (double annonce) ; chaque toast porte son rôle, une fois. */}
+      <div className="toasts" role="region" aria-label="Messages">
         {toasts.map((t) => (
-          <div key={t.id} className={`toast ${t.kind}`} role={t.kind === 'error' ? 'alert' : undefined}>
+          <div key={t.id} className={`toast ${t.kind}`} role={t.kind === 'error' ? 'alert' : 'status'}>
             <span className="toast-text">{t.text}</span>
-            <button type="button" className="toast-close" aria-label="Fermer ce message" onClick={() => useBeatCrewStore.getState().dismissToast(t.id)}>×</button>
+            <button type="button" className="toast-close" aria-label="Fermer ce message" onClick={(e) => {
+              // Focus au toast voisin, sinon au contenu : jamais BODY.
+              const btns = [...document.querySelectorAll<HTMLElement>('.toast-close')];
+              const next = btns[btns.indexOf(e.currentTarget) + 1] ?? btns[btns.indexOf(e.currentTarget) - 1];
+              useBeatCrewStore.getState().dismissToast(t.id);
+              requestAnimationFrame(() => { if (next?.isConnected) next.focus(); else focusMainSoon(); });
+            }}><CloseIcon /></button>
           </div>
         ))}
       </div>
@@ -712,10 +849,10 @@ function Shell() {
       {mobile && (
       <nav className="unified-bottom-nav" aria-label="Navigation principale">
         {TABS.map((t) => (
-          <button key={t.id} type="button" className={tabId === t.id ? 'on' : ''}
+          <button key={t.id} type="button" id={`unified-tab-${t.id}`} className={tabId === t.id ? 'on' : ''}
             aria-current={tabId === t.id ? 'page' : undefined}
             onClick={() => openTab(t.id)}>
-            <span aria-hidden="true">{t.icon}</span>{t.label}
+            <TabIcon id={t.id} size={22} />{t.label}
           </button>
         ))}
       </nav>
@@ -731,10 +868,10 @@ export function UnifiedApp() {
       {/* Boundary indispensable : un chunk AiProvider illisible ne doit pas
           laisser un écran blanc sans message. Réessayer RECRÉE le lazy
           (la promesse rejetée est en cache sur l'ancien, lot fiab2). */}
-      <SurfaceBoundary onRetry={() => setAiProvider(makeAiProvider())}>
+      <SurfaceBoundary heading onRetry={() => setAiProvider(makeAiProvider())}>
         {/* Pas d’écran blanc muet au boot (lot fiab5) : sur Xiaomi le
             chunk AiProvider peut prendre un moment, on le dit. */}
-        <Suspense fallback={<Loading label="ton studio" />}>
+        <Suspense fallback={<Loading label="ton studio" heading />}>
           <AiProvider>
             <Shell />
           </AiProvider>
