@@ -28,9 +28,10 @@
 //   modèles, commits épinglés) ; ce qui n'a pas de source CORS fiable
 //   reste en import guidé, dit comme tel, jamais présenté comme auto ;
 // - Android (lot dlfg) : service de premier plan dataSync natif
-//   pendant le transfert et l'attente de reprise (notification de
-//   progression, actions Pause/Annuler, verrou CPU), arrêté en
-//   pause/attente Wi-Fi/fin ; état honnête dans la bannière si le
+//   pendant le transfert, l'attente de reprise et l'attente Wi-Fi
+//   (notification de progression, actions Pause/Annuler, verrou
+//   CPU relâché en attente Wi-Fi), arrêté en pause/fin ; état
+//   honnête dans la bannière si le
 //   système le refuse ou le tue, retenté au retour au premier plan
 //   (voir foreground.ts et DownloadForegroundService.java) ;
 // - aucun réglage ni verrou manuel écrasé (l'installeur préserve les
@@ -45,7 +46,9 @@ import { downloadGithubPack } from './github';
 import {
   autoDownloadState, describeAutoStep, setAutoDownloadState, subscribeAutoDownloads,
 } from './auto-state';
-import { downloadForeground, foregroundPayloadFromAutoState } from './foreground';
+import {
+  downloadForeground, foregroundPayloadFromAutoState, isUninterruptibleStep,
+} from './foreground';
 import { errorFr } from '../core/util';
 
 export interface NetworkLike {
@@ -53,6 +56,7 @@ export interface NetworkLike {
   effectiveType?: string;
   saveData?: boolean;
   addEventListener?: (type: 'change', fn: () => void) => void;
+  removeEventListener?: (type: 'change', fn: () => void) => void;
 }
 
 export type NetworkVerdict =
@@ -392,12 +396,87 @@ let abort: AbortController | null = null;
 const pauseWaiters: Array<() => void> = [];
 const wakeWaiters = new Set<() => void>();
 let startedForTier: PackTier | null = null;
+/** attentes en cours (inf17) : la reprise après pause doit redire
+ *  l'attente réelle (Wi-Fi/backoff), pas « running » mensonger qui
+ *  rallumait le service pendant une attente réseau. */
+let waitingNetwork = false;
+let waitingRetry = false;
 let lastDeps: AutoDownloadDeps | null = null;
 let pendingFailures = false;
 let listenersInstalled = false;
 let retryTimer: ReturnType<typeof setTimeout> | null = null;
 /** progression par élément, conservée entre tentatives (jamais 0 %) */
-const progressByItem = new Map<string, { received: number; total: number | null }>();
+export interface AutoProgressRecord {
+  received: number;
+  total: number | null;
+  totalApprox?: boolean;
+  /** dernière phase vue (inf20) : distingue un retour en
+   *  téléchargement après installation échouée d'une reprise */
+  phase?: string;
+}
+const progressByItem = new Map<string, AutoProgressRecord>();
+
+/**
+ * Fusion de progression par élément, pure et testée (inf20).
+ * Avant, un simple max(received) : (1) la préparation d'une
+ * reprise réémettait total estimé > total exact connu, le
+ * pourcentage reculait ; (2) après une installation échouée à
+ * 100 %, la reprise en téléchargement affichait « Téléchargement
+ * 100 % » figé jusqu'à dépasser l'ancien total ; (3) les octets
+ * extraits (> total zip) restaient comme plancher.
+ */
+export function mergeAutoProgress(
+  prev: AutoProgressRecord | undefined,
+  p: { received: number; total: number | null; totalApprox?: boolean; phase?: string },
+): AutoProgressRecord {
+  const phase = p.phase ?? 'telechargement';
+  if (phase === 'preparation' && prev) return prev;
+  if (phase === 'telechargement') {
+    const backFromInstall = !!prev?.phase
+      && prev.phase !== 'telechargement' && prev.phase !== 'preparation';
+    const keepExactTotal = p.totalApprox === true
+      && prev?.totalApprox === false && !!prev.total;
+    return {
+      received: backFromInstall ? p.received : Math.max(prev?.received ?? 0, p.received),
+      total: keepExactTotal ? prev!.total : (p.total ?? prev?.total ?? null),
+      totalApprox: keepExactTotal ? false : (p.totalApprox ?? prev?.totalApprox ?? false),
+      phase,
+    };
+  }
+  return {
+    received: p.received,
+    total: p.total ?? prev?.total ?? null,
+    totalApprox: p.totalApprox ?? prev?.totalApprox ?? false,
+    phase,
+  };
+}
+
+/**
+ * Progrès significatif pour la garde anti-gel (inf21) : avant,
+ * n'importe quel appel de progression réarmait le délai de 4 min
+ * — un serveur/captive-portal en goutte-à-goutte (1 octet toutes
+ * les 59 s, sous le seuil de gel par lecture) gardait l'élément
+ * « vivant » des heures sans avancer. Significatif = étape/détail
+ * qui change, ou au moins 64 Kio d'écart depuis la base (avancée
+ * réelle, ou reprise repartie plus bas après Range ignoré).
+ */
+export const MEANINGFUL_PROGRESS_BYTES = 65_536;
+export function isMeaningfulAutoProgress(
+  base: { received: number; stepKey: string },
+  next: { received: number; stepKey: string },
+): boolean {
+  return next.stepKey !== base.stepKey
+    || Math.abs(next.received - base.received) >= MEANINGFUL_PROGRESS_BYTES;
+}
+
+/** Reprendre tapé pendant la fin d'une annulation (inf18) :
+ *  startAutoDownloads voyait running=true et perdait le geste. */
+let restartRequested = false;
+/** annulation pendant décompression/installation (inf19) : l'étape
+ *  va au bout, le bail foreground est gardé jusqu'à sa fin réelle */
+let cancellingInstalling = false;
+let autoEnabled = true;
+let networkWaitPromise: Promise<boolean> | null = null;
 
 const wakePauseWaiters = () => pauseWaiters.splice(0).forEach((fn) => fn());
 const wakeAll = () => {
@@ -430,26 +509,144 @@ function sleepWakeable(ms: number): Promise<boolean> {
 }
 
 export function pauseAutoDownloads(): void {
-  if (!running) return;
+  if (!running || cancelled) return; // pas de « pause » après annulation (inf18)
   paused = true;
+  // Pause pendant l'attente de reprise (inf19, bannière) : le
+  // backoff est réveillé pour que la file atteigne l'attente
+  // pause (bail foreground tombé, phase paused vraie) au lieu de
+  // dormir jusqu'à l'échéance en affichant « retrying ». La
+  // reprise explicite retentera l'élément, progression conservée.
+  wakeAll();
   setAutoDownloadState({
     phase: 'paused',
+    retryAt: null,
     message: 'En pause — progression conservée, reprise au tap Reprendre.',
   });
 }
 
+/** Phase pendant l'attente de reprise (inf22) : une erreur
+ *  survenue après le tap Pause (chunk en vol) réémettait
+ *  « retrying » — bail foreground rallumé et bannière sans
+ *  Reprendre pendant que l'utilisateur avait mis en pause. */
+export function phaseWhileWaitingRetry(
+  isPaused: boolean,
+): 'paused' | 'retrying' {
+  return isPaused ? 'paused' : 'retrying';
+}
+
+export function phaseAfterResume(): 'running' | 'waiting-network' | 'retrying' {
+  if (waitingNetwork) return 'waiting-network';
+  if (waitingRetry) return 'retrying';
+  return 'running';
+}
+
 export function resumeAutoDownloads(): void {
+  if (cancelled) return; // reprise après annulation = retryAutoDownloads
   paused = false;
   wakePauseWaiters();
-  if (running) setAutoDownloadState({ phase: 'running', message: null });
+  if (running) {
+    const phase = phaseAfterResume();
+    // Message d'attente conservé en attente réseau/reprise.
+    setAutoDownloadState(phase === 'running' ? { phase, message: null } : { phase });
+  }
+}
+
+/**
+ * Pause + réseau (inf17), pur et testé : avant, pause pendant
+ * l'attente Wi-Fi était écrasée par la boucle réseau puis ignorée
+ * dès le retour du réseau (téléchargement en « pause », sans
+ * service). On boucle jusqu'à pause levée ET réseau prêt.
+ */
+export async function waitPauseThenNetwork(deps: {
+  isPaused: () => boolean;
+  isCancelled: () => boolean;
+  waitIfPaused: () => Promise<void>;
+  waitForNetwork: () => Promise<boolean>;
+}): Promise<boolean> {
+  for (;;) {
+    await deps.waitIfPaused();
+    if (deps.isCancelled()) return false;
+    if (!(await deps.waitForNetwork())) return false;
+    if (!deps.isPaused()) return true;
+  }
+}
+
+/**
+ * Attente pause+réseau EN COURS de transfert (inf18), pure et
+ * testée : avant, le verdict réseau n'était vérifié qu'au départ
+ * de l'élément — Wi-Fi perdu en plein pack = la suite partait en
+ * données mobiles sans feu vert, contre la promesse affichée.
+ * Maintenant chaque chunk/fichier repasse ici : chemin rapide
+ * sans attente si tout va bien, sinon attente dite (phase
+ * waiting-network, service gardé verrou relâché) puis reprise.
+ */
+export async function waitPauseAndNetworkDuringTransfer(deps: {
+  isPaused: () => boolean;
+  isCancelled: () => boolean;
+  networkOk: () => boolean;
+  waitPauseThenNetwork: () => Promise<boolean>;
+  onWaitStart?: () => void;
+  onWaitEnd?: () => void;
+}): Promise<boolean> {
+  if (deps.isCancelled()) return false;
+  if (!deps.isPaused() && deps.networkOk()) return true;
+  deps.onWaitStart?.();
+  try {
+    return await deps.waitPauseThenNetwork();
+  } finally {
+    deps.onWaitEnd?.();
+  }
+}
+
+/** Reprendre pendant la fin d'annulation : à rejouer après (inf18). */
+export function shouldQueueAutoRestart(
+  isRunning: boolean, isCancelled: boolean, force: boolean,
+): boolean {
+  return isRunning && isCancelled && force;
+}
+
+/**
+ * Changement de palier en pleine file (inf20) : avant, choisir
+ * Complet dans le panneau ne faisait rien avant la prochaine
+ * ouverture de l'app. Le plan courant se termine, puis la file
+ * repart sur le nouveau palier (installés exclus du nouveau plan).
+ */
+export function shouldQueueTierRestart(
+  isRunning: boolean, currentTier: PackTier | null, newTier: PackTier, force: boolean,
+): boolean {
+  return isRunning && force && currentTier !== null && currentTier !== newTier;
+}
+
+/** Annulation pendant une étape non interruptible (inf19) :
+ *  décompression/installation/calibration vont au bout malgré
+ *  l'abort ; retirer le bail tout de suite laissait ce travail
+ *  sans protection écran éteint. Le bail tombe à la fin réelle
+ *  de la file (finally de startAutoDownloads). */
+export function shouldKeepLeaseWhileCancelling(
+  isRunning: boolean, step: string | null | undefined,
+): boolean {
+  return isRunning && isUninterruptibleStep(step);
 }
 
 export function cancelAutoDownloads(): void {
+  // Une reprise en file (réveil, changement de palier) ne doit pas
+  // survivre à une annulation explicite tapée après (inf20).
+  restartRequested = false;
   cancelled = true;
   paused = false;
   wakePauseWaiters();
   wakeAll();
   abort?.abort();
+  if (shouldKeepLeaseWhileCancelling(running, autoDownloadState().step)) {
+    cancellingInstalling = true;
+    setAutoDownloadState({
+      retryAt: null,
+      notice: 'Annulation demandée — fin de l’étape en cours, '
+        + 'le service reste actif jusque-là, progression conservée.',
+    });
+    return;
+  }
+  cancellingInstalling = false;
   // Arrêt immédiat du service Android, sans attendre la fin de file
   // (l'abonnement d'état garde le bail tombé tant que cancelled).
   void downloadForeground.syncLease('auto', null);
@@ -457,31 +654,105 @@ export function cancelAutoDownloads(): void {
 
 export function continueOnMobileData(): void {
   networkOverride = true;
-  wakePauseWaiters();
   wakeAll();
+}
+
+/** Réseau prêt ? Le feu vert données mobiles est consommé dès le
+ *  retour naturel du Wi-Fi (inf18) : un consentement donné une
+ *  fois ne vaut pas pour toutes les coupures de la session. */
+function networkReady(): boolean {
+  if (networkVerdict(connection()).ok) {
+    networkOverride = false;
+    return true;
+  }
+  return networkOverride;
+}
+
+/** Pause + réseau en cours de transfert, état restauré après. */
+async function waitPauseAndNetwork(): Promise<void> {
+  await waitPauseAndNetworkDuringTransfer({
+    isPaused: () => paused,
+    isCancelled: () => cancelled,
+    networkOk: networkReady,
+    waitPauseThenNetwork: () => waitPauseThenNetwork({
+      isPaused: () => paused,
+      isCancelled: () => cancelled,
+      waitIfPaused,
+      waitForNetwork,
+    }),
+    onWaitEnd: () => {
+      // Sortie d'attente : redire la vérité (avant, la phase
+      // restait waiting-network pendant la reprise du transfert,
+      // bail foreground tombé alors que ça téléchargeait).
+      if (!cancelled && !paused
+        && (autoDownloadState().phase === 'waiting-network'
+          || autoDownloadState().phase === 'paused')) {
+        setAutoDownloadState({ phase: 'running', message: null });
+      }
+    },
+  });
+}
+
+/**
+ * Réveil = redémarrage seulement si l'auto est toujours activé
+ * (inf23) : avant, décocher l'interrupteur hors file laissait
+ * lastDeps.enabled=true et pendingFailures armé — le timer de
+ * reprise (~15 min), un retour au premier plan ou du réseau
+ * relançait des Go malgré le choix explicite de Lorenzo.
+ */
+export function shouldWakeAutoRestart(
+  pendingFailures: boolean, cancelled: boolean, autoEnabled: boolean,
+): boolean {
+  return pendingFailures && !cancelled && autoEnabled;
 }
 
 /**
  * Réveil sans geste : retour au premier plan, retour du réseau,
  * changement de connexion. Si la file attendait un backoff, elle
  * retente tout de suite ; si elle s'était arrêtée sur échecs,
- * elle repart toute seule (sauf annulation explicite de Lorenzo).
+ * elle repart toute seule (sauf annulation explicite de Lorenzo
+ * ou interrupteur auto coupé, inf23).
  */
 export function wakeAutoDownloads(): void {
   wakeAll();
-  if (!running && lastDeps && pendingFailures && !cancelled) {
-    void startAutoDownloads(lastDeps, { force: true });
-  }
+  if (!shouldWakeAutoRestart(pendingFailures, cancelled, autoEnabled)) return;
+  if (running) restartRequested = true;
+  else if (lastDeps) void startAutoDownloads(lastDeps, { force: true });
+}
+
+export type RetryAutoAction = 'queue-restart' | 'start-now' | 'wake-only';
+
+/**
+ * Décision pure du bouton Reprendre (inf19) : avant, cancelled
+ * était remis à false AVANT le test running && cancelled, donc
+ * la branche « fin d'annulation » était impossible et le geste
+ * tapé pendant la fin d'une annulation était perdu (en plus de
+ * défaire l'annulation en cours dans la file qui se terminait).
+ */
+export function planRetryAutoDownloads(
+  isRunning: boolean, isCancelled: boolean, hasDeps: boolean,
+): RetryAutoAction {
+  if (isRunning && isCancelled) return 'queue-restart';
+  if (!isRunning && hasDeps) return 'start-now';
+  return 'wake-only';
 }
 
 /** Bouton « Reprendre » (bannière / panneau) : geste explicite. */
 export function retryAutoDownloads(): void {
+  const action = planRetryAutoDownloads(running, cancelled, lastDeps !== null);
+  if (action === 'queue-restart') {
+    // Fin d'annulation en cours : cancelled reste vrai jusqu'au
+    // finally de la file, qui rejouera le démarrage. Le geste
+    // n'est ni perdu ni transformé en dé-annulation sauvage.
+    restartRequested = true;
+    return;
+  }
   cancelled = false;
   wakeAll();
   // Geste utilisateur, app au premier plan : moment autorisé pour
   // (re)démarrer le service Android s'il était mort/refusé.
   void downloadForeground.reconcile();
-  if (!running && lastDeps) {
+  if (action === 'start-now' && lastDeps) {
     void startAutoDownloads(lastDeps, { force: true });
   }
 }
@@ -490,8 +761,8 @@ function installWakeListeners(): void {
   if (listenersInstalled) return;
   listenersInstalled = true;
   // Service de premier plan Android (lot dlfg) : l'état de la file
-  // pilote le bail du service (running/retrying = actif avec
-  // notification, pause/attente Wi-Fi/fin/échec = arrêté), son
+  // pilote le bail du service (running/retrying/waiting-network =
+  // actif avec notification, pause/fin/échec = arrêté), son
   // étiquette honnête remonte dans la bannière, et ses actions de
   // notification pilotent la file comme les boutons de la bannière.
   // No-op hors Android.
@@ -505,9 +776,19 @@ function installWakeListeners(): void {
     else cancelAutoDownloads();
   });
   subscribeAutoDownloads(() => {
-    const payload = cancelled
+    const state = autoDownloadState();
+    let payload = cancelled && !cancellingInstalling
       ? null
-      : foregroundPayloadFromAutoState(autoDownloadState());
+      : foregroundPayloadFromAutoState(state);
+    if (payload && cancelled && cancellingInstalling) {
+      payload = {
+        ...payload,
+        detail: `Annulation demandée — fin de l’étape en cours · ${state.step ?? 'Installation'}`
+          + `${state.stepDetail ? ` · ${state.stepDetail}` : ''}`,
+        total: null,
+        actions: false,
+      };
+    }
     void downloadForeground.syncLease('auto', payload);
   });
   try {
@@ -550,30 +831,53 @@ function connection(): NetworkLike | null {
 }
 
 async function waitForNetwork(): Promise<boolean> {
-  for (;;) {
-    if (cancelled) return false;
-    const verdict = networkVerdict(connection());
-    if (verdict.ok || networkOverride) return true;
-    setAutoDownloadState({
-      phase: 'waiting-network',
-      message: `En attente : ${verdict.reason}. Reprise sur Wi-Fi ou « Continuer quand même ».`,
-    });
-    await new Promise<void>((resolve) => {
-      const conn = connection();
-      let done = false;
-      const finish = () => {
-        if (done) return;
-        done = true;
-        clearTimeout(timer);
-        wakeWaiters.delete(finish);
-        resolve();
-      };
-      const timer = setTimeout(finish, 60_000);
-      conn?.addEventListener?.('change', finish);
-      pauseWaiters.push(finish);
-      wakeWaiters.add(finish);
-    });
-  }
+  // Attente partagée (inf18) : 4 workers GitHub en plein transfert
+  // attendent le même Wi-Fi, pas 4 boucles/écouteurs concurrents.
+  if (networkWaitPromise) return networkWaitPromise;
+  networkWaitPromise = (async () => {
+    waitingNetwork = true;
+    try {
+      for (;;) {
+        if (cancelled) return false;
+        const verdict = networkVerdict(connection());
+        if (verdict.ok) {
+          networkOverride = false; // feu vert mobile consommé (inf18)
+          return true;
+        }
+        if (networkOverride) return true;
+        // Pause pendant l'attente : ne pas écraser « paused » (le
+        // bouton Reprendre doit rester visible, inf17).
+        if (!paused) setAutoDownloadState({
+          phase: 'waiting-network',
+          message: `En attente : ${verdict.reason}. Reprise sur Wi-Fi ou « Continuer quand même ».`,
+        });
+        await new Promise<void>((resolve) => {
+          const conn = connection();
+          let done = false;
+          const finish = () => {
+            if (done) return;
+            done = true;
+            clearTimeout(timer);
+            wakeWaiters.delete(finish);
+            const i = pauseWaiters.indexOf(finish);
+            if (i >= 0) pauseWaiters.splice(i, 1);
+            // Écouteur retiré (inf18) : avant, un par minute
+            // d'attente, jamais retiré, pendant des heures.
+            try { conn?.removeEventListener?.('change', finish); } catch { /* absent */ }
+            resolve();
+          };
+          const timer = setTimeout(finish, 60_000);
+          conn?.addEventListener?.('change', finish);
+          pauseWaiters.push(finish);
+          wakeWaiters.add(finish);
+        });
+      }
+    } finally {
+      waitingNetwork = false;
+      networkWaitPromise = null;
+    }
+  })();
+  return networkWaitPromise;
 }
 
 export interface AutoDownloadDeps {
@@ -592,20 +896,33 @@ export async function startAutoDownloads(
   deps: AutoDownloadDeps,
   opts: { force?: boolean } = {},
 ): Promise<void> {
-  if (running) return;
-  if (startedForTier === deps.tier && !opts.force) return;
-  if (!deps.enabled) {
-    setAutoDownloadState({ phase: 'disabled', message: 'Téléchargement auto désactivé (Réglages → Packs).' });
+  if (running) {
+    if (shouldQueueAutoRestart(running, cancelled, opts.force === true)
+      || shouldQueueTierRestart(running, startedForTier, deps.tier, opts.force === true)) {
+      restartRequested = true;
+      lastDeps = deps;
+      autoEnabled = deps.enabled;
+    }
     return;
   }
+  if (startedForTier === deps.tier && !opts.force) return;
   // Jamais en e2e/CI : la suite ne doit pas télécharger des Go.
   const e2e = (import.meta as unknown as { env?: Record<string, string> }).env?.VITE_BEATCREW_E2E === '1'
     || (typeof navigator !== 'undefined' && navigator.webdriver === true);
   if (e2e) return;
-  lastDeps = deps;
+  // Écouteurs avant le retour « désactivé » (inf18) : un service
+  // orphelin survivant à un rechargement WebView doit être arrêté
+  // même si l'auto est coupé, pas brûler le budget dataSync.
   installWakeListeners();
+  autoEnabled = deps.enabled;
+  lastDeps = deps;
+  if (!deps.enabled) {
+    setAutoDownloadState({ phase: 'disabled', message: 'Téléchargement auto désactivé (Réglages → Packs).' });
+    return;
+  }
   startedForTier = deps.tier;
   running = true;
+  pendingFailures = false;
   cancelled = false;
   paused = false;
 
@@ -648,7 +965,7 @@ export async function startAutoDownloads(
     if (!plan.length) {
       pendingFailures = false;
       setAutoDownloadState({
-        phase: 'done', current: null, queue: [], failed: [], notice: null, step: null, stepDetail: null,
+        phase: 'done', current: null, queue: [], failed: [], notice: null, step: null, stepDetail: null, retryAt: null,
         message: 'Contenu déjà sur l’appareil.',
       });
       return;
@@ -656,7 +973,10 @@ export async function startAutoDownloads(
     const failedMessages: string[] = [];
     const installedLabels: string[] = [];
     setAutoDownloadState({
-      phase: 'running',
+      // Pause tapée pendant la préparation du plan (inf22) : ne
+      // pas réécrire « running » par-dessus, le bail foreground
+      // resterait allumé pendant toute l'attente de reprise.
+      phase: paused ? 'paused' : 'running',
       queue: plan.map((i) => i.label),
       failed: [],
       notice: null,
@@ -664,9 +984,12 @@ export async function startAutoDownloads(
     });
 
     const runItem = async (item: AutoPlanItem): Promise<void> => {
-      await waitIfPaused();
-      if (cancelled) throw new DOMException('Téléchargement annulé', 'AbortError');
-      if (!(await waitForNetwork())) {
+      if (!(await waitPauseThenNetwork({
+        isPaused: () => paused,
+        isCancelled: () => cancelled,
+        waitIfPaused,
+        waitForNetwork,
+      }))) {
         throw new DOMException('Téléchargement annulé', 'AbortError');
       }
       // sortie d'attente réseau/pause : la phase doit redire la
@@ -680,7 +1003,15 @@ export async function startAutoDownloads(
       });
       abort = new AbortController();
       const itemAbort = abort;
-      const warn = (message: string) => setAutoDownloadState({ notice: message });
+      // Tentative vivante (inf20) : après un gel détecté, le travail
+      // interrompu peut continuer en zombie (étape qui ignore
+      // l'abort) pendant que la file avance sur l'élément suivant ;
+      // ses progrès/avertissements tardifs écrasaient l'état de
+      // l'élément courant. Une tentative morte ne parle plus.
+      let attemptAlive = true;
+      const warn = (message: string) => {
+        if (attemptAlive) setAutoDownloadState({ notice: message });
+      };
       // Étape réelle transmise (lot pcfix) + progression monotone
       // conservée entre tentatives (lot dlfix) : avant pcfix, phase/
       // current étaient jetés et la bannière restait « Téléchargement
@@ -688,19 +1019,30 @@ export async function startAutoDownloads(
       // n'est émise que quand elle change (coalescence préservée).
       let lastStep = '';
       let lastProgressAt = Date.now();
+      // Base du progrès significatif (inf21) : le goutte-à-goutte
+      // ne réarme plus la garde anti-gel.
+      let meaningfulBase = {
+        received: progressByItem.get(item.id)?.received ?? 0, stepKey: '',
+      };
+      let lastSeen = { ...meaningfulBase };
       const progress = (p: Partial<PackProgress> & { received: number; total: number | null }) => {
-        lastProgressAt = Date.now();
-        const prev = progressByItem.get(item.id);
-        const received = Math.max(prev?.received ?? 0, p.received);
-        const total = p.total ?? prev?.total ?? null;
-        progressByItem.set(item.id, { received, total });
+        if (!attemptAlive) return;
+        const merged = mergeAutoProgress(progressByItem.get(item.id), p);
+        const { received, total } = merged;
+        const totalApprox = merged.totalApprox ?? false;
+        progressByItem.set(item.id, merged);
         const { step, detail } = describeAutoStep(p);
         const key = `${step}|${detail ?? ''}`;
+        lastSeen = { received, stepKey: key };
+        if (isMeaningfulAutoProgress(meaningfulBase, lastSeen)) {
+          meaningfulBase = { ...lastSeen };
+          lastProgressAt = Date.now();
+        }
         if (key !== lastStep) {
           lastStep = key;
-          setAutoDownloadState({ received, total, step, stepDetail: detail });
+          setAutoDownloadState({ received, total, totalApprox, step, stepDetail: detail });
         } else {
-          setAutoDownloadState({ received, total });
+          setAutoDownloadState({ received, total, totalApprox });
         }
       };
       // Garde anti-pendaison (lot pcfix) branchée sur runAutoQueue
@@ -716,11 +1058,18 @@ export async function startAutoDownloads(
       let stallTimer: ReturnType<typeof setInterval> | null = null;
       const stallGuard = new Promise<never>((_, reject) => {
         stallTimer = setInterval(() => {
-          if (paused || cancelled) { lastProgressAt = Date.now(); return; }
+          if (paused || cancelled || waitingNetwork) {
+            // Immobilité voulue : la base repart de la dernière
+            // valeur vue, pas de faux gel à la reprise.
+            lastProgressAt = Date.now();
+            meaningfulBase = { ...lastSeen };
+            return;
+          }
           if (Date.now() - lastProgressAt > STALL_MS) {
+            attemptAlive = false;
             itemAbort.abort();
             reject(new Error(
-              'aucun progrès depuis 4 minutes (étape figée) : élément interrompu, fichiers reçus gardés, reprise automatique',
+              'aucun progrès significatif depuis 4 minutes (étape figée ou connexion en goutte-à-goutte) : élément interrompu, fichiers reçus gardés, reprise automatique',
             ));
           }
         }, 15_000);
@@ -733,24 +1082,28 @@ export async function startAutoDownloads(
               const { downloadNativeLlm } = await import('../localai/runtime');
               await downloadNativeLlm((received, total) => {
                 progress({ received, total });
-              }, itemAbort.signal);
+              }, itemAbort.signal, {
+                waitIfPaused: waitPauseAndNetwork,
+                shouldPause: () => paused || !networkReady(),
+              });
             } else {
               const { downloadModel } = await import('../localai/store');
               const model = localModelById(item.modelId)!;
-              await downloadModel(model, progress, itemAbort.signal, warn, { waitIfPaused });
+              await downloadModel(model, progress, itemAbort.signal, warn, { waitIfPaused: waitPauseAndNetwork });
             }
           } else if (item.kind === 'pack-direct' && item.pack) {
-            await downloadAndInstallPack(item.pack, progress, itemAbort.signal, warn, { waitIfPaused });
+            await downloadAndInstallPack(item.pack, progress, itemAbort.signal, warn, { waitIfPaused: waitPauseAndNetwork });
           } else if (item.kind === 'pack-github' && item.pack) {
             await downloadGithubPack(item.pack, {
               signal: itemAbort.signal,
               onWarning: warn,
-              waitIfPaused,
+              waitIfPaused: waitPauseAndNetwork,
               onProgress: progress,
             });
           }
         })()]);
       } finally {
+        attemptAlive = false;
         if (stallTimer) clearInterval(stallTimer);
       }
       progressByItem.delete(item.id);
@@ -758,7 +1111,11 @@ export async function startAutoDownloads(
 
     const result = await runAutoQueue(plan, {
       runItem,
-      sleep: sleepWakeable,
+      sleep: async (ms) => {
+        waitingRetry = true;
+        try { return await sleepWakeable(ms); }
+        finally { waitingRetry = false; }
+      },
       isCancelled: () => cancelled,
       maxAttempts: 5,
       onEvent: (event) => {
@@ -767,15 +1124,16 @@ export async function startAutoDownloads(
           setAutoDownloadState({
             phase: paused ? 'paused' : 'running',
             current: event.item.label,
-            received: stored?.received ?? 0,
+            received: Math.min(stored?.received ?? 0, stored?.total ?? stored?.received ?? 0),
             total: stored?.total ?? event.item.pack?.sizeBytes ?? null,
-            totalApprox: event.item.pack?.sizeApprox ?? false,
+            totalApprox: stored?.totalApprox ?? event.item.pack?.sizeApprox ?? false,
             queue: event.queue,
             message: event.attempt > 1
               ? `Reprise automatique de « ${event.item.label} » (tentative ${event.attempt}) : progression conservée.`
               : null,
             step: 'Téléchargement',
             stepDetail: null,
+            retryAt: null,
           });
         } else if (event.type === 'installed') {
           installedLabels.push(event.item.label);
@@ -787,16 +1145,19 @@ export async function startAutoDownloads(
         } else if (event.type === 'waiting-retry') {
           const stored = progressByItem.get(event.item.id);
           setAutoDownloadState({
-            phase: 'retrying',
+            phase: phaseWhileWaitingRetry(paused),
             current: event.item.label,
-            received: stored?.received ?? 0,
+            received: Math.min(stored?.received ?? 0, stored?.total ?? stored?.received ?? 0),
             total: stored?.total ?? event.item.pack?.sizeBytes ?? null,
-            totalApprox: event.item.pack?.sizeApprox ?? false,
+            totalApprox: stored?.totalApprox ?? event.item.pack?.sizeApprox ?? false,
             queue: event.queue,
             message: event.message,
             notice: event.message,
             step: null,
             stepDetail: null,
+            // échéance réelle pour le compte à rebours vivant
+            // de la bannière (inf19), pas le texte figé
+            retryAt: Date.now() + event.delayMs,
           });
         } else if (event.type === 'failed') {
           failedMessages.push(`${event.item.label} : ${event.message}`);
@@ -812,12 +1173,21 @@ export async function startAutoDownloads(
 
     if (result.cancelled) {
       pendingFailures = true;
+      if (!autoEnabled) {
+        setAutoDownloadState({
+          phase: 'disabled', current: null, queue: [], step: null, stepDetail: null, retryAt: null,
+          failed: failedMessages,
+          message: 'Téléchargement auto désactivé (Réglages → Packs) : fichiers reçus gardés, reprise si tu le réactives.',
+        });
+        return;
+      }
       setAutoDownloadState({
         phase: 'idle',
         current: null,
         queue: [],
         step: null,
         stepDetail: null,
+        retryAt: null,
         failed: failedMessages,
         message: 'Annulés pour cette session, fichiers reçus gardés. '
           + 'Reprise à la prochaine ouverture ou bouton Reprendre (panneau Packs).',
@@ -831,6 +1201,7 @@ export async function startAutoDownloads(
         queue: [],
         step: null,
         stepDetail: null,
+        retryAt: null,
         failed: failedMessages,
         message: `Échec après reprises : ${result.failed.map((f) => f.item.label).join(', ')}. `
           + 'Progression conservée ; reprise automatique au retour au premier plan, '
@@ -846,6 +1217,7 @@ export async function startAutoDownloads(
         notice: null,
         step: null,
         stepDetail: null,
+        retryAt: null,
         message: installedLabels.length
           ? `Contenu à jour (${installedLabels.length} installé(s) cette session) : les agents s’en servent dès la prochaine génération.`
           : 'Rien de nouveau à télécharger.',
@@ -858,6 +1230,7 @@ export async function startAutoDownloads(
       phase: 'error',
       step: null,
       stepDetail: null,
+      retryAt: null,
       message: `Téléchargement interrompu : ${errorFr(e)} `
         + 'Reprise automatique au retour au premier plan / du réseau, ou bouton Reprendre. '
         + 'Progression conservée.',
@@ -865,7 +1238,53 @@ export async function startAutoDownloads(
   } finally {
     running = false;
     abort = null;
+    if (cancellingInstalling) {
+      // Fin réelle de l'étape d'installation annulée (inf19) :
+      // le bail gardé pendant l'annulation tombe maintenant.
+      cancellingInstalling = false;
+      void downloadForeground.syncLease('auto', null);
+    }
+    if (restartRequested) {
+      restartRequested = false;
+      if (lastDeps) {
+        // Reprise demandée pendant la fin d'annulation (inf19) :
+        // cancelled est levé ici, pas pendant que l'ancienne
+        // file se terminait.
+        cancelled = false;
+        void startAutoDownloads(lastDeps, { force: true });
+      }
+    }
   }
+}
+
+/**
+ * Interrupteur auto du panneau (inf18) : avant, décocher pendant
+ * un téléchargement ne changeait rien avant la prochaine
+ * ouverture — l'écran disait désactivé, la file continuait.
+ * Cocher relance tout de suite, progression conservée.
+ */
+export function setAutoDownloadsEnabled(
+  enabled: boolean, deps?: AutoDownloadDeps,
+): void {
+  autoEnabled = enabled;
+  if (!enabled) {
+    // Désactivation durable (inf23) : timer de reprise annulé et
+    // deps marquées désactivées, aucun réveil ne relance en douce.
+    if (retryTimer) { clearTimeout(retryTimer); retryTimer = null; }
+    if (lastDeps) lastDeps = { ...lastDeps, enabled: false };
+    restartRequested = false;
+    if (running) cancelAutoDownloads();
+    else {
+      void downloadForeground.syncLease('auto', null);
+      setAutoDownloadState({
+        phase: 'disabled',
+        message: 'Téléchargement auto désactivé (Réglages → Packs).',
+      });
+    }
+    return;
+  }
+  if (deps) lastDeps = deps;
+  retryAutoDownloads();
 }
 
 /** État natif du service Android (diagnostic), null hors Android. */
