@@ -562,8 +562,15 @@ export interface Section {
 }
 
 export interface MasterSettings {
-  /** dB after the limiter */
+  /** dB after the limiter (réglage d'écoute de Lorenzo) */
   volume: number;
+  /** trim de livraison post-limiteur en dB (v23) : correction
+   * linéaire du LUFS morceau complet mesuré en fin de mastering,
+   * séparée du volume d'écoute — 1 dB de trim = 1 LU et 1 dBTP,
+   * là où le drive dans le limiteur est compensé par la
+   * saturation/limitation (ukg v22 : drive reculé, LUFS quasi
+   * inchangé). Borné ±1,5 dB, remis à 0 à chaque autoMaster. */
+  trimDb?: number;
   /** gain into the limiter, dB */
   drive: number;
   /** glue compression 0..1 */

@@ -160,7 +160,7 @@ export default function EarLab() {
       {weakSpots.length > 0 && (
         <section className="panel" aria-label="Points faibles">
           <h2>🎯 Tes points faibles (le quiz s’y adapte)</h2>
-          <ul className="feed">
+          <ul className="feed" tabIndex={0}>
             {weakSpots.slice(0, 5).map(({ iv, attempts, errors }) => (
               <li key={iv.id}>
                 <div className="feed-item static">

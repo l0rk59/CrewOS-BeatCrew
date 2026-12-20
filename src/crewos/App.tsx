@@ -3,7 +3,7 @@
 // (avant : dans le CSS d'entrée, payés dès l'écran Écouter, lot fiab4).
 import './styles.css';
 import { useStore } from './core/store';
-import type { AppId } from './core/types';
+import { APP_LABELS, type AppId } from './core/types';
 import Hub from './apps/Hub';
 import { AutonomyOptions } from './apps/shared';
 import SampleVault from './apps/SampleVault';
@@ -130,13 +130,13 @@ export default function App({ embeddedRoute, hideSidebar = false, onRouteChange 
         {route.app === 'earlab' && <EarLab />}
         {route.app === 'syncbridge' && <SyncBridge />}
         {route.app === 'aigateway' && <AiGateway />}
-        {PHASE_MODULES.some((m) => m.id === route.app) && <Suspense fallback={<p role="status">Chargement du module…</p>}><PhaseModule appId={route.app} /></Suspense>}
+        {PHASE_MODULES.some((m) => m.id === route.app) && <Suspense fallback={<div className="page module-loading"><header className="page-head"><h1>{APP_LABELS[route.app]}</h1><p role="status">Chargement du module…</p></header></div>}><PhaseModule appId={route.app} /></Suspense>}
       </>);
   return (
     <div className={`shell${hideSidebar ? ' shell-embedded' : ''}${a11y.large ? ' a11y-large' : ''}${a11y.motion ? ' a11y-reduce-motion' : ''}${a11y.contrast ? ' a11y-contrast' : ''}`}>
       {(
         <div className="embedded-bar" role="region" aria-label="Contrôles CrewOS">
-          {unread > 0 && <span className="badge" aria-label={`${unread} messages non lus`}>{unread} non lu{unread > 1 ? 's' : ''}</span>}
+          {unread > 0 && <span className="badge">{unread} non lu{unread > 1 ? 's' : ''}</span>}
           {killSwitch && <span className="badge" role="status">Coupe-circuit actif</span>}
           <CrewMini onOpen={() => navigate('agenthub')} />
           {controls}
