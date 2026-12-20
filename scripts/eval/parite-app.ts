@@ -171,7 +171,7 @@ for (let variant = variantStart; variant < variantStart + variantCount; variant+
     samplingLines: lines.filter((x) => /digger|sample|disque/i.test(x)).slice(0, 3),
     elapsedS: Math.round((Date.now() - t0) / 1000),
     renders, renderSeconds: Math.round(renderMs / 100) / 10,
-    masterLines: lines.filter((x) => /post-drive|livraison|Garde-fou|True-peak|Après|trim final/i.test(x)),
+    masterLines: lines.filter((x) => /post-drive|livraison|Garde-fou|True-peak|Après|trim final|morceau complet/i.test(x)),
   };
   rows.push(row);
   if (outFile) writeFileSync(outFile, JSON.stringify({ now, rows }, null, 2));
