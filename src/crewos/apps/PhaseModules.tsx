@@ -127,7 +127,7 @@ export default function PhaseModule({appId}:{appId:AppId}){
           {['brute','en cours','prêt','validé','publié','archivé'].map(s=><option key={s}>{s}</option>)}</select>
       </label></div>
       {r.notes&&<p>{r.notes}</p>}<TagList tags={r.tags}/>
-      <details><summary>Données de l’outil</summary><pre className="data-pre">{JSON.stringify(r.data,null,2).slice(0,4000)}</pre></details>
+      <details><summary>Données de l’outil</summary><pre className="data-pre" tabIndex={0}>{JSON.stringify(r.data,null,2).slice(0,4000)}</pre></details>
       <RelationsList kind="module" id={r.id}/>
       <div className="card-actions">
         {editingId===r.id?(
@@ -362,7 +362,7 @@ function ToolPanel({def,records,create,update:_update}:{def:ModuleDef;records:Mo
       <p className="muted">En packagé, la CSP bloque ws:// (LAN comme loopback) : ce test ne peut passer qu’en wss:// avec certificat valide, ou hors CSP en dev. Découverte mDNS seulement via pont natif (absent tant qu’aucun plugin n’est enregistré, état affiché dans Studio OS) ; relais temps réel non déployé, mode asynchrone disponible.</p></>;break;
     case 'dawbridge':
       tool=<><Btn cls="primary" onClick={()=>{const pack=dawPack(state.releases[0]?.title??'Projet');saveData(pack,'Pack DAW');downloadFile('crewos-daw-pack.json',JSON.stringify(pack,null,2));}}>Exporter pack DAW + guides</Btn>
-      <p className="muted">VST3/CLAP : spécification seulement, non livré.</p><details><summary>Contrats BeatCrew à valider</summary><pre className="data-pre">{beatcrewContractDoc()}</pre></details></>;break;
+      <p className="muted">VST3/CLAP : spécification seulement, non livré.</p><details><summary>Contrats BeatCrew à valider</summary><pre className="data-pre" tabIndex={0}>{beatcrewContractDoc()}</pre></details></>;break;
     case 'midicontrol':
       tool=<><Btn onClick={async()=>{
         const nav=navigator as Navigator&{requestMIDIAccess?:()=>Promise<{inputs:Map<string,{name?:string;onmidimessage:((e:{data:Uint8Array})=>void)|null}>}>};
@@ -419,7 +419,7 @@ function ToolPanel({def,records,create,update:_update}:{def:ModuleDef;records:Mo
     case 'resourcehunter':
       tool=<><ResourceHunterPanel saveData={saveData}/>
       <details><summary>Registre des sources libres (référence)</summary>
-      <ul className="feed">{FREE_SOURCES.map(x=>
+      <ul className="feed" tabIndex={0}>{FREE_SOURCES.map(x=>
         <li key={x.name}><div className="feed-item static"><strong>{x.name}</strong><span>{x.access} · {x.licence} · commercial : {x.commercial}</span>
         <small>Attribution : {x.attribution} · Limites : {x.limits} · {licenceAllowed(x.licence).reason}</small></div></li>)}</ul>
       <p className="muted">Seules Openverse et Wikimedia Commons sont interrogées automatiquement (sans clé, CC0/CC-BY). Les autres sources restent manuelles : licence par item, provenance consignée, aucun bypass.</p>
