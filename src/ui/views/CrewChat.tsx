@@ -4,8 +4,9 @@
 // local quand il est là, repli règles locales étiqueté sinon.
 import { useEffect, useRef, useState } from 'react';
 import { toast, useStore } from '../../state/store';
+import { isEmptyProject } from '../../core/project';
 import {
-  crewChatIntent, fallbackCrewReply, isDegenerateText, projectSummary, replyContradictsFacts, sanitizeCrewReply, verbalBlindChoice, type CrewChatMessage,
+  crewChatIntent, fallbackCrewReply, isDegenerateText, projectSummary, replyContradictsFacts, sanitizeCrewReply, splitTrailingAction, splitVerbalVerdict, verbalBlindChoice, type CrewChatMessage,
 } from '../../integration/crew-chat';
 import { autoDownloadState, subscribeAutoDownloads } from '../../packs/auto-state';
 import { Icon } from '../Icon';
@@ -48,6 +49,7 @@ const SOURCE_LABEL: Record<NonNullable<CrewChatMessage['source']>, string> = {
 
 export function CrewChat() {
   const busy = useStore((s) => s.busy);
+  const emptyProject = useStore((s) => isEmptyProject(s.project));
   const [messages, setMessages] = useState<CrewChatMessage[]>(loadHistory);
   const [draft, setDraft] = useState('');
   const [sending, setSending] = useState(false);
@@ -132,14 +134,32 @@ export function CrewChat() {
         }
       }
       // Verdict dit en phrase : garder/jeter appris comme au bouton.
-      if (intent === 'verdict-kept' || intent === 'verdict-discarded') {
-        pushCrew('agents', await session.applyVerbalVerdict(intent === 'verdict-kept'));
+      // Phrase composée (inf17) : « je le garde mais plus sombre »
+      // applique le verdict PUIS la retouche — avant, le verdict
+      // tombait dans la retouche et n'apprenait rien.
+      const verbal = splitVerbalVerdict(text);
+      if (verbal) {
+        const verdictLine = await session.applyVerbalVerdict(verbal.liked);
+        if (verbal.action) {
+          await session.askCrew(verbal.action);
+          pushCrew('agents', `${verdictLine} Retouche appliquée : ${projectSummary(useStore.getState().project)}.`);
+        } else {
+          pushCrew('agents', verdictLine);
+        }
         await refreshBrain();
         return;
       }
-      const memoryLine = session.applyBrainMemoryCommand(text);
+      // Commande mémoire + action composée (« plus jamais de
+      // cloches, refais le mix ») : les deux moitiés, dans l'ordre.
+      const composed = splitTrailingAction(text);
+      const memoryLine = session.applyBrainMemoryCommand(composed?.head ?? text);
       if (memoryLine) {
-        pushCrew('agents', memoryLine);
+        if (composed) {
+          await session.askCrew(composed.action);
+          pushCrew('agents', `${memoryLine} Action appliquée : ${projectSummary(useStore.getState().project)}.`);
+        } else {
+          pushCrew('agents', memoryLine);
+        }
         await refreshBrain();
         return;
       }
@@ -235,7 +255,9 @@ export function CrewChat() {
             Aucune discussion.
           </p>
           <div className="row wrap">
-            {['Crée un afrobeat joyeux', 'Que penses-tu du morceau ?'].map((example) => (
+            {/* Audit inf19 : « Que penses-tu du morceau ? » avant tout
+                morceau. Sans morceau, la suggestion parle création. */}
+            {['Crée un afrobeat joyeux', emptyProject ? 'Surprends-moi, crée en libre' : 'Que penses-tu du morceau ?'].map((example) => (
               <button key={example} className="chip" disabled={locked}
                 onClick={() => void send(example)}>
                 {example}
@@ -249,6 +271,7 @@ export function CrewChat() {
           ref={listRef}
           className="cv-chat-history"
           role="log"
+          tabIndex={0}
           aria-live="polite"
           aria-label="Historique crew"
         >

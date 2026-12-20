@@ -11,8 +11,10 @@ import { toast, useStore } from '../../state/store';
 import {
   autoCrewBannerMode, autoCrewCompactSub, autoCrewDismissKey, localDayKey,
 } from '../../integration/auto-crew-state';
+import { creationWaitLine } from '../../integration/creation-progress';
 import { requestUnifiedNavigate } from '../../unified/navigate-event';
 import { errorFr } from '../../core/util';
+import { Icon } from '../Icon';
 import { Btn } from '../Chip';
 
 const session = () => import('../../state/session');
@@ -21,6 +23,10 @@ const session = () => import('../../state/session');
 // double tap concurrent laissait deux états contradictoires (projet
 // ouvert + « proposition écartée »), verdicts appris en double.
 let actionInFlight = false;
+// Début de la création en cours, au niveau module : la bannière se
+// remonte à chaque changement d'onglet, un état local remettrait le
+// compteur à zéro et mentirait sur l'attente réelle (audit inf18).
+let workingSince: { message: string; at: number } | null = null;
 const DISMISS_KEY = 'crewos-beatcrew:auto-crew-banner-dismissed';
 
 // Aucun clic mort silencieux : si le chunk session ne charge pas,
@@ -62,9 +68,22 @@ function readDismissed(): string | null {
 export function AutoCrewBanner() {
   const autoCrew = useStore((s) => s.autoCrew);
   const busy = useStore((s) => s.busy);
+  const busyPhase = useStore((s) => s.busyPhase);
+  const lastLogAt = useStore((s) => s.log.at(-1)?.time);
   const { status, message } = autoCrew;
   const [dismissedKey, setDismissedKey] = useState<string | null>(readDismissed);
   const [pending, setPending] = useState(false);
+  const [now, setNow] = useState(() => Date.now());
+  useEffect(() => {
+    if (status !== 'working') { workingSince = null; return; }
+    if (autoCrew.at) {
+      workingSince = { message, at: autoCrew.at };
+    } else if (!workingSince || workingSince.message !== message) {
+      workingSince = { message, at: Date.now() };
+    }
+    const t = window.setInterval(() => setNow(Date.now()), 1000);
+    return () => window.clearInterval(t);
+  }, [status, message, autoCrew.at]);
   const act = (fn: SessionFn) => runVerdict(fn, setPending);
   const key = autoCrewDismissKey(autoCrew, localDayKey());
 
@@ -86,6 +105,12 @@ export function AutoCrewBanner() {
       /* stockage refusé : fermeture pour cette session au moins */
     }
     setDismissedKey(key);
+    // inf23 : la croix démontée perdait le focus sur BODY.
+    requestAnimationFrame(() => {
+      if (!document.activeElement || document.activeElement === document.body) {
+        document.getElementById('unified-main')?.focus({ preventScroll: true });
+      }
+    });
   };
 
   const closeButton = (
@@ -95,7 +120,9 @@ export function AutoCrewBanner() {
       title="Fermer"
       onClick={dismiss}
     >
-      ✕
+      {/* inf17 a11y : icône SVG, pas le glyphe ✕ seul — axe classe le
+          contraste d'un contenu non-textuel « incomplete » non vérifié */}
+      <Icon name="close" size={16} />
     </button>
   );
 
@@ -104,8 +131,14 @@ export function AutoCrewBanner() {
   // s'empilait sur tout le reste ; message + Réessayer restent).
   if (autoCrewBannerMode(status) === 'compact') {
     return (
-      <section className="auto-crew-banner compact" aria-label="Crew autonome" aria-live="polite">
+      <section className="auto-crew-banner compact" aria-label="Crew autonome">
+        {/* inf23 : région live sur le titre/message visibles seuls.
+            La section entière en aria-live + compteur role=status
+            annonçait le temps écoulé chaque seconde pendant toute
+            la création (plusieurs minutes), boutons compris. Le
+            compteur reste visible, hors région live, ci-dessous. */}
         <span className="auto-crew-compact-text">
+          <span aria-live="polite">
           {status === 'working'
             ? `🤖 La crew crée un morceau toute seule…`
             : status === 'off'
@@ -116,6 +149,15 @@ export function AutoCrewBanner() {
           {/* Le message répète souvent le titre (audits inf13/inf16) :
               ne pas le dire deux fois. */}
           <span className="auto-crew-compact-sub"> {autoCrewCompactSub(status, message)}</span>
+          </span>
+          {status === 'working' && workingSince && (
+            <span className="auto-crew-compact-sub auto-crew-wait">
+              {' '}{creationWaitLine({
+                startedAt: workingSince.at, now,
+                phase: busyPhase, lastActivityAt: lastLogAt,
+              })}
+            </span>
+          )}
         </span>
         <div className="auto-crew-actions">
           {status === 'working' ? (
@@ -156,8 +198,8 @@ export function AutoCrewBanner() {
   }
 
   return (
-    <section className="auto-crew-banner" aria-label="Crew autonome" aria-live="polite">
-      <div className="auto-crew-text">
+    <section className="auto-crew-banner" aria-label="Crew autonome">
+      <div className="auto-crew-text" aria-live="polite">
         <strong>
           {status === 'error'
             ? '🤖 La crew n’a pas pu créer cette fois'
@@ -172,7 +214,7 @@ export function AutoCrewBanner() {
             disabled={pending}
             onClick={() => act((m) => m.previewAutoProposal())}
           >
-            ▶ Écouter{status === 'ready' ? ' (aperçu)' : ''}
+            <Icon name="play" size={14} /> Écouter{status === 'ready' ? ' (aperçu)' : ''}
           </button>
         )}
         {(status === 'ready' || status === 'preview') && (

@@ -65,8 +65,15 @@ export function deriveCrewStatus(log: AgentEvent[], busy: boolean): Record<Agent
   const out = {} as Record<AgentId, CrewAgentStatus>;
   for (const id of CREW_AGENT_IDS) out[id] = { state: 'idle', count: 0 };
   for (const e of log) {
-    out[e.agent].last = e;
-    out[e.agent].count += 1;
+    // inf22 a11y/robustesse : un id d'agent inconnu (log d'une version
+    // antérieure, événement externe) crashait tout l'écran Créer
+    // (« Cannot set properties of undefined (setting 'last') » en
+    // console, mesuré en sonde). On ignore l'événement orphelin, les
+    // 12 agents réels gardent leur état.
+    const slot = out[e.agent];
+    if (!slot) continue;
+    slot.last = e;
+    slot.count += 1;
   }
   const recent = new Set<AgentId>();
   if (busy && log.length > 0) {
@@ -94,7 +101,8 @@ export function crewEventText(e: AgentEvent): string {
 }
 
 export function AgentAvatar({ id, size = 40, state }: { id: AgentId; size?: number; state?: CrewAgentState }) {
-  const a = CREW[id];
+  // inf22 : id inconnu (log hérité) = avatar neutre, jamais un crash.
+  const a = CREW[id] ?? { name: 'Agent', color: '#8a93a8' };
   return (
     <span
       className={`cp-avatar${state ? ` is-${state}` : ''}`}
@@ -125,7 +133,8 @@ export function shortPreview(text: string, max = 140): string {
 }
 
 export function AgentCard({ id, state = 'idle', last, selected, onSelect }: AgentCardProps) {
-  const a = CREW[id];
+  // inf23 : même garde que l'avatar (id hérité = neutre, pas un crash)
+  const a = CREW[id] ?? { name: 'Agent', role: '', skills: '', color: '#8a93a8' };
   const inner = (
     <>
       <AgentAvatar id={id} size={42} state={state} />
@@ -173,30 +182,48 @@ function AgentSheet({ id, status, onClose }: { id: AgentId; status: CrewAgentSta
   const a = CREW[id];
   const closeRef = useRef<HTMLButtonElement>(null);
   const sheetRef = useRef<HTMLDivElement>(null);
+  // inf23 a11y : onClose change d'identité à chaque rendu du parent
+  // (select recréé, log qui bouge pendant la génération) — l'effet
+  // [onClose] se rejouait à chaque rendu, rendait le focus à
+  // l'ouvreur puis le reprenait sur « Fermer » : impossible de
+  // rester sur le résumé Détails pendant une création. Ref à jour
+  // par effet, effet principal monté une seule fois.
+  const onCloseRef = useRef(onClose);
+  useEffect(() => { onCloseRef.current = onClose; });
   useEffect(() => {
     // aria-modal promet un dialogue modal : focus initial dedans, Tab
     // piégé dans la feuille, et focus rendu à l'élément qui l'a ouverte
     // à la fermeture (clavier/lecteur d'écran, vague 4 finale).
     const opener = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+    const sheet = sheetRef.current;
     closeRef.current?.focus();
     const onKey = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') { onClose(); return; }
+      if (e.key === 'Escape') { onCloseRef.current(); return; }
       if (e.key !== 'Tab' || !sheetRef.current) return;
+      // offsetParent vaut null sous un ancêtre fixed (la feuille) :
+      // le filtre d'origine vidait la liste, le piège ne piégeait rien.
       const focusables = [...sheetRef.current.querySelectorAll<HTMLElement>(
         'button, [href], input, select, textarea, summary, [tabindex]:not([tabindex="-1"])',
-      )].filter((el) => !el.hasAttribute('disabled') && el.offsetParent !== null);
+      )].filter((el) => !el.hasAttribute('disabled') && el.getClientRects().length > 0);
       if (!focusables.length) return;
       const first = focusables[0]!;
       const last = focusables[focusables.length - 1]!;
-      if (e.shiftKey && document.activeElement === first) { e.preventDefault(); last.focus(); }
+      // Focus échappé de la feuille (clic fond, rendu) : Tab le ramène
+      // dedans au lieu de parcourir l'écran recouvert (aria-modal).
+      if (!sheetRef.current.contains(document.activeElement)) {
+        e.preventDefault(); (e.shiftKey ? last : first).focus();
+      } else if (e.shiftKey && document.activeElement === first) { e.preventDefault(); last.focus(); }
       else if (!e.shiftKey && document.activeElement === last) { e.preventDefault(); first.focus(); }
     };
     window.addEventListener('keydown', onKey);
     return () => {
       window.removeEventListener('keydown', onKey);
-      opener?.focus();
+      // Rendre le focus seulement s'il est encore dans la feuille ou
+      // perdu : ne pas le voler à un élément focalisé entre-temps.
+      if (!document.activeElement || document.activeElement === document.body
+        || sheet?.contains(document.activeElement)) opener?.focus();
     };
-  }, [onClose]);
+  }, []);
   return (
     <div className="cp-sheet-bg" onClick={onClose}>
       <div
@@ -319,11 +346,11 @@ export function CrewPresence(props: CrewPresenceProps) {
       </summary>
       {open && (<>
       {busy && (
-        <div className="cp-progress" role="progressbar" aria-label="Génération en cours">
+        <div className="cp-progress" role="progressbar" aria-label="Génération en cours" aria-valuetext="En cours">
           <i />
         </div>
       )}
-      {busy && last && (
+      {busy && last && CREW[last.agent] && (
         <p className="cp-now">
           <b style={{ color: CREW[last.agent].color }}>{CREW[last.agent].name}</b> · {shortPreview(crewEventText(last), 160)}
         </p>

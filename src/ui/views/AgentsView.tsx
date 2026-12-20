@@ -37,6 +37,7 @@ import { CrewChat } from './CrewChat';
 import { Pts2Panel } from '../Pts2Panel';
 import { Btn, Chip, Slider, Tgl, pctLabel } from '../Chip';
 import { clamp, errorFr } from '../../core/util';
+import { isEmptyProject } from '../../core/project';
 
 const QUICK: Array<{ id: Parameters<typeof quickAction>[0]; label: string }> = [
   { id: 'drums', label: 'Nouvelle batterie' },
@@ -74,7 +75,7 @@ function Report({ e }: { e: AgentEvent }) {
   if (sent) return <p className="tiny muted">{sent}</p>;
   if (!open) return <Btn cls="small ghost report" onClick={() => setOpen(true)}>Signaler</Btn>;
   const send = async (reason: string) => {
-    const body = [`Motif : ${reason}`, `Agent : ${CREW[e.agent].name}`, `Date : ${new Date(e.time).toISOString()}`, `Version : BeatCrew ${APP_VERSION}`, '', 'Texte signalé :', (e.detail && e.kind === 'think' ? e.detail : e.text).slice(0, 3000)].join('\n');
+    const body = [`Motif : ${reason}`, `Agent : ${CREW[e.agent]?.name ?? e.agent}`, `Date : ${new Date(e.time).toISOString()}`, `Version : BeatCrew ${APP_VERSION}`, '', 'Texte signalé :', (e.detail && e.kind === 'think' ? e.detail : e.text).slice(0, 3000)].join('\n');
     const r = await sendReport('Signalement d’un texte généré par IA (BeatCrew)', body);
     setSent(r === 'mail' ? 'Merci : ton e-mail de signalement est prêt à partir.' : r === 'copied' ? 'Signalement copié : colle-le dans un e-mail à l’éditeur de l’app.' : 'Le signalement n’a pas pu être préparé.');
   };
@@ -89,7 +90,9 @@ function Report({ e }: { e: AgentEvent }) {
 }
 
 function Message({ e }: { e: AgentEvent }) {
-  const a = CREW[e.agent];
+  // inf22 : événement d'un agent inconnu (log hérité d'une autre
+  // version) affiché neutre au lieu de crasher tout le fil.
+  const a = CREW[e.agent] ?? { name: 'Agent', role: 'Équipe', color: '#c6cbe0' };
   const cls = e.kind === 'tool' || e.kind === 'think' ? 'tool' : e.kind === 'warn' ? 'warn' : e.kind === 'error' ? 'error' : e.kind === 'done' ? 'done' : '';
   const time = new Date(e.time).toLocaleTimeString('fr-FR', { hour: '2-digit', minute: '2-digit' });
   return (
@@ -425,7 +428,12 @@ export function AgentsView() {
 
   return (
     <div className="view cv">
-      <AutoCrewBanner />
+      {/* Audit inf18 : pendant la création, la bannière doublait
+          tout cet écran (même phrase, deuxième « Arrêter » à côté
+          d'« Arrêter l'équipe »). Ici le détail vit dans le fil et
+          l'arrêt dans le CTA ; la bannière revient dès que la crew
+          s'arrête (proposition à juger, erreur, pause). */}
+      {!busy && <AutoCrewBanner />}
       <RadioPanel />
       <div className="cv-layout">
         {/* ---------- Brief : primaire visible, secondaire en accordéons ---------- */}
@@ -433,7 +441,9 @@ export function AgentsView() {
           <div className="cv-brief-head">
             <h2>Nouveau morceau — libre par défaut</h2>
             <p>Zéro geste : la crew crée toute seule à l’ouverture, en piochant et mélangeant ses grammaires internes. Aucun genre à choisir. Pilote en une phrase ou une humeur si tu veux ; genre, sous-genre et fusion restent en option avancée, jamais un passage forcé.</p>
-            {crewChoice && <p className="cv-hint">{freeMode ? `Libre par défaut (${crewChoice.label}) : lance ou pilote.` : `Choisi par la crew : ${crewChoice.label}. Change ce que tu veux, ou lance directement.`}</p>}
+            {crewChoice && <p className="cv-hint">{busy
+              ? `La crew crée déjà ce morceau (${crewChoice.label}) : ce brief pilotera le prochain, ou arrête l’équipe ci-dessous.`
+              : freeMode ? `Libre par défaut (${crewChoice.label}) : lance ou pilote.` : `Choisi par la crew : ${crewChoice.label}. Change ce que tu veux, ou lance directement.`}</p>}
           </div>
 
           {/* Crew vivante dès le premier écran mobile (sur PC : grille latérale) */}
@@ -774,7 +784,10 @@ export function AgentsView() {
             </div>
           )}
 
-          <div className="cv-feed" ref={feedRef} aria-live="polite">
+          {/* inf20 a11y : fil rempli = zone défilante texte-seul, focalisable
+              au clavier (scrollable-region-focusable, état post-création
+              desktop) — même patron que la frise Morceau. */}
+          <div className="cv-feed" ref={feedRef} aria-live="polite" tabIndex={0} role="region" aria-label="Fil d’activité des agents (défile avec les flèches)">
             {log.length === 0 && (
               <div className="cv-empty">
                 <b>L’équipe attend ton brief</b>
@@ -808,6 +821,14 @@ export function AgentsView() {
 
           <LessonsPanel />
 
+          {/* Audit inf18 : « Nouvelle batterie », « Refaire le mix »…
+              proposés avant tout morceau (projet vide, création en
+              cours) — des boutons avant le résultat. Tant qu'il n'y
+              a aucune note, une ligne honnête ; les retouches
+              reviennent dès le premier morceau. */}
+          {isEmptyProject(project) ? (
+            <p className="small muted">Retouches rapides : elles arrivent avec ton premier morceau — nouvelle batterie, basse, mélodie, mix et master en un tap.</p>
+          ) : (
           <div className="field">
             <span className="label" id="lbl-retouches">Retouches rapides</span>
             <div className="cv-quick" role="group" aria-labelledby="lbl-retouches">
@@ -816,6 +837,7 @@ export function AgentsView() {
               ))}
             </div>
           </div>
+          )}
 
           <CrewChat />
         </section>
