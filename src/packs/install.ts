@@ -23,6 +23,7 @@ import {
 } from './calibrate';
 import type { ManifestPreset, PackManifest, PackStore } from './store';
 import { errorFr, withDeadline } from '../core/util';
+import { isDownloadInFlight, runExclusiveDownload } from './inflight';
 
 /**
  * Couverture clavier d'un preset (lot inst7, finder strict) : touches
@@ -139,8 +140,9 @@ class ChunkQueue implements AsyncIterable<Uint8Array> {
   }
 
   close(error?: Error): void {
+    if (this.done) return;
     this.done = true;
-    if (error) this.error = error;
+    if (error && !this.error) this.error = error;
     this.wake();
   }
 
@@ -174,7 +176,13 @@ class ChunkQueue implements AsyncIterable<Uint8Array> {
 
 interface WriteSession {
   dataDir: string;
+  /** manifeste commise (inf22) : un échec APRÈS le point de
+   *  commit (onProgress qui lève) ne doit plus supprimer les
+   *  données du pack installé. */
+  committedManifest?: PackManifest;
   files: Set<string>;
+  /** chemins en minuscules : doublons casse comprise (inf21) */
+  seenLower: Set<string>;
   totalBytes: number;
   entries: number;
 }
@@ -186,15 +194,46 @@ async function writeEntry(
   if (declaredBytes > quotas.maxEntryBytes) {
     throw new Error(`« ${relPath} » dépasse la taille maximale d’un fichier de pack (${Math.round(quotas.maxEntryBytes / 1e9)} Go) : import refusé, rien n’a été installé.`);
   }
+  // Doublon de chemin (inf21) : deux entrées même chemin (ou
+  // casse différente, collision sur NTFS/PC) s'écrasaient en
+  // silence, totalBytes comptait double et le manifeste listait
+  // un fichier dont le contenu était celui de la dernière entrée.
+  const lower = relPath.toLowerCase();
+  if (session.seenLower.has(lower)) {
+    throw new Error(`Chemin en doublon dans le pack (« ${relPath} ») : import refusé, rien n’a été installé.`);
+  }
+  session.seenLower.add(lower);
   let written = 0;
+  let lastProgressBytes = 0;
+  let lastProgressAt = 0;
   const counted = (async function* () {
     for await (const c of chunks) {
+      // Annulation par chunk (inf20) : avant, copier un sample de
+      // plusieurs centaines de Mo ignorait l'annulation jusqu'au
+      // fichier suivant.
+      checkSignal(opts);
       written += c.byteLength;
       if (written > quotas.maxEntryBytes) throw new Error(`« ${relPath} » dépasse la taille maximale d’un fichier de pack : import refusé.`);
       if (session.totalBytes + written > quotas.maxTotalBytes) {
         throw new Error(`Pack trop gros (maximum ${Math.round(quotas.maxTotalBytes / 1e9)} Go installés) : import refusé, rien n’a été installé.`);
       }
       yield c;
+      // Progrès intra-fichier (inf21) : avant, seul le fichier
+      // terminé émettait — copier un sample unique de plusieurs
+      // centaines de Mo restait muet, la garde anti-gel de la
+      // file automatique tuait l'installation à 4 min et la
+      // reprise rebouclait sans jamais finir. Émis après écriture
+      // du chunk, throttlé (4 Mio ou 1 s).
+      const now = Date.now();
+      if (written - lastProgressBytes >= 4 * 1024 * 1024
+        || now - lastProgressAt >= 1_000) {
+        lastProgressBytes = written;
+        lastProgressAt = now;
+        opts.onProgress?.({
+          phase: 'extraction', files: session.files.size,
+          bytes: session.totalBytes + written, current: relPath,
+        });
+      }
     }
   })();
   await opts.store.write(`${session.dataDir}/${relPath}`, counted);
@@ -263,9 +302,16 @@ async function finishInstall(opts: InstallOptions, session: WriteSession): Promi
     phase: 'indexation', files: files.length, bytes: session.totalBytes,
     current: 'écriture du manifeste et ménage',
   });
+  // Annulation avant le point de commit (inf20) : avant, annuler
+  // pendant l'indexation/calibration d'un pack à un seul .sfz
+  // laissait l'installation se commettre quand même — le pack
+  // apparaissait installé malgré l'annulation, et la file disait
+  // « Contenu à jour ».
+  checkSignal(opts);
   // point de commit : le manifeste, en dernier, en .part puis bascule
   const bytes = new TextEncoder().encode(JSON.stringify(manifest));
   await opts.store.write(`${opts.packId}/manifest.json`, (async function* () { yield bytes; })());
+  session.committedManifest = manifest;
   // ménage des anciennes données du même pack (réinstallation)
   const all = await opts.store.list('').catch(() => [] as string[]);
   const stale = new Set<string>();
@@ -280,21 +326,55 @@ async function finishInstall(opts: InstallOptions, session: WriteSession): Promi
 
 async function runInstall(
   opts: InstallOptions,
-  feed: (session: WriteSession, quotas: InstallQuotas) => Promise<void>,
+  feed: (session: WriteSession, quotas: InstallQuotas, opts: InstallOptions) => Promise<void>,
 ): Promise<PackManifest> {
+  // Exclusivité d'installation par pack (inf20) : import manuel
+  // pendant l'installation automatique du même pack = deux
+  // manifestes en course, le dernier commettait sans le dire.
+  return runExclusiveDownload(`install:${opts.packId}`, opts.name, () =>
+    runInstallInner(opts, feed));
+}
+
+let installSessionSeq = 0;
+
+async function runInstallInner(
+  opts: InstallOptions,
+  feed: (session: WriteSession, quotas: InstallQuotas, opts: InstallOptions) => Promise<void>,
+): Promise<PackManifest> {
+  // Écouteur de progression protégé (inf23) : inf22 ne protégeait
+  // que l'échec après commit ; un onProgress qui lève pendant
+  // l'extraction/indexation tuait toute l'installation et
+  // supprimait le staging, alors que les données étaient saines.
+  // La progression est un affichage, jamais un point de rupture.
+  if (opts.onProgress) {
+    const emit = opts.onProgress;
+    opts = {
+      ...opts,
+      onProgress: (p) => { try { emit(p); } catch { /* affichage seulement */ } },
+    };
+  }
   const quotas = { ...DEFAULT_QUOTAS, ...opts.quotas };
   const session: WriteSession = {
-    dataDir: `${opts.packId}~${Date.now().toString(36)}`,
+    // Dossier staging unique (inf22) : timestamp seul = même
+    // dossier qu'une installation commise à la même milliseconde
+    // (petit pack réinstallé vite) ; l'échec de la réinstallation
+    // supprimait alors les données du pack installé.
+    dataDir: `${opts.packId}~${Date.now().toString(36)}-${(++installSessionSeq).toString(36)}${Math.random().toString(36).slice(2, 8)}`,
     files: new Set(),
+    seenLower: new Set(),
     totalBytes: 0,
     entries: 0,
   };
   try {
     checkSignal(opts);
-    await feed(session, quotas);
+    await feed(session, quotas, opts);
     checkSignal(opts);
     return await finishInstall(opts, session);
   } catch (e) {
+    // Après le point de commit (inf22) : le pack EST installé,
+    // un échec tardif (onProgress « termine » qui lève, ménage)
+    // ne supprime ni les données ni le manifeste.
+    if (session.committedManifest) return session.committedManifest;
     // échec ou annulation : les données partielles partent, l'ancien
     // manifeste (s'il existait) reste la vérité
     await opts.store.remove(session.dataDir).catch(() => undefined);
@@ -319,11 +399,12 @@ function failureFr(failure: Error): Error {
  * les tailles déclarées ET sur les octets réellement écrits.
  */
 export async function installZipPack(source: AsyncIterable<Uint8Array>, opts: InstallOptions): Promise<PackManifest> {
-  return runInstall(opts, async (session, quotas) => {
+  return runInstall(opts, async (session, quotas, opts) => {
     let inputBytes = 0;
     let failure: Error | null = null;
     let chain: Promise<void> = Promise.resolve();
     let currentQueue: ChunkQueue | null = null;
+    const queues: ChunkQueue[] = [];
 
     const unzip = new Unzip((file) => {
       if (failure) return;
@@ -344,6 +425,7 @@ export async function installZipPack(source: AsyncIterable<Uint8Array>, opts: In
         }
         const skip = isDir || !rel || rel.startsWith('__MACOSX/') || rel.endsWith('/.DS_Store');
         const queue = new ChunkQueue();
+        queues.push(queue);
         currentQueue = queue;
         file.ondata = (err, chunk, final) => {
           if (err) {
@@ -356,7 +438,19 @@ export async function installZipPack(source: AsyncIterable<Uint8Array>, opts: In
         file.start();
         if (!skip && rel) {
           const declared = file.originalSize ?? 0;
-          chain = chain.then(() => writeEntry(opts, session, quotas, rel, queue, declared));
+          chain = chain.then(async () => {
+            // Échec déjà survenu (inf22) : ne plus écrire les
+            // entrées suivantes d'un import condamné (disque/CPU,
+            // progression après échec) ; drainer quand même la
+            // file pour ne pas bloquer la backpressure source.
+            if (failure) {
+              try {
+                for await (const _chunk of queue) { /* drain */ }
+              } catch { /* file fermée en erreur : déjà dit */ }
+              return;
+            }
+            await writeEntry(opts, session, quotas, rel, queue, declared);
+          });
         } else {
           chain = chain.then(async () => {
             for await (const _chunk of queue) { /* drain */ }
@@ -372,20 +466,33 @@ export async function installZipPack(source: AsyncIterable<Uint8Array>, opts: In
     unzip.register(UnzipPassThrough);
     unzip.register(UnzipInflate);
 
-    for await (const chunk of source) {
-      checkSignal(opts);
-      if (failure) throw failureFr(failure);
-      inputBytes += chunk.byteLength;
-      unzip.push(chunk, false);
-      // backpressure : ne pas laisser fflate produire des Go en RAM
-      // pendant qu'OPFS écrit
-      const queue = currentQueue as ChunkQueue | null;
-      if (queue) await queue.waitDrain(8 * 1024 * 1024);
-      if (session.totalBytes > 500e6 && inputBytes > 0 && session.totalBytes / inputBytes > quotas.maxRatio) {
-        throw new Error('Zip suspect (ratio de compression anormal, possible zip-bomb) : import refusé, rien n’a été installé.');
+    try {
+      for await (const chunk of source) {
+        checkSignal(opts);
+        if (failure) throw failureFr(failure);
+        inputBytes += chunk.byteLength;
+        unzip.push(chunk, false);
+        // backpressure : ne pas laisser fflate produire des Go en RAM
+        // pendant qu'OPFS écrit
+        const queue = currentQueue as ChunkQueue | null;
+        if (queue) await queue.waitDrain(8 * 1024 * 1024);
+        if (session.totalBytes > 500e6 && inputBytes > 0 && session.totalBytes / inputBytes > quotas.maxRatio) {
+          throw new Error('Zip suspect (ratio de compression anormal, possible zip-bomb) : import refusé, rien n’a été installé.');
+        }
       }
+      unzip.push(new Uint8Array(0), true);
+    } catch (e) {
+      // Échec/annulation en cours de zip (inf21) : avant, on
+      // levait sans attendre la chaîne d'écriture — le ménage
+      // supprimait le dossier pendant qu'une écriture orpheline
+      // y reposait des fichiers après coup (espace perdu, pack
+      // fantôme). Files fermées en erreur, chaîne attendue,
+      // puis seulement l'échec remonte.
+      const err = e instanceof Error ? e : new Error(String(e));
+      for (const q of queues) q.close(err);
+      await chain;
+      throw failure ? failureFr(failure) : err;
     }
-    unzip.push(new Uint8Array(0), true);
     await chain;
     if (failure) throw failureFr(failure);
     if (!session.files.size) throw new Error('Zip vide ou illisible : rien n’a été installé.');
@@ -399,7 +506,7 @@ export interface PackFileSource {
 
 /** Installe un dossier importé (webkitdirectory) ou une liste de fichiers. */
 export async function installFilesPack(files: PackFileSource[], opts: InstallOptions): Promise<PackManifest> {
-  return runInstall(opts, async (session, quotas) => {
+  return runInstall(opts, async (session, quotas, opts) => {
     for (const f of files) {
       checkSignal(opts);
       session.entries++;
@@ -508,6 +615,11 @@ async function measureDecodedLevel(
   store: PackStore, path: string, zone: SfzZone,
 ): Promise<WavLevel | null> {
   if (typeof OfflineAudioContext === 'undefined') return null;
+  // Taille vérifiée AVANT lecture (inf23) : avant, un FLAC de
+  // plusieurs centaines de Mo était chargé entier en RAM puis
+  // jeté parce qu'il dépassait le plafond de mesure.
+  const size = store.size ? await store.size(path).catch(() => null) : null;
+  if (size !== null && size > MEASURE_DECODE_MAX_BYTES) return null;
   const bytes = await store.read(path).catch(() => null);
   if (!bytes || bytes.byteLength > MEASURE_DECODE_MAX_BYTES) return null;
   try {
@@ -541,6 +653,7 @@ async function measureDecodedLevel(
 async function measurePreset(
   store: PackStore, dataDir: string, index: FileIndex,
   zones: SfzZone[], targetDb: number, budget: { files: number },
+  signal?: AbortSignal,
 ): Promise<ManifestPreset['calibration']> {
   const playable = zones.filter((z) => z.trigger === 'attack' && index.resolve(z.samplePath));
   if (!playable.length) return null;
@@ -561,6 +674,9 @@ async function measurePreset(
   }
   const measurements: ZoneMeasurement[] = [];
   for (const zone of picked) {
+    // Annulation entre zones mesurées (inf20) : jusqu'à 8 décodages
+    // bornés à 20 s chacun ignoraient l'annulation.
+    if (signal?.aborted) throw new DOMException('Installation annulée', 'AbortError');
     if (budget.files >= MEASURE_FILES_PER_PACK) break;
     const actual = index.resolve(zone.samplePath);
     if (!actual) continue;
@@ -669,8 +785,12 @@ async function indexPack(
     if (opts.calibrate !== false) {
       opts.onProgress?.({ phase: 'calibration', files: done, bytes: totalBytes, current: sfzPath });
       preset.calibration = await measurePreset(
-        store, dataDir, index, instrument.zones, targetDbFor(preset), budget,
-      ).catch(() => null);
+        store, dataDir, index, instrument.zones, targetDbFor(preset), budget, opts.signal,
+      ).catch((e: unknown) => {
+        // L'annulation n'est pas un échec de mesure (inf20).
+        if (e instanceof DOMException && e.name === 'AbortError') throw e;
+        return null;
+      });
     }
     presets.push(preset);
   }
@@ -708,7 +828,18 @@ export async function listPackManifests(store: PackStore): Promise<PackManifest[
     if (!bytes) continue;
     try {
       const m = JSON.parse(decodeText(bytes)) as PackManifest;
-      if (m.version === 1 && m.packId && m.dataDir && Array.isArray(m.presets)) out.push(m);
+      // Manifeste validé (inf21) : un manifeste corrompu/modifié
+      // pointant dataDir vers un autre dossier (cache de reprise,
+      // autre pack) était cru — retrait = suppression du mauvais
+      // dossier, chargement = samples étrangers. Le packId doit
+      // être celui du dossier, dataDir le sien, fichiers sains.
+      const dir = f.split('/')[0];
+      if (m.version === 1 && m.packId === dir
+        && typeof m.dataDir === 'string'
+        && m.dataDir.startsWith(`${dir}~`) && !m.dataDir.includes('/')
+        && Array.isArray(m.presets) && Array.isArray(m.files)
+        && m.files.every((x) => typeof x === 'string' && safeEntryPath(x) === x)
+        && Number.isFinite(m.totalBytes) && m.totalBytes >= 0) out.push(m);
     } catch {
       /* manifeste illisible = pack non installé, on le dit en l'ignorant */
     }
@@ -718,6 +849,26 @@ export async function listPackManifests(store: PackStore): Promise<PackManifest[
 
 /** Retrait réel : manifeste + données, rien ne reste sur l'appareil. */
 export async function removePack(store: PackStore, packId: string): Promise<void> {
+  // Exclusivité réelle (inf23) : inf20 vérifiait isDownloadInFlight
+  // puis attendait list() sans tenir de verrou — une installation
+  // démarrée pendant cette attente commettait, puis le retrait
+  // supprimait ses données/manifeste. Le retrait tient maintenant
+  // les deux clés (pack + install) pendant tout son travail ;
+  // un téléchargement/installation concurrent est refusé dit,
+  // et réciproquement. Acquisition synchrone des deux clés :
+  // pas de fenêtre entre le contrôle et la prise.
+  if (isDownloadInFlight(`pack:${packId}`) || isDownloadInFlight(`install:${packId}`)) {
+    throw new Error(
+      'Ce pack est en cours de téléchargement ou d’installation : '
+      + 'laisse-le finir ou annule-le d’abord, puis retire-le.',
+    );
+  }
+  return runExclusiveDownload(`pack:${packId}`, packId, () =>
+    runExclusiveDownload(`install:${packId}`, packId, () =>
+      removePackInner(store, packId)));
+}
+
+async function removePackInner(store: PackStore, packId: string): Promise<void> {
   const manifests = await listPackManifests(store);
   const mine = manifests.find((m) => m.packId === packId);
   if (mine) await store.remove(mine.dataDir);
@@ -788,6 +939,17 @@ async function writeManifest(store: PackStore, manifest: PackManifest): Promise<
 export async function setPresetManualGain(
   store: PackStore, packId: string, presetPath: string, deltaDb: number | null,
 ): Promise<PackManifest> {
+  // Même exclusivité que l'installation/recalibration (inf22) :
+  // avant, verrouiller un niveau pendant une réinstallation
+  // écrivait le manifeste en course avec le commit — le dernier
+  // écrivain gagnait, le verrou disparaissait sans un mot.
+  return runExclusiveDownload(`install:${packId}`, packId, () =>
+    setPresetManualGainInner(store, packId, presetPath, deltaDb));
+}
+
+async function setPresetManualGainInner(
+  store: PackStore, packId: string, presetPath: string, deltaDb: number | null,
+): Promise<PackManifest> {
   const manifest = (await listPackManifests(store)).find((m) => m.packId === packId);
   if (!manifest) throw new Error('Pack introuvable sur cet appareil : rien à verrouiller.');
   const preset = manifest.presets.find((p) => p.path === presetPath);
@@ -812,6 +974,17 @@ export async function recalibratePack(
   store: PackStore, packId: string,
   onProgress?: InstallOptions['onProgress'], signal?: AbortSignal,
 ): Promise<PackManifest> {
+  // Même exclusivité que l'installation (inf20) : recalibrer
+  // pendant une réinstallation du même pack écrivait le manifeste
+  // en course avec le commit de l'installeur.
+  return runExclusiveDownload(`install:${packId}`, packId, () =>
+    recalibratePackInner(store, packId, onProgress, signal));
+}
+
+async function recalibratePackInner(
+  store: PackStore, packId: string,
+  onProgress?: InstallOptions['onProgress'], signal?: AbortSignal,
+): Promise<PackManifest> {
   const manifest = (await listPackManifests(store)).find((m) => m.packId === packId);
   if (!manifest) throw new Error('Pack introuvable sur cet appareil : rien à recalibrer.');
   const index = fileIndex(manifest.files);
@@ -824,8 +997,11 @@ export async function recalibratePack(
     const instrument = await parsePackSfz(store, manifest.dataDir, index, preset.path).catch(() => null);
     if (!instrument) continue;
     preset.calibration = await measurePreset(
-      store, manifest.dataDir, index, instrument.zones, targetDbFor(preset), budget,
-    ).catch(() => preset.calibration ?? null);
+      store, manifest.dataDir, index, instrument.zones, targetDbFor(preset), budget, signal,
+    ).catch((e: unknown) => {
+      if (e instanceof DOMException && e.name === 'AbortError') throw e;
+      return preset.calibration ?? null;
+    });
   }
   const calibrated = manifest.presets.filter((p) => p.calibration).length;
   manifest.report = {
@@ -833,6 +1009,9 @@ export async function recalibratePack(
     calibrated,
     unmeasured: manifest.presets.length - calibrated,
   };
+  // Annulation avant écriture (inf20) : niveaux inchangés si annulé
+  // pendant la mesure du dernier preset, comme promis à l'écran.
+  if (signal?.aborted) throw new DOMException('Recalibration annulée', 'AbortError');
   await writeManifest(store, manifest);
   onProgress?.({ phase: 'termine', files: done, bytes: manifest.totalBytes });
   return manifest;
