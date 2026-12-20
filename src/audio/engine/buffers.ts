@@ -418,6 +418,36 @@ export function toAudioBuffer(ctx: BaseAudioContext, data: AudioData): AudioBuff
   return buf;
 }
 
+/**
+ * AudioBuffer partagé par identité des données (inf23) : un
+ * AudioBuffer n'est pas lié au contexte qui l'a créé (spec Web
+ * Audio, Chromium/WebView comme le harnais Node) et les sources ne
+ * le mutent jamais. Avant, chaque rendu de mesure (43 en
+ * mastering) recopait l'IR reverb, le vinyle et chaque note
+ * modèle/drum/banque/sample dans un AudioBuffer neuf
+ * (createBuffer + memcpy, le convolver re-préparant en plus son
+ * IR). Cache par identité d'objet : une banque réinstallée ou un
+ * sample édité produit un nouvel objet de données, donc jamais de
+ * buffer périmé ; WeakMap = la mémoire suit les caches de données
+ * LRU qui détiennent les objets.
+ */
+const sharedDataBuffers = new WeakMap<AudioData, { fwd: AudioBuffer; rev?: AudioBuffer }>();
+export function sharedAudioBuffer(ctx: BaseAudioContext, data: AudioData, reverse = false): AudioBuffer {
+  let entry = sharedDataBuffers.get(data);
+  if (!entry) {
+    entry = { fwd: toAudioBuffer(ctx, data) };
+    sharedDataBuffers.set(data, entry);
+  }
+  if (!reverse) return entry.fwd;
+  if (!entry.rev) {
+    entry.rev = toAudioBuffer(ctx, {
+      sampleRate: data.sampleRate,
+      channels: data.channels.map((ch) => new Float32Array(ch).reverse()),
+    });
+  }
+  return entry.rev;
+}
+
 export function fromAudioBuffer(buf: AudioBuffer): AudioData {
   const channels: Float32Array[] = [];
   for (let i = 0; i < buf.numberOfChannels; i++) channels.push(new Float32Array(buf.getChannelData(i)));
@@ -442,33 +472,39 @@ function bufferBytes(buf: AudioBuffer): number {
   return buf.length * buf.numberOfChannels * 4;
 }
 
-interface SampleBuffers {
-  version: number;
-  fwd: AudioBuffer;
-  rev?: AudioBuffer;
-}
+/**
+ * AudioBuffers partagés entre contextes (inf23) : avant, chaque
+ * rendu de mesure créait un BufferCache neuf et recopait chaque
+ * drum/note modèle/soutenue/bruit dans un AudioBuffer neuf
+ * (createBuffer + memcpy par buffer et par rendu, 43 rendus en
+ * mastering), alors que les données Float32 étaient déjà en cache
+ * et qu'un AudioBuffer n'est pas lié à son contexte créateur.
+ * Une seule borne LRU pour les familles à clé déterministe
+ * (batteries au taux du contexte, notes modélisées/soutenues à
+ * MODEL_SR, bruit) : plafond historique 400 entrées / 96 Mio,
+ * conservé — la rétention devient de session au lieu de par
+ * rendu, bornée pareil. Banque par identité d'objet (WeakMap), samples en LRU bornée
+ * validée par identité : réinstallation ou édition = nouvel
+ * objet, jamais de buffer périmé.
+ */
+const sharedBuffers = new LruCache<string, AudioBuffer>({
+  maxEntries: 400, maxWeight: 96 * 1024 * 1024, weightOf: bufferBytes,
+});
+const bankBuffers = new WeakMap<object, AudioBuffer>();
+// Samples : borne historique 64 entrées / 128 Mio conservée en session
+// partagée (la WeakMap par identité retenait une copie AudioBuffer de
+// chaque sample joué tant qu'il restait en bibliothèque, sans borne).
+// Clé id + identité des données validée : store stagé/live et édition
+// (nouvel objet) ne servent jamais un buffer périmé.
+interface SharedSampleBuffers { data: AudioData; fwd: AudioBuffer; rev?: AudioBuffer }
+const sharedSampleBufs = new LruCache<string, SharedSampleBuffers>({
+  maxEntries: 64,
+  maxWeight: 128 * 1024 * 1024,
+  weightOf: (c) => bufferBytes(c.fwd) + (c.rev ? bufferBytes(c.rev) : 0),
+});
 
-/** Audio buffers for one context: rendered drums, samples, noise. */
+/** Audio buffers: rendered drums, samples, noise (partagés, voir ci-dessus). */
 export class BufferCache {
-  // Une seule borne LRU pour les quatre familles qui partagent cette map
-  // (batteries, notes modélisées, échantillons de banques, batteries
-  // inversées) : avant, seul drum() évacuait, les trois autres chemins
-  // grossissaient sans limite dans la même map (audit P4). Plafond
-  // historique de 400 entrées, conservé.
-  private drums = new LruCache<string, AudioBuffer>({
-    maxEntries: 400, maxWeight: 96 * 1024 * 1024, weightOf: bufferBytes,
-  });
-  // Les AudioBuffers des samples des projets précédents restaient en mémoire
-  // toute la session. Bornés en nombre et en octets ; un buffer évincé est
-  // simplement recréé au prochain appel, et une source en cours de lecture
-  // garde sa propre référence, donc l'éviction ne coupe aucun son.
-  private sampleBufs = new LruCache<string, SampleBuffers>({
-    maxEntries: 64,
-    maxWeight: 128 * 1024 * 1024,
-    weightOf: (c) => bufferBytes(c.fwd) + (c.rev ? bufferBytes(c.rev) : 0),
-  });
-  private noiseBuf: AudioBuffer | null = null;
-
   /**
    * `store` is where sample audio is read from: the live library by
    * default, or a staged one while a new beat is being generated, so the
@@ -479,16 +515,19 @@ export class BufferCache {
     private store: SampleStore = samples,
   ) {}
 
-  drum(sound: DrumSound): AudioBuffer {
-    const key = drumKey(sound);
-    let b = this.drums.get(key);
+  private mono(key: string, data: Float32Array, sampleRate: number): AudioBuffer {
+    let b = sharedBuffers.get(key);
     if (!b) {
-      const data = drumSamples(sound, this.ctx.sampleRate);
-      b = this.ctx.createBuffer(1, data.length, this.ctx.sampleRate);
+      b = this.ctx.createBuffer(1, data.length, sampleRate);
       b.getChannelData(0).set(data);
-      this.drums.set(key, b);
+      sharedBuffers.set(key, b);
     }
     return b;
+  }
+
+  drum(sound: DrumSound): AudioBuffer {
+    const rate = this.ctx.sampleRate;
+    return this.mono(`drum|${drumKey(sound)}@${rate}`, drumSamples(sound, rate), rate);
   }
 
   /** One rendered note of a modelled instrument (at MODEL_SR: the context resamples it). */
@@ -497,65 +536,49 @@ export class BufferCache {
       ? modelVariantSeed(seed, variant)
       : seed ?? 0;
     const key = `model|${modelKey(model, root, layer, keySeed)}`;
-    let b = this.drums.get(key);
-    if (!b) {
-      const data = modelSamples(model, root, layer, seed, variant);
-      b = this.ctx.createBuffer(1, data.length, MODEL_SR);
-      b.getChannelData(0).set(data);
-      this.drums.set(key, b);
-    }
+    let b = sharedBuffers.get(key);
+    if (!b) b = this.mono(key, modelSamples(model, root, layer, seed, variant), MODEL_SR);
     return b;
   }
 
   /** Note soutenue physique (archet/vent) bouclée, prise seedée. */
   sustained(timbre: Timbre, root: number, layer: number, seed: number): { buffer: AudioBuffer; loopStart: number; loopEnd: number } {
-    const key = `sus|${timbre}|${root}|${layer}|${seed}`;
-    let b = this.drums.get(key);
     const d = sustainedSamples(timbre, root, layer, seed);
-    if (!b) {
-      b = this.ctx.createBuffer(1, d.data.length, MODEL_SR);
-      b.getChannelData(0).set(d.data);
-      this.drums.set(key, b);
-    }
+    const b = this.mono(`sus|${timbre}|${root}|${layer}|${seed}`, d.data, MODEL_SR);
     return { buffer: b, loopStart: d.loopStart, loopEnd: d.loopEnd };
   }
 
   /** A decoded sample of a SoundFont bank (warmed by banks.warm), or null if it is not ready. */
   bank(id: string, index: number): AudioBuffer | null {
-    const key = `bank|${id}|${index}`;
-    let b = this.drums.get(key);
+    const audio = banks.sample(id, index);
+    if (!audio || !audio.channels[0] || audio.channels[0].length < 2) return null;
+    let b = bankBuffers.get(audio);
     if (!b) {
-      const audio = banks.sample(id, index);
-      if (!audio || !audio.channels[0] || audio.channels[0].length < 2) return null;
       // stéréo préservée : buffer au nombre de canaux du sample SFZ
       const chans = Math.max(1, Math.min(2, audio.channels.length));
       b = this.ctx.createBuffer(chans, audio.channels[0].length, audio.sampleRate);
       for (let i = 0; i < chans; i++) b.getChannelData(i).set(audio.channels[i]);
-      this.drums.set(key, b);
+      bankBuffers.set(audio, b);
     }
     return b;
   }
 
   /** A synthesized drum played backwards (reverse cymbal swells). */
   reversedDrum(sound: DrumSound): AudioBuffer {
-    const key = `rev|${drumKey(sound)}`;
-    let b = this.drums.get(key);
-    if (!b) {
-      const data = drumSamples(sound, this.ctx.sampleRate);
-      b = this.ctx.createBuffer(1, data.length, this.ctx.sampleRate);
-      b.getChannelData(0).set(new Float32Array(data).reverse());
-      this.drums.set(key, b);
-    }
+    const rate = this.ctx.sampleRate;
+    const key = `rev|${drumKey(sound)}@${rate}`;
+    let b = sharedBuffers.get(key);
+    if (!b) b = this.mono(key, new Float32Array(drumSamples(sound, rate)).reverse(), rate);
     return b;
   }
 
   sample(id: string | undefined, reverse = false): AudioBuffer | null {
     const entry = this.store.get(id);
     if (!entry || !id) return null;
-    let c = this.sampleBufs.get(id);
-    if (!c || c.version !== entry.version) {
-      c = { version: entry.version, fwd: toAudioBuffer(this.ctx, entry.data) };
-      this.sampleBufs.set(id, c);
+    let c = sharedSampleBufs.get(id);
+    if (!c || c.data !== entry.data) {
+      c = { data: entry.data, fwd: toAudioBuffer(this.ctx, entry.data) };
+      sharedSampleBufs.set(id, c);
     }
     if (!reverse) return c.fwd;
     if (!c.rev) {
@@ -563,23 +586,26 @@ export class BufferCache {
         sampleRate: entry.data.sampleRate,
         channels: entry.data.channels.map((ch) => new Float32Array(ch).reverse()),
       });
-      // le poids de l'entrée vient de doubler : reposer pour le comptabiliser
-      this.sampleBufs.set(id, c);
+      sharedSampleBufs.set(id, c); // poids doublé comptabilisé
     }
     return c.rev;
   }
 
   noise(): AudioBuffer {
-    if (!this.noiseBuf) {
-      const len = this.ctx.sampleRate * 2;
-      this.noiseBuf = this.ctx.createBuffer(1, len, this.ctx.sampleRate);
-      const d = this.noiseBuf.getChannelData(0);
+    const rate = this.ctx.sampleRate;
+    const key = `noise@${rate}`;
+    let b = sharedBuffers.get(key);
+    if (!b) {
+      const len = rate * 2;
+      b = this.ctx.createBuffer(1, len, rate);
+      const d = b.getChannelData(0);
       let s = 12345;
       for (let i = 0; i < len; i++) {
         s = (s * 1664525 + 1013904223) >>> 0;
         d[i] = (s / 4294967296) * 2 - 1;
       }
+      sharedBuffers.set(key, b);
     }
-    return this.noiseBuf;
+    return b;
   }
 }
