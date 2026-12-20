@@ -23,7 +23,7 @@ describe('boot et écrans : jamais blanc ni muet', () => {
     expect(src).not.toContain('<Suspense fallback={null}>');
     // inf14 : squelette Loading, texte rendu « Chargement de ton studio… »
     expect(src).toContain('Chargement de {label}');
-    expect(src).toContain('<Loading label="ton studio" />');
+    expect(src).toContain('<Loading label="ton studio" heading />');
   });
   it('écran paresseux mort : retour Créer sans recharger toute l’app', () => {
     const src = read('src/ui/App.tsx');

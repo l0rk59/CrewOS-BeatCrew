@@ -205,7 +205,8 @@ describe('play* voice cleanup', () => {
   it('playModel disconnects its filter and output with the inner buffer voice', () => {
     const ctx = new FakeContext();
     playModel(asCtx(ctx), asDest(new FakeNode('dest')), synthPreset('piano', { cutoff: 8000 }), note, fakeBuffer, 60);
-    expect(ctx.created.map((n) => n.kind)).toEqual(['filter', 'gain', 'buffer', 'gain']);
+    // inf23 perf : gain out replie dans l'enveloppe, plus de gain intermediaire
+    expect(ctx.created.map((n) => n.kind)).toEqual(['filter', 'buffer', 'gain']);
     expectChainDisconnectedOnLastEnd(ctx);
   });
 

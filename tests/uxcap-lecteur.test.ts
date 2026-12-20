@@ -41,13 +41,15 @@ describe('étiquettes de sections jamais cassées en plein mot', () => {
     expect(css).not.toMatch(/\.pb-(seg|times)[^{]*\{[^}]*overflow-wrap:anywhere/);
     expect(css).toMatch(/\.pb-seg span\{[^}]*white-space:nowrap;overflow:hidden;text-overflow:ellipsis/);
     // La largeur du libellé est réservée (basis auto), le reste au prorata.
-    expect(css).toMatch(/\.pb-seg\{[^}]*flex-basis:auto;min-width:0;min-height:44px/);
+    // inf17 a11y : plancher 24px (WCAG 2.5.8), wrap de la rangée à 320px
+    expect(css).toMatch(/\.pb-seg\{[^}]*flex-basis:auto;min-width:24px;min-height:44px/);
     // Un seul libellé rendu par segment (audit vécu « BoucleBoucle » :
     // nom complet + abréviation coexistaient dans le DOM).
     expect(css).not.toContain('pb-seg-full');
   });
   it('PlayerB : nom complet en aria-label/title, étiquette unique affichée', () => {
-    expect(player).toContain('aria-label={`Aller à la section ${s.name}');
+    // inf17 a11y (2.5.3) : nom accessible = libellé visible + nom complet
+    expect(player).toContain('aria-label={`${shortSectionLabel(s.name)} — aller à la section ${s.name}');
     expect(player).toContain('title={s.name}');
     expect(player).not.toContain('pb-seg-full');
     expect(player).not.toContain('pb-seg-short');
