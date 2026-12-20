@@ -26,14 +26,19 @@ window.addEventListener('keydown', unlock, true);
 // jamais alourdir ni exposer le build de production (audit S2).
 if (import.meta.env.DEV || import.meta.env.VITE_BEATCREW_E2E === '1') {
   void (async () => {
-    const [{ useStore }, { engine }, { renderProject }, { samples }, session, analysis, watermark, { encodeMp3 }, presets, project] =
+    const [{ useStore }, { engine }, { renderProject }, { samples }, session, analysis, watermark, { encodeMp3 }, presets, project, autoState] =
       await Promise.all([
         import('./state/store'), import('./audio/engine/engine'), import('./audio/engine/render'),
         import('./audio/samples'), import('./state/session'), import('./audio/dsp/analysis'),
         import('./audio/dsp/watermark'), import('./audio/mp3'), import('./core/presets'), import('./core/project'),
+        // inf23 a11y : simuler les phases de la bannière téléchargement
+        // au harnais (running/waiting/error jamais mesurées : aucun
+        // pack ne se télécharge en CI). E2E/dev seulement, comme le reste.
+        import('./packs/auto-state'),
       ]);
     (window as unknown as Record<string, unknown>).__beatcrew = {
       useStore, engine, renderProject, samples,
+      setAutoDownloadState: autoState.setAutoDownloadState,
       generateBeat: session.generateBeat, askCrew: session.askCrew,
       analysis: { detectKey: analysis.detectKey, estimateBpm: analysis.estimateBpm, measureLoudness: analysis.measureLoudness },
       watermark: { embedWatermark: watermark.embedWatermark, detectWatermark: watermark.detectWatermark },

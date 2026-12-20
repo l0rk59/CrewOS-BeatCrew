@@ -180,7 +180,13 @@ export function LocalAiPanel() {
   };
 
   const remove = async (model: LocalModel) => {
-    await deleteLocalModel(model);
+    try {
+      await deleteLocalModel(model);
+    } catch (e) {
+      // Suppression refusée pendant un téléchargement (inf20) : dite.
+      setMsg(errorFr(e));
+      return;
+    }
     setTestResults((prev) => ({ ...prev, [model.id]: undefined as unknown as LocalAiTestResult }));
     void refresh();
   };

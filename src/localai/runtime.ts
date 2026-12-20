@@ -31,6 +31,7 @@ import {
   type DownloadProgress,
 } from './store';
 import type { LocalAiChatMessage, LocalAiWorkerRequest, LocalAiWorkerResponse } from './worker';
+import { runExclusiveDownload } from '../packs/inflight';
 
 export type { LocalAiChatMessage };
 
@@ -82,26 +83,116 @@ export async function nativeLlmState(): Promise<NativeLlmState> {
 /** Téléchargement reprenable (Range) vers le stockage app-private,
  *  par le pont natif. Refusé proprement si le natif n'est pas compilé :
  *  pas de 3 Go téléchargés pour un moteur absent. */
+/** Reprise après pause native (inf20), pur et testé. */
+export function shouldRestartAfterNativePause(
+  pauseCancelled: boolean, signalAborted: boolean,
+): boolean {
+  return pauseCancelled && !signalAborted;
+}
+
+/**
+ * Surveillance pause du transfert natif (inf23) : avant, le
+ * verdict pause/réseau n'était consulté qu'aux événements de
+ * progression natifs (tous les ~8 Mio ou 10 s APRÈS un chunk) —
+ * liaison figée ou goutte-à-goutte = Pause tapée invisible
+ * pendant des minutes, transfert natif continuant sans service
+ * (bail tombé en pause) possiblement en données mobiles.
+ * Un intervalle borné consulte le verdict et annule une fois ;
+ * le .part est gardé, la reprise repart en Range.
+ */
+export function createNativePauseWatcher(
+  shouldPause: () => boolean,
+  onPause: () => void,
+  intervalMs = 2_000,
+): () => void {
+  let fired = false;
+  const timer = setInterval(() => {
+    let pause: boolean;
+    try { pause = shouldPause(); } catch { pause = false; }
+    if (!pause) {
+      fired = false; // reprise vue : réarmé pour la prochaine pause
+      return;
+    }
+    if (!fired) {
+      fired = true;
+      onPause();
+    }
+  }, intervalMs);
+  return () => clearInterval(timer);
+}
+
 export async function downloadNativeLlm(
   onProgress: (received: number, total: number) => void,
   signal?: AbortSignal,
+  opts: {
+    /** pause coopérative de la file automatique (inf20) */
+    waitIfPaused?: () => Promise<void>;
+    /** verdict synchrone pause/réseau, consulté à chaque progression */
+    shouldPause?: () => boolean;
+  } = {},
 ): Promise<{ bytes: number }> {
-  const state = await nativeLlmState();
-  if (!state.nativeCompiled) throw new Error(state.reason);
-  const sub = await plugin.addListener('downloadProgress', (d) => onProgress(d.received, d.total))
-    .catch(() => null);
-  const onAbort = () => { void plugin.cancelDownload().catch(() => undefined); };
-  signal?.addEventListener('abort', onAbort, { once: true });
-  try {
-    return await plugin.download({
-      url: `https://huggingface.co/${NATIVE_LLM_MODEL.repoId}/resolve/${NATIVE_LLM_MODEL.revision}/${NATIVE_LLM_MODEL.fileName}`,
-      fileName: NATIVE_LLM_MODEL.fileName,
-      sizeBytes: NATIVE_LLM_MODEL.sizeBytes, sha256: NATIVE_LLM_MODEL.sha256,
-    });
-  } finally {
-    signal?.removeEventListener('abort', onAbort);
-    await sub?.remove().catch(() => undefined);
-  }
+  // Exclusivité (inf20) : deux appels concurrents partageaient le
+  // drapeau d'annulation natif, le second le remettait à false et
+  // dé-annulait le premier.
+  return runExclusiveDownload(`model:${NATIVE_LLM_MODEL.id}`, NATIVE_LLM_MODEL.name, async () => {
+    const state = await nativeLlmState();
+    if (!state.nativeCompiled) throw new Error(state.reason);
+    // Progression conservée dès le départ (inf21) : avant, une
+    // reprise de 2 Go déjà sur l'appareil réaffichait 0 % jusqu'au
+    // premier événement natif (+8 Mio) — rebascule à zéro vécue.
+    if (state.bytesOnDevice > 0) {
+      onProgress(Math.min(state.bytesOnDevice, NATIVE_LLM_MODEL.sizeBytes),
+        NATIVE_LLM_MODEL.sizeBytes);
+    }
+    // Pause/réseau (inf20) : avant, le transfert natif de 3 Go
+    // ignorait la pause de la bannière et le passage en données
+    // mobiles — seul l'abort l'arrêtait. Le natif n'a pas de pause :
+    // on annule à la prochaine progression (tous les ~8 Mo), le
+    // .part est gardé, et la reprise repart en Range après attente.
+    let pauseCancelled = false;
+    const sub = await plugin.addListener('downloadProgress', (d) => {
+      onProgress(d.received, d.total);
+      if (!pauseCancelled && opts.shouldPause?.()) {
+        pauseCancelled = true;
+        void plugin.cancelDownload().catch(() => undefined);
+      }
+    }).catch(() => null);
+    const onAbort = () => { void plugin.cancelDownload().catch(() => undefined); };
+    signal?.addEventListener('abort', onAbort, { once: true });
+    // Pause vue même sans progression native (inf23, voir
+    // createNativePauseWatcher) : même annulation bornée que
+    // l'événement de progression, reprise Range ensuite.
+    const stopPauseWatcher = opts.shouldPause
+      ? createNativePauseWatcher(opts.shouldPause, () => {
+        if (!pauseCancelled) {
+          pauseCancelled = true;
+          void plugin.cancelDownload().catch(() => undefined);
+        }
+      })
+      : () => undefined;
+    try {
+      for (;;) {
+        if (signal?.aborted) throw new DOMException('Téléchargement annulé', 'AbortError');
+        await opts.waitIfPaused?.();
+        pauseCancelled = false;
+        try {
+          return await plugin.download({
+            url: `https://huggingface.co/${NATIVE_LLM_MODEL.repoId}/resolve/${NATIVE_LLM_MODEL.revision}/${NATIVE_LLM_MODEL.fileName}`,
+            fileName: NATIVE_LLM_MODEL.fileName,
+            sizeBytes: NATIVE_LLM_MODEL.sizeBytes, sha256: NATIVE_LLM_MODEL.sha256,
+          });
+        } catch (e) {
+          if (signal?.aborted) throw new DOMException('Téléchargement annulé', 'AbortError');
+          if (!shouldRestartAfterNativePause(pauseCancelled, signal?.aborted === true)) throw e;
+          // pause/réseau : boucle, waitIfPaused attend, reprise Range
+        }
+      }
+    } finally {
+      stopPauseWatcher();
+      signal?.removeEventListener('abort', onAbort);
+      await sub?.remove().catch(() => undefined);
+    }
+  });
 }
 
 export type LocalAiModelStatus = 'unavailable' | 'downloading' | 'ready' | 'error';
