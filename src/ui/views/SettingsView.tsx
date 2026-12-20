@@ -69,7 +69,7 @@ function Notices() {
   return (
     <details className="small" onToggle={(e) => { if ((e.target as HTMLDetailsElement).open && (!text || failed)) load(); }}>
       <summary>Licences des bibliothèques utilisées (React, Capacitor…)</summary>
-      <pre className="notices">{text || 'Chargement…'}</pre>
+      <pre className="notices" tabIndex={0}>{text || 'Chargement…'}</pre>
     </details>
   );
 }
