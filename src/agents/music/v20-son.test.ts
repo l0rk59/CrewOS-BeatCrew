@@ -66,9 +66,9 @@ describe('v20 boue : porteurs stems percussions/snare/accords', () => {
       { blueprint: 'afrobeat' });
     expect(g.moved).toBe(true);
     expect(byRole(g.project, 'perc').mixer.lowCut).toBeGreaterThanOrEqual(180);
-    expect(byRole(g.project, 'perc').mixer.eqLow).toBe(-1);
-    expect(byRole(g.project, 'perc').mixer.volume).toBe(-10.6);
-    expect(byRole(g.project, 'counter').mixer.volume).toBe(-10.6);
+    expect(byRole(g.project, 'perc').mixer.eqLow).toBe(-1.5); // v27 afrobeat
+    expect(byRole(g.project, 'perc').mixer.volume).toBe(-11); // v27
+    expect(byRole(g.project, 'counter').mixer.volume).toBe(-11); // v27
     expect(byRole(g.project, 'counter').mixer.lowCut).toBeGreaterThan(125);
     expect(byRole(g.project, 'snare').mixer.lowCut).toBeGreaterThanOrEqual(120);
     expect(byRole(g.project, 'snare').mixer.eqLow).toBe(-0.4);
@@ -92,7 +92,7 @@ describe('v20 boue : porteurs stems percussions/snare/accords', () => {
     const g = postDriveGuardrail(p, genreById('boombap'),
       shares({ sub: 0.358, low: 0.257, lowMid: 0.264, mid: 0.044, presence: 0.068, air: 0.009 }));
     expect(byRole(g.project, 'snare').mixer.eqLow).toBe(-0.4);
-    expect(byRole(g.project, 'sample').mixer.lowCut).toBe(200);
+    expect(byRole(g.project, 'sample').mixer.lowCut).toBe(230); // v22 plafond boombap
     // saturation kick intacte hors bourdon (itération mesurée :
     // la couper déplace la part relative vers la boue du sample)
     expect(byRole(g.project, 'kick').mixer.drive).toBe(0.2);
@@ -111,10 +111,10 @@ describe('v20 boue : porteurs stems percussions/snare/accords', () => {
 
 describe('v20 boue lofi/jersey : cibles douces par genre', () => {
   it('cibles lofi/jerseyclub sous le seuil générique', () => {
-    expect(postDriveMudTargets(false, 'lofi')).toMatchObject({ threshold: 0.185, aim: 0.165 });
+    expect(postDriveMudTargets(false, 'lofi')).toMatchObject({ threshold: 0.17, aim: 0.15 }); // v22;
     expect(postDriveMudTargets(false, 'jerseyclub')).toMatchObject({ threshold: 0.16, aim: 0.14 });
-    expect(postDriveMudTargets(false, 'ukg')).toMatchObject({ threshold: 0.24, aim: 0.21 });
-    expect(postDriveMudTargets('afrobeat', 'lofi')).toMatchObject({ aim: 0.19 });
+    expect(postDriveMudTargets(false, 'ukg')).toMatchObject({ threshold: 0.21, aim: 0.19 }) // v22 ukg dédiée;
+    expect(postDriveMudTargets('afrobeat', 'lofi')).toMatchObject({ aim: 0.185 }) // v22;
   });
   it('lofi boue 18,9 : coupe douce, plancher -2,5', () => {
     const p = projectWith();
