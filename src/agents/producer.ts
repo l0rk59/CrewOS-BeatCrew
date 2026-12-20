@@ -827,6 +827,8 @@ export async function produceBeat(rawBrief: Brief, ctx: AgentContext): Promise<P
       }
     };
     const budgetMs = brief.tournament?.budgetMs ?? 3000;
+    log('critic', 'start', 'Tournoi borné des candidats au stade notes : je compare et répare le rôle le plus faible…');
+    await yieldAndCheckAborted(ctx.signal);
     const result = await runTournament<Project>({
       initial: { seed: worldBp ? worldSeed : `seed:${seed}`, value: project },
       generateVariant: (index, seedKey) => {
