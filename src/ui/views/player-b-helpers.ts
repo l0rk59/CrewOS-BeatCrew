@@ -78,3 +78,16 @@ export function coverBars(
     };
   });
 }
+
+/**
+ * Texte du lecteur vide selon l'état de la crew (audit inf17) :
+ * pendant la création, la bannière dit déjà le détail — le lecteur
+ * dit la conséquence et ne propose pas de lancer une crew déjà au
+ * travail. Au repos, le geste de création revient, sans affirmer
+ * qu'elle crée à l'ouverture (faux crew en pause ou en erreur).
+ */
+export function emptyPlayerLine(crewBusy: boolean): string {
+  return crewBusy
+    ? 'Rien à écouter pour le moment : le morceau apparaîtra ici dès que la crew l’aura terminé — rien à lancer de ton côté.'
+    : 'Rien à écouter pour le moment : lance la crew, elle compose un morceau complet toute seule — libre par défaut, aucun style à choisir.';
+}

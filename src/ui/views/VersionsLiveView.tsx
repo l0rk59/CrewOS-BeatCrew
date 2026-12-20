@@ -111,7 +111,7 @@ function SeriesBlock({ busy }: { busy: boolean }) {
   const refresh = () => force((n) => n + 1);
 
   return (
-    <div className="vl-series" id="ab-serie" tabIndex={-1} aria-label="Série A/B multi-rounds">
+    <div className="vl-series" id="ab-serie" tabIndex={-1} role="group" aria-label="Série A/B multi-rounds">
       <h4 style={{ margin: '10px 0 0' }}>Série multi-rounds — champion contre challengers</h4>
       <p className="sb-guide">
         Plus profond qu’un duel : la gagnante reste championne, les agents fabriquent un
