@@ -159,7 +159,7 @@ export default function Hub() {
         <section className="panel" aria-label="Activité partagée">
           <div className="panel-head"><h2>🕘 Activité partagée</h2></div>
           {state.activity.length === 0 && <EmptyState>Rien pour l’instant.</EmptyState>}
-          <ul className="feed">
+          <ul className="feed" tabIndex={0}>
             {state.activity.slice(0, 15).map((a) => (
               <li key={a.id}>
                 <div className="feed-item static">

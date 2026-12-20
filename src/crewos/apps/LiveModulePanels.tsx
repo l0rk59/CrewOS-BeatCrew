@@ -531,7 +531,7 @@ export function VisualLabPanel({ saveData }: { saveData: SaveData }) {
     {score.totalNotes === 0 && <p className="muted">Aucune note comptée pour l’instant : génère un morceau, la partition visuelle se remplira de ses sections et densités réelles.</p>}
     <canvas ref={canvasRef} width={720} height={720} role="img"
       className="promo-canvas promo-square" aria-label={`Visuel du morceau : ${score.sections.length} section(s), ${score.totalNotes} notes`} />
-    <ul className="feed">
+    <ul className="feed" tabIndex={0}>
       {score.sections.map((s) => (
         <li key={s.patternId + s.name}><div className="feed-item static">
           <strong>{s.name}</strong>
