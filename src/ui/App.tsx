@@ -153,6 +153,7 @@ export function App({ embedded = false }: { embedded?: boolean } = {}) {
   const view = useStore((s) => s.view);
   const busy = useStore((s) => s.busy);
   const busyLabel = useStore((s) => s.busyLabel);
+  const busyPhase = useStore((s) => s.busyPhase);
   const mainRef = useRef<HTMLElement>(null);
   const [views, setViews] = useState(makeViews);
 
@@ -220,7 +221,10 @@ export function App({ embedded = false }: { embedded?: boolean } = {}) {
 
   return (
     <div className={`app${embedded ? ' embedded' : ''}`}>
-      <a className="skip" href="#main">Aller au contenu</a>
+      {/* Embarqué : le skip link de la coquille (#unified-main) fait
+          foi ; celui-ci doublait « Aller au contenu » au clavier sur
+          chaque écran BeatCrew (audit inf21, navigation doublée). */}
+      {!embedded && <a className="skip" href="#main">Aller au contenu</a>}
       <MainTag className="main" ref={(el: HTMLElement | null) => { mainRef.current = el; }} id="main" tabIndex={-1}>
         <h1 className="sr-only">{screen.title}</h1>
         {/* Embarqué : le rail PC / les chips mobile sont la seule
@@ -240,7 +244,7 @@ export function App({ embedded = false }: { embedded?: boolean } = {}) {
       {busy && view !== 'agents' && (
         <div className="busy" role="status">
           <span className="spinner" />
-          {busyLabel}
+          {busyPhase || busyLabel}
           <Btn cls="small" onClick={() => stopCrew()}>Arrêter</Btn>
         </div>
       )}

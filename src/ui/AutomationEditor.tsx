@@ -203,8 +203,8 @@ export function AutomationEditor({ track }: { track: Track }) {
           <span className="small">Point {chosen + 1} : <b>{autoLabel(param, points[chosen].value)}</b></span>
           <Btn cls="icon small" onClick={() => nudge(-1, 0)} aria-label="Plus tôt"><Icon name="chevronL" /></Btn>
           <Btn cls="icon small" onClick={() => nudge(1, 0)} aria-label="Plus tard"><Icon name="chevronR" /></Btn>
-          <Btn cls="icon small" onClick={() => nudge(0, 0.05)} aria-label="Plus haut">▲</Btn>
-          <Btn cls="icon small" onClick={() => nudge(0, -0.05)} aria-label="Plus bas">▼</Btn>
+          <Btn cls="icon small" onClick={() => nudge(0, 0.05)} aria-label="Plus haut"><Icon name="chevronU" /></Btn>
+          <Btn cls="icon small" onClick={() => nudge(0, -0.05)} aria-label="Plus bas"><Icon name="chevronD" /></Btn>
           <Btn cls="small danger" onClick={removeChosen}><Icon name="trash" /> Enlever</Btn>
         </div>
       )}

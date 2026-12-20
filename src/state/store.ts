@@ -61,6 +61,8 @@ export interface AppState {
   log: AgentEvent[];
   busy: boolean;
   busyLabel: string;
+  /** étape réelle en cours (journal des agents), '' hors travail */
+  busyPhase: string;
   usage: Usage;
   settings: Settings;
   toasts: Toast[];
@@ -90,6 +92,7 @@ export interface AppState {
   pushLog(e: Omit<AgentEvent, 'id' | 'time'>): void;
   clearLog(): void;
   setBusy(busy: boolean, label?: string): void;
+  setBusyPhase(phase: string): void;
   setUsage(u: Usage): void;
   toast(text: string, kind?: 'info' | 'error'): void;
   dismissToast(id: number): void;
@@ -126,6 +129,7 @@ export const useStore = create<AppState>()((set, get) => {
     log: [],
     busy: false,
     busyLabel: '',
+    busyPhase: '',
     usage: emptyUsage(),
     settings,
     toasts: [],
@@ -208,7 +212,10 @@ export const useStore = create<AppState>()((set, get) => {
 
     pushLog: (e) => set((s) => ({ log: [...s.log.slice(-400), { ...e, id: ++logId, time: Date.now() }] })),
     clearLog: () => set({ log: [] }),
-    setBusy: (busy, label = '') => set({ busy, busyLabel: label }),
+    // Nouvelle tâche = phase repartie de zéro ; fin de tâche = phase
+    // effacée, jamais une étape fantôme affichée au repos (inf20).
+    setBusy: (busy, label = '') => set({ busy, busyLabel: label, busyPhase: '' }),
+    setBusyPhase: (busyPhase) => { if (get().busy) set({ busyPhase }); },
     setUsage: (usage) => set({ usage: { ...usage } }),
     toast: (text, kind = 'info') => {
       const id = ++toastId;

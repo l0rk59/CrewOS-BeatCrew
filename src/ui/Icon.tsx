@@ -29,6 +29,10 @@ const PATHS: Record<string, string> = {
   metronome: 'M9 3h6l4 18H5zM12 8l4 8M7.5 15h9',
   chevronL: 'M15 5l-7 7 7 7',
   chevronR: 'M9 5l7 7-7 7',
+  chevronU: 'M5 15l7-7 7 7',
+  chevronD: 'M5 9l7 7 7-7',
+  lock: 'M7 11V8a5 5 0 0 1 10 0v3M6 11h12v9H6zM12 15v2',
+  unlock: 'M7 11V8a5 5 0 0 1 9.9-1M6 11h12v9H6zM12 15v2',
   close: 'M6 6l12 12M18 6L6 18',
   dice: 'M5 4h14a1 1 0 0 1 1 1v14a1 1 0 0 1-1 1H5a1 1 0 0 1-1-1V5a1 1 0 0 1 1-1zM8.5 8.5h.01M15.5 15.5h.01M15.5 8.5h.01M8.5 15.5h.01M12 12h.01',
   reverse: 'M4 12h16M8 8l-4 4 4 4',
@@ -42,6 +46,8 @@ const PATHS: Record<string, string> = {
   prev: 'M6 5v14M18 6l-8 6 8 6z',
   next: 'M18 5v14M6 6l8 6-8 6z',
   layers: 'M12 3l9 5-9 5-9-5zM3 13l9 5 9-5',
+  menu: 'M4 6h16M4 12h16M4 18h16',
+  dots: 'M5 12h.01M12 12h.01M19 12h.01',
 };
 
 export function Icon({ name, size }: { name: keyof typeof PATHS | string; size?: number }) {
