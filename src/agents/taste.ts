@@ -750,10 +750,20 @@ function rewardModelFor(taste: Taste, genreId?: string): TasteBias['reward'] {
  * décalages de score à appliquer (bornés par recordCorrection).
  */
 export function correctionLeans(instruction: string): { energy: number; complexity: number; labels: string[] } {
-  const t = instruction.toLowerCase();
+  // Apostrophe typographique du clavier mobile = même retouche.
+  const t = instruction.toLowerCase().replace(/’/g, "'");
+  // Refus en queue (inf22) : « plus sombre, non » apprenait la
+  // direction refusée. Un refus n'apprend rien, n'inverse pas.
+  if (/,\s*(?:non|surtout pas|pas question|jamais)\s*[.!…]*$/.test(t)) return { energy: 0, complexity: 0, labels: [] };
   let energy = 0;
   let complexity = 0;
-  const labels: string[] = [];
+  // Labels signés (inf17) : le filtre final ne garde que ceux alignés
+  // sur le net de l'axe — « plus sombre mais plus énergique » (net
+  // +0,5) journalisait aussi « plus sombre », leçon inverse du net.
+  const signed: Array<{ label: string; axis: 'e' | 'c'; sign: number }> = [];
+  const pushLabel = (label: string, axis: 'e' | 'c', sign: number) => {
+    if (!signed.some((s) => s.label === label)) signed.push({ label, axis, sign });
+  };
   // Concepts directionnels + modificateur lu AVANT le concept : avant,
   // « pas plus simple » apprenait « plus simple » (l'inverse demandé),
   // « moins énergique » / « trop chargé » n'apprenaient rien et
@@ -761,27 +771,54 @@ export function correctionLeans(instruction: string): { energy: number; complexi
   // du concept, moins/sans/pas de/trop = sens inverse, pas plus = rien
   // (refus, pas une direction). Source unique goût + cerveau.
   const concepts: Array<[string, 'e' | 'c', number, string, string]> = [
-    ['simple|minimal|[ée]pur[ée]?|all[ée]g[ée]?|d[ée]pouill[ée]?|a[ée]r[ée]?|silence',
+    // Féminin et noms d'axe (inf23, sondés) : « plus chargée/
+    // agressive/dansante/joyeuse/posée/forte/douce », « plus de
+    // douceur/luminosité/agressivité/espace » n'apprenaient rien —
+    // le concept ne connaissait que le masculin singulier.
+    ['simple|minimal(?:e)?|[ée]pur[ée]e?|all[ée]g[ée]e?|d[ée]pouill[ée]e?|a[ée]r[ée]e?|silence|espace',
       'c', -1, 'plus simple', 'plus chargé'],
-    ['charg[ée]?|complexe|riche|technique|dense|notes',
+    ['charg[ée]e?|complexe|riche|technique|dense|notes?',
       'c', 1, 'plus chargé', 'plus simple'],
-    ['calme|chill|doux|planant|pos[ée]?', 'e', -1, 'plus calme', 'plus énergique'],
-    ['[ée]nergique|[ée]nergie|dansant|hype|punch|fort|agressi[fs]?',
+    ['calme|chill|doux|douce|douceur|planant(?:e)?|pos[ée]e?', 'e', -1, 'plus calme', 'plus énergique'],
+    ['[ée]nergique|[ée]nergie|dansant(?:e)?|hype|punch|fort(?:e)?|agressi(?:f|ve|fs|ves)|agressivit[ée]',
       'e', 1, 'plus énergique', 'plus calme'],
     ['sombre', 'e', -0.5, 'plus sombre', 'plus lumineux'],
-    ['lumineux|joyeux', 'e', 0.5, 'plus lumineux', 'plus sombre'],
-    ['rolls', 'c', 1, 'plus de rolls', 'moins de rolls'],
+    ['lumineu(?:x|se)|joyeu(?:x|se)|luminosit[ée]', 'e', 0.5, 'plus lumineux', 'plus sombre'],
+    ['rolls?', 'c', 1, 'plus de rolls', 'moins de rolls'],
+    ['complexit[ée]', 'c', 1, 'plus chargé', 'plus simple'],
   ];
   for (const [source, axis, dir, labelPlus, labelMinus] of concepts) {
+    // « pas assez sombre » = en vouloir plus, « zéro roll » = aucun
+    // (inf18) : aucun des deux n'apprenait rien.
     const m = t.match(new RegExp(
-      `\\b(pas plus|pas trop|trop|plus|moins|davantage|sans|aucun de|pas de)\\s+(?:de\\s+|d['’]\\s*)?(?:${source})\\b`));
+      `\\b(pas plus|pas trop|pas assez|plus jamais|jamais de|trop|plus|moins|davantage|sans|aucune?|zéro|zero|pas (?:de|d['’]|un|une))(?:\\s+(?:de\\s+|d['’]\\s*)?|\\s*)(?<![a-zà-ÿ])(?:${source})(?![a-zà-ÿ])`));
     if (!m) continue;
     const modifier = m[1]!;
     if (modifier === 'pas plus') continue; // refus : aucune direction inventée
-    const sign = modifier === 'plus' || modifier === 'davantage' ? dir : -dir;
+    // Négation composée (inf17, sondée) : « jamais plus de rolls »,
+    // « ne mets plus de rolls », « plus jamais de rolls » apprenaient
+    // « plus de rolls » — l'inverse exact. Le « ne/jamais » de la même
+    // proposition inverse le « plus » ; « pas moins simple » (double
+    // négation) n'apprend rien plutôt que « plus chargé ».
+    const clauseBefore = t.slice(Math.max(0, m.index! - 32), m.index!)
+      .split(/[,;]|\bmais\b/).pop()!;
+    if ((modifier === 'moins' || modifier === 'trop')
+      && /\b(?:pas|non)\s*$/.test(clauseBefore)) continue;
+    // Refus « non » (inf21) : « non plus sombre », « non, plus de
+    // rolls » apprenaient la direction refusée. Un refus n'apprend
+    // rien, il n'inverse pas non plus (comme « pas plus »).
+    // Refus élargi (inf22) : « non merci plus sombre », « pas
+    // question de plus sombre », « non moins sombre » apprenaient
+    // la direction refusée, quel que soit le modificateur.
+    if (/(?:\bnon|\bpas question)(?:\s+(?:merci|de))?[\s,]*$/.test(
+      t.slice(Math.max(0, m.index! - 32), m.index!))) continue;
+    const negatedPlus = (modifier === 'plus' || modifier === 'davantage')
+      && /\b(?:ne|n['’]|jamais)\b/.test(clauseBefore);
+    const sign = modifier === 'plus jamais' || negatedPlus
+      ? -dir
+      : modifier === 'plus' || modifier === 'davantage' || modifier === 'pas assez' ? dir : -dir;
     if (axis === 'e') energy += sign; else complexity += sign;
-    const label = sign === dir ? labelPlus : labelMinus;
-    if (!labels.includes(label)) labels.push(label);
+    pushLabel(sign === dir ? labelPlus : labelMinus, axis, sign);
   }
   // Verbes nus sans modificateur (« simplifie », « apaise »…), jamais
   // niés (inf16) : « ne simplifie pas », « pas simplifier »,
@@ -791,18 +828,56 @@ export function correctionLeans(instruction: string): { energy: number; complexi
     ['simplifie[rz]?|[ée]pure[rz]?|all[èe]ge[rz]?|d[ée]pouille[rz]?', 'c', -1, 'plus simple'],
     ['densifie[rz]?|remplis', 'c', 1, 'plus chargé'],
     ['apaise[rz]?|adoucis|calme le jeu', 'e', -1, 'plus calme'],
-    ['(?:enl[èe]ve|retire|vire)(?:-moi)? (?:les |des )?rolls', 'c', -1, 'moins de rolls'],
-    ['(?:ajoute|mets)(?:-moi)? (?:des |les )?rolls', 'c', 1, 'plus de rolls'],
+    // Impératifs naturels (inf18) : « calme-le », « enlève tous les
+    // rolls », « ajoute plein de rolls », « évite les rolls »
+    // n'apprenaient rien. « calme » adjectif seul ne matche pas :
+    // objet/pronom exigé, aucun penchant inventé sur « c'est calme ».
+    ['calme(?:-le|-la|-moi| le morceau| ce morceau| ça| ca)', 'e', -1, 'plus calme'],
+    ['(?:enl[èe]ve|retire|vire)(?:-moi)? (?:tous les |toutes les |les |des )?rolls', 'c', -1, 'moins de rolls'],
+    ['(?:enl[èe]ve|retire|vire)(?:-moi)? (?:toutes les |les |des )?notes', 'c', -1, 'plus simple'],
+    ['(?:ajoute|mets)(?:-moi)? (?:plein de |des |les )?rolls', 'c', 1, 'plus de rolls'],
+    ['(?:ajoute|mets)(?:-moi)? (?:plein de |des |les )?notes', 'c', 1, 'plus chargé'],
+    ['[ée]vite (?:les |des )?rolls', 'c', -1, 'moins de rolls'],
+    ['[ée]vite (?:les |des )?notes', 'c', -1, 'plus simple'],
+    // « arrête les rolls », « évite de mettre des rolls » (inf19).
+    ['(?:arr[êe]te|stoppe|stop)(?:-moi)? (?:de (?:mettre|ajouter) )?(?:les |des )?rolls', 'c', -1, 'moins de rolls'],
+    ['(?:arr[êe]te|stoppe|stop)(?:-moi)? de (?:mettre|ajouter) (?:des |les )?notes', 'c', -1, 'plus simple'],
+    ['[ée]vite de (?:mettre|ajouter) (?:des |les )?rolls', 'c', -1, 'moins de rolls'],
+    ['[ée]vite de (?:mettre|ajouter) (?:des |les )?notes', 'c', -1, 'plus simple'],
+    // Axe nommé par le verbe (inf20) : « monte/baisse l'énergie »,
+    // « monte la complexité », « énergise-le » routait en retouche
+    // mais n'apprenait aucune direction. « monte pas l'énergie »
+    // (négation orale intercalée) n'apprend rien : lookahead pas.
+    ['monte(?! pas)(?:-moi)? (?:l\'[ée]nergie|en [ée]nergie)', 'e', 1, 'plus énergique'],
+    ['baisse(?! pas)(?:-moi)? (?:l\'[ée]nergie|en [ée]nergie)', 'e', -1, 'plus calme'],
+    ['monte(?! pas)(?:-moi)? (?:la|en) complexit[ée]', 'c', 1, 'plus chargé'],
+    ['baisse(?! pas)(?:-moi)? (?:la|en) complexit[ée]', 'c', -1, 'plus simple'],
+    ['[ée]nergise[rz]?', 'e', 1, 'plus énergique'],
+    // Verbes nus restants (inf22) : « supprime/efface/coupe les
+    // rolls », « arrête les notes », « augmente/diminue/réduis
+    // l'énergie/la complexité » routait sans rien apprendre.
+    ['(?:supprime[rz]?|efface[rz]?|coupe[rz]?)(?:-moi)? (?:tous les |toutes les |les |des )?rolls', 'c', -1, 'moins de rolls'],
+    ['(?:arr[êe]te|stoppe|stop)(?:-moi)? (?:les |des )?notes', 'c', -1, 'plus simple'],
+    ['augmente(?! pas)(?:-moi)? (?:l\'[ée]nergie|en [ée]nergie)', 'e', 1, 'plus énergique'],
+    ['(?:diminue|r[ée]duis)(?! pas)(?:-moi)? (?:l\'[ée]nergie|en [ée]nergie)', 'e', -1, 'plus calme'],
+    ['augmente(?! pas)(?:-moi)? (?:la|en) complexit[ée]', 'c', 1, 'plus chargé'],
+    ['(?:diminue|r[ée]duis)(?! pas)(?:-moi)? (?:la|en) complexit[ée]', 'c', -1, 'plus simple'],
   ];
   for (const [source, axis, delta, label] of verbs) {
-    const m = t.match(new RegExp(`\\b(?:${source})\\b`));
-    if (!m || labels.includes(label)) continue;
-    const before = t.slice(Math.max(0, m.index! - 24), m.index!);
-    const after = t.slice(m.index! + m[0].length, m.index! + m[0].length + 12);
-    if (/\b(?:ne|n['’]|pas|jamais|sans)\s*(?:\w+\s+)?$/.test(before)
-      || /^\s+(?:pas|plus|jamais)\b/.test(after)) continue;
+    // Pas de \b en tête (inf18) : frontière ASCII, « évite » en
+    // début de phrase ne matchait jamais (é = non-mot).
+    const m = t.match(new RegExp(`(?:^|[^a-zà-ÿ0-9])(?:${source})(?![a-zà-ÿ])`));
+    if (!m || signed.some((s) => s.label === label)) continue;
+    const before = t.slice(Math.max(0, m.index! - 24), m.index!)
+      + (/^[^a-zà-ÿ0-9]/.test(m[0]) ? ' ' : '');
+    const after = t.slice(m.index! + m[0].length, m.index! + m[0].length + 20);
+    // Refus sans « ne…pas » (inf17) : « évite de simplifier »,
+    // « arrête de densifier », « inutile de simplifier »,
+    // « simplifie surtout pas » apprenaient la direction refusée.
+    if (/(?:^|\s)(?:ne|n['’]|pas|jamais|sans|non|[ée]vite[rz]?|arr[êe]te[rz]?|inutile|pas la peine|pas question)\s*(?:\w+\s+)?$/.test(before)
+      || /^\s+(?:(?:surtout|vraiment|absolument)\s+)?(?:pas|plus|jamais)\b/.test(after)) continue;
     if (axis === 'e') energy += delta; else complexity += delta;
-    labels.push(label);
+    pushLabel(label, axis, delta);
   }
   // Une phrase = un pas par axe au plus (inf16) : « plus simple et
   // moins chargé » comptait double côté goût (-2) alors que le
@@ -812,12 +887,14 @@ export function correctionLeans(instruction: string): { energy: number; complexi
   const capAxis = (v: number) => Math.max(-1, Math.min(1, v));
   energy = capAxis(energy);
   complexity = capAxis(complexity);
-  const axisOf = (label: string): 'e' | 'c' =>
-    /simple|chargé|rolls/.test(label) ? 'c' : 'e';
   return {
     energy, complexity,
-    labels: labels.filter((label) =>
-      (axisOf(label) === 'e' ? energy : complexity) !== 0),
+    labels: signed
+      .filter(({ axis, sign }) => {
+        const net = axis === 'e' ? energy : complexity;
+        return net !== 0 && Math.sign(sign) === Math.sign(net);
+      })
+      .map(({ label }) => label),
   };
 }
 
