@@ -7,10 +7,11 @@ import type { AudioData, ChannelSettings, FxReturns, InternalPluginInstance, Mas
 import { wouldCycle } from '../../core/routing';
 import { dbToGain } from '../../core/theory';
 import { audibleTracks, stepSeconds } from '../../core/project';
+import { automatedTracks } from '../../core/automation';
 import { LruCache } from '../../core/lru';
 import { makeImpulse } from '../dsp/impulse';
 import { vinylize } from '../dsp/vinyl';
-import { toAudioBuffer } from './buffers';
+import { sharedAudioBuffer } from './buffers';
 import { disconnectWhenEnded } from './disconnect';
 import { planSync, type SyncSnapshot } from './sync-diff';
 import {
@@ -21,6 +22,18 @@ import {
   ensureInsertWorklet, insertWorkletReady,
 } from '../plugins/worklet';
 import { clamp } from '../../core/util';
+
+/**
+ * disconnect(cible) lève InvalidAccessError si la connexion
+ * n'existe pas (spec) : les recâblages inf23 débranchent des
+ * paires dont l'état dépend du câblage précédent, on tolère.
+ */
+function tryDisconnect(node: AudioNode, dest?: AudioNode): void {
+  try {
+    if (dest) node.disconnect(dest);
+    else node.disconnect();
+  } catch { /* paire déjà débranchée */ }
+}
 
 /** Poids mémoire d'un AudioData, en octets (échantillons float32). */
 function audioBytes(data: AudioData): number {
@@ -582,17 +595,37 @@ export class ChannelStrip {
   private compDelay: DelayNode;
   private chorusDepthL: GainNode | null = null;
   private chorusDepthR: GainNode | null = null;
+  /** destinations des envois + état de câblage (inf21, voir wireSends) */
+  private revDest: AudioNode;
+  private delDest: AudioNode;
+  private revWired = true;
+  private delWired = true;
+  private revPlugin = false;
+  private delPlugin = false;
   sidechainAttackSec = 0.004;
   sidechainReleaseSec: number | null = null;
   private lastDrive = -1;
   private wiredDrive = false;
   private wiredComp = false;
+  private wiredEqLow = true;
+  private wiredEqMid = true;
+  private wiredEqHigh = true;
+  /** plugin exciter présent : il pilote la bande high (inf22) */
+  private exciterPlugin = false;
+  /** plugin comp/transient : il pilote le makeup (inf23) */
+  private compPlugin = false;
+  /** lane d'automation dessinée sur cette piste (inf23, voir rewireTail) */
+  private automationActive = true;
+  private wiredMakeup = true;
+  private tailKey = 'auto';
   private wired = false;
   sidechain = 0;
   reverbSend = 0;
 
   constructor(private ctx: BaseAudioContext, master: AudioNode, reverb: AudioNode, delay: AudioNode) {
     const c = ctx;
+    this.revDest = reverb;
+    this.delDest = delay;
     this.input = c.createGain();
     this.hp = c.createBiquadFilter();
     this.hp.type = 'highpass';
@@ -714,23 +747,118 @@ export class ChannelStrip {
     }
   }
 
+  /**
+   * inf22 : bandes EQ à gain exactement 0 dB débranchées hors ligne.
+   * Un shelf/peaking à 0 dB a des coefficients b = a : identité
+   * mathématique, mais le biquad traitait chaque échantillon de
+   * chaque fenêtre de mesure (3 bandes × chaque strip, souvent à 0
+   * sur les pistes générées). `high` reste câblé si un plugin
+   * exciter le pilote. En live la chaîne reste complète (un gain
+   * relevé en cours de lecture ne recâble rien).
+   */
+  private eqWanted(s: ChannelSettings): { low: boolean; mid: boolean; high: boolean } {
+    if (!(this.ctx instanceof OfflineAudioContext)) return { low: true, mid: true, high: true };
+    const bypass = s.fxBypass === true;
+    return {
+      low: !bypass && s.eqLow !== 0,
+      mid: !bypass && s.eqMid !== 0,
+      high: this.exciterPlugin || (!bypass && s.eqHigh !== 0),
+    };
+  }
+
   private rewire(drive: boolean, comp: boolean, crush: boolean): void {
-    if (this.wired && drive === this.wiredDrive && comp === this.wiredComp && crush === this.wiredCrush) return;
+    const eq = this.lastSettings
+      ? this.eqWanted(this.lastSettings)
+      : { low: true, mid: true, high: true };
+    // inf23 : makeup à gain exactement 1 débranché hors ligne
+    // (identité exacte ; un plugin comp/transient le pilote et
+    // force le câblage). Le lp highCut 20 kHz RESTE câblé : son
+    // retrait déplaçait le true-peak de 0,11-0,13 dB au bench
+    // inf23 (résonance HF des strips kick/snare/clap/bass).
+    // Live : chaîne complète.
+    const s = this.lastSettings;
+    const offline = this.ctx instanceof OfflineAudioContext;
+    const makeup = !offline || this.compPlugin || !s
+      || dbToGain(s.comp * 6 - s.drive * 3 + (s.transient ?? 0) * 1.5) !== 1;
+    if (this.wired && drive === this.wiredDrive && comp === this.wiredComp && crush === this.wiredCrush
+      && eq.low === this.wiredEqLow && eq.mid === this.wiredEqMid && eq.high === this.wiredEqHigh
+      && makeup === this.wiredMakeup) return;
     for (const n of [this.input, this.hp, this.low, this.mid, this.high, this.satIn, this.shaper, this.comp, this.makeup, this.lp]) n.disconnect();
     this.crusher?.disconnect();
-    const chain: AudioNode[] = [this.input, this.hp, this.low, this.mid, this.high];
+    const chain: AudioNode[] = [this.input, this.hp];
+    if (eq.low) chain.push(this.low);
+    if (eq.mid) chain.push(this.mid);
+    if (eq.high) chain.push(this.high);
     if (drive) chain.push(this.satIn, this.shaper);
     if (crush) {
       if (!this.crusher) this.crusher = this.ctx.createWaveShaper();
       chain.push(this.crusher);
     }
     if (comp) chain.push(this.comp);
-    chain.push(this.makeup, this.lp, this.inserts.input);
+    if (makeup) chain.push(this.makeup);
+    chain.push(this.lp);
+    chain.push(this.inserts.input);
     for (let i = 0; i < chain.length - 1; i++) chain[i].connect(chain[i + 1]);
     this.wired = true;
     this.wiredDrive = drive;
     this.wiredComp = comp;
     this.wiredCrush = crush;
+    this.wiredEqLow = eq.low;
+    this.wiredEqMid = eq.mid;
+    this.wiredEqHigh = eq.high;
+    this.wiredMakeup = makeup;
+  }
+
+  /**
+   * Queue de strip débranchée hors ligne quand elle est neutre
+   * (inf23) : sans lane d'automation dessinée sur la piste, le trio
+   * autoFilter LP 20 kHz / autoPan / autoGain + les gains
+   * autoRev/autoDel des envois — 3 biquads/panners/gains traversés
+   * par chaque échantillon de chaque fenêtre de mesure alors que
+   * rien ne les pilote (le scheduler ne les écrit que si une lane
+   * existe). Équivalence mesurée au bench inf23. Le pan du mixer
+   * reste toujours câblé, même au centre : sur un signal mono
+   * (kick/snare/bass) le StereoPanner centre convertit en stéréo
+   * à 0,707/canal — le retirer avec l'autoPan remontait ces
+   * pistes de +3 dB/canal (mesuré +0,41 LUFS fenêtre milieu au
+   * bench, rejeté). En live la chaîne reste complète (une lane
+   * dessinée en lecture ne recâble rien). Déconnexions ciblées :
+   * compDelay porte aussi sortie et envois bus.
+   */
+  private rewireTail(): void {
+    const offline = this.ctx instanceof OfflineAudioContext;
+    const auto = !offline || this.automationActive;
+    const key = auto ? 'auto' : '-';
+    if (key === this.tailKey) return;
+    this.tailKey = key;
+    this.fader.disconnect();
+    this.autoFilter.disconnect();
+    this.autoPan.disconnect();
+    this.autoGain.disconnect();
+    this.autoRev.disconnect();
+    this.autoDel.disconnect();
+    tryDisconnect(this.compDelay, this.sendRev);
+    tryDisconnect(this.compDelay, this.sendDel);
+    if (auto) {
+      this.fader.connect(this.autoFilter).connect(this.autoPan).connect(this.autoGain).connect(this.muteGain);
+      this.compDelay.connect(this.autoRev).connect(this.sendRev);
+      this.compDelay.connect(this.autoDel).connect(this.sendDel);
+    } else {
+      // autoFilter reste câblé : sa résonance HF par piste
+      // participe au true-peak (retrait mesuré TP 0,18-0,28 dB
+      // au bench inf23, rejeté) ; autoPan/autoGain/autoRev/
+      // autoDel neutres partent.
+      this.fader.connect(this.autoFilter).connect(this.muteGain);
+      this.compDelay.connect(this.sendRev);
+      this.compDelay.connect(this.sendDel);
+    }
+  }
+
+  /** Lane d'automation dessinée présente (MixGraph.sync, inf23). */
+  setAutomationActive(active: boolean): void {
+    if (active === this.automationActive) return;
+    this.automationActive = active;
+    this.rewireTail();
   }
 
   /** Six all-pass stages swept by a slow LFO, mixed with the dry signal: moving notches. */
@@ -917,6 +1045,44 @@ export class ChannelStrip {
     setSmooth(this.sendDel.gain, bypass ? 0 : s.delay, c, immediate);
     this.sidechain = bypass ? 0 : s.sidechain;
     this.reverbSend = audible && !bypass ? s.reverb : 0;
+    this.rewireTail();
+    this.wireSends();
+  }
+
+  /**
+   * Envois reverb/delay débranchés hors ligne quand ils ne peuvent
+   * porter aucun signal (inf21) : envoi mixer à 0 (ou fxBypass, ou
+   * piste inaudible — le mute est avant l'envoi) et pas de plugin
+   * reverb/delay qui pilote l'envoi. Avant, chaque rendu de mesure
+   * payait le pré-delay + les gains d'envoi de chaque piste et
+   * alimentait les retours partagés en silence (convolver, boucle
+   * delay) — les solos kick/basse mesuraient une reverb muette.
+   * Hors ligne seulement : état initial nul, sortie strictement
+   * identique ; en live on ne coupe jamais une queue en vol.
+   * La lane d'automation reverb/delay multiplie AVANT le gain
+   * d'envoi : à envoi 0 elle ne peut rien créer.
+   */
+  private wireSends(): void {
+    if (!(this.ctx instanceof OfflineAudioContext)) return;
+    const s = this.lastSettings;
+    const live = !!s && this.lastAudible && !s.fxBypass;
+    const wantRev = this.revPlugin || (live && s.reverb > 0.001);
+    const wantDel = this.delPlugin || (live && s.delay > 0.001);
+    if (wantRev !== this.revWired) {
+      if (wantRev) {
+        this.sendRev.connect(this.revPredelay);
+        this.revPredelay.connect(this.revDest);
+      } else {
+        this.sendRev.disconnect();
+        this.revPredelay.disconnect();
+      }
+      this.revWired = wantRev;
+    }
+    if (wantDel !== this.delWired) {
+      if (wantDel) this.sendDel.connect(this.delDest);
+      else this.sendDel.disconnect();
+      this.delWired = wantDel;
+    }
   }
 
   /**
@@ -936,6 +1102,10 @@ export class ChannelStrip {
     const c = this.ctx;
     const list = (instances ?? []).filter((inst) => !inst.bypass);
     const has = (id: string) => list.some((inst) => inst.pluginId === id);
+    this.revPlugin = has('reverb');
+    this.delPlugin = has('delay');
+    this.exciterPlugin = has('exciter');
+    this.compPlugin = has('compressor') || has('transient');
     const insertNodes = new Map([
       ...this.inserts.sync(list.filter((inst) => inst.position !== 'post')),
       ...this.postInserts.sync(list.filter((inst) => inst.position === 'post')),
@@ -1075,6 +1245,10 @@ export class ChannelStrip {
       if (!has('spatial') && this.side) setSmooth(this.side.gain, (s.fxBypass ? 0 : s.width ?? 0) * 0.7, c, false);
       if (!has('modulation') && this.chorusWet) setSmooth(this.chorusWet.gain, s.fxBypass ? 0 : s.chorus * 0.55, c, false);
     }
+    // inf22 : l'exciter (ou son absence) décide du câblage de la
+    // bande high hors ligne — recâblage seulement si l'état change.
+    if (this.wired) this.rewire(this.wiredDrive, this.wiredComp, this.wiredCrush);
+    this.wireSends();
     this.pluginBindings = bindings;
     this.lastPluginConflicts = conflicts;
   }
@@ -1195,6 +1369,13 @@ export class MasterBus {
   private autoPan: StereoPannerNode;
   private autoGain: GainNode;
   private lastSat = -1;
+  /** copie saturée parallèle câblée (inf21, voir setSatWired) */
+  private satWired = true;
+  /** inf22 : façade glue/EQ câblée (voir rewireFront) */
+  private frontTail: AudioNode;
+  private frontKey = '';
+  private gluePlugin = false;
+  private exciterPlugin = false;
   private lastCeiling = 99;
   private inserts: InsertChain;
   private pluginBindings: PluginBinding[] = [];
@@ -1213,6 +1394,13 @@ export class MasterBus {
   private dynEq: { bp: BiquadFilterNode; comp: DynamicsCompressorNode; inv: GainNode } | null = null;
   lastPluginConflicts: string[] = [];
   private lofi = 0;
+  /** entrées du crossover mono<120 Hz (recâblage milieu inf23) */
+  private crossHp: BiquadFilterNode | null = null;
+  private crossLp: BiquadFilterNode | null = null;
+  /** lane d'automation master dessinée (MixGraph.sync, inf23) */
+  private automationActive = true;
+  private midKey = '';
+  private tailKey = 'auto';
 
   constructor(private ctx: BaseAudioContext, destination: AudioNode) {
     const c = ctx;
@@ -1322,14 +1510,17 @@ export class MasterBus {
 
     this.input.connect(this.glue).connect(this.glueMakeup).connect(this.low).connect(this.lowMid).connect(this.presence).connect(this.high);
     // sec compensé + saturation parallèle (pilotés par apply/applyPlugins)
+    this.frontTail = this.high;
     this.high.connect(this.satDry).connect(this.sweep);
     this.high.connect(this.satIn).connect(this.sat).connect(this.satTone).connect(this.satBlend).connect(this.sweep);
     this.sweep.connect(this.lofiLp);
     // mono sous 120 Hz (crossover Linkwitz-Riley 2×12 dB/oct) : la largeur
     // ne s'applique qu'au-dessus, le grave reste centré et mono-compatible
     const hp1 = c.createBiquadFilter(); hp1.type = 'highpass'; hp1.frequency.value = 120; hp1.Q.value = 0.707;
+    this.crossHp = hp1;
     const hp2 = c.createBiquadFilter(); hp2.type = 'highpass'; hp2.frequency.value = 120; hp2.Q.value = 0.707;
     const lp1 = c.createBiquadFilter(); lp1.type = 'lowpass'; lp1.frequency.value = 120; lp1.Q.value = 0.707;
+    this.crossLp = lp1;
     const lp2 = c.createBiquadFilter(); lp2.type = 'lowpass'; lp2.frequency.value = 120; lp2.Q.value = 0.707;
     this.lofiLp.connect(hp1).connect(hp2).connect(split);
     const splitLow = c.createChannelSplitter(2);
@@ -1397,6 +1588,7 @@ export class MasterBus {
       // copie parallèle douce + sec compensé (glue mesurée v4)
       this.satBlend.gain.value = tapeBlend(m.saturation);
       setSmooth(this.satDry.gain, tapeDryGain(m.saturation), c, immediate);
+      this.setSatWired(m.saturation > 0.001);
       this.lastSat = m.saturation;
     }
     setSmooth(this.lofiLp.frequency, m.lofi > 0.001 ? 16000 - m.lofi * 11500 : 20000, c, immediate);
@@ -1416,6 +1608,13 @@ export class MasterBus {
       assignCurve(this.preClip, pcKey, pc.enabled
         ? clipCurve(dbToGain(pc.asymptoteDb), dbToGain(pc.kneeDb) / dbToGain(pc.asymptoteDb))
         : identityCurve());
+      // inf21 : hors glue forte le pré-clip est une identité — il
+      // payait quand même l'oversampling 2x (filtres d'interpolation
+      // sur chaque échantillon de chaque rendu de mesure, glue
+      // trap 0,35 comprise). Identité sans oversampling = identité
+      // mathématique exacte jusqu'à |x|=2 (entrée halée), là où le
+      // 2x colorait l'extrême HF ; écart mesuré au bench inf21.
+      this.preClip.oversample = pc.enabled ? '2x' : 'none';
       this.lastPreClip = pcKey;
     }
     if (ceiling !== this.lastCeiling) {
@@ -1423,8 +1622,77 @@ export class MasterBus {
       assignCurve(this.clip2, `clip|${ceiling.toFixed(3)}`, clipCurve(dbToGain(ceiling)));
       this.lastCeiling = ceiling;
     }
-    setSmooth(this.output.gain, dbToGain(m.volume), c, immediate);
+    // v23 : trim de livraison post-limiteur (voir MasterSettings.
+    // trimDb) additionné au volume d'écoute, borné ±3 dB moteur —
+    // le mastering le borne à ±1,5, le volume de Lorenzo reste le sien.
+    const trimDb = Math.max(-3, Math.min(3, m.trimDb ?? 0));
+    setSmooth(this.output.gain, dbToGain(m.volume + trimDb), c, immediate);
     this.lofi = m.lofi;
+    this.rewireFront();
+    this.rewireMid();
+  }
+
+  /**
+   * Recâblage du milieu master (inf23) : insertion du wow lofi
+   * entre sweep et lofiLp, tête du blend saturation. Sweep et
+   * lofiLp LP 20 kHz restent toujours câblés : leur retrait
+   * déplaçait le true-peak de ±0,16 à 0,26 dB au bench inf23
+   * (résonances HF en cascade pré-limiteur) — rejeté.
+   */
+  private rewireMid(): void {
+    if (!this.crossHp || !this.crossLp) return;
+    const key = `${this.wowWired}|${this.satWired}`;
+    if (key === this.midKey) return;
+    this.midKey = key;
+    this.satDry.disconnect();
+    this.satBlend.disconnect();
+    this.sweep.disconnect();
+    this.wowDelay?.disconnect();
+    this.lofiLp.disconnect();
+    if (this.wowWired && this.wowDelay) {
+      this.sweep.connect(this.wowDelay).connect(this.lofiLp);
+    } else {
+      this.sweep.connect(this.lofiLp);
+    }
+    this.lofiLp.connect(this.crossHp);
+    this.lofiLp.connect(this.crossLp);
+    this.satDry.connect(this.sweep);
+    if (this.satWired) this.satBlend.connect(this.sweep);
+  }
+
+  /**
+   * Queue master neutre débranchée hors ligne (inf23) : gate
+   * (pause live, gain 1 en rendu) + autoPan (identité sur le
+   * signal stéréo du crossover) / autoGain sans lane
+   * d'automation master dessinée — le scheduler ne les écrit
+   * que si une lane existe. L'autoFilter LP 20 kHz RESTE câblé :
+   * sa résonance HF post-limiteur participe au true-peak livré
+   * (retrait mesuré TP ±0,16/0,26 dB au bench, rejeté).
+   * Live : chaîne complète.
+   */
+  private rewireTail(): void {
+    const auto = !(this.ctx instanceof OfflineAudioContext) || this.automationActive;
+    const key = auto ? 'auto' : '-';
+    if (key === this.tailKey) return;
+    this.tailKey = key;
+    this.limiter.disconnect();
+    this.gate.disconnect();
+    this.autoFilter.disconnect();
+    this.autoPan.disconnect();
+    this.autoGain.disconnect();
+    if (auto) {
+      this.limiter.connect(this.gate).connect(this.autoFilter)
+        .connect(this.autoPan).connect(this.autoGain).connect(this.clipIn);
+    } else {
+      this.limiter.connect(this.autoFilter).connect(this.clipIn);
+    }
+  }
+
+  /** Lane d'automation master dessinée présente (MixGraph.sync, inf23). */
+  setAutomationActive(active: boolean): void {
+    if (active === this.automationActive) return;
+    this.automationActive = active;
+    this.rewireTail();
   }
 
   /**
@@ -1452,11 +1720,9 @@ export class MasterBus {
   private applyWow(lofi: number, immediate: boolean): void {
     const depth = wowFlutterDepth(lofi);
     if (!depth.enabled) {
-      if (this.wowWired && this.wowDelay) {
-        this.sweep.disconnect();
-        this.wowDelay.disconnect();
-        this.sweep.connect(this.lofiLp);
+      if (this.wowWired) {
         this.wowWired = false;
+        this.rewireMid();
       }
       return;
     }
@@ -1479,9 +1745,8 @@ export class MasterBus {
       flutterLfo.start();
     }
     if (!this.wowWired) {
-      this.sweep.disconnect();
-      this.sweep.connect(this.wowDelay).connect(this.lofiLp);
       this.wowWired = true;
+      this.rewireMid();
     }
     if (this.wowDepthGain) setSmooth(this.wowDepthGain.gain, depth.wowMs / 1000, c, immediate);
     if (this.flutterDepthGain) setSmooth(this.flutterDepthGain.gain, depth.flutterMs / 1000, c, immediate);
@@ -1521,6 +1786,70 @@ export class MasterBus {
   }
 
   /**
+   * Copie saturée parallèle débranchée quand son blend est 0
+   * (inf21) : saturation master à 0 (rendus neutres solos/bus du
+   * mix mesuré, genres sans saturation) payait shaper + passe-bas
+   * 6,5 kHz multipliés par 0 à chaque échantillon. Blend 0 =
+   * contribution exactement nulle, sortie identique ; le plugin
+   * saturation rebranche (blend 0,45).
+   */
+  private setSatWired(on: boolean): void {
+    if (on === this.satWired) return;
+    this.satWired = on;
+    if (on) {
+      // inf22 : la copie saturée est alimentée par la queue de la
+      // façade (EQ/glue éventuellement débranchés) — connexion
+      // dupliquée ignorée par la spec si déjà en place.
+      this.frontTail.connect(this.satIn);
+      this.satIn.connect(this.sat);
+    } else {
+      this.satIn.disconnect();
+    }
+    // inf23 : la sortie du blend rejoint la tête du milieu
+    // (sweep/wow/lofiLp/crossover selon recâblage), pas le sweep
+    // en dur.
+    this.rewireMid();
+  }
+
+  /**
+   * inf22 : façade master débranchée hors ligne quand elle est
+   * identité — glue à 0 (ratio 1, seuil 0, makeup 0 dB : rendus
+   * neutres solos/bus du mix mesuré) et bandes EQ à 0 dB
+   * (coefficients b = a). Un plugin mastering/compresseur pilote
+   * la glue, un exciter la bande high : ils forcent le câblage.
+   * En live la chaîne reste complète. Équivalence mesurée au bench
+   * inf22 (LUFS/TP/boue, hash solo).
+   */
+  private rewireFront(): void {
+    if (!(this.ctx instanceof OfflineAudioContext)) return;
+    const m = this.lastMaster;
+    if (!m) return;
+    const glue = m.glue > 0.001 || this.gluePlugin;
+    const low = m.eqLow !== 0;
+    const lowMid = (m.eqLowMid ?? 0) !== 0;
+    const presence = (m.eqPresence ?? 0) !== 0;
+    const high = m.eqHigh !== 0 || this.exciterPlugin;
+    const key = `${glue}|${low}|${lowMid}|${presence}|${high}`;
+    if (key === this.frontKey) return;
+    this.frontKey = key;
+    for (const n of [this.input, this.glue, this.glueMakeup, this.low, this.lowMid, this.presence, this.high]) {
+      n.disconnect();
+    }
+    const chain: AudioNode[] = [this.input];
+    if (glue) chain.push(this.glue, this.glueMakeup);
+    if (low) chain.push(this.low);
+    if (lowMid) chain.push(this.lowMid);
+    if (presence) chain.push(this.presence);
+    if (high) chain.push(this.high);
+    for (let i = 0; i < chain.length - 1; i++) chain[i].connect(chain[i + 1]);
+    this.frontTail = chain[chain.length - 1];
+    this.frontTail.connect(this.satDry);
+    if (this.satWired) this.frontTail.connect(this.satIn);
+    // le dynamic-EQ parallèle est alimenté par l'entrée master
+    if (this.dynEq) this.input.connect(this.dynEq.bp);
+  }
+
+  /**
    * Chaîne mastering interne sur le bus master : mastering (glue/largeur/
    * ceiling), saturation, compresseur, dynamic-EQ, exciter en nœuds natifs ;
    * gate/de-esser/restauration/pitch-formant en insert AudioWorklet avant
@@ -1535,6 +1864,8 @@ export class MasterBus {
     const c = this.ctx;
     const list = (instances ?? []).filter((inst) => !inst.bypass);
     const has = (id: string) => list.some((inst) => inst.pluginId === id);
+    this.gluePlugin = has('mastering') || has('compressor');
+    this.exciterPlugin = has('exciter');
     const insertNodes = this.inserts.sync(list);
     const { bindings, conflicts, bind, applyInsert, value } =
       createPluginBinder(c, step, opts.skipAutomated);
@@ -1573,6 +1904,7 @@ export class MasterBus {
           this.sat.oversample = '4x';
           this.lastSat = -1;
           this.satBlend.gain.value = 0.45;
+          this.setSatWired(true);
           // plugin : drive/mix pilotent déjà le niveau, sec non compensé
           setSmooth(this.satDry.gain, 1, c, false);
           const satMix = clamp(v('mix', 0.3), 0, 1);
@@ -1659,6 +1991,7 @@ export class MasterBus {
         this.satIn.gain.value = m.saturation > 0.001 ? 0.5 : 1;
         this.satBlend.gain.value = tapeBlend(m.saturation);
         setSmooth(this.satDry.gain, tapeDryGain(m.saturation), c, false);
+        this.setSatWired(m.saturation > 0.001);
         this.lastSat = m.saturation;
       }
       if (!has('mastering')) setSmooth(this.pre.gain, dbToGain(m.drive), c, false);
@@ -1668,6 +2001,7 @@ export class MasterBus {
         setSmooth(this.glueMakeup.gain, dbToGain(m.glue * 6.5), c, false);
       }
     }
+    this.rewireFront();
     this.pluginBindings = bindings;
     this.lastPluginConflicts = conflicts;
   }
@@ -1689,7 +2023,7 @@ export class MasterBus {
     if (this.lofi <= 0.001 || this.vinylSource) return;
     const noise = vinylNoise(this.ctx.sampleRate, Math.min(1, 0.4 + this.lofi));
     const src = this.ctx.createBufferSource();
-    src.buffer = toAudioBuffer(this.ctx, noise);
+    src.buffer = sharedAudioBuffer(this.ctx, noise);
     src.loop = true;
     src.connect(this.vinylGain);
     src.start(at);
@@ -1789,9 +2123,14 @@ export class FxBuses {
   private delayReturn: GainNode;
   private ducking = 0;
   private irKey = '';
+  /** destination master + câblage des retours (inf21, voir apply) */
+  private masterDest: AudioNode;
+  private revWired = true;
+  private delWired = true;
 
   constructor(private ctx: BaseAudioContext, master: AudioNode) {
     const c = ctx;
+    this.masterDest = master;
     this.reverbIn = c.createGain();
     this.convolver = c.createConvolver();
     const revHp = c.createBiquadFilter();
@@ -1832,13 +2171,32 @@ export class FxBuses {
     this.delayB.connect(this.fbB).connect(this.toneB).connect(this.delayA);
   }
 
-  /** reverbUsed: some heard track sends to the reverb (else it stays off). */
-  apply(fxIn: FxReturns, bpm: number, immediate: boolean, reverbUsed: boolean, overrides?: FxPluginOverrides): void {
+  /**
+   * reverbUsed/delayUsed: some heard track sends to the return.
+   * Hors ligne, un retour sans aucun envoi est débranché du master
+   * (inf21) : convolver et boucle delay en feedback ne traitent
+   * plus du silence pendant les solos/bus qui ne les alimentent
+   * pas. État initial nul hors ligne = sortie identique ; en live
+   * on ne coupe jamais une queue en vol.
+   */
+  apply(fxIn: FxReturns, bpm: number, immediate: boolean, reverbUsed: boolean, overrides?: FxPluginOverrides, delayUsed = true): void {
+    if (this.ctx instanceof OfflineAudioContext) {
+      if (reverbUsed !== this.revWired) {
+        if (reverbUsed) this.reverbOut.connect(this.masterDest);
+        else this.reverbOut.disconnect();
+        this.revWired = reverbUsed;
+      }
+      if (delayUsed !== this.delWired) {
+        if (delayUsed) this.delayOut.connect(this.masterDest);
+        else this.delayOut.disconnect();
+        this.delWired = delayUsed;
+      }
+    }
     const fx: FxReturns = overrides ? { ...fxIn, ...overrides.fx } : fxIn;
     const key = `${fx.reverbSize.toFixed(2)}|${fx.reverbTone.toFixed(2)}`;
     if (reverbUsed && key !== this.irKey) {
       const ir = impulse(this.ctx.sampleRate, Math.max(0.3, Math.min(8, fx.reverbSize)), fx.reverbTone);
-      this.convolver.buffer = toAudioBuffer(this.ctx, ir);
+      this.convolver.buffer = sharedAudioBuffer(this.ctx, ir);
       this.irKey = key;
     }
     const time = Math.min(3.9, stepSeconds(bpm) * Math.max(0.5, fx.delaySteps));
@@ -1980,8 +2338,9 @@ export class MixGraph {
    * -> master, envoi vers soi-même/absent ignoré. Jamais de silence
    * par routage invalide.
    */
-  private syncRouting(project: Project): void {
+  private syncRouting(project: Project, onlyAudible = false, heard?: Set<string>): void {
     const buses = new Map((project.buses ?? []).map((b) => [b.id, b]));
+    const offline = this.ctx instanceof OfflineAudioContext;
     const destFor = (item: Track | MixBus): AudioNode => {
       const out = item.routing?.outputId;
       if (!out || out === 'master') return this.master.input;
@@ -1989,8 +2348,12 @@ export class MixGraph {
       if (!bus || wouldCycle(project, item.id, out)) return this.master.input;
       return this.busStrip(bus).input;
     };
+    // inf22 : hors ligne, un envoi bus à niveau 0 ne crée ni gain ni
+    // strip de bus (contribution exactement nulle) ; en live le
+    // câblage reste prêt pour un niveau relevé en cours de lecture.
     const sendsFor = (item: Track | MixBus) => (item.routing?.sends ?? [])
-      .filter((send) => buses.has(send.busId) && send.busId !== item.id)
+      .filter((send) => buses.has(send.busId) && send.busId !== item.id
+        && (!offline || send.level > 0.001))
       .map((send) => ({ ...send, dest: this.busStrip(buses.get(send.busId)!).input }));
     for (const track of project.tracks) {
       const strip = this.strips.get(track.id);
@@ -2000,6 +2363,9 @@ export class MixGraph {
       strip.setSends(sendsFor(track));
     }
     for (const bus of project.buses ?? []) {
+      // inf22 : bus non alimenté dans la fenêtre rendue — pas de
+      // strip (voir renderAudibleSet) ; en live tous les bus vivent.
+      if (onlyAudible && heard && !heard.has(bus.id)) continue;
       const strip = this.busStrip(bus);
       strip.routing = bus.routing;
       strip.setOutput(destFor(bus));
@@ -2057,16 +2423,23 @@ export class MixGraph {
       trackLatency.set(t.id, latency);
       if (latency > maxLatency) maxLatency = latency;
     }
+    // inf23 : lanes dessinées -> queues auto câblées, sinon
+    // débranchées hors ligne (voir ChannelStrip.rewireTail /
+    // MasterBus.rewireTail).
+    const automated = automatedTracks(project);
+    this.master.setAutomationActive(
+      (project.masterAutomation ?? []).some((l) => l.points.length > 0));
     for (const t of project.tracks) {
       if (opts.onlyAudible && !heard.has(t.id)) continue;
       const strip = this.strip(t);
+      strip.setAutomationActive(automated.has(t.id));
       strip.setDepthPredelay(t.role);
       strip.setLatencyCompensation(maxLatency - (trackLatency.get(t.id) ?? 0));
       if (plan.applyTracks.has(t.id)) { strip.apply(t.mixer, heard.has(t.id), opts.immediate); strip.applyPlugins(t.plugins); }
     }
     if (plan.applyMaster) {
       const master = opts.neutralMaster
-        ? { ...project.master, glue: 0, drive: 0, saturation: 0, lofi: 0, eqLow: 0, eqHigh: 0, width: 1 }
+        ? { ...project.master, glue: 0, drive: 0, trimDb: 0, saturation: 0, lofi: 0, eqLow: 0, eqHigh: 0, width: 1 }
         : project.master;
       this.master.apply(master, opts.immediate);
       if (!opts.neutralMaster) this.master.applyPlugins(project.masterPlugins);
@@ -2074,16 +2447,20 @@ export class MixGraph {
     // bus groupes/aux : même strip que les pistes (mixer, plugins, envois)
     const anyBusSolo = (project.buses ?? []).some((b) => b.mixer.solo);
     for (const bus of project.buses ?? []) {
+      // inf22 : hors ligne, seuls les bus alimentés dans la fenêtre
+      // (présents dans `heard`) reçoivent un strip.
+      if (opts.onlyAudible && !heard.has(bus.id)) continue;
       const strip = this.busStrip(bus);
+      strip.setAutomationActive(automated.has(bus.id));
       const audible = !bus.mixer.mute && (!anyBusSolo || bus.mixer.solo);
       strip.apply(bus.mixer, audible, opts.immediate);
       strip.applyPlugins(bus.plugins);
     }
-    this.syncRouting(project);
+    this.syncRouting(project, opts.onlyAudible, heard);
     const fxOverrides = resolveFxPluginOverrides(project);
     this.fxPluginReasons = fxOverrides.reasons;
     if (plan.applyFx || fxOverrides.reasons.length) {
-      this.fx.apply(project.fx, project.bpm, !!opts.immediate, plan.reverbUsed, fxOverrides);
+      this.fx.apply(project.fx, project.bpm, !!opts.immediate, plan.reverbUsed, fxOverrides, plan.delayUsed);
     }
     this.lastSync = plan.snapshot;
   }
