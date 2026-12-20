@@ -96,7 +96,10 @@ describe('libellés FR d’usage, technique en sous-titre', () => {
 describe('anti-débordement lecteur et layout Agents', () => {
   it('lecteur fluide : aucun min-width rigide qui coupe Play/exports', () => {
     expect(player).toContain('min-width:0');
-    expect(player).not.toMatch(/\.pb-seg\{[^}]*min-width:(?!0)/);
+    // inf17 a11y : plancher cible 24px + flex-wrap de la rangée (pas le
+    // min rigide 44px qui coupait le lecteur) — jamais au-delà de 24.
+    expect(player).toMatch(/\.pb-seg\{[^}]*min-width:24px/);
+    expect(player).not.toMatch(/\.pb-seg\{[^}]*min-width:(2[5-9]|[3-9]\d|\d{3,})/);
     expect(player).not.toMatch(/\.pb-cover\{[^}]*width:150px;min-height/);
     expect(player).toContain('flex-wrap:wrap');
   });

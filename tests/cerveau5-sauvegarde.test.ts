@@ -358,7 +358,9 @@ describe('cerveau5 sauvegarde totale du cerveau (verdicts simulés étiquetés)'
 
   it('câblage session : anticipation seulement sur verdict nouveau, compaction dite', () => {
     const session = readFileSync(new URL('../src/state/session.ts', import.meta.url), 'utf8');
-    expect(session).toContain('if (next !== before) scheduleAnticipation');
+    // Inf17 : le rafraîchissement traits/date du même avis ne relance
+    // pas l'anticipation — garde sur le changement de polarité.
+    expect(session).toContain('if (verdictChanged) scheduleAnticipation');
     expect(session).toContain('épisode(s) non jugé(s) oublié(s) pour sauvegarder');
     expect(session).toContain('plus anciens verdicts du journal de goût ont été oubliés');
     const sync = readFileSync(new URL('../src/crewos/apps/SyncBridge.tsx', import.meta.url), 'utf8');

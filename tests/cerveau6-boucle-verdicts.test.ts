@@ -127,8 +127,11 @@ describe('cerveau6 correction en phrase (mutants plantés)', () => {
     expect(parseMemoryCommands('je préfère le calme mais refais la batterie')).toEqual([
       { op: 'prefer', label: 'calme', polarity: 1 },
     ]);
+    // Inf17 : l'étiquette composée est dédoublée en deux préférences
+    // matchables, au lieu d'une étiquette unique qui ne matchait rien.
     expect(parseMemoryCommands('je préfère le calme et le sombre')).toEqual([
-      { op: 'prefer', label: 'calme et le sombre', polarity: 1 },
+      { op: 'prefer', label: 'calme', polarity: 1 },
+      { op: 'prefer', label: 'sombre', polarity: 1 },
     ]);
   });
 

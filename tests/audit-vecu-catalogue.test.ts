@@ -53,7 +53,9 @@ describe('catalogue hors accueil Écouter', () => {
   });
 
   it('découvrable par la navigation Créer et la recherche', () => {
-    const entry = ALL_SURFACES.find((e) => e.label === 'Styles et templates (avancé)');
+    // Libellé déjargonné en inf19 (« templates » -> « modèles »),
+    // même surface et même ancre.
+    const entry = ALL_SURFACES.find((e) => e.label === 'Styles et modèles (avancé)');
     expect(entry).toBeTruthy();
     expect(entry?.surface).toMatchObject({ kind: 'beatcrew', view: 'agents', anchor: 'panneau-catalogue' });
   });
