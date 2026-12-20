@@ -1,19 +1,23 @@
 .unified-shell{height:100vh;height:100dvh;overflow:hidden;position:relative;display:flex;flex-direction:column;background:#0b0d12;color:#eef1f6;font-family:system-ui,-apple-system,"Segoe UI",sans-serif}
 .unified-skip{position:absolute;left:-9999px}.unified-skip:focus{left:1rem;top:1rem;z-index:99;background:#fff;color:#000;padding:.5rem;min-height:40px;display:inline-flex;align-items:center}
 .unified-sr{position:absolute;width:1px;height:1px;overflow:hidden;clip:rect(0 0 0 0)}
-.unified-top{flex:none;display:flex;align-items:center;padding:calc(.6rem + env(safe-area-inset-top)) max(1rem,env(safe-area-inset-right)) .6rem max(1rem,env(safe-area-inset-left));border-bottom:1px solid #232838}
-.unified-search{position:relative;flex:1;max-width:560px}
+.unified-top{flex:none;display:flex;align-items:center;flex-wrap:wrap;gap:.5rem;padding:calc(.6rem + env(safe-area-inset-top)) max(1rem,env(safe-area-inset-right)) .6rem max(1rem,env(safe-area-inset-left));border-bottom:1px solid #232838}
+.unified-search{position:relative;flex:1 1 220px;min-width:min(220px,100%);max-width:560px}
 .unified-search input{width:100%;min-height:44px;padding:.55rem .8rem;border-radius:10px;border:1px solid #2b3247;background:#12151f;color:inherit}
 .unified-hits{position:absolute;z-index:50;left:0;right:0;top:calc(100% + 4px);margin:0;padding:.4rem;list-style:none;background:#151926;border:1px solid #2b3247;border-radius:12px;max-height:50vh;overflow:auto}
-.unified-hits button{width:100%;min-height:44px;text-align:left;background:none;border:0;color:inherit;padding:.5rem;border-radius:8px;cursor:pointer;display:flex;justify-content:space-between;gap:1rem;min-width:0;overflow-wrap:anywhere}
-.unified-hits button:hover,.unified-hits button:focus-visible{background:#1e2436}
+.unified-hits li[role="option"]{width:100%;min-height:44px;box-sizing:border-box;text-align:left;background:none;border:0;color:inherit;padding:.5rem;border-radius:8px;cursor:pointer;display:flex;justify-content:space-between;gap:1rem;min-width:0;overflow-wrap:anywhere}
+.unified-hits li[role="option"]:hover{background:#1e2436}
 .unified-hits small{color:#9aa4b5;min-width:0;overflow-wrap:anywhere;text-align:right}
 .unified-offline{color:#8ee6b0;font-size:.85rem;border:1px solid #245c38;padding:.25rem .6rem;border-radius:999px}
 .unified-nav{flex:none;display:flex;gap:.35rem;padding:.5rem 1rem;overflow-x:auto;border-bottom:1px solid #232838}
 .unified-nav button{white-space:nowrap;background:#12151f;color:#cfd6e4;border:1px solid #2b3247;border-radius:999px;padding:.5rem .85rem;cursor:pointer;min-height:44px}
 .unified-nav button.on{background:#5b4bdb;border-color:#5b4bdb;color:#fff}
 .unified-nav button:focus-visible,.unified-search input:focus-visible{outline:2px solid #8ee6b0;outline-offset:2px}
-.unified-main{flex:1;min-height:0;overflow-y:auto;overflow-x:hidden;-webkit-overflow-scrolling:touch;touch-action:pan-y;overscroll-behavior:contain}
+.unified-main{flex:1;min-height:0;overflow-y:auto;overflow-x:hidden;-webkit-overflow-scrolling:touch;touch-action:pan-y;overscroll-behavior:contain;
+  /* inf22 a11y : une cible focalisée/ancrée ne doit pas atterrir sous
+     la barre CTA sticky de Créer (target-size axe desktop, résumé
+     d'accordéon recouvert à <24px visibles). */
+  scroll-padding-top:12px;scroll-padding-bottom:110px}
 @media (max-width:720px){.unified-top{padding:.5rem .7rem}}
 .unified-help-btn{min-height:44px;border-radius:999px;border:1px solid #2b3247;background:#12151f;color:#eef1f6;padding:.5rem .9rem;cursor:pointer}
 .unified-help-btn:focus-visible,.unified-help button:focus-visible,.unified-onboarding button:focus-visible,.unified-state button:focus-visible{outline:3px solid #8ee6b0;outline-offset:2px}
@@ -50,7 +54,7 @@
 .unified-capture-hint{flex-basis:100%;margin:0;color:#9aa4b5;font-size:.85rem}
 .unified-capture-error{flex-basis:100%;margin:0;color:#ff9d9d}
 .unified-notice{flex:none;margin:.7rem 1rem 0;padding:.6rem 1rem;border:1px solid #245c38;border-radius:12px;background:#0f1a13;color:#c9f2d8}
-.unified-hits button.active{background:#1e2436}
+.unified-hits li[role="option"].active{background:#1e2436}
 .unified-nav button:disabled{opacity:.45;cursor:wait}
 @media (max-width:720px){.unified-capture,.unified-notice{margin-inline:.6rem}}
 
@@ -126,7 +130,7 @@
      terrain 2026-12-16 : il se superposait à l'écran Mix ouvert).
      L'écran précédent reste monté mais masqué, état et scroll intacts. */
   /* Transport mini sticky (chrome flex, au-dessus de la bottom nav) */
-  .unified-transport-mini{flex:none;display:flex;align-items:center;gap:.5rem;
+  .unified-transport-mini{flex:none;display:flex;align-items:center;flex-wrap:wrap;gap:.5rem;
     padding:.4rem max(.6rem,env(safe-area-inset-right)) .4rem max(.6rem,env(safe-area-inset-left));
     background:#0e1119;border-top:1px solid #232838}
   .unified-transport-title{flex:1;min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;font-weight:600}
@@ -142,7 +146,7 @@
     /* « Bibliothèque » sur une ligne dès 320px : taille fluide, jamais coupé */
     font-size:clamp(.62rem,3.3vw,.78rem);white-space:nowrap;overflow:hidden;
     cursor:pointer;padding:.35rem .1rem;border-radius:12px}
-  .unified-bottom-nav button span{font-size:1.25rem;line-height:1}
+  .unified-bottom-nav button svg{flex:none}
   .unified-bottom-nav button.on{color:#fff;background:#5b4bdb}
   .unified-bottom-nav button:disabled{opacity:.45;cursor:wait}
 }
@@ -170,11 +174,19 @@
 .daw-save{margin:0;color:#8ee6b0;font-size:.88rem}
 .daw-project-actions{display:flex;gap:.5rem;flex-wrap:wrap;margin-top:.9rem}
 .daw-project-actions button{min-height:44px;padding:.55rem 1rem;border-radius:12px;border:1px solid #2b3247;background:#0e1119}
+/* Audit inf18 desktop : « + Idée express » deux fois sur l'accueil
+   (en-tête PC + actions du lecteur). L'en-tête fait foi ≥821px ;
+   le bouton du lecteur reste le geste mobile (menu ⋯ sinon). */
+@media (min-width:821px){.daw-project-actions .daw-action-capture{display:none}}
 .daw-cta{background:#5b4bdb!important;border:1px solid #5b4bdb!important;color:#fff!important;font-weight:700;
   min-height:48px;padding:.6rem 1.2rem;border-radius:12px}
 .daw-cta:hover{background:#4a3bc4!important}
-.daw-panel-head{display:flex;align-items:center;justify-content:space-between;gap:.6rem;margin-bottom:.7rem}
+.daw-panel-head{display:flex;align-items:center;justify-content:space-between;gap:.6rem;margin-bottom:.7rem;flex-wrap:wrap}
 .daw-link{min-height:40px;padding:.4rem .7rem;border-radius:10px;border:1px solid #2b3247;background:#0e1119}
+/* inf22 a11y zoom texte 200 % à 320px : les boutons d'accueil
+   imposaient leur largeur min-content (418px mesurés, débordement
+   154px). Ils passent à la ligne dans leur conteneur, comme .btn. */
+.daw-project-actions button,.daw-link{max-width:100%;white-space:normal;overflow-wrap:anywhere}
 .daw-empty{margin:0;color:#c7cedd;line-height:1.5}
 .daw-styles{list-style:none;margin:.7rem 0 0;padding:0;display:flex;flex-wrap:wrap;gap:.5rem}
 .daw-styles li{flex:1 1 200px}
@@ -203,11 +215,16 @@
 
 .unified-play{flex:none;width:48px;height:48px;border-radius:50%;border:0;background:#5b4bdb;color:#fff;font-size:1.05rem;cursor:pointer;display:flex;align-items:center;justify-content:center}
 .unified-play.on{background:#2dd4bf;color:#04261d}
+.unified-play:disabled{opacity:.45;cursor:default}
+/* État vide du transport (inf17) : visible à toutes les largeurs,
+   contrairement à .unified-transport-key masquée en desktop moyen —
+   c'est ce masquage qui laissait « Aucun morceau · 140 BPM » seul. */
+.unified-transport-empty{flex:none;color:#9aa4b5;font-size:.82rem;white-space:nowrap}
 .unified-transport-seg{flex:none;display:flex;border:1px solid #2b3247;border-radius:999px;overflow:hidden}
 .unified-transport-seg button.on{background:#5b4bdb;color:#fff}
 /* PC : transport omniprésent riche en bas de coquille */
 @media (min-width:821px){
-  .unified-transport-mini{flex:none;display:flex;align-items:center;gap:.7rem;
+  .unified-transport-mini{flex:none;display:flex;align-items:center;flex-wrap:wrap;gap:.7rem;
     padding:.45rem max(1rem,env(safe-area-inset-right)) calc(.45rem + env(safe-area-inset-bottom)) max(1rem,env(safe-area-inset-left));
     background:#0e1119;border-top:1px solid #232838}
   .unified-transport-title{flex:0 1 320px;min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;font-weight:650}
@@ -282,7 +299,7 @@
   .unified-nav .unified-rail-group>button:hover{background:#151926;color:#eef1f6}
   .unified-nav .unified-rail-group>button.on{background:#241e44;border-color:#3a3170;color:#fff;
     box-shadow:inset 3px 0 0 #2dd4bf}
-  .unified-rail-icon{font-size:1.15rem;line-height:1}
+  .unified-rail-icon{display:inline-flex;line-height:1}
   .unified-rail-text{display:flex;flex-direction:column;min-width:0}
   .unified-rail-label{font-size:.72rem;font-weight:650;line-height:1.15}
   .unified-rail-text small{display:none;color:#aeb8cc;font-size:.74rem;line-height:1.25}
@@ -303,7 +320,7 @@
   .unified-nav{padding:.8rem .65rem calc(.8rem + env(safe-area-inset-bottom))}
   .unified-nav .unified-rail-group>button{flex-direction:row;align-items:center;gap:.65rem;
     min-height:48px;padding:.45rem .65rem;text-align:left}
-  .unified-rail-icon{flex:none;width:22px;text-align:center;font-size:1.05rem}
+  .unified-rail-icon{flex:none;width:22px;justify-content:center}
   .unified-rail-label{font-size:.93rem}
   .unified-rail-text small{display:block}
   .unified-subnav-rail{display:flex;flex-direction:column;gap:2px;overflow:visible;
@@ -314,7 +331,9 @@
   .unified-subnav-rail button:hover{background:#151926;color:#eef1f6}
   .unified-subnav-rail button.on{background:#1a1f2d;border-color:#3a3170;color:#fff;
     box-shadow:inset 3px 0 0 #5b4bdb}
-  .unified-sub-label{font-size:.88rem;font-weight:620;line-height:1.2}
+  .unified-sub-label{font-size:.88rem;font-weight:620;line-height:1.2;max-width:100%;overflow-wrap:anywhere}
+  .unified-subnav-rail small{max-width:100%;overflow-wrap:anywhere}
+  .unified-rail-text{min-width:0;overflow-wrap:anywhere}
   .unified-subnav-rail small{color:#aeb8cc;font-size:.73rem;line-height:1.25}
 }
 @media (min-width:821px) and (max-width:1499px){.unified-transport-key{display:none}}
@@ -363,7 +382,7 @@ button.crew-mini:hover{border-color:#5b4bdb}
 .plugins-detail h2{margin:0;font-size:1.3rem}
 .plugins-detail p{margin:0;color:#c7cedd;line-height:1.5}
 @media (max-width:820px){.plugins-page{padding:12px}.plugins-detail{padding:14px}}
-.unified-loading p{margin:0}
+.unified-loading p,.unified-loading h1{margin:0;font-size:1rem}
 .unified-state-actions{display:flex;gap:.5rem;flex-wrap:wrap;margin-top:.8rem}
 .unified-state button.ghost{background:#12151f;border-color:#2b3247}
 .unified-notice{display:flex;align-items:center;gap:.8rem}
@@ -411,6 +430,10 @@ button.crew-mini:hover{border-color:#5b4bdb}
 [id^=panneau-],#ab-aveugle,#ab-serie{scroll-margin-top:12px}[id^=panneau-]:focus,#ab-aveugle:focus,#ab-serie:focus{outline:3px solid #8ee6b0;outline-offset:3px}
 
 .dl-banner{display:flex;flex-wrap:wrap;gap:8px;align-items:center;padding:10px 12px;border-radius:14px;background:#171a21;border:1px solid #2c313c;font-size:13px}.dl-banner button{min-width:40px;min-height:40px}.dl-progress{flex:1 1 100%;height:8px;border-radius:99px;background:#232838;overflow:hidden}.dl-progress>span{display:block;height:100%;background:#2dd4bf}
+/* Installation en cours (inf19) : barre indéterminée, pas un 100 % figé.
+   Animation coupée par le bloc prefers-reduced-motion ci-dessus. */
+.dl-progress>span.dl-progress-indeterminate{width:40%;border-radius:99px;animation:dl-indeterminate 1.4s ease-in-out infinite}
+@keyframes dl-indeterminate{0%{transform:translateX(-100%)}100%{transform:translateX(250%)}}
 
 /* ===== Refonte A (2026-12-17) : 5 onglets, listes groupées, zéro chip =====
    Lot fiab2 : déclarations mortes retirées plus haut (bouton/summary
@@ -448,8 +471,11 @@ button.crew-mini:hover{border-color:#5b4bdb}
 .tab-row-text small{color:#aeb8cc;line-height:1.3;overflow-wrap:anywhere}
 .tab-row-chevron{flex:none;color:#aeb8cc;font-size:1.3rem}
 .tab-list-empty{color:#c7cedd;line-height:1.5}
-.daw-home{display:flex;flex-direction:column;max-width:880px}
-.daw-home>section,.daw-home>details{background:#12151f;border:1px solid #2b3247;border-radius:16px;padding:1rem}
+/* Audit inf19 : align-items:start hérité rétrécissait le <details>
+   « Appris de toi et raccourcis » à son résumé, carte étroite et
+   vide-looking à côté de panneaux pleine largeur. */
+.daw-home{display:flex;flex-direction:column;max-width:880px;align-items:stretch}
+.daw-home>section,.daw-home>details{background:#12151f;border:1px solid #2b3247;border-radius:16px;padding:1rem;box-sizing:border-box}
 .daw-listen{border-left:4px solid #2dd4bf!important}
 .daw-listen h1{margin:.15rem 0;font-size:clamp(1.35rem,3vw,1.9rem);line-height:1.15;overflow-wrap:anywhere}
 .daw-agents-compact{flex-direction:row;flex-wrap:wrap;overflow:visible}
@@ -492,6 +518,11 @@ button.crew-mini:hover{border-color:#5b4bdb}
 }
 @media (min-width:1024px){
   .unified-shell{grid-template-columns:252px minmax(0,1fr)}
+  /* Audit inf19 : Créer déplie 19 entrées dans le rail, les onglets
+     Studio/Bibliothèque/Plus passaient sous le pli (invisibles sans
+     scroller le rail). La sous-nav scrolle dans sa propre zone,
+     les 5 onglets restent toujours visibles. */
+  .unified-subnav-wrap{overflow-y:auto;overflow-x:hidden;max-height:min(46dvh,520px);scrollbar-width:thin}
   .unified-subnav-rail{display:flex;flex-direction:column;gap:2px;overflow:visible;margin:0 0 .3rem 1.55rem;padding:0;background:transparent}
 }
 .cv-advanced-genre{border:1px solid #2b3247;border-radius:12px;padding:.4rem .8rem;margin:.6rem 0}
@@ -510,3 +541,12 @@ button.crew-mini:hover{border-color:#5b4bdb}
   @keyframes unified-skeleton-pulse{0%,100%{opacity:.55}50%{opacity:1}}
 }
 .unified-shell.a11y-reduce-motion .unified-skeleton span{animation:none!important}
+
+/* inf23 a11y, hauteur courte (paysage 915x412) : le transport PC
+   wrappait sur 113px, main réduit à 238px. Une rangée défilante,
+   aucun contrôle perdu. */
+@media (max-height:500px){
+  .unified-transport-mini{flex-wrap:nowrap;overflow-x:auto;scrollbar-width:none}
+  .unified-transport-mini::-webkit-scrollbar{display:none}
+  .unified-transport-mini>*{flex:none}
+}

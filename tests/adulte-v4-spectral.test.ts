@@ -275,14 +275,20 @@ describe('coût du garde-fou (v4)', () => {
       shares({ sub: 0.58, low: 0.17, lowMid: 0.13, mid: 0.07, presence: 0.04, air: 0.008, sideMid: 0.06 }));
     // v16 : 3 reps x 2 fenêtres (début+fin, patterns 128 pas) en
     // pré-drive + même mesure au master final (post-drive/TP)
-    expect(renders.length).toBe(14); // v17 : reps ≤4, livraison arrangements distincts, TP sans mesure reps dédiée (27 en inf12)
-    for (const r of renders) expect((r.toStep ?? 64) - (r.fromStep ?? 0)).toBeLessThanOrEqual(128); // v19 fenêtres livraison milieu-128 (MAE LUFS 0,24 contre 0,48 frontière-64), même nombre de rendus
+    expect(renders.length).toBe(15); // v23 : +1 rendu vérification LUFS morceau 44,1 kHz ; v17 : reps ≤4, livraison arrangements distincts, TP sans mesure reps dédiée (27 en inf12)
+    // v23 : exactement 1 rendu morceau complet (vérification LUFS
+    // 44,1 kHz, coût dit), toutes les autres fenêtres bornées 128.
+    const full = renders.filter((r) => (r.toStep ?? 64) - (r.fromStep ?? 0) > 128);
+    expect(full.length).toBe(1);
   });
 
   it('gros écart : jusqu’à 4 passes (écart app/preuves), rendus toujours bornés à 4 mesures', async () => {
     const renders = await countingMaster(
       shares({ sub: 0.72, low: 0.08, lowMid: 0.1, mid: 0.05, presence: 0.03, air: 0.02, sideMid: 0.02 }));
-    expect(renders.length).toBe(32); // v18 : 3e passe post-drive en écart sévère persistant (29 en v17, 45 en inf12), toujours borné
-    for (const r of renders) expect((r.toStep ?? 64) - (r.fromStep ?? 0)).toBeLessThanOrEqual(128); // v19 fenêtres livraison milieu-128 (MAE LUFS 0,24 contre 0,48 frontière-64), même nombre de rendus
+    expect(renders.length).toBe(33); // v23 : +1 rendu vérification LUFS ; v18 : 3e passe post-drive en écart sévère persistant (29 en v17, 45 en inf12), toujours borné
+    // v23 : exactement 1 rendu morceau complet (vérification LUFS
+    // 44,1 kHz, coût dit), toutes les autres fenêtres bornées 128.
+    const full = renders.filter((r) => (r.toStep ?? 64) - (r.fromStep ?? 0) > 128);
+    expect(full.length).toBe(1);
   }, 120_000); // v16 it3 : 50 rendus fenêtres, CPU partagé
 });
