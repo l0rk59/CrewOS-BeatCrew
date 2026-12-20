@@ -104,7 +104,9 @@ const Row = memo(function Row({ track, notes, start, count, tool, selected, low,
           <Tgl cls="s" on={track.mixer.solo} onClick={() => toggle('solo')} title={`Solo ${track.name}`} aria-label={`Solo ${track.name}`}>S</Tgl>
         </span>
       </div>
-      <div className="steps" style={{ gridTemplateColumns: `repeat(${count}, 1fr)`, ['--cells' as string]: count }} role="group" aria-label={`Pas de ${track.name}`}>
+      {/* minmax(24px,…) inf17 a11y : à 1280px avec inspecteur, les pas
+          tombaient à 23px (cible WCAG 2.5.8) ; .seq-scroll défile alors. */}
+      <div className="steps" style={{ gridTemplateColumns: `repeat(${count}, minmax(24px, 1fr))`, ['--cells' as string]: count }} role="group" aria-label={`Pas de ${track.name}`}>
         {cells.map((c) => {
           const list = byCell.get(c) ?? [];
           const beat = cycle ? cycle.accents.includes(c % cycle.cycleSteps) : c % 4 === 0;

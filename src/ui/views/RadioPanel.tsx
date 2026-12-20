@@ -59,7 +59,7 @@ export function RadioPanel() {
           </div>
           <p className="small" role="status" style={{ margin: '8px 0' }}>
             {radio.message}
-            {radio.playedCount > 0 && ` (${radio.playedCount} morceau(x) joué(s), ${radio.keptCount} gardé(s))`}
+            {radio.playedCount > 0 && ` (${radio.playedCount} morceau${radio.playedCount > 1 ? 'x' : ''} joué${radio.playedCount > 1 ? 's' : ''}, ${radio.keptCount} gardé${radio.keptCount > 1 ? 's' : ''})`}
           </p>
           <div className="row wrap">
             {!active ? (

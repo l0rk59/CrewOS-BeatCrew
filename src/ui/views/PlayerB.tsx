@@ -9,7 +9,7 @@ import { usePlayhead } from '../hooks';
 import { Icon } from '../Icon';
 import { seekSong, stopPlayback, switchPlayMode, togglePlay } from '../Transport';
 import './player-b.css';
-import { coverBars, shortSectionLabel } from './player-b-helpers';
+import { coverBars, emptyPlayerLine, shortSectionLabel } from './player-b-helpers';
 import { coverArt } from './cover-art';
 import { banks } from '../../audio/banks';
 import { useBanks } from '../hooks';
@@ -31,6 +31,7 @@ function fmt(project: Project, steps: number): string {
 
 export function PlayerB({ compact = false }: { compact?: boolean }) {
   const project = useStore((s) => s.project);
+  const crewBusy = useStore((s) => s.busy);
   const playing = useStore((s) => s.playing);
   const paused = useStore((s) => s.paused);
   const starting = useStore((s) => s.starting);
@@ -123,26 +124,29 @@ export function PlayerB({ compact = false }: { compact?: boolean }) {
 
   // Premier lancement (audit vécu) : le projet de départ vide
   // (« Nouveau beat », 0:07 de silence) n'est pas un morceau. État
-  // vide honnête, un seul geste proposé : créer (la crew autonome
-  // crée aussi toute seule à l'ouverture, bannière au-dessus).
+  // vide honnête et conscient de l'état (audit inf17) : pendant la
+  // création, la bannière dit déjà le détail — le lecteur dit
+  // seulement la conséquence (le morceau apparaîtra ici) et ne
+  // propose pas « Créer un morceau » à une crew déjà au travail.
+  // Crew au repos, un seul geste proposé : créer, sans affirmer
+  // qu'elle crée à l'ouverture (faux en pause/erreur).
   if (isEmptyProject(project)) {
     return (
       <section className={`pb-player ${compact ? 'pb-compact' : ''}`} aria-label="Lecteur du morceau">
         <div className="pb-main">
           <span className="pb-eyebrow">Lecteur</span>
           <h2 className="pb-title">Aucun morceau pour l’instant</h2>
-          <p className="pb-meta" role="status">
-            Rien à écouter pour le moment : la crew crée un morceau complet toute seule à
-            l’ouverture, ou lance-la maintenant — libre par défaut, aucun style à choisir.
-          </p>
-          <div className="pb-actions">
-            <button className="btn" onClick={() => {
-              useStore.getState().setView('agents');
-              requestUnifiedNavigate({ beatView: 'agents' });
-            }}>
-              <Icon name="agents" /> Créer un morceau
-            </button>
-          </div>
+          <p className="pb-meta" role="status">{emptyPlayerLine(crewBusy)}</p>
+          {!crewBusy && (
+            <div className="pb-actions">
+              <button className="btn" onClick={() => {
+                useStore.getState().setView('agents');
+                requestUnifiedNavigate({ beatView: 'agents' });
+              }}>
+                <Icon name="agents" /> Créer un morceau
+              </button>
+            </div>
+          )}
         </div>
       </section>
     );
@@ -177,7 +181,11 @@ export function PlayerB({ compact = false }: { compact?: boolean }) {
             return (
               <button key={s.id} className={`pb-seg ${i === curIdx ? 'on' : ''}`} style={{ flexGrow: len, flexShrink: len }}
                 title={s.name}
-                aria-label={`Aller à la section ${s.name}, à ${fmt(project, starts[i])}`}
+                // WCAG 2.5.3 (label-in-name, run #24) : le nom accessible
+                // commence par le libellé VISIBLE (« Refr. », « Cplt 1 »),
+                // sinon axe label-content-name-mismatch ×5 (Agents/Morceau/
+                // Mixeur) — l'abréviation DAW n'est pas dans « Refrain ».
+                aria-label={`${shortSectionLabel(s.name)} — aller à la section ${s.name}, à ${fmt(project, starts[i])}`}
                 onClick={() => seek(starts[i])}>
                 <i style={{ width: `${fill * 100}%` }} />
                 {/* Un seul libellé rendu (audit vécu : « BoucleBoucle »,
