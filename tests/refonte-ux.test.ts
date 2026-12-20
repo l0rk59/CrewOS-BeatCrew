@@ -46,7 +46,7 @@ describe('coquille refonte A', () => {
   it('tactile ≥ 40px dans la coquille', () => {
     expect(css).toContain(':where(.unified-shell button,'); // lot fiab3 : spécificité nulle, les cibles 44/48px gagnent
     expect(css).toMatch(/\.unified-bottom-nav button\{[^}]*min-height:56px/);
-    expect(read('src/ui/styles.css')).toContain('.btn.small { height: 40px');
+    expect(read('src/ui/styles.css')).toContain('.btn.small { min-height: 40px');
     expect(read('src/crewos/styles.css')).toContain('min-height: 40px');
   });
   it('Écouter : lecteur premier, garder/retoucher/jeter, Hub non doublé', () => {

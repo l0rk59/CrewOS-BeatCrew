@@ -42,7 +42,7 @@ describe('clics morts de la refonte', () => {
   });
   it('Échap dans la recherche ferme la recherche avant la liste derrière', () => {
     const esc = shell.slice(shell.indexOf("e.key === 'Escape'"));
-    expect(esc.indexOf('inSearch && query')).toBeLessThan(esc.indexOf('listOpen && tab.home'));
+    expect(esc.indexOf('inSearch && query')).toBeLessThan(esc.indexOf('else if (listOpen)'));
   });
   it('capture express : le chemin annoncé existe (Créer, pas l’ancien onglet Idées)', () => {
     expect(shell).toContain('Créer → Capturer une idée');
@@ -99,7 +99,7 @@ describe('bannières et débordements', () => {
     expect(read('src/ui/studio.css')).toMatch(/\.busy \{[^}]*max-width: calc\(100vw - 24px\)/);
   });
   it('résultats de recherche : libellés longs contenus dans la liste', () => {
-    expect(css).toMatch(/\.unified-hits button\{[^}]*overflow-wrap:anywhere/);
+    expect(css).toMatch(/\.unified-hits li\[role="option"\]\{[^}]*overflow-wrap:anywhere/);
   });
 });
 

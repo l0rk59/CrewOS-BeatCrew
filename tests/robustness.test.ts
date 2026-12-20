@@ -513,8 +513,9 @@ describe('source vinyle déconnectée (divers)', () => {
       expect(source!.disconnects).toBe(0); // pas avant la fin de la queue
       source!.onended?.(new Event('ended'));
       expect(source!.disconnects).toBe(1);
-      // rien d'autre du graphe permanent n'a été débranché
-      expect(ctx.created.reduce((sum, n) => sum + n.disconnects, 0)).toBe(1);
+      // inf23 perf : 4 queues auto neutres du master débranchées hors ligne
+      // dès apply() + la source vinyle = 5, rien d'autre du graphe permanent
+      expect(ctx.created.reduce((sum, n) => sum + n.disconnects, 0)).toBe(5);
     } finally {
       vi.unstubAllGlobals();
     }
