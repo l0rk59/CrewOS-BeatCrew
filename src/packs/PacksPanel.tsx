@@ -21,14 +21,18 @@ import { quotaText, storageEstimate } from './store';
 import { downloadGithubPack } from './github';
 import { FREE_CORPUS_SOURCES } from '../integration/free-corpus';
 import {
-  autoDownloadState, subscribeAutoDownloads, type AutoDownloadState,
+  autoDownloadState, packProgressPercent, subscribeAutoDownloads, type AutoDownloadState,
 } from './auto-state';
-import { manualPackForegroundPatch, withDownloadForeground } from './foreground';
+import {
+  manualPackForegroundPatch, withDownloadForeground,
+  type DownloadForegroundPayload,
+} from './foreground';
 
 const fmt = formatBytesFr;
 
 const PHASE_LABELS: Record<PackProgress['phase'], string> = {
   telechargement: 'téléchargement',
+  preparation: 'préparation (liste officielle)',
   extraction: 'décompression',
   indexation: 'indexation des instruments',
   verification: 'vérification des samples',
@@ -51,17 +55,31 @@ export function PacksPanel() {
   const zipInput = useRef<HTMLInputElement>(null);
   const folderInput = useRef<HTMLInputElement>(null);
   const pendingPack = useRef<ContentPack | null>(null);
-  // progression du job manuel en cours -> notification Android (dlfg)
-  const foregroundReportRef = useRef<((patch: {
-    detail?: string; received?: number; total?: number | null;
-  }) => void) | null>(null);
+  // Garde de concurrence réelle (inf18) : les boutons désactivés
+  // ne suffisaient pas, le glisser-déposer lançait un second job
+  // qui écrasait abortRef (Annuler du premier mort) et la
+  // progression partagée. Un seul job manuel du panneau à la fois.
+  const jobBusyRef = useRef(false);
+  const acquireJob = (): boolean => {
+    if (jobBusyRef.current) {
+      toast('Un téléchargement ou import manuel est déjà en cours : laisse-le finir ou annule-le d’abord.', 'error');
+      return false;
+    }
+    jobBusyRef.current = true;
+    return true;
+  };
   const toast = (text: string, kind?: 'info' | 'error') => useStore.getState().toast(text, kind);
 
   useEffect(() => {
     void storageEstimate().then(setStorage);
   }, [bankList]);
 
-  const run = async (pack: ContentPack, job: (signal: AbortSignal) => Promise<PackInstallResult>) => {
+  const run = async (
+    pack: ContentPack,
+    job: (signal: AbortSignal,
+      report: (patch: Partial<DownloadForegroundPayload>) => void) => Promise<PackInstallResult>,
+  ) => {
+    if (!acquireJob()) return;
     setBusyId(pack.id);
     const ctrl = new AbortController();
     abortRef.current = ctrl;
@@ -71,14 +89,10 @@ export function PacksPanel() {
       // l'écran éteint, notification de progression à l'appui.
       // No-op sur PC/web, actions Pause/Annuler réservées à la
       // file automatique.
-      const r = await withDownloadForeground(`manual:${pack.id}`, pack.name, async (report) => {
-        foregroundReportRef.current = report;
-        try {
-          return await job(ctrl.signal);
-        } finally {
-          foregroundReportRef.current = null;
-        }
-      });
+      // Report propre à ce job (inf18) : plus de ref partagée
+      // qu'un second job pouvait détourner vers son titre.
+      const r = await withDownloadForeground(`manual:${pack.id}`, pack.name,
+        async (report) => job(ctrl.signal, report));
       setReports((prev) => ({ ...prev, [pack.id]: r }));
       toast(
         r.playable !== undefined
@@ -94,18 +108,22 @@ export function PacksPanel() {
         'error',
       );
     } finally {
+      jobBusyRef.current = false;
       setBusyId(null);
-      abortRef.current = null;
+      if (abortRef.current === ctrl) abortRef.current = null;
     }
   };
 
-  const onProgress = (pack: ContentPack) => (p: PackProgress) => {
+  const onProgress = (
+    pack: ContentPack,
+    report?: (patch: Partial<DownloadForegroundPayload>) => void,
+  ) => (p: PackProgress) => {
     setProgress((prev) => ({ ...prev, [pack.id]: p }));
     // Notification Android (inf16) : pourcentage seulement en
     // téléchargement ; décompression/installation disent leur étape
     // + fichier x/y, barre indéterminée — plus de « décompression
     // · 100 % » figé. Même règle que la file automatique.
-    foregroundReportRef.current?.(manualPackForegroundPatch(p));
+    report?.(manualPackForegroundPatch(p));
   };
 
   // Import universel 1 tap : zip, dossier, SFZ+WAV en vrac, samples
@@ -119,7 +137,7 @@ export function PacksPanel() {
   const [retryFiles, setRetryFiles] = useState<File[] | null>(null);
 
   const runUniversal = async (files: File[]) => {
-    if (!files.length) return;
+    if (!files.length || !acquireJob()) return;
     setAnyBusy(true);
     setAnyProgress(null);
     const ctrl = new AbortController();
@@ -145,26 +163,22 @@ export function PacksPanel() {
       );
       setRetryFiles(aborted ? null : files);
     } finally {
+      jobBusyRef.current = false;
       setAnyBusy(false);
-      abortRef.current = null;
+      if (abortRef.current === ctrl) abortRef.current = null;
     }
   };
 
   const recalibrate = async (pack: ContentPack) => {
+    if (!acquireJob()) return;
     setBusyId(pack.id);
     const ctrl = new AbortController();
     abortRef.current = ctrl;
     try {
       // Bail premier plan (inf16) : la recalibration mesure les
       // samples un par un, elle aussi doit survivre à l'écran éteint.
-      const r = await withDownloadForeground(`manual:${pack.id}`, pack.name, async (report) => {
-        foregroundReportRef.current = report;
-        try {
-          return await recalibrateInstalledPack(pack.id, onProgress(pack), ctrl.signal);
-        } finally {
-          foregroundReportRef.current = null;
-        }
-      });
+      const r = await withDownloadForeground(`manual:${pack.id}`, pack.name,
+        async (report) => recalibrateInstalledPack(pack.id, onProgress(pack, report), ctrl.signal));
       setReports((prev) => ({ ...prev, [pack.id]: r }));
       toast(
         `${pack.name} : niveaux re-mesurés sur les samples installés, ${r.calibrated ?? 0} instruments calibrés` +
@@ -175,13 +189,15 @@ export function PacksPanel() {
       const aborted = e instanceof DOMException && e.name === 'AbortError';
       toast(aborted ? 'Recalibration annulée, niveaux inchangés.' : `Recalibration impossible : ${errorFr(e)}`, 'error');
     } finally {
+      jobBusyRef.current = false;
       setBusyId(null);
-      abortRef.current = null;
+      if (abortRef.current === ctrl) abortRef.current = null;
     }
   };
 
   const remove = async (pack: ContentPack, bankId: string) => {
     if (!confirmAction(`Retirer « ${pack.name} » de cet appareil ? Les fichiers du pack sont supprimés, les pistes qui l’utilisent reprendront leur son BeatCrew.`)) return;
+    if (!acquireJob()) return;
     setBusyId(pack.id);
     try {
       await banks.remove(bankId);
@@ -194,12 +210,13 @@ export function PacksPanel() {
     } catch (e) {
       toast(`Retrait impossible : ${errorFr(e)}`, 'error');
     } finally {
+      jobBusyRef.current = false;
       setBusyId(null);
     }
   };
 
   return (
-    <div className="card col" style={{ gap: 12 }} id="panneau-telechargements" tabIndex={-1} aria-label="Téléchargements automatiques et packs de contenu">
+    <div className="card col" style={{ gap: 12 }} id="panneau-telechargements" tabIndex={-1} role="group" aria-label="Téléchargements automatiques et packs de contenu">
       <h2 className="h3">Packs de contenu (ton stockage, tes sons)</h2>
       <p className="small muted">
         L’app reste légère ; le contenu vit sur ton appareil et se télécharge tout seul en
@@ -218,7 +235,14 @@ export function PacksPanel() {
           <input
             type="checkbox"
             checked={settings.autoDownloads}
-            onChange={(e) => setSettings({ autoDownloads: e.target.checked })}
+            onChange={(e) => {
+              const enabled = e.target.checked;
+              setSettings({ autoDownloads: enabled });
+              // Effet immédiat (inf18), pas à la prochaine ouverture.
+              void import('./auto').then((m) => m.setAutoDownloadsEnabled(enabled, {
+                enabled, tier: settings.autoDownloadTier, toast,
+              })).catch(() => undefined);
+            }}
           />
           <strong>Téléchargement automatique (packs + modèles IA locale)</strong>
         </label>
@@ -234,7 +258,16 @@ export function PacksPanel() {
           <select
             value={settings.autoDownloadTier}
             disabled={!settings.autoDownloads}
-            onChange={(e) => setSettings({ autoDownloadTier: e.target.value as typeof settings.autoDownloadTier })}
+            onChange={(e) => {
+              const tier = e.target.value as typeof settings.autoDownloadTier;
+              setSettings({ autoDownloadTier: tier });
+              // Effet immédiat (inf20), pas à la prochaine ouverture :
+              // file en cours = nouveau palier enchaîné après le plan
+              // courant ; file arrêtée = démarrage tout de suite.
+              void import('./auto').then((m) => m.startAutoDownloads({
+                enabled: settings.autoDownloads, tier, toast,
+              }, { force: true })).catch(() => undefined);
+            }}
             aria-label="Palier de contenu téléchargé automatiquement"
           >
             <option value="essentiel">Essentiel (≈ {fmt(tierBytes('essentiel'))} + modèle e5)</option>
@@ -252,7 +285,7 @@ export function PacksPanel() {
             : ''}
         </span>
         <div className="row wrap" style={{ gap: 8 }}>
-          {autoState.phase === 'running' && (
+          {(autoState.phase === 'running' || autoState.phase === 'waiting-network' || autoState.phase === 'retrying') && (
             <button className="btn small ghost" onClick={() => void import('./auto').then((m) => m.pauseAutoDownloads())}>Pause</button>
           )}
           {autoState.phase === 'paused' && (
@@ -272,7 +305,7 @@ export function PacksPanel() {
           const file = e.target.files?.[0];
           const pack = pendingPack.current;
           e.target.value = '';
-          if (file && pack) void run(pack, (signal) => importPackZip(pack, file, onProgress(pack), signal));
+          if (file && pack) void run(pack, (signal, report) => importPackZip(pack, file, onProgress(pack, report), signal));
         }}
       />
       <input
@@ -282,7 +315,7 @@ export function PacksPanel() {
           const files = [...(e.target.files ?? [])];
           const pack = pendingPack.current;
           e.target.value = '';
-          if (files.length && pack) void run(pack, (signal) => importPackFolder(pack, files, onProgress(pack), signal));
+          if (files.length && pack) void run(pack, (signal, report) => importPackFolder(pack, files, onProgress(pack, report), signal));
         }}
       />
       <div
@@ -360,7 +393,9 @@ export function PacksPanel() {
         const installedBank = bankList.find((b) => b.packId === pack.id);
         const p = progress[pack.id];
         const report = reports[pack.id];
-        const pct = p && p.total ? Math.min(100, Math.round((p.received / p.total) * 100)) : null;
+        // Pourcentage seulement là où les octets mesurent l'avancement
+        // (inf21) : indexation/calibration disent leur étape, pas 100 %.
+        const pct = p ? packProgressPercent(p) : null;
         const busy = busyId === pack.id;
         return (
           <div key={pack.id} className="col" style={{ gap: 4, borderTop: '1px solid var(--border, #333)', paddingTop: 8 }}>
@@ -398,21 +433,21 @@ export function PacksPanel() {
                   {pack.url ? (
                     <button
                       className="btn small accent" disabled={busyId !== null}
-                      onClick={() => void run(pack, (signal) => downloadAndInstallPack(pack, onProgress(pack), signal, toast))}
+                      onClick={() => void run(pack, (signal, report) => downloadAndInstallPack(pack, onProgress(pack, report), signal, toast))}
                     >
-                      {busy ? `${PHASE_LABELS[p?.phase ?? 'telechargement']}… ${pct ?? 0} %` : `Installer (${fmt(pack.sizeBytes)})`}
+                      {busy ? `${PHASE_LABELS[p?.phase ?? 'telechargement']}… ${pct !== null ? ` ${pct} %` : ''}` : `Installer (${fmt(pack.sizeBytes)})`}
                     </button>
                   ) : pack.autoGithub ? (
                     <>
                       <button
                         className="btn small accent" disabled={busyId !== null}
-                        onClick={() => void run(pack, (signal) => downloadGithubPack(pack, {
+                        onClick={() => void run(pack, (signal, report) => downloadGithubPack(pack, {
                           signal,
                           onWarning: toast,
-                          onProgress: onProgress(pack),
+                          onProgress: onProgress(pack, report),
                         }))}
                       >
-                        {busy ? `${PHASE_LABELS[p?.phase ?? 'telechargement']}… ${pct ?? 0} %` : 'Télécharger maintenant (auto à l’ouverture sinon)'}
+                        {busy ? `${PHASE_LABELS[p?.phase ?? 'telechargement']}… ${pct !== null ? ` ${pct} %` : ''}` : 'Télécharger maintenant (auto à l’ouverture sinon)'}
                       </button>
                       <button
                         className="btn small ghost" disabled={busyId !== null}
@@ -432,7 +467,7 @@ export function PacksPanel() {
                         className="btn small accent" disabled={busyId !== null}
                         onClick={() => { pendingPack.current = pack; zipInput.current?.click(); }}
                       >
-                        {busy ? `${PHASE_LABELS[p?.phase ?? 'extraction']}… ${pct ?? 0} %` : `Importer le ${pack.format === 'sfz' ? 'zip' : 'fichier'} téléchargé`}
+                        {busy ? `${PHASE_LABELS[p?.phase ?? 'extraction']}… ${pct !== null ? ` ${pct} %` : ''}` : `Importer le ${pack.format === 'sfz' ? 'zip' : 'fichier'} téléchargé`}
                       </button>
                       {pack.format === 'sfz' && (
                         <button

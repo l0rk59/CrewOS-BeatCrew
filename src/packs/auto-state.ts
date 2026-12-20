@@ -30,6 +30,10 @@ export interface AutoDownloadState {
   step?: string | null;
   /** détail d'étape affichable (fichier x/y, nom court…) */
   stepDetail?: string | null;
+  /** échéance de la reprise automatique (inf19) : le compte à
+   *  rebours de la bannière est recalculé chaque seconde au lieu
+   *  du « dans ~15 s » figé dans le message. null hors retrying. */
+  retryAt?: number | null;
   /** état honnête du service de premier plan Android (lot dlfg) :
    *  actif (notification), actif sans notification, ou indisponible
    *  avec raison. null hors Android / service arrêté. */
@@ -40,6 +44,9 @@ export interface AutoStep { step: string; detail: string | null }
 
 const STEP_LABELS: Record<string, string> = {
   telechargement: 'Téléchargement',
+  // Liste officielle GitHub avant tout octet (inf17) : ce n'est ni
+  // un téléchargement ni une installation, l'étape le dit.
+  preparation: 'Préparation',
   extraction: 'Décompression — copie des fichiers',
   indexation: 'Installation — indexation des instruments',
   verification: 'Installation — vérification des samples',
@@ -69,8 +76,62 @@ export function describeAutoStep(p: {
 }
 
 const initial: AutoDownloadState = {
-  phase: 'idle', current: null, received: 0, total: null, queue: [], message: null, installed: [], failed: [], notice: null, step: null, stepDetail: null, foreground: null,
+  phase: 'idle', current: null, received: 0, total: null, queue: [], message: null, installed: [], failed: [], notice: null, step: null, stepDetail: null, retryAt: null, foreground: null,
 };
+
+/**
+ * Pourcentage affiché d'un téléchargement (inf19) : jamais 100 %
+ * arrondi tant que received < total (999/1000 affichait « 100 % »
+ * pendant que ça téléchargeait encore). Total estimé : plafond
+ * 99 % même au-delà de l'estimation tant que l'appelant ne dit
+ * pas fini (approxCap). Null si total inconnu.
+ */
+export function downloadPercent(
+  received: number,
+  total: number | null | undefined,
+  opts: { approxCap?: boolean } = {},
+): number | null {
+  if (!total || total <= 0 || !Number.isFinite(total)) return null;
+  const pct = Math.round((Math.max(0, received) / total) * 100);
+  const cap = opts.approxCap || received < total ? 99 : 100;
+  return Math.min(cap, Math.max(0, pct));
+}
+
+/**
+ * Message de reprise avec compte à rebours vivant (inf19) : le
+ * message figé « reprise automatique dans ~15 s » est réécrit avec
+ * le temps restant réel jusqu'à retryAt. Sans échéance ou sans
+ * motif reconnu, le message est rendu tel quel.
+ */
+/**
+ * Pourcentage panneau manuel par phase (inf21) : les octets ne
+ * mesurent l'avancement qu'en téléchargement/préparation (reçu /
+ * total) et extraction (copié / total). En indexation/
+ * vérification/calibration, received vaut le total téléchargé :
+ * afficher « calibration… 100 % » prétendait fini pendant que ça
+ * mesurait encore. Null = l'étape seule se dit, sans pourcentage.
+ */
+export function packProgressPercent(p: {
+  phase?: string; received: number; total: number | null; totalApprox?: boolean;
+}): number | null {
+  if (p.phase && p.phase !== 'telechargement'
+    && p.phase !== 'preparation' && p.phase !== 'extraction') return null;
+  return downloadPercent(p.received, p.total, {
+    approxCap: p.totalApprox === true && p.phase !== 'extraction',
+  });
+}
+
+export function retryCountdownMessage(
+  message: string | null | undefined,
+  retryAt: number | null | undefined,
+  now: number,
+): string | null {
+  if (!message) return message ?? null;
+  if (!retryAt || !Number.isFinite(retryAt)) return message;
+  const remaining = Math.ceil((retryAt - now) / 1000);
+  if (remaining <= 0) return message.replace(/dans ~\d+ s/, 'maintenant');
+  return message.replace(/dans ~\d+ s/, `dans ~${remaining} s`);
+}
 
 let state: AutoDownloadState = initial;
 const listeners = new Set<() => void>();
@@ -100,7 +161,7 @@ function emit(patch: Partial<AutoDownloadState>): void {
 
 export function setAutoDownloadState(patch: Partial<AutoDownloadState>): void {
   const keys = Object.keys(patch);
-  const progressOnly = keys.length > 0 && keys.every((k) => k === 'received' || k === 'total');
+  const progressOnly = keys.length > 0 && keys.every((k) => k === 'received' || k === 'total' || k === 'totalApprox');
   if (!progressOnly) {
     if (progressTimer) { clearTimeout(progressTimer); progressTimer = null; }
     const merged = pendingProgress ? { ...pendingProgress, ...patch } : patch;
