@@ -484,8 +484,9 @@ export class Scheduler {
     // curves erased since: back to neutral
     for (const id of this.automated) {
       if (now.has(id)) continue;
-      const t = project.tracks.find((x) => x.id === id);
-      if (t) this.graph.strip(t).resetAutomation(Math.max(this.ctx.currentTime, toTime(from)));
+      // inf21 : ne pas créer le strip d'une piste absente du graphe
+      // (rendu solo/stem onlyAudible) juste pour le remettre à neutre.
+      this.graph.strips.get(id)?.resetAutomation(Math.max(this.ctx.currentTime, toTime(from)));
     }
     this.automated = now;
     // Automation des plugins internes : rampes AudioParam exactes sur la
@@ -493,9 +494,14 @@ export class Scheduler {
     // code live et offline — l'export suit la courbe, pas un échantillon
     // par fenêtre. Paramètres verrouillés : gelés (voir realtime.ts).
     for (const track of project.tracks) {
-      if (track.plugins?.length) {
-        this.graph.strip(track).schedulePluginAutomation(track.plugins, from, to, toTime);
-      }
+      if (!track.plugins?.length) continue;
+      // inf21 : en rendu solo/stem (onlyAudible), créer ici le strip
+      // de chaque piste annulait l'économie — 6 strips muets (~25
+      // nœuds chacun, envois branchés sur les retours) traitaient du
+      // silence pendant chaque mesure solo du mix. En live, sync a
+      // déjà créé tous les strips : comportement inchangé.
+      const strip = this.graph.strips.get(track.id);
+      if (strip) strip.schedulePluginAutomation(track.plugins, from, to, toTime);
     }
     if (project.masterPlugins?.length) {
       this.graph.master.schedulePluginAutomation(project.masterPlugins, from, to, toTime);
@@ -549,7 +555,8 @@ export class Scheduler {
       const b = Math.min(to, span.end);
       for (const track of project.tracks) {
         if (!now.has(track.id)) continue;
-        const strip = this.graph.strip(track);
+        const strip = this.graph.strips.get(track.id);
+        if (!strip) continue; // inf21 : piste hors graphe (solo/stem), voir ci-dessus
         const lanes = span.pattern.automation?.[track.id] ?? [];
         for (const param of AUTO_PARAM_LIST) {
           const p = strip.automation(param);

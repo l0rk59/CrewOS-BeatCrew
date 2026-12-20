@@ -30,7 +30,7 @@ export interface AppliedStrip {
 export interface SyncSnapshot {
   strips: Map<string, AppliedStrip>;
   master: { settings: MasterSettings; neutral: boolean; plugins?: InternalPluginInstance[] } | null;
-  fx: { settings: FxReturns; bpm: number; reverbUsed: boolean } | null;
+  fx: { settings: FxReturns; bpm: number; reverbUsed: boolean; delayUsed: boolean } | null;
 }
 
 export interface SyncPlan {
@@ -40,6 +40,8 @@ export interface SyncPlan {
   applyFx: boolean;
   /** une piste entendue envoie dans la reverb (décide de son impulsion) */
   reverbUsed: boolean;
+  /** une piste entendue envoie dans le delay (inf21 : retour débranché hors ligne sinon) */
+  delayUsed: boolean;
   /** instantané à conserver pour la prochaine comparaison */
   snapshot: SyncSnapshot;
 }
@@ -63,6 +65,11 @@ export function planSync(previous: SyncSnapshot | null, project: Project, heard:
   const applyTracks = new Set<string>();
   const strips = new Map<string, AppliedStrip>();
   let reverbUsed = false;
+  let delayUsed = false;
+  // inf21 : un plugin reverb/delay non bypassé pilote l'envoi du strip
+  // (mix automatisable) même si le mixer est à 0 — le retour doit vivre.
+  const sendUsed = (mixer: ChannelSettings, plugins: InternalPluginInstance[] | undefined, id: string, level: number) =>
+    !mixer.fxBypass && (level > 0.001 || (plugins ?? []).some((inst) => !inst.bypass && inst.pluginId === id));
   for (const track of project.tracks) {
     const audible = heard.has(track.id);
     if (options.onlyAudible && !audible) {
@@ -70,12 +77,22 @@ export function planSync(previous: SyncSnapshot | null, project: Project, heard:
       if (kept) strips.set(track.id, kept);
       continue;
     }
-    if (audible && track.mixer.reverb > 0.001) reverbUsed = true;
+    if (audible && sendUsed(track.mixer, track.plugins, 'reverb', track.mixer.reverb)) reverbUsed = true;
+    if (audible && sendUsed(track.mixer, track.plugins, 'delay', track.mixer.delay)) delayUsed = true;
     const applied = previous?.strips.get(track.id);
     if (options.immediate || !applied || applied.mixer !== track.mixer || applied.audible !== audible || applied.plugins !== track.plugins) {
       applyTracks.add(track.id);
     }
     strips.set(track.id, { mixer: track.mixer, audible, plugins: track.plugins });
+  }
+  for (const bus of project.buses ?? []) {
+    // inf22 : en rendu hors ligne, un bus non alimenté dans la
+    // fenêtre (absent de `heard`, voir renderAudibleSet) ne
+    // maintient plus les retours partagés en vie. En live
+    // (onlyAudible absent), tous les bus comptent comme avant.
+    if (options.onlyAudible && !heard.has(bus.id)) continue;
+    if (sendUsed(bus.mixer, bus.plugins, 'reverb', bus.mixer.reverb)) reverbUsed = true;
+    if (sendUsed(bus.mixer, bus.plugins, 'delay', bus.mixer.delay)) delayUsed = true;
   }
   const neutral = !!options.neutralMaster;
   const applyMaster =
@@ -85,16 +102,18 @@ export function planSync(previous: SyncSnapshot | null, project: Project, heard:
     !previous?.fx ||
     previous.fx.settings !== project.fx ||
     previous.fx.bpm !== project.bpm ||
-    previous.fx.reverbUsed !== reverbUsed;
+    previous.fx.reverbUsed !== reverbUsed ||
+    previous.fx.delayUsed !== delayUsed;
   return {
     applyTracks,
     applyMaster,
     applyFx,
     reverbUsed,
+    delayUsed,
     snapshot: {
       strips,
       master: { settings: project.master, neutral, plugins: project.masterPlugins },
-      fx: { settings: project.fx, bpm: project.bpm, reverbUsed },
+      fx: { settings: project.fx, bpm: project.bpm, reverbUsed, delayUsed },
     },
   };
 }
