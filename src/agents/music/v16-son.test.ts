@@ -131,7 +131,7 @@ describe('v16 passe post-drive : boue mesurée après saturation/limiteur', () =
     expect(byRole(g.project, 'chops').mixer.lowCut).toBeGreaterThan(125);
   });
 
-  it('maqâm boue relative 22,2 % : coupe 230 Hz bornée malgré corps corrigé', () => {
+  it('maqâm boue relative 22,2 % : coupe 260 Hz bornée malgré corps corrigé (v21)', () => {
     const p = projectWith();
     p.master.eqLowMid = -3.7;
     const g = postDriveGuardrail(p, genreById('trap'),
@@ -139,7 +139,7 @@ describe('v16 passe post-drive : boue mesurée après saturation/limiteur', () =
       { blueprint: 'maghreb-levant' });
     expect(g.moved).toBe(true);
     expect(g.project.master.eqLowMid ?? 0).toBeLessThan(-3.7);
-    expect(g.project.master.eqLowMidFreq).toBe(230);
+    expect(g.project.master.eqLowMidFreq).toBe(280); // v22 centre 280 centre post-drive (résidu 260-500 Hz)
   });
 
   it('boue sous le seuil post-drive : aucun mouvement', () => {
@@ -165,8 +165,8 @@ describe('v16 passe post-drive : boue mesurée après saturation/limiteur', () =
 describe('v16 it.2 profil livraison (audit vécu 5 appuis libre)', () => {
   it('visée loudness bornée [-13 ; -11] (v17, supersédée v18 [-12,6 ; -11,4])', async () => {
     const { deliveryLufsAim } = await import('./mixing');
-    expect(deliveryLufsAim(-16)).toBe(-12.4); // v19 fourchette resserrée
-    expect(deliveryLufsAim(-9.5)).toBe(-11.6); // v19
+    expect(deliveryLufsAim(-16)).toBe(-12.03); // v25 fourchette v25 [-12,03;-11,87]
+    expect(deliveryLufsAim(-9.5)).toBe(-11.87); // v25
     expect(deliveryLufsAim(-12)).toBe(-12);
   });
 
@@ -189,14 +189,14 @@ describe('v16 it.2 profil livraison (audit vécu 5 appuis libre)', () => {
     expect(g.project.master.width).toBeGreaterThan(1);
   });
 
-  it('boom bap it.1 surcorrigé : plancher eqLowMid après 2 passes (v19 -4,0)', () => {
+  it('boom bap it.1 surcorrigé : plancher eqLowMid après 2 passes (v21 -4,8 @210 Hz)', () => {
     const p = projectWith();
     p.master.eqLowMid = -0.9;
     const sh = shares({ sub: 0.14, low: 0.47, lowMid: 0.34, mid: 0.012, presence: 0.036, air: 0.004, sideMid: 0.009 });
     const g1 = postDriveGuardrail(p, genreById('boombap'), sh);
     const g2 = postDriveGuardrail(g1.project, genreById('boombap'), sh);
-    expect(g2.project.master.eqLowMid ?? 0).toBeGreaterThanOrEqual(-4); // v19 plancher -4 (boom bap v18 arrêté au plancher -3, boue 34,3 %)
-    expect(byRole(g2.project, 'chops').mixer.lowCut).toBeLessThanOrEqual(200); // v19 plafond sample 200 (boue boom bap 34,3 %)
+    expect(g2.project.master.eqLowMid ?? 0).toBeGreaterThanOrEqual(-6.0); // v26 plancher boombap -6,0 @210 Hz (v25 boue 21,5 % au plancher -5,4)
+    expect(byRole(g2.project, 'chops').mixer.lowCut).toBeLessThanOrEqual(230); // v22 plafond sample boombap 230 (boue boom bap 34,3 %)
   });
 
   it('profil dans les cibles : aucun mouvement', () => {
@@ -213,14 +213,14 @@ describe('v16 it.3 loudness livraison selon crest', () => {
     expect(deliveryDriveCap(5, 10)).toBe(8);
     expect(deliveryDriveCap(5, 12.3)).toBe(9.5); // v18 crest >12
   });
-  it('plancher eqLowMid sans blueprint -4,0 v19 (caractère sample, au-dessus du -5 it.1)', () => {
+  it('plancher eqLowMid boombap -4,8 v21 @210 Hz (boue 120-160 Hz mesurée, au-dessus du -5 it.1)', () => {
     const p = projectWith();
     p.master.eqLowMid = -0.9;
     const sh = shares({ sub: 0.14, low: 0.47, lowMid: 0.34, mid: 0.012, presence: 0.036, air: 0.004, sideMid: 0.009 });
     const g1 = postDriveGuardrail(p, genreById('boombap'), sh);
     const g2 = postDriveGuardrail(g1.project, genreById('boombap'), sh);
-    expect(g2.project.master.eqLowMid ?? 0).toBeGreaterThanOrEqual(-4); // v19 plancher -4 (boom bap v18 arrêté au plancher -3, boue 34,3 %)
-    expect(byRole(g2.project, 'chops').mixer.lowCut).toBeLessThanOrEqual(200); // v19 plafond sample 200 (boue boom bap 34,3 %)
+    expect(g2.project.master.eqLowMid ?? 0).toBeGreaterThanOrEqual(-6.0); // v26 plancher boombap -6,0 @210 Hz (v25 boue 21,5 % au plancher -5,4)
+    expect(byRole(g2.project, 'chops').mixer.lowCut).toBeLessThanOrEqual(230); // v22 plafond sample boombap 230 (boue boom bap 34,3 %)
   });
 });
 describe('v16 it.3 re-trim jamais à contre-sens', () => {

@@ -114,10 +114,10 @@ describe('v17 LUFS blocs poolés (gating global)', () => {
 
 describe('v17 visée loudness et cap drive', () => {
   it('fourchette resserrée [-13 ; -11], supersédée v18 [-12,6 ; -11,4]', () => {
-    expect(deliveryLufsAim(-8)).toBe(-11.6); // v19
-    expect(deliveryLufsAim(-9.5)).toBe(-11.6); // v19
+    expect(deliveryLufsAim(-8)).toBe(-11.87); // v25
+    expect(deliveryLufsAim(-9.5)).toBe(-11.87); // v25
     expect(deliveryLufsAim(-12)).toBe(-12);
-    expect(deliveryLufsAim(-14)).toBe(-12.4); // v19
+    expect(deliveryLufsAim(-14)).toBe(-12.03); // v25 fourchette [-12,03;-11,87]
   });
   it('crest >12 : +3,5 (boom bap app), crest écrasé protégé', () => {
     expect(deliveryDriveCap(5, 12.3)).toBe(9.5); // v18 +1 par palier
@@ -180,7 +180,7 @@ describe('v17 boue : la passe continue au-dessus de la visée', () => {
       { blueprint: 'maghreb-levant' });
     expect(g.moved).toBe(true);
     expect(g.project.master.eqLowMid).toBeLessThan(0);
-    expect(g.project.master.eqLowMidFreq).toBe(230);
+    expect(g.project.master.eqLowMidFreq).toBe(280); // v22
   });
   it('amapiano boue 15,5 % (visée 14) : corrigée, piano reculé', () => {
     const p = projectWith();
@@ -194,7 +194,7 @@ describe('v17 boue : la passe continue au-dessus de la visée', () => {
   it('boue à la visée : aucun mouvement boue', () => {
     const p = projectWith();
     const g = postDriveGuardrail(p, genreById('trap'),
-      shares({ lowMid: 0.17, sub: 0.15, low: 0.4 }),
+      shares({ lowMid: 0.135, sub: 0.15, low: 0.4 }), // v27 visée fenêtres maqâm 13,5 %
       { blueprint: 'maghreb-levant' });
     expect(g.project.master.eqLowMid).toBe(0);
   });

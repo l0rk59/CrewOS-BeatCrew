@@ -83,9 +83,9 @@ describe('v18 panic moteur : retry borné, abort jamais relancé', () => {
 
 describe('v18 visée loudness resserrée', () => {
   it('fourchette [-12,6 ; -11,4]', () => {
-    expect(deliveryLufsAim(-8)).toBe(-11.6); // v19
+    expect(deliveryLufsAim(-8)).toBe(-11.87); // v25
     expect(deliveryLufsAim(-12)).toBe(-12);
-    expect(deliveryLufsAim(-14)).toBe(-12.4); // v19
+    expect(deliveryLufsAim(-14)).toBe(-12.03); // v25 fourchette [-12,03;-11,87]
   });
   it('cap trim jamais sous drive + marge crest (reggaeton/ukg bloqués)', () => {
     // cap budget -2,4+3=0,6, drive courant 0,6, crest 10 : +1,5 possible
@@ -110,10 +110,10 @@ describe('v18 boue livraison : seuil sous la boue ukg, caps relevés', () => {
     expect(g.moved).toBe(true);
     expect(g.project.master.eqLowMid).toBeLessThan(0);
   });
-  it('boue à la visée 21 % : aucun mouvement boue', () => {
+  it('boue à la visée ukg 19 % : aucun mouvement boue (v22)', () => {
     const p = projectWith();
     const g = postDriveGuardrail(p, genreById('ukg'),
-      shares({ lowMid: 0.21, presence: 0.05 }));
+      shares({ lowMid: 0.19, presence: 0.05 })); // v22 visée ukg dédiée
     expect(g.project.master.eqLowMid).toBe(0);
   });
 });

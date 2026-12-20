@@ -80,16 +80,16 @@ describe('v19 fenêtres livraison milieu-128', () => {
 });
 
 describe('v19 visée loudness resserrée', () => {
-  it('fourchette [-12,4 ; -11,6]', () => {
-    expect(deliveryLufsAim(-8)).toBe(-11.6);
+  it('fourchette [-12,03 ; -11,87] (v25)', () => {
+    expect(deliveryLufsAim(-8)).toBe(-11.87); // v25
     expect(deliveryLufsAim(-12)).toBe(-12);
-    expect(deliveryLufsAim(-14)).toBe(-12.4);
+    expect(deliveryLufsAim(-14)).toBe(-12.03); // v25 fourchette [-12,03;-11,87]
   });
 });
 
 describe('v19 boue : caps/plancher renforcés', () => {
   it('cibles afrobeat/amapiano resserrées, sans blueprint cap 2,2 plancher -4', () => {
-    expect(postDriveMudTargets('afrobeat')).toMatchObject({ threshold: 0.22, aim: 0.19, cap: 2.2 });
+    expect(postDriveMudTargets('afrobeat')).toMatchObject({ threshold: 0.22, aim: 0.185, cap: 2.6 }); // v22;
     expect(postDriveMudTargets('amapiano')).toMatchObject({ threshold: 0.15, aim: 0.135 });
     expect(postDriveMudTargets(false)).toMatchObject({ cap: 2.2, floor: -4 });
   });
@@ -100,8 +100,8 @@ describe('v19 boue : caps/plancher renforcés', () => {
       shares({ sub: 0.27, low: 0.26, lowMid: 0.343, mid: 0.042, presence: 0.079 }));
     expect(g.moved).toBe(true);
     expect(g.project.master.eqLowMid).toBeLessThanOrEqual(-2);
-    expect(byRole(g.project, 'sample').mixer.lowCut).toBe(200);
-    expect(byRole(g.project, 'sample').mixer.eqLow).toBe(-1);
+    expect(byRole(g.project, 'sample').mixer.lowCut).toBe(216); // v22 plafond boombap 230
+    expect(byRole(g.project, 'sample').mixer.eqLow).toBe(-1.5); // v22 boombap
   });
   it('dnb (blueprint afrobeat) boue 30,6 % lue au milieu : corrigée', () => {
     const p = projectWith();
