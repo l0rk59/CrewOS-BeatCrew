@@ -35,10 +35,41 @@ export async function serve(extra = {}) {
   return { server, url: `http://127.0.0.1:${server.address().port}/` };
 }
 
-export async function openUnified(browser, url, ctxOpts = {}, { onboarded = true, extra = {} } = {}) {
+/**
+ * Chromium sandboxé sans accès localhost (E2E_ROUTE=1, local seulement) :
+ * servir dist/ par interception de routes. Inerte en CI, où le serveur
+ * HTTP local répond normalement. Exporté pour les contextes créés hors
+ * openUnified (premier lancement inf19 dans a11y.mjs) : sans lui, ces
+ * états n'étaient mesurables dans aucun environnement local sandboxé.
+ */
+export async function installRoute(context, extra = {}) {
+  if (process.env.E2E_ROUTE !== '1') return;
+  await context.route('**/*', async (route) => {
+    const u = new URL(route.request().url());
+    // Externe ≠ fichier dist absent (audit inf20) : la vérification de
+    // mise à jour au boot fetch la LISTE des releases GitHub, qui répond
+    // 200 [] sans release publiée en vrai réseau. Servie comme un chemin
+    // dist introuvable, elle partait en 404 console pour un état normal.
+    if (u.hostname === 'api.github.com' && /^\/repos\/[^/]+\/[^/]+\/releases$/.test(u.pathname)) {
+      await route.fulfill({
+        status: 200, contentType: 'application/json', body: '[]',
+        headers: { 'access-control-allow-origin': '*' },
+      });
+      return;
+    }
+    if (extra[u.pathname]) { await route.fulfill({ body: extra[u.pathname], contentType: 'text/javascript' }); return; }
+    const path = u.pathname === '/' ? '/index.html' : u.pathname;
+    try {
+      const body = await readFile(join(root, path));
+      await route.fulfill({ body, contentType: TYPES[extname(path)] ?? 'application/octet-stream' });
+    } catch { await route.fulfill({ status: 404, body: '' }); }
+  });
+}
+
+export async function openUnified(browser, url, ctxOpts = {}, { onboarded = true, extra = {}, crewDone = false } = {}) {
   const context = await browser.newContext(ctxOpts);
   if (onboarded) {
-    await context.addInitScript(() => {
+    await context.addInitScript((crewDone) => {
       try {
         localStorage.setItem('crewos-beatcrew-onboarding-v1', 'done');
         // État initial déterministe, une seule fois par onglet : la crew
@@ -46,26 +77,25 @@ export async function openUnified(browser, url, ctxOpts = {}, { onboarded = true
         // aujourd'hui » hérité), avec les réglages par défaut. Le garde
         // sessionStorage évite de re-déclencher une création au reload
         // du parcours (même onglet), qui fausserait la persistance.
+        // crewDone (inf22, harnais a11y seulement) : record « déjà créé
+        // aujourd'hui » — la création réelle reste prouvée par e2e:core,
+        // le harnais a11y simule l'état post-création dans le store au
+        // lieu d'attendre 2 générations réelles par largeur (>600 s VM,
+        // timeout CI partagé core+a11y).
         if (!sessionStorage.getItem('e2e-fresh-boot')) {
           sessionStorage.setItem('e2e-fresh-boot', '1');
-          localStorage.removeItem('beatcrew.auto-crew.v1');
+          if (crewDone) {
+            localStorage.setItem('beatcrew.auto-crew.v1',
+              JSON.stringify({ lastRunAt: Date.now(), proposalId: null, proposalName: null }));
+          } else {
+            localStorage.removeItem('beatcrew.auto-crew.v1');
+          }
           localStorage.removeItem('beatcrew.settings');
         }
       } catch { /* ignore */ }
-    });
+    }, crewDone);
   }
-  if (process.env.E2E_ROUTE === '1') {
-    // Chromium sandboxé sans accès localhost : servir dist/ par interception.
-    await context.route('**/*', async (route) => {
-      const u = new URL(route.request().url());
-      if (extra[u.pathname]) { await route.fulfill({ body: extra[u.pathname], contentType: 'text/javascript' }); return; }
-      const path = u.pathname === '/' ? '/index.html' : u.pathname;
-      try {
-        const body = await readFile(join(root, path));
-        await route.fulfill({ body, contentType: TYPES[extname(path)] ?? 'application/octet-stream' });
-      } catch { await route.fulfill({ status: 404, body: '' }); }
-    });
-  }
+  await installRoute(context, extra);
   const page = await context.newPage();
   const errors = [];
   page.on('pageerror', (e) => errors.push(`pageerror: ${e.message}`));

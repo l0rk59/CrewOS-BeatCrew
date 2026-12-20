@@ -236,7 +236,32 @@ const INITIAL_MAX = 485_000, INITIAL_GZIP_MAX = 148_000;
 // a11y PC en surimpression). Gzip total 1 300 380 -> 1 301 083 o
 // (+703 : bruit de hash de chunks + CSS, marge gzip restante 43 917 o).
 // Plafonds inchangés ; ratchet ensuite.
-const TOTAL_MAX = 4_145_000, TOTAL_GZIP_MAX = 1_345_000;
+// Lot inf20 (2026-12-20) : gzip total 1 345 -> 1 347 Ko, mesuré
+// 1 346 462 o après factorisations/messages raccourcis. Justifié par
+// du code fonctionnel réel : reprise création après reload +
+// progression honnête, exclusivité téléchargements auto/manuel,
+// garde cerveau polarité profil, a11y état post-création. Entrée et
+// graphe initial inchangés sous leurs plafonds. Ratchet ensuite.
+// Vague inf21 (2026-12-20) : gzip total 1 347 -> 1 352 Ko, mesuré
+// 1 350 201 o au check complet. Justifié par du code fonctionnel réel
+// en chunks paresseux : cerveau français oral (verdicts/rétractations/
+// listes/garde Qwen), téléchargements adversariaux (sur-envoi 206,
+// goutte-à-goutte, installation gros fichier), perf scheduler/master,
+// instruments restants, son v25, a11y verdict/lecteur. Entrée gzip
+// 127 Ko et graphe initial gzip 136 Ko inchangés sous leurs plafonds :
+// le premier écran ne paie rien. Aucune dépendance ajoutée. Ratchet ensuite.
+// Vague inf22 (2026-12-20) : gzip total 1 352 -> 1 357 Ko, mesuré
+// 1 354 505 o. Code fonctionnel réel en chunks paresseux : cerveau
+// oral, téléchargements adversariaux, a11y zoom/menus, instruments
+// inst18, son v26, perf rendus. Entrée gzip 127 Ko et graphe initial
+// 136 Ko inchangés. Aucune dépendance ajoutée. Ratchet ensuite.
+// Vague inf23 (2026-12-20) : gzip total 1 357 -> 1 359 Ko, mesuré
+// 1 357 975 o. Code fonctionnel réel en chunks paresseux : cerveau
+// oral, téléchargements adversariaux, a11y folds/dialogue/focus,
+// instruments inst19, son v27, perf buffers partagés. Entrée gzip
+// 128 Ko et graphe initial 136 Ko sous leurs plafonds. Aucune
+// dépendance ajoutée. Ratchet ensuite.
+const TOTAL_MAX = 4_145_000, TOTAL_GZIP_MAX = 1_359_000;
 // WASM ONNX assumé et affiché : +~27 Mo dans l'APK/installateur
 // (ort-wasm-simd-threaded.asyncify.wasm 26,86 Mo + factory .mjs
 // 53 Ko), asyncify seul — le .jsep.wasm n'est pas requis en
