@@ -501,14 +501,14 @@ export function playModel(
     input = filt;
     nodes.push(filt);
   }
-  const out = ctx.createGain();
-  out.gain.value = dbToGain(patch.gain);
-  out.connect(input);
-  nodes.push(out);
-  return playBuffer(ctx, out, buffer, {
+  // inf23 : pas de gain « out » en série — le gain du patch est
+  // replié dans l'enveloppe de playBuffer (linéaire, même produit,
+  // un nœud de moins par note modélisée).
+  return playBuffer(ctx, input, buffer, {
     when: n.when,
     rate: Math.pow(2, (n.pitch - root) / 12 + ((n.variant?.cents ?? 0) + (opts.detuneCents ?? 0)) / 1200),
-    gain: (0.25 + 0.75 * n.vel) * 0.62 * (n.variant?.gain ?? 1) * (opts.gainScale ?? 1),
+    gain: (0.25 + 0.75 * n.vel) * 0.62 * (n.variant?.gain ?? 1) * (opts.gainScale ?? 1)
+      * dbToGain(patch.gain),
     endAt: Math.max(n.when + 0.01, n.end),
     attack: Math.max(0.0008, (opts.attackSec ?? patch.attack) * (n.variant?.attack ?? 1)),
     release: Math.max(0.02, opts.releaseSec ?? patch.release),
@@ -575,20 +575,19 @@ export function playSustained(
     input = filt;
     nodes.push(filt);
   }
-  const out = ctx.createGain();
-  out.gain.value = dbToGain(patch.gain);
-  out.connect(input);
-  nodes.push(out);
+  // inf23 : gain du patch replié dans l'enveloppe de chaque prise
+  // (voir playModel), pas de gain « out » partagé en série.
   const baseRate = Math.pow(2, (n.pitch - root) / 12);
   const chainRates = n.chain?.map((c) => ({
     when: c.when, rate: baseRate * Math.pow(2, (c.pitch - n.pitch) / 12),
   }));
   let remaining = parts.length;
-  const voices = parts.map((part, i) => playBuffer(ctx, out, part.buffer, {
+  const voices = parts.map((part, i) => playBuffer(ctx, input, part.buffer, {
     when: n.when,
     rate: baseRate * Math.pow(2, ((n.variant?.cents ?? 0) + part.detuneCents) / 1200),
     gain: (0.25 + 0.75 * n.vel) * 0.62 * (n.variant?.gain ?? 1)
-      * (patch.timbre ? SUSTAINED_GAIN[patch.timbre] ?? 1 : 1) / Math.sqrt(parts.length),
+      * (patch.timbre ? SUSTAINED_GAIN[patch.timbre] ?? 1 : 1) / Math.sqrt(parts.length)
+      * dbToGain(patch.gain),
     endAt: Math.max(n.when + 0.01, n.end),
     // l'attaque du geste est dans le buffer ; le patch garde son swell
     attack: Math.max(0.001, Math.min(patch.attack, Math.max(patch.attack * 0.6, (perf?.attackMs ?? 30) / 1000))),
@@ -646,16 +645,22 @@ export function playSynth(ctx: BaseAudioContext, dest: AudioNode, patch: SynthPa
   const f = midiToFreq(n.pitch);
   const when = n.when;
   const end = Math.max(when + 0.01, n.end);
-  const out = ctx.createGain();
-  out.gain.value = dbToGain(patch.gain);
   const env = ctx.createGain();
   const filt = ctx.createBiquadFilter();
   filt.type = patch.filterType;
   filt.Q.value = patch.reso;
-  const mixer = ctx.createGain();
-  const trem = ctx.createGain();
-  mixer.connect(filt).connect(env).connect(trem).connect(out).connect(dest);
-  const nodes: AudioNode[] = [mixer, filt, env, trem, out];
+  // inf22 : pas de gain « mixer » identité — les voix se somment
+  // directement à l'entrée du filtre (même somme, un nœud de moins
+  // par note) ; le gain tremolo n'existe que si un ornement le
+  // pilote (avant : gain 1 traversé par chaque note synthé).
+  // inf23 : pas de gain « out » en série non plus — le gain du
+  // patch est replié dans le pic d'enveloppe (linéaire après le
+  // filtre, même produit).
+  const mixer: AudioNode = filt;
+  const trem = n.tremolo ? ctx.createGain() : null;
+  if (trem) filt.connect(env).connect(trem).connect(dest);
+  else filt.connect(env).connect(dest);
+  const nodes: AudioNode[] = trem ? [filt, env, trem] : [filt, env];
 
   const oscs: Osc[] = [];
   const sources: AudioScheduledSourceNode[] = [];
@@ -797,7 +802,7 @@ export function playSynth(ctx: BaseAudioContext, dest: AudioNode, patch: SynthPa
 
   // amplitude envelope ; l'attaque se resserre quand on joue fort,
   // s'adoucit quand on joue doux (borné 0,82–1,12×, neutre ~vel 0,4)
-  const peak = (0.25 + 0.75 * n.vel) * 0.5 * (n.variant?.gain ?? 1);
+  const peak = (0.25 + 0.75 * n.vel) * 0.5 * (n.variant?.gain ?? 1) * dbToGain(patch.gain);
   const attack = Math.max(0.001,
     patch.attack * (n.variant?.attack ?? 1) * (1.12 - 0.3 * Math.max(0, Math.min(1, n.vel))),
     perf ? Math.min(0.09, (perf.attackMs / 1000) * (1.15 - 0.35 * Math.max(0, Math.min(1, n.vel)))) : 0);
@@ -888,9 +893,9 @@ export function playBass(ctx: BaseAudioContext, dest: AudioNode, patch: BassPatc
     chainIn = sh;
   }
   chainIn.connect(lp).connect(out).connect(dest);
-  const mix = ctx.createGain();
-  mix.connect(env);
-  const nodes: AudioNode[] = [mix, env, lp, out];
+  // inf22 : sommation directe dans l'enveloppe (gain identité retiré)
+  const mix: AudioNode = env;
+  const nodes: AudioNode[] = [env, lp, out];
   if (chainIn !== env) nodes.push(chainIn);
 
   const oscs: Osc[] = [];
@@ -1276,9 +1281,6 @@ export function playPluginInstrument(
   const sources: AudioScheduledSourceNode[] = [];
   const oscs: Osc[] = [];
 
-  const out = ctx.createGain();
-  out.gain.value = 0.9;
-  out.connect(dest);
   const env = ctx.createGain();
   const filt = ctx.createBiquadFilter();
   filt.type = 'lowpass';
@@ -1300,9 +1302,12 @@ export function playPluginInstrument(
       );
     }
   }
-  const mixer = ctx.createGain();
-  mixer.connect(filt).connect(env).connect(out);
-  nodes.push(mixer, filt, env, out);
+  // inf23 : sommation directe dans le filtre (gain « mixer »
+  // identité retiré) et gain de sortie 0,9 replié dans le pic
+  // d'enveloppe ci-dessous — deux nœuds de moins par note plugin.
+  const mixer: AudioNode = filt;
+  filt.connect(env).connect(dest);
+  nodes.push(filt, env);
 
   const addOsc = (type: OscillatorType, mult: number, level: number, detuneCents = 0): OscillatorNode => {
     const o = ctx.createOscillator();
@@ -1428,7 +1433,7 @@ export function playPluginInstrument(
       // grainMs borne le taux : un grain de 400 ms ne peut pas se répéter 80×/s
       lfo.frequency.value = Math.max(1, Math.min(80, param('density'), 1000 / Math.max(10, param('grainMs') || 90)));
       const depth = ctx.createGain();
-      depth.gain.setValueAtTime(param('spray') * 0.2, when);
+      depth.gain.setValueAtTime(param('spray') * 0.2 * 0.9, when); // ×0,9 : repli out inf23
       depth.gain.linearRampToValueAtTime(0, end);
       lfo.connect(depth).connect(env.gain);
       nodes.push(lfo, depth);
@@ -1563,7 +1568,7 @@ export function playPluginInstrument(
   }
 
   // enveloppe ADSR (percussif : decay vers zéro, sustain ignoré)
-  const peak = (0.25 + 0.75 * n.vel) * 0.62;
+  const peak = (0.25 + 0.75 * n.vel) * 0.62 * 0.9;
   const attack = Math.max(0.001, Math.min(2, param('attack')));
   const sustain = percussive ? 0 : Math.max(0, Math.min(1, param('sustain')));
   const release = Math.max(0.02, Math.min(6, param('release')));
