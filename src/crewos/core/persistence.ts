@@ -960,8 +960,12 @@ export class WorkspacePersistence {
       message:
         note ??
         (this.backend.name === 'indexeddb'
-          ? 'Workspace sauvegardé (IndexedDB).'
-          : 'Workspace sauvegardé en mode dégradé (localStorage, quota limité) : IndexedDB indisponible.'),
+          ? 'Ton travail est sauvegardé sur cet appareil.'
+          // Audit inf18 : ce message est la première chose lue au
+          // premier lancement desktop quand le grand stockage local
+          // est indisponible : l'ancien libellé nommait le mécanisme
+          // en jargon brut. Dire la conséquence et le geste.
+          : 'Ton travail est sauvegardé sur cet appareil, mais avec une place limitée : si ton projet grossit, exporte une sauvegarde depuis Plus → Sauvegardes.'),
       lastSavedAt: this.now(),
       dirty: this.pendingState !== null,
     });
