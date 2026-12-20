@@ -97,12 +97,34 @@ export function manifestFromGitHubRelease(text: string): UpdateManifest | null {
   };
 }
 
+/** URL héritée d'une version précédente (…/releases/latest ou
+ *  …/releases/latest/download/latest.json) : sans release publiée,
+ *  elle répond 404 et Chromium logue « Failed to load resource » au
+ *  boot même si le code gère le 404 (run #23, audit inf20). On la
+ *  réécrit vers la LISTE API du même dépôt, qui répond 200 [] :
+ *  aucune release = silence console, pas une erreur. Toute autre
+ *  URL personnalisée (manifeste direct avec CORS) passe inchangée. */
+export function normalizeUpdateManifestUrl(url: string): string {
+  const api = url.match(/^https:\/\/api\.github\.com\/repos\/([^/]+\/[^/]+)\/releases\/latest(?:[/?#]|$)/);
+  if (api) return `https://api.github.com/repos/${api[1]}/releases?per_page=10`;
+  const web = url.match(/^https:\/\/github\.com\/([^/]+\/[^/]+)\/releases\/latest(?:[/?#]|$)/);
+  if (web) return `https://api.github.com/repos/${web[1]}/releases?per_page=10`;
+  return url;
+}
+
 const UPDATE_URL_KEY = 'crewos-update-manifest-url';
 const LAST_CHECK_KEY = 'crewos-update-last-check';
 
 export function updateManifestUrl(): string {
   try {
-    return localStorage.getItem(UPDATE_URL_KEY) || DEFAULT_UPDATE_MANIFEST_URL;
+    const stored = localStorage.getItem(UPDATE_URL_KEY);
+    if (!stored) return DEFAULT_UPDATE_MANIFEST_URL;
+    const normalized = normalizeUpdateManifestUrl(stored);
+    // Guérir le stockage une fois : l'URL 404 ne revient plus.
+    if (normalized !== stored) {
+      try { localStorage.setItem(UPDATE_URL_KEY, normalized); } catch { /* lecture seule */ }
+    }
+    return normalized;
   } catch { return DEFAULT_UPDATE_MANIFEST_URL; }
 }
 
@@ -180,7 +202,7 @@ export async function checkForUpdate(opts: {
   fetchFn?: typeof fetch;
 }): Promise<UpdateCheck> {
   const platform = opts.platform ?? detectUpdatePlatform();
-  const url = opts.manifestUrl ?? updateManifestUrl();
+  const url = normalizeUpdateManifestUrl(opts.manifestUrl ?? updateManifestUrl());
   const fetchFn = opts.fetchFn ?? ((...args: Parameters<typeof fetch>) => fetch(...args));
   // Toute vérification terminée compte pour le rythme quotidien, échec
   // compris : sinon chaque démarrage re-fetchait (et re-loguait) en boucle.

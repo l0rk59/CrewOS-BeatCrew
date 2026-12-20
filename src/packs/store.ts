@@ -274,6 +274,12 @@ export class MemoryPackStore implements PackStore {
   }
 
   async writePart(path: string, chunks: AsyncIterable<Uint8Array>, offset: number): Promise<number> {
+    // Partiel tronqué (inf21) : prolonger au-delà des octets
+    // réellement présents créerait un trou de zéros silencieux
+    // (taille juste, contenu faux). Refus dit, reprise recalculée.
+    if (offset > 0 && (this.files.get(`${path}.part`)?.byteLength ?? 0) < offset) {
+      throw new Error(`partiel tronqué pour ${path} : reprise recalculée depuis les octets réellement présents`);
+    }
     const prev = offset > 0 ? this.files.get(`${path}.part`)?.subarray(0, offset) : undefined;
     const parts: Uint8Array[] = prev ? [new Uint8Array(prev)] : [];
     let total = prev?.byteLength ?? 0;
@@ -389,10 +395,21 @@ async function movePart(dir: DirHandle, part: FileHandle, name: string): Promise
   const w = await final.createWritable();
   try {
     const reader = file.stream().getReader();
-    for (;;) {
-      const { done, value } = await reader.read();
-      if (done) break;
-      if (value) await w.write(value as BufferSource);
+    let finished = false;
+    try {
+      for (;;) {
+        const { done, value } = await reader.read();
+        if (done) {
+          finished = true;
+          break;
+        }
+        if (value) await w.write(value as BufferSource);
+      }
+    } finally {
+      // Écriture en échec en cours de copie (inf19) : le flux
+      // source est annulé, pas laissé ouvert sur le fichier OPFS.
+      if (!finished) await reader.cancel().catch(() => undefined);
+      reader.releaseLock();
     }
     await w.close();
   } catch (e) {
@@ -464,6 +481,16 @@ export async function opfsPackStore(): Promise<PackStore | null> {
       // keepExistingData + seek : on prolonge le partiel reçu, on ne
       // le réécrit pas. En cas d'erreur le .part RESTE (reprise
       // intra-fichier), contrairement à write() qui le supprime.
+      if (offset > 0) {
+        // Partiel tronqué (inf21) : éviction/crash entre partSize
+        // et writePart — truncate(offset) comblerait le trou en
+        // zéros, taille juste et contenu faux. Refus dit avant
+        // d'ouvrir l'écriture, la reprise recalcule l'offset.
+        const actual = (await part.getFile().catch(() => null))?.size ?? 0;
+        if (actual < offset) {
+          throw new Error(`partiel tronqué pour ${name} : reprise recalculée depuis les octets réellement présents`);
+        }
+      }
       const writable = await part.createWritable({ keepExistingData: offset > 0 });
       let total = offset;
       try {
@@ -545,10 +572,22 @@ export async function opfsPackStore(): Promise<PackStore | null> {
       const handle = await dir.getFileHandle(name, { create: false });
       const file = await handle.getFile();
       const reader = file.stream().getReader();
-      for (;;) {
-        const { done, value } = await reader.read();
-        if (done) return;
-        if (value?.byteLength) yield value;
+      let finished = false;
+      try {
+        for (;;) {
+          const { done, value } = await reader.read();
+          if (done) {
+            finished = true;
+            return;
+          }
+          if (value?.byteLength) yield value;
+        }
+      } finally {
+        // Sortie anticipée du consommateur (inf19 : break, throw,
+        // annulation pendant l'installation) : le flux OPFS est
+        // annulé au lieu de rester ouvert sur le sample.
+        if (!finished) await reader.cancel().catch(() => undefined);
+        reader.releaseLock();
       }
     },
     async size(path) {
