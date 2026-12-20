@@ -4,6 +4,7 @@ import { HEARING_EVENT } from '../audio/hearing-runtime';
 import { requestUnifiedNavigate } from './navigate-event';
 import { useStore } from '../state/store';
 import { Btn } from '../ui/Chip';
+import { Icon } from '../ui/Icon';
 
 export function HearingBanner() {
   const [message, setMessage] = useState('');
@@ -17,12 +18,13 @@ export function HearingBanner() {
   }, []);
   if (!message) return null;
   return (
-    <div className="unified-hearing-banner" role="status" style={{
+    <div className="unified-hearing-banner" role="region" aria-label="Alerte audition" style={{
       display: 'flex', flexWrap: 'wrap', gap: 12, alignItems: 'center', padding: '10px 14px',
       background: 'var(--panel, #171a21)', borderBottom: '1px solid var(--line, #2a2f3a)',
     }}>
-      <span aria-hidden="true">🦻</span>
-      <span style={{ flex: '1 1 220px', minWidth: 0 }}>{message}</span>
+      <Icon name="speaker" size={18} />
+      {/* inf23 : alerte annoncée une fois, boutons hors région live. */}
+      <span role="alert" style={{ flex: '1 1 220px', minWidth: 0 }}>{message}</span>
       <Btn cls="small" style={{ minHeight: 40 }} onClick={() => {
         setMessage('');
         requestUnifiedNavigate({ destId: 'studio', anchor: 'panneau-sante' });
@@ -41,7 +43,14 @@ export function HearingBanner() {
       }}>OK, je fais une pause</Btn>
       <Btn cls="small ghost" style={{ minHeight: 40, minWidth: 40 }}
         aria-label="Fermer cette alerte audition" title="Fermer"
-        onClick={() => setMessage('')}>✕</Btn>
+        onClick={() => {
+          setMessage('');
+          requestAnimationFrame(() => {
+            if (!document.activeElement || document.activeElement === document.body) {
+              document.getElementById('unified-main')?.focus({ preventScroll: true });
+            }
+          });
+        }}><Icon name="close" size={16} /></Btn>
     </div>
   );
 }

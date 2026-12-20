@@ -71,6 +71,24 @@
 .sb-primary-row .grow, .sb-primary-row select.grow { flex: 1 1 auto; min-width: 0; }
 .sb-cta { min-height: 48px; padding: 0 20px; font-size: 0.98rem; border-radius: 13px; }
 
+/* Projet/exports (inf17 a11y, run #24 : débordement 332px phone,
+   424px zoom320) : .btn est nowrap à hauteur fixe, les libellés longs
+   (« Export un tap : WAV + MP3 + FLAC + pochette (vérifié) ») imposaient
+   leur largeur min-content à la grille. Ici le texte passe à la ligne. */
+.sb-export-grid .btn {
+  white-space: normal;
+  height: auto;
+  min-height: 48px;
+  min-width: 0;
+  text-align: center;
+  overflow-wrap: anywhere;
+}
+/* Rack Mixeur (inf17 a11y) : slider + chips verrou/MIDI sur une ligne
+   écrasaient le range à 10px à 320px ; la ligne passe à la ligne et le
+   slider garde une base lisible. */
+.sb-rack .row { flex-wrap: wrap; }
+.sb-rack .row > .grow { flex: 1 1 200px; }
+
 /* ---------- mobile ≤ 820 : B épurée, une action par écran ---------- */
 @media (max-width: 820px) {
   .sb-hero { padding: 14px; border-radius: 16px; }
@@ -105,7 +123,17 @@
     background: var(--panel2); border: 1px solid var(--accent);
     border-radius: 14px; padding: 8px 10px;
     box-shadow: 0 10px 30px rgba(0, 0, 0, 0.45);
+    /* inf23 a11y : en wrap la barre faisait 299px de haut à 320px,
+       sticky par-dessus le fold et la grille (contraste incomplete
+       non vérifiable, contrôles recouverts). Rangée défilante
+       compacte, chaque outil reste atteignable au doigt/clavier. */
+    max-width: 100%;
+    scrollbar-width: none; touch-action: pan-x pan-y;
   }
+  /* spécificité > .row.wrap, sinon le wrap gagne et la barre reste haute */
+  .row.wrap.sb-note-tools { flex-wrap: nowrap; overflow-x: auto; }
+  .sb-note-tools::-webkit-scrollbar { display: none; }
+  .sb-note-tools > * { flex: none; }
 
   /* sampler : forme d'onde d'abord quand un sample existe,
      bibliothèque en rangée horizontale ensuite */
@@ -228,3 +256,10 @@
 
 @media (prefers-reduced-motion: reduce) {
 }
+
+/* inf23 a11y : le canvas des touches du piano roll (1460px, translaté
+   au scroll) recouvrait géométriquement le panneau de contrôles au-
+   dessus — axe classait son contraste incomplete non vérifiable à
+   320px fold ouvert, et tout overlay du roll passerait devant. Le
+   panneau vit au-dessus du roll. */
+.sb-piano .sb-panel { position: relative; z-index: 1; }

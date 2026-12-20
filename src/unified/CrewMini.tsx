@@ -8,10 +8,11 @@ import { useStore as useBeatCrewStore } from '../state/store';
 export function CrewMini({ onOpen }: { onOpen?: () => void }) {
   const busy = useBeatCrewStore((s) => s.busy);
   const busyLabel = useBeatCrewStore((s) => s.busyLabel);
+  const busyPhase = useBeatCrewStore((s) => s.busyPhase);
   const log = useBeatCrewStore((s) => s.log);
   const last = log.length ? log[log.length - 1] : undefined;
   const text = busy
-    ? (busyLabel || 'La crew travaille')
+    ? (busyPhase || busyLabel || 'La crew travaille')
     : last
       ? `Crew au repos · dernier : ${last.agent}`
       : 'Crew au repos — 12 agents prêts';
