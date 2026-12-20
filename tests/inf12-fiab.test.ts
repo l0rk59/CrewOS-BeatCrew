@@ -46,7 +46,7 @@ describe('coquille : les panneaux transitoires ne recouvrent pas l’écran suiv
   it('recherche tactile ≥ 40 px : champ et résultats', () => {
     const css = read('src/unified/unified.css');
     expect(css).toMatch(/\.unified-search input\{[^}]*min-height:44px/);
-    expect(css).toMatch(/\.unified-hits button\{[^}]*min-height:44px/);
+    expect(css).toMatch(/\.unified-hits li\[role="option"\]\{[^}]*min-height:44px/);
   });
   it('panneau accessibilité PC en surimpression, barre du haut stable', () => {
     const css = read('src/unified/unified.css');
@@ -90,9 +90,10 @@ describe('Studio : écran mort réessayable, busy non bloquant', () => {
 describe('chiffres et messages honnêtes', () => {
   it('téléchargement à taille approximative jamais 100 % en cours', () => {
     const src = read('src/unified/AutoDownloadBanner.tsx');
-    expect(src).toContain('totalApprox && state.phase');
-    expect(src).toContain('? 99 : 100');
-    expect(src).toContain('totalApprox');
+    expect(src).toContain('downloadPercent(');
+    expect(src).toContain('approxCap');
+    const helper = read('src/packs/auto-state.ts');
+    expect(helper).toContain('opts.approxCap || received < total ? 99 : 100');
   });
   it('toast d’erreur persistant jusqu’à fermeture (lu, pas deviné)', () => {
     const src = read('src/state/store.ts');

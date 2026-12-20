@@ -123,7 +123,9 @@ describe('inf15 mastering : analyses mortes supprimées, décisions mêmes', () 
     // Le true-peak reps mort est bien retiré du code de mesure reps,
     // celui des fenêtres livraison (lu) reste.
     const mixing = read('src/agents/music/mixing.ts');
-    expect(mixing).toContain('truePeak: false });\n      return { ...job, shares: bandShares(audio), blocks: loud.blocks };');
+    // inf20 : LUFS reps mort aux passes 2+ du garde-fou (wantLufs),
+    // le contrat suit le code, pas l'inverse.
+    expect(mixing).toContain('measureLoudness(audio, { shortTerm: false, truePeak: false }).blocks');
     expect(mixing).toContain('tp: loud.truePeakDb, blocks: loud.blocks, weight: w.weight,');
   });
 });

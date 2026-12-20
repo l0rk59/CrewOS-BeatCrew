@@ -46,11 +46,16 @@ describe('Créer froid : ouvrir → écouter → garder/retoucher/jeter d’abor
     const buttons = buttonsOf(html);
     expect(buttons.length).toBeLessThanOrEqual(40);
     const text = textOf(html);
-    // Cœur premier : lancer libre, humeur 1 tap, retouches, discussion.
-    for (const label of ['Lancer l’équipe', 'Sombre', 'Nouvelle batterie',
-      'Refaire le mix', 'Envoyer', 'Demander un morceau']) {
+    // Cœur premier : lancer libre, humeur 1 tap, discussion.
+    // Retouches (inf18) : plus de boutons avant le premier morceau,
+    // une ligne honnête les annonce ; elles reviennent dès qu'un
+    // morceau réel existe.
+    for (const label of ['Lancer l’équipe', 'Sombre',
+      'Envoyer', 'Demander un morceau']) {
       expect(buttons.some((b) => b.includes(label)), label).toBe(true);
     }
+    expect(buttons.some((b) => b.includes('Nouvelle batterie'))).toBe(false);
+    expect(text).toContain('Retouches rapides : elles arrivent avec ton premier morceau');
     expect(text).toContain('Nouveau morceau — libre par défaut');
     // Secondaire hors DOM tant que replié (monté à l'ouverture) :
     // radio, album, fusion, capteurs, catalogue, genres imposés.
@@ -121,7 +126,7 @@ describe('boot / premier lancement', () => {
       .not.toContain('<button');
     const app = read('src/unified/UnifiedApp.tsx');
     expect(app).toContain('unified-skeleton');
-    expect(app).toContain('<Loading label="ton studio" />');
+    expect(app).toContain('<Loading label="ton studio" heading />');
     expect(app).toContain('<Loading label="ton lecteur" />');
     // Bandeau restauration seulement hors accueil Écouter (dite une fois).
     expect(app).toContain("surface.id !== 'ecoute'");
@@ -138,7 +143,7 @@ describe('boot / premier lancement', () => {
     expect(app).toContain("useMediaQuery('(min-width: 1024px)')");
     expect(app).toContain('{!mobile && (');
     expect(app).toContain('{mobile && (');
-    expect(app).toContain('active && wide && t.groups.map');
+    expect(app).toContain('active && wide && !listOpen');
     expect(count(app, 'aria-label="Navigation principale"')).toBe(2);
   });
 });
