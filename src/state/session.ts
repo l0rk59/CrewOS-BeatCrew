@@ -2,7 +2,7 @@
 // autosave, opening projects, running the crew (local or Claude).
 
 import type { Project } from '../core/types';
-import { newProject, normalizeProject, songDurationSeconds } from '../core/project';
+import { isEmptyProject, newProject, normalizeProject, songDurationSeconds } from '../core/project';
 import type { PlayMode } from '../core/timeline';
 import { engine } from '../audio/engine/engine';
 import { renderProject } from '../audio/engine/render';
@@ -30,6 +30,9 @@ import { initSecureStore, secretStoreKind } from '../platform';
 import { describeReference } from '../audio/reference';
 import { applyAutoEffectsRack, EFFECTS_RACK_KEY, normalizeEffectsRackState, restoreLockedEffects, type EffectsRackState } from '../integration/effects-rack';
 import { chooseAutoBrief, decideAutoCrew } from '../integration/auto-crew';
+import {
+  creationPhaseLabel, decideCreationResume, type CreationInProgress,
+} from '../integration/creation-progress';
 import {
   nextRadioBrief, normalizeRadioHistory, pushRadioHistory, radioMoodProfile,
   type RadioHistoryEntry, type RadioState,
@@ -794,7 +797,13 @@ function agentContext(signal: AbortSignal | undefined, store: SampleStore = samp
     onTournamentVariant: (variant, info) => {
       paretoVariant = { project: variant, ...info };
     },
-    log: (agent, kind, text, detail, ai) => st.pushLog({ agent, kind, text, detail, ...(ai ? { ai } : {}) }),
+    log: (agent, kind, text, detail, ai) => {
+      st.pushLog({ agent, kind, text, detail, ...(ai ? { ai } : {}) });
+      // Étape réelle affichée pendant l'attente (inf20) : la phase
+      // vient de l'événement journal, jamais d'un pourcentage inventé.
+      const phase = creationPhaseLabel(agent, kind, text);
+      if (phase) useStore.getState().setBusyPhase(phase);
+    },
   };
 }
 
@@ -1173,9 +1182,16 @@ function brainResolveVerdict(project: Project, liked: boolean): boolean {
   }
   // Anticipation seulement sur un verdict réellement nouveau/changé :
   // re-taper « garder » sur un morceau déjà gardé ne relance pas la
-  // préparation en arrière-plan (jamais intrusive).
-  if (next !== before) scheduleAnticipation(liked ? 'kept' : 'discarded', project.id);
-  return next !== before;
+  // préparation en arrière-plan (jamais intrusive) — y compris quand
+  // resolveOutcome rafraîchit traits/date du même avis (inf17).
+  const previousLiked = before.episodes
+    .filter((e) => e.projectId === project.id && e.outcome?.liked !== undefined)
+    .reduce<{ liked: boolean; at: number } | undefined>(
+      (best, e) => !best || e.outcome!.at >= best.at
+        ? { liked: e.outcome!.liked!, at: e.outcome!.at } : best, undefined)?.liked;
+  const verdictChanged = next !== before && previousLiked !== liked;
+  if (verdictChanged) scheduleAnticipation(liked ? 'kept' : 'discarded', project.id);
+  return verdictChanged;
 }
 
 /** Retouche → épisode correction borné (direction + projet), dédoublonné. */
@@ -1585,6 +1601,7 @@ async function produceProposal(brief: Brief, ctx: AgentContext): Promise<{ proje
     const eco = typeof brief.tournament === 'object'
       && (brief.tournament.budgetMs ?? 3000) <= 1500;
     const deliberatedAt = Date.now();
+    useStore.getState().setBusyPhase('Délibération de la crew…');
     const deliberation = deliberate(brief, memory, deliberatedAt, {
       resourceBudget: eco ? 'eco' : 'normal',
     });
@@ -1620,6 +1637,7 @@ async function produceProposal(brief: Brief, ctx: AgentContext): Promise<{ proje
         : null);
     st.pushLog({ agent: 'critic', kind: 'think', text: reflection.lines.join(' ') });
     if (repair && !ctx.signal?.aborted) {
+      useStore.getState().setBusyPhase('Réparation ciblée, remesurée avant d’être gardée…');
       try {
         const revised = await reviseBeat(
           produced, repair.repairInstruction,
@@ -1902,6 +1920,35 @@ function tasteForBrief(brief: Brief, genreId: string, free: boolean) {
 
 /** Makes a new beat from a brief, then (Claude mode) lets Maestro refine it. */
 export async function generateBeat(brief: Brief, autoplay = true, signal?: AbortSignal): Promise<void> {
+  // Marqueur de reprise (inf20) : reload en pleine création manuelle
+  // = dit une fois au boot, projet précédent intact. Effacé dans le
+  // finally de cette session (succès, échec, arrêt) ; seul un
+  // rechargement le laisse derrière lui.
+  // Ne jamais écraser le marqueur d'une création autonome en cours
+  // (tap pendant qu'elle tourne : withRun refusera, son marqueur doit
+  // survivre pour la reprise).
+  const manualStartedAt = Date.now();
+  const before = loadAutoCrewRecord();
+  if (!before.inProgress) {
+    saveAutoCrewRecord({
+      ...before,
+      inProgress: {
+        startedAt: manualStartedAt, asCurrent: false, manual: true, variant: 0,
+        label: brief.free || !brief.genre ? 'libre' : brief.genre,
+      },
+    });
+  }
+  try {
+    await generateBeatRun(brief, autoplay, signal);
+  } finally {
+    const record = loadAutoCrewRecord();
+    if (record.inProgress?.manual && record.inProgress.startedAt === manualStartedAt) {
+      saveAutoCrewRecord({ ...record, inProgress: null });
+    }
+  }
+}
+
+async function generateBeatRun(brief: Brief, autoplay: boolean, signal?: AbortSignal): Promise<void> {
   await withRun('L’équipe fabrique ton beat…', async (ctx) => {
     const st = useStore.getState();
     const wasPlaying = engine.playing && !engine.paused; // une pause ne repart pas toute seule
@@ -2086,6 +2133,9 @@ interface AutoCrewRecord {
   lastAnticipationAt?: number;
   /** tentatives de création autonome (variante de graine, libre3) */
   attempts?: number;
+  /** création en cours (inf20) : présent au boot = interrompue par
+   *  un rechargement/fermeture, reprise dite une fois, jamais doublée */
+  inProgress?: CreationInProgress | null;
 }
 
 function loadAutoCrewRecord(): AutoCrewRecord {
@@ -2101,6 +2151,21 @@ function loadAutoCrewRecord(): AutoCrewRecord {
         ? parsed.lastAnticipationAt : 0,
       attempts: typeof parsed.attempts === 'number' && Number.isFinite(parsed.attempts)
         ? Math.max(0, Math.floor(parsed.attempts)) : 0,
+      inProgress: (() => {
+        const m = parsed.inProgress;
+        if (!m || typeof m !== 'object') return null;
+        const startedAt = typeof m.startedAt === 'number' && Number.isFinite(m.startedAt) ? m.startedAt : 0;
+        if (!startedAt) return null;
+        return {
+          startedAt,
+          asCurrent: m.asCurrent === true,
+          label: typeof m.label === 'string' && m.label ? m.label : 'libre',
+          variant: typeof m.variant === 'number' && Number.isFinite(m.variant)
+            ? Math.max(0, Math.floor(m.variant)) : 0,
+          ...(m.manual === true ? { manual: true } : {}),
+          ...(m.anticipation === true ? { anticipation: true } : {}),
+        };
+      })(),
     };
   } catch {
     return { lastRunAt: 0, proposalId: null, proposalName: null };
@@ -2112,8 +2177,14 @@ function saveAutoCrewRecord(record: AutoCrewRecord): void {
     // Le compteur de tentatives survit aux enregistrements partiels
     // (garder/jeter/proposition) : sinon la variante de graine
     // repartait à 0 et le même morceau revenait le même jour.
-    const merged = record.attempts === undefined
-      ? { ...record, attempts: loadAutoCrewRecord().attempts ?? 0 } : record;
+    const previous = loadAutoCrewRecord();
+    const merged = {
+      ...record,
+      attempts: record.attempts === undefined ? previous.attempts ?? 0 : record.attempts,
+      // Marqueur de reprise (inf20) : préservé sauf effacement
+      // explicite (null) — garder/jeter ne doit pas l'enterrer.
+      inProgress: record.inProgress === undefined ? previous.inProgress ?? null : record.inProgress,
+    };
     localStorage.setItem(AUTO_CREW_KEY, JSON.stringify(merged));
   } catch {
     // Stockage plein : la proposition reste dans Mes projets, seul le
@@ -2138,6 +2209,54 @@ export async function maybeAutoCreateOnBoot(untouchedDefault: boolean): Promise<
   const st = useStore.getState();
   const record = loadAutoCrewRecord();
   const flags = readAutonomyFlags();
+  // Reprise après rechargement pendant une création (inf20) : le
+  // marqueur persisté dit ce qui tournait. Avant, la création
+  // repartait en silence avec une autre graine (tentative comptée,
+  // attente doublée sans un mot), ou un second morceau le même jour
+  // si le premier avait atterri juste avant le reload.
+  const marker = record.inProgress ?? null;
+  if (marker) {
+    const crewAllowed = st.settings.autoCrew && st.settings.autonomyLevel >= 2
+      && !flags.killSwitch && !flags.paused && !DEMO;
+    const resume = decideCreationResume(marker, {
+      hasPendingProposal: !!record.proposalId,
+      // Atterri = projet CRÉÉ pendant la fenêtre de création (pas un
+      // vieux projet simplement retouché depuis).
+      currentLanded: !isEmptyProject(st.project) && st.project.createdAt >= marker.startedAt,
+      untouchedDefault,
+      crewAllowed,
+    });
+    if (resume.action === 'landed') {
+      saveAutoCrewRecord({
+        ...record, inProgress: null,
+        lastRunAt: Math.max(record.lastRunAt, marker.startedAt),
+      });
+      st.setAutoCrew({
+        status: 'current',
+        message: `Reprise après rechargement : « ${st.project.name} » avait fini juste avant — rien recréé en double. Écoute, garde, retouche ou jette.`,
+        proposalName: st.project.name,
+        proposalGenre: st.project.genre,
+        at: marker.startedAt,
+      });
+      return;
+    }
+    if (resume.action === 'resume') {
+      await runAutoCreation(resume.asCurrent, undefined, marker);
+      return;
+    }
+    // Dite une fois, marqueur consommé, puis décision normale du boot.
+    saveAutoCrewRecord({ ...record, inProgress: null });
+    if (resume.action === 'tell-only') {
+      st.pushLog({
+        agent: 'producer', kind: 'warn',
+        text: resume.reason === 'manual'
+          ? 'Reprise après rechargement : création manuelle interrompue, projet intact. Relance-la dans Créer.'
+          : resume.reason === 'anticipation'
+            ? 'Reprise après rechargement : préparation interrompue, rien perdu.'
+            : 'Reprise après rechargement : crew en pause, création non relancée.',
+      });
+    }
+  }
   const decision = decideAutoCrew({
     enabled: st.settings.autoCrew,
     autonomyLevel: st.settings.autonomyLevel,
@@ -2195,6 +2314,7 @@ async function showPendingAutoProposal(record: AutoCrewRecord): Promise<void> {
 async function runAutoCreation(
   asCurrent: boolean,
   preset?: { brief: Brief; label: string; anticipation?: AnticipationKind },
+  resume?: CreationInProgress,
 ): Promise<void> {
   const st = useStore.getState();
   if (st.busy) {
@@ -2207,17 +2327,39 @@ async function runAutoCreation(
   // Variante persistée AVANT la création : un échec ou un Jeter
   // suivi d'une demande donne une autre graine, pas un rejeu.
   const recordBefore = loadAutoCrewRecord();
-  const variant = recordBefore.attempts ?? 0;
-  if (!preset) saveAutoCrewRecord({ ...recordBefore, attempts: variant + 1 });
+  // Reprise (inf20) : même variante déjà comptée, brief recalculé au
+  // jour du début interrompu — même graine, pas un second morceau.
+  const variant = resume ? resume.variant : recordBefore.attempts ?? 0;
   const { brief, label } = preset
-    ?? chooseAutoBrief(loadTaste(), Date.now(), useStore.getState().settings.styleLock, variant);
+    ?? chooseAutoBrief(
+      loadTaste(), resume ? resume.startedAt : Date.now(),
+      useStore.getState().settings.styleLock, variant,
+    );
+  const startedAt = Date.now();
+  saveAutoCrewRecord({
+    ...recordBefore,
+    attempts: preset || resume ? recordBefore.attempts : variant + 1,
+    inProgress: {
+      startedAt, asCurrent, label, variant,
+      ...(preset?.anticipation ? { anticipation: true } : {}),
+    },
+  });
   st.setAutoCrew({
     status: 'working',
-    message: `La crew crée un morceau toute seule (${label}) : composition, arrangement, effets, mix et mastering automatiques…`,
+    at: startedAt,
+    message: resume
+      ? `Reprise après rechargement : la création interrompue (${label}) repart de la même graine — rien n’est perdu, rien n’est doublé. Composition, arrangement, effets, mix et mastering automatiques…`
+      : `La crew crée un morceau toute seule (${label}) : composition, arrangement, effets, mix et mastering automatiques…`,
   });
   let done = false;
   await withRun('La crew crée un morceau pour toi…', async (ctx) => {
     if (asCurrent) st.clearLog();
+    if (resume) {
+      st.pushLog({
+        agent: 'producer', kind: 'warn',
+        text: 'Reprise après rechargement : je repars de la même graine que la création interrompue, pas d’un nouveau tirage.',
+      });
+    }
     st.pushLog({
       agent: 'producer', kind: 'start',
       text: asCurrent
@@ -2238,7 +2380,7 @@ async function runAutoCreation(
       }
       st.replaceProject(project);
       useStore.setState({ patternId: project.patterns[0].id, selectedTrackId: project.tracks[0]?.id ?? null, page: 0, playMode: 'song' });
-      saveAutoCrewRecord({ lastRunAt: now, proposalId: null, proposalName: null, lastAnticipationAt: preset?.anticipation ? now : loadAutoCrewRecord().lastAnticipationAt });
+      saveAutoCrewRecord({ lastRunAt: now, proposalId: null, proposalName: null, inProgress: null, lastAnticipationAt: preset?.anticipation ? now : loadAutoCrewRecord().lastAnticipationAt });
       st.setAutoCrew({
         status: 'current',
         message: `La crew a créé « ${project.name} » toute seule, effets et mix compris. Appuie sur Écouter — ou demande une retouche.`,
@@ -2257,7 +2399,7 @@ async function runAutoCreation(
           { force: true },
         ).catch((e: unknown) => console.warn('proposition autonome non sauvegardée', e));
       }
-      saveAutoCrewRecord({ lastRunAt: now, proposalId: project.id, proposalName: project.name, lastAnticipationAt: preset?.anticipation ? now : loadAutoCrewRecord().lastAnticipationAt });
+      saveAutoCrewRecord({ lastRunAt: now, proposalId: project.id, proposalName: project.name, inProgress: null, lastAnticipationAt: preset?.anticipation ? now : loadAutoCrewRecord().lastAnticipationAt });
       st.setAutoCrew({
         status: 'ready',
         message: `La crew a créé « ${project.name} » toute seule. Écoute-la, garde-la ou jette-la — ton projet en cours n’a pas été touché.`,
@@ -2272,6 +2414,11 @@ async function runAutoCreation(
     });
     done = true;
   });
+  if (!done) {
+    // Arrêt/échec vécu dans cette session : pas de marqueur fantôme,
+    // la reprise ne concerne que le rechargement en pleine création.
+    saveAutoCrewRecord({ ...loadAutoCrewRecord(), inProgress: null });
+  }
   if (!done && useStore.getState().autoCrew.status === 'working') {
     // Statut terminal explicite (pas 'idle', indistinguable du boot) :
     // l'UI et les tests savent que la tentative est terminée en échec/arrêt.
