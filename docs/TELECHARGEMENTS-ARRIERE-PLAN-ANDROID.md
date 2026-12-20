@@ -295,3 +295,502 @@ action ici pour ne pas mélanger deux chantiers dans un seul geste.
   effacement d'état) et aucune dépendance.
 - Tant que le run CI et le test Xiaomi ci-dessus ne sont pas
   faits, l'arrière-plan profond n'est pas déclaré « au niveau ».
+
+## Lot inf17 (2026-12-19) : audit adversaire pause/annuler/reprise/orphelin
+
+Audit du chemin réel (notification ↔ file ↔ service) à la recherche
+de ce qui peut encore mentir, fuiter ou perdre un geste. Failles
+prouvées par tests rouges avant correction (11 tests JS neufs,
+2 tests JVM neufs), corrigées sans nouvelle surface :
+
+- **Pause pendant décompression/installation** : ces étapes ne
+  consultent pas la pause, elles vont au bout — mais le bail tombait
+  et le service s'arrêtait, donc l'installation avançait écran
+  éteint sans protection pendant que l'UI disait « en pause ».
+  Maintenant le service reste pendant la fin d'étape, notification
+  « Pause demandée — fin de l'étape en cours · Décompression… »,
+  bannière « En pause après l'étape en cours ». Pause pendant le
+  transfert : service arrêté comme avant (budget dataSync).
+- **Pause pendant l'attente Wi-Fi** : la boucle réseau écrasait
+  « paused » puis le téléchargement partait au retour du réseau
+  malgré la pause, sans service. Boucle pause+réseau
+  (`waitPauseThenNetwork`, testée) ; la reprise après pause redit
+  l'attente réelle (Wi-Fi/backoff) au lieu d'un « running »
+  mensonger qui rallumait le service en attente réseau.
+- **Manuel restant après Pause/Annuler notification** : un simple
+  update laissait `pauseRequested` natif (verrou CPU libéré,
+  actions masquées) pendant tout le téléchargement manuel restant.
+  START frais pour lever la pause quand un bail protégé reste
+  (manuel, fin d'étape, reprise rapide), gardé par un epoch de tap
+  (`pauseRequestedAtMs`) pour ne jamais voler une pause non encore
+  appliquée par la file ni redélivrer le même tap.
+- **Pause perdue au timeout/balayage** : `onTimeout`/`onDestroy`
+  effaçaient l'action en attente avant traitement JS. Elle est
+  conservée jusqu'au START de reprise ou au stop explicite du
+  plugin, et livrée même service déjà mort au prochain bail.
+- **Service orphelin, courses démarrage/arrêt** : arrêt pendant le
+  `getState`/dialogue permission ou pendant le dispatch du start
+  ne crée plus de service que personne n'arrête ; progression reçue
+  pendant le démarrage envoyée à la fin du start ; stop JS pendant
+  un démarrage dispatché (`startPending`) laisse `startForeground`
+  se faire puis arrête proprement (pas d'exception système) ;
+  un update tardif après mort du service ne ressuscite plus un
+  foreground service orphelin (seul un START explicite promeut) ;
+  un update en vol après Pause n'écrase plus le détail ni ne
+  réveille le CPU.
+- **Cooldown hérité** : pause→reprise (ou deux manuels) dans la
+  minute suivant un démarrage réussi attendait le minuteur sans
+  service. Le cooldown ne vaut plus qu'après échec/mort.
+- **Progression/étapes honnêtes** : total estimé plafonné à 99 %
+  dans la notification comme dans la bannière (fini le « 100 %
+  (total estimé) ») ; liste officielle GitHub = étape
+  « Préparation », plus « Installation — indexation » avant le
+  premier octet ; octets bruts (`rawReceived`) transmis au watchdog
+  natif pour qu'une reprise sous le plancher monotone ne paraisse
+  pas gelée ; watchdog/wake-lock non repoussés par les updates
+  répétés ; notification throttlée livrée en trailing au lieu
+  d'être perdue (flush avant arrière-plan) ; deux jobs manuels de
+  même id ne se coupent plus le service.
+
+### CI / action Lorenzo : inchangées
+
+Aucun fichier workflow touché, aucun NDK. Après push sur `main` :
+**Actions → CrewOS BeatCrew Unified → Run workflow** (branche
+`main`), artefact `crewos-beatcrew-android-unsigned`, APK debug sur
+le Xiaomi, gros pack écran éteint. À tester en plus sur l'appareil :
+Pause pendant une décompression (notification « fin de l'étape »),
+Pause puis reprise immédiate, Pause notification pendant un
+téléchargement manuel simultané. L'étape JVM optionnelle
+(`testDebugUnitTest`, voir lot inf15) reste optionnelle et séparée.
+
+### Honnêteté inf17
+
+- Prouvé ici : 47 tests `foreground.test.ts` + 8
+  `dlfix-queue.test.ts` (dont pause/réseau), 94 tests ciblés
+  packs/auto verts, typecheck et eslint propres. Logique Java pure
+  étendue (`isProgressChange`, `notifyDelayMs`) avec tests JVM
+  écrits mais **non lancés** (aucun JDK/SDK dans l'environnement de
+  l'agent, `java: command not found`).
+- Non prouvé : compilation Java du service/plugin modifiés (aucune
+  API Android nouvelle : champs statiques, handlers, extras),
+  comportement HyperOS/Xiaomi écran éteint, notification réelle,
+  plafond dataSync. Tant que le run CI et le test Xiaomi ne sont
+  pas faits, l'arrière-plan profond n'est pas déclaré « au niveau ».
+
+## Lot inf18 (2026-12-19) : audit adversaire suite inf17
+
+Failles prouvées par tests rouges avant correction (16 tests JS
+neufs, 1 assertion JVM neuve), corrigées sans nouvelle surface :
+
+- **Wi-Fi perdu en plein transfert** : le verdict réseau n'était
+  vérifié qu'au départ de l'élément — bascule Wi-Fi → données
+  mobiles en plein pack = la suite partait en mobile sans feu
+  vert. Chaque chunk/fichier repasse maintenant par
+  `waitPauseAndNetworkDuringTransfer` (chemin rapide si tout va
+  bien) ; attente partagée entre workers, écouteurs retirés,
+  garde anti-pendaison en pause pendant l'attente, feu vert
+  mobile consommé au retour naturel du Wi-Fi. Limite honnête :
+  la détection se fait au chunk suivant, les octets déjà en vol
+  dans la pile réseau ne sont pas rattrapables.
+- **Reprise Wi-Fi écran éteint** : le service s'arrêtait en
+  attente Wi-Fi, mais Android 12+ refuse de redémarrer un FGS
+  depuis l'arrière-plan au retour du réseau. Le service reste
+  donc en attente (mode natif `waitingNetwork` : verrou CPU
+  relâché, watchdog en pause, notification « en attente » avec
+  Pause/Annuler) ; la reprise n'a qu'à réveiller le verrou par
+  un update. Le budget dataSync 6 h / 24 h reste le plafond,
+  dit par `onTimeout`. Si la WebView gelée ne reçoit pas
+  l'événement réseau, la reprise attend le réveil/ouverture —
+  dit, pas promis.
+- **Manuel masqué par une attente auto** : auto en attente
+  Wi-Fi/backoff + manuel qui avance = la notification figée sur
+  l'attente déclenchait un watchdog mensonger. Le manuel prime
+  pendant l'attente ; l'auto actif prime comme avant. Le compte
+  à rebours de reprise (« dans ~300 s ») ne va plus dans la
+  notification figée.
+- **Pause périmée bloquante** : un tap Pause traité après
+  l'arrêt JS (ou orphelin d'un rechargement, sans file auto)
+  bloquait le téléchargement suivant sans service ni étiquette.
+  Il est maintenant appliqué/écarté proprement, reprise
+  immédiate sans cooldown hérité, blocage éventuel dit en
+  français avec retentative bornée, gestionnaire posé tard
+  relit la vérité native.
+- **Orphelins** : auto désactivé au boot n'installait pas les
+  écouteurs, un service survivant n'était jamais arrêté ;
+  décocher l'auto en cours ne changeait rien avant réouverture
+  (effet immédiat maintenant, dans les deux sens) ; Reprendre
+  tapé pendant la fin d'une annulation était perdu (rejoué
+  après) ; pause/reprise après annulation ne mentent plus.
+- **Progression monotone par élément** : un seul titre mémorisé
+  réautorisait la rebascule quand un autre élément s'affichait
+  entre-temps ; total estimé → exact plus petit sautait à
+  100 %. Plancher en pourcentage par titre (borné, 32 titres),
+  jamais au-dessus du total. Total estimé/exact dit partout :
+  préparation GitHub = estimé, arbre/Content-Length = exact,
+  manuel plafonné à 99 % (total estimé) comme la file auto.
+- **Courses** : confirmation d'un ancien démarrage déclarant
+  mort le nouveau (génération JS), événement de mort natif
+  périmé livré après redémarrage (époque `startEpoch`), update
+  perdu dédupliqué à vie, étiquette gelée après résolution du
+  gel, écouteur plugin ancien effaçant celui du nouveau
+  (Pause écran éteint perdue), canal de notification coupé
+  dit dans l'étiquette.
+- **Panneau Packs** : glisser-déposer pendant un job manuel
+  lançait un second job (Annuler du premier mort, progression
+  détournée par la ref partagée). Garde de concurrence réelle,
+  report propre à chaque job, Pause possible en attente Wi-Fi.
+
+### CI / action Lorenzo : inchangées
+
+Aucun fichier workflow touché, aucun NDK, aucune permission
+nouvelle. Après push sur `main` : **Actions → CrewOS BeatCrew
+Unified → Run workflow** (branche `main`), artefact
+`crewos-beatcrew-android-unsigned`, APK debug sur le Xiaomi.
+À tester en plus sur l'appareil : couper le Wi-Fi en plein gros
+pack écran éteint (notification « en attente », pas de départ
+en données mobiles), rallumer le Wi-Fi écran toujours éteint
+(reprise sans ouvrir l'app si la WebView reçoit l'événement),
+Pause depuis la notification en attente Wi-Fi, décocher
+l'auto en cours de téléchargement. L'étape JVM optionnelle
+(`testDebugUnitTest`, voir lot inf15) reste optionnelle.
+
+### Honnêteté inf18
+
+- Prouvé ici : 62 tests `foreground.test.ts` + 10
+  `dlfix-queue.test.ts`, 127 tests src/packs verts,
+  typecheck et eslint propres. Logique Java pure étendue
+  (`isStalled` attente Wi-Fi) avec test JVM écrit mais **non
+  lancé** (aucun JDK/SDK dans l'environnement de l'agent,
+  `java: command not found`).
+- Non prouvé : compilation Java du service/plugin modifiés
+  (aucune API Android nouvelle : extras, champs statiques,
+  `getNotificationChannel` déjà utilisé), comportement
+  HyperOS/Xiaomi écran éteint, événement réseau WebView en
+  arrière-plan profond, notification réelle, plafond dataSync.
+  Tant que le run CI et le test Xiaomi ne sont pas faits,
+  l'arrière-plan profond n'est pas déclaré « au niveau ».
+
+## Lot inf20 (2026-12-20) : audit adversaire reprise/concurrence
+
+Failles réelles corrigées à la cause, tests
+`src/packs/inf20-dl.test.ts` (19) + tests JVM `startDecision`/
+`parseContentRange` :
+
+- **Concurrence même contenu** : file automatique et tap manuel
+  sur le même pack/modèle écrivaient en concurrence dans le même
+  cache de reprise OPFS (mêmes `.part`, bascules en course) ;
+  import manuel pendant l'installation auto du même pack =
+  manifestes en course ; retrait/suppression pendant le travail
+  = contenu ressuscité après coup. Exclusivité par pack/modèle/
+  installation (`src/packs/inflight.ts`), second refusé en
+  français, la file retente et trouve le manifeste déjà installé
+  (court-circuit sans réseau : une tentative zombie qui a
+  commise après un gel détecté ne fait plus retélécharger).
+- **Annulation d'installation commise quand même** : annuler
+  pendant indexation/calibration d'un pack à un seul `.sfz`
+  laissait le manifeste se commettre (« Contenu à jour » malgré
+  l'annulation) ; le catch de mesure avalait l'AbortError.
+  Contrôles par chunk, entre zones mesurées, et avant le point
+  de commit (installation et recalibration).
+- **Progression par phase** : préparation de reprise réémettait
+  un total estimé qui faisait reculer le pourcentage ; retour en
+  téléchargement après installation échouée affichait
+  « Téléchargement 100 % » hérité ; Range ignoré faisait reculer
+  le compteur manuel/modèle. Fusion par phase pure et testée.
+- **Reload WebView** : le plancher monotone JS repartait vide et
+  le total estimé différent du total exact natif réautorisait la
+  rebascule 2 % → 0 % dans la notification. Le plancher est semé
+  depuis l'état du service vivant. Stop intervenu pendant
+  l'adoption du service survivant : START frais au lieu d'un
+  update adopté tué par le stop en vol ; confirmation après
+  adoption ; update refusé par Android dit, plus faux « actif ».
+- **Java double START** : deux START dispatchés puis un stop ne
+  consommaient le drapeau d'arrêt qu'une fois, le second
+  ressuscitait un orphelin. Époques de START annulées par le
+  stop (`DownloadProgressLogic.startDecision`, logique pure
+  testée JVM) : promouvoir puis arrêter proprement.
+- **Fenêtre 206 sans total** (banque directe, taille catalogue
+  approximative) : un serveur servant une fenêtre partielle
+  faisait basculer un fichier tronqué comme complet. Jamais
+  basculé sans total prouvé ; la reprise suivante prouve la fin
+  par 416. Corps sans flux et JSON d'arbre GitHub : garde
+  anti-gel aussi (attente infinie avant, manuel sans filet).
+- **Pause en préparation** : scan du cache et vérification SHA
+  ignoraient la pause des minutes, bail et verrou CPU gardés
+  pendant l'attente. Pause consultée entre lots ; la Préparation
+  n'est plus une étape « non interruptible ».
+- **Modèle natif GGUF** : le transfert natif de 3 Go ignorait
+  pause et passage en données mobiles (annulation à la prochaine
+  progression, attente, reprise Range), deux appels concurrents
+  partageaient le drapeau d'annulation, un 206 était appendu sans
+  preuve Content-Range (corruption jusqu'au sha256 qui jetait
+  3 Go), annuler pendant la vérification sha256 commettait quand
+  même le modèle.
+- **Palier inerte** : changer Essentiel → Complet dans le
+  panneau ne faisait rien avant la prochaine ouverture. Effet
+  immédiat (enchaîné après le plan courant si file en cours) ;
+  une annulation explicite efface une reprise en file ; une
+  tentative interrompue pour gel ne parle plus dans l'état de
+  l'élément suivant.
+
+### Honnêteté inf20
+
+- Prouvé ici : tests TS inf20 + régressions packs/foreground,
+  typecheck, eslint (2 warnings préexistants). Logique Java
+  pure étendue avec test JVM écrit mais **non lancé** (aucun
+  JDK dans l'environnement de l'agent) ; compilation Java à
+  prouver par le run CI, comme inf19 (run #24 vert pour la
+  version précédente).
+- Non prouvé, à valider sur le Xiaomi réel : écran éteint
+  5-10 min en plein gros pack (notification avance, pas de
+  rebascule), Wi-Fi coupé puis rallumé écran éteint (reprise
+  sans ouvrir l'app), Pause/Annuler depuis la notification,
+  app balayée des récentes puis rouverte (reprise au
+  pourcentage conservé), optimisation batterie HyperOS
+  (autostart, restrictions arrière-plan), plafond dataSync
+  6 h/24 h, quota OPFS réel sur les gros packs. Tant que ce
+  test terrain n'est pas fait, l'arrière-plan profond n'est
+  pas déclaré « au niveau ».
+
+## Lot inf21 (2026-12-20) : audit adversaire suite inf20
+
+Failles réelles corrigées à la cause, tests
+`src/packs/inf21-dl.test.ts` (15, rouges avant correction) +
+tests JVM `isMeaningfulProgress`/`parseContentRange` :
+
+- **Sur-envoi 206** : un corps plus long que la fenêtre prouvée
+  (banque directe), la taille officielle (pack GitHub), la taille
+  épinglée (modèle ONNX et GGUF natif) empoisonnait le partiel —
+  la reprise suivante recevait 416 et commettait l'excédent comme
+  fichier complet, ou retéléchargeait tout. L'excédent est
+  tronqué partout, taille/SHA/parse font foi ensuite. Fenêtre
+  Content-Range incohérente (fin ≥ total) refusée.
+- **Gros fichier unique d'installation** : seul le fichier terminé
+  émettait un progrès — copier un sample de plusieurs centaines
+  de Mo restait muet, la garde anti-gel (4 min) tuait
+  l'installation et la reprise rebouclait sans finir. Progrès
+  intra-fichier throttlé (4 Mio / 1 s) ; l'extraction GitHub dit
+  les octets réellement copiés, plus le total figé à 100 %.
+- **Préparation de reprise** : après reload, la liste officielle
+  GitHub réémettait 0 reçu pendant des minutes possibles (quota
+  API) alors que le cache gardait des centaines de Mo. Les octets
+  en cache sont annoncés dès la préparation ; idem modèle natif
+  GGUF (octets sur l'appareil émis dès le départ).
+- **Goutte-à-goutte** : 1 octet toutes les 59 s réarmait la garde
+  anti-gel JS et le watchdog natif des heures sans avancer.
+  Progrès significatif exigé des deux côtés (≥ 64 Kio depuis la
+  base, ou étape qui change) ; en sens inverse, la notification
+  envoie maintenant la progression lente sous 1 % (palier
+  d'octets dans la clé de déduplication) et le modèle natif émet
+  un progrès toutes les 10 s au plus tard — plus de faux gel sur
+  transfert lent mais réel.
+- **Installation** : doublons de chemins (casse comprise,
+  collision NTFS) refusés au lieu d'écraser en silence ; échec de
+  source zip = files fermées et chaîne d'écriture attendue avant
+  le ménage (plus d'écriture orpheline qui ressuscite des
+  fichiers) ; manifeste corrompu pointant vers un dossier
+  étranger ignoré au lieu d'être cru (retrait/chargement) ;
+  pourcentage panneau seulement là où les octets mesurent
+  l'avancement (plus « calibration… 100 % »).
+- **Partiel tronqué** : prolonger un `.part` au-delà des octets
+  réellement présents (éviction/crash entre mesure et écriture)
+  créait un trou de zéros silencieux, taille juste et contenu
+  faux. Refus dit, reprise recalculée (OPFS et store mémoire).
+  Vérification SHA du cache GitHub : pause/annulation consultées
+  entre chunks (hacher des Go ignorait la pause).
+- **Java** : balayage de l'app et timeout dataSync annulent les
+  START encore en file (orphelin ressuscité sans file JS, verrou
+  CPU renouvelé) ; `stopSelf(startId)` borné pour ne pas tuer un
+  START plus récent ; modèle natif : fenêtre 206 partielle
+  poursuivie dans le même appel (3 Go en fenêtres n'aboutissaient
+  jamais), fsync avant renommage (fichier de bonne taille au
+  contenu non commise marqué prêt sinon).
+
+### Honnêteté inf21
+
+- Prouvé ici : 15 tests inf21 + régressions packs/modèles,
+  typecheck, eslint. Java : aucun JDK dans l'environnement de
+  l'agent (`java: command not found`, vérifié) — syntaxe
+  contrôlée par lexing/équilibre des délimiteurs sur les 5
+  fichiers Java touchés et contrats source dans les tests, ce
+  qui ne vaut pas compilation. Tests JVM écrits, non lancés.
+  Compilation à prouver par le run CI existant (aucun workflow
+  touché, aucune API Android nouvelle : champs statiques,
+  `stopSelf(int)` et `FileDescriptor.sync()` du framework).
+- Non prouvé, à valider sur le Xiaomi réel (HyperOS) : écran
+  éteint en plein gros pack (notification avance sans rebascule,
+  pas de faux gel sur liaison lente), Wi-Fi coupé puis rallumé
+  écran éteint, Pause/Annuler notification, app balayée puis
+  rouverte (reprise au pourcentage conservé, pas d'orphelin),
+  optimisation batterie/autostart HyperOS, plafond dataSync
+  6 h/24 h, quota OPFS réel. Tant que ce test terrain n'est pas
+  fait, l'arrière-plan profond n'est pas déclaré « au niveau ».
+
+## Lot inf22 (2026-12-20) : audit adversaire suite inf21
+
+Failles réelles corrigées à la cause, tests
+`src/packs/inf22-dl.test.ts` (12, rouges avant correction) +
+test JVM `isDownloadEpochCancelled` :
+
+- **Annuler pendant l'installation** : seule la pause « fin
+  d'étape » levait `pauseRequested` natif par un START frais ;
+  l'annulation laissait un simple update, ignoré côté natif —
+  verrou CPU relâché et notification figée pendant toute la fin
+  de décompression/installation écran éteint. Les deux détails
+  « fin de l'étape » sont reconnus (`isFinEtapeDetail`).
+- **Action Pause/Annuler perdue révélée par un update** :
+  l'état rendu par `update()` portait `pauseRequested` mais
+  n'était qu'absorbé, jamais livré à la file — téléchargement
+  continué sans verrou CPU jusqu'à l'arrêt borné natif de
+  2 min. Même traitement que confirmation/reconcile. Au passage,
+  la clé de déduplication porte `rawReceived` par palier 64 Kio
+  (avant : un update toutes les 2 s pendant toute reprise sous
+  le plancher affiché).
+- **Pause pendant la préparation** : la liste officielle GitHub
+  (jusqu'à 2000 sous-arbres sur dépôt tronqué) ignorait la
+  pause, requêtes réseau écran éteint sans service (bail tombé
+  en Préparation). `waitIfPaused` consulté avant chaque requête
+  de liste. Une erreur survenue après le tap Pause ne réémet
+  plus « retrying » par-dessus « paused » (bail rallumé,
+  Reprendre masqué), et la préparation du plan ne réécrit plus
+  « running » par-dessus une pause.
+- **Installation** : dossier staging unique (timestamp +
+  séquence + aléatoire) — une réinstallation à la même
+  milliseconde réutilisait le dossier commise et son échec
+  supprimait les données du pack installé ; la chaîne zip
+  n'écrit plus les entrées suivantes après un échec (drain
+  quand même, backpressure préservée) ; après le point de
+  commit, un échec tardif (`onProgress` qui lève) ne supprime
+  plus les données commises ; verrou manuel de niveau sous la
+  même exclusivité que installation/recalibration (avant :
+  manifeste en course, verrou écrasé en silence).
+- **Annulation d'import** : `sniffZip`/`extractZipEntry`
+  consultent le signal entre chunks (sniffer un zip de
+  plusieurs Go ignorait Annuler) ; `banks.import` SF2/SF3 est
+  encadré (`importBankHonoringCancel`) : signal vérifié avant,
+  banque retirée si l'annulation arrive pendant l'import —
+  avant, la banque s'installait malgré Annuler puis le toast
+  disait « rien installé ».
+- **Modèle natif GGUF (Java)** : annulation par époque
+  (`isDownloadEpochCancelled`, logique pure testée JVM) — le
+  booléen remis à false par le `download()` suivant
+  dé-annulait la tâche encore en file sur l'exécuteur partagé
+  (derrière une inférence) : 3 Go malgré Annuler ; contrôle dès
+  le départ de la tâche en file, avant toute connexion. 416
+  avec partiel plus petit que la taille épinglée : partiel
+  invalide jeté, reprise propre bornée (avant : même HTTP 416
+  à chaque tentative, bloqué pour toujours). `bytesOnDevice`
+  plafonné à la taille épinglée.
+
+### Reculs / limites assumées inf22
+
+- Téléchargement manuel (pack/modèle) : pas de garde Wi-Fi ni
+  de pause propre — geste explicite de Lorenzo, Annuler +
+  reprise par fichier/partiel font office de pause. Une bascule
+  Wi-Fi → données mobiles en plein manuel écran éteint continue
+  donc en mobile ; ajouter une garde demanderait une surface
+  « continuer quand même » dans le panneau, hors gel des
+  nouvelles fonctions du cap excellent réaliste. Dit, pas caché.
+- Pause pendant extraction/indexation/calibration GitHub :
+  l'étape va au bout (service gardé, notification « fin de
+  l'étape »), la pause prend effet à l'élément suivant.
+- Goutte-à-goutte manuel : la garde anti-gel significative
+  (4 min) protège la file automatique ; un manuel en
+  goutte-à-goutte reste annulable à la main, watchdog natif
+  dit le gel après 10 min sans progrès significatif.
+
+### Honnêteté inf22
+
+- Prouvé ici : 12 tests inf22 + 189 tests `src/packs` verts,
+  32 tests ciblés adjacents (SFZ/inst-suite/modèles),
+  typecheck et eslint des fichiers touchés propres. Java :
+  aucun JDK dans l'environnement de l'agent (`java: command
+  not found`, vérifié) — diff relu, aucune API Android
+  nouvelle (`AtomicLong`, constante 416 locale), test JVM
+  écrit non lancé. Compilation à prouver par le run CI
+  existant (aucun workflow touché).
+- Non prouvé, à valider sur le Xiaomi réel (HyperOS) : écran
+  éteint en plein gros pack (notification avance sans
+  rebascule), Annuler depuis la notification pendant une
+  décompression (fin d'étape protégée, verrou CPU tenu),
+  Pause pendant la préparation/liste GitHub, Wi-Fi coupé puis
+  rallumé écran éteint, app balayée puis rouverte (reprise au
+  pourcentage conservé, pas d'orphelin), optimisation
+  batterie/autostart HyperOS, plafond dataSync 6 h/24 h,
+  quota OPFS réel. Tant que ce test terrain n'est pas fait,
+  l'arrière-plan profond n'est pas déclaré « au niveau ».
+
+## Lot inf23 (2026-12-20) : audit adversaire suite inf22
+
+Failles réelles corrigées à la cause, tests
+`src/packs/inf23-dl.test.ts` (13, rouges avant correction) :
+
+- **206 prouvé partout** : un 206 non sollicité (aucun Range
+  demandé, offset 0) n'était validé ni par la banque directe
+  SF3, ni par GitHub, ni par le modèle ONNX — une fenêtre
+  décalée de la bonne longueur était commise/marquée prête
+  alors que son début manquait. Et le plafond d'écriture était
+  la taille totale, pas la fin de la fenêtre 206 prouvée : un
+  corps plus long que sa fenêtre remplissait le fichier
+  d'octets non prouvés jusqu'à la taille exacte. Même plafond
+  de fenêtre côté GGUF natif (`windowLimit`, avant le sha256
+  jetait tout le fichier).
+- **Cache GitHub orphelin après reload** : manifeste commise
+  puis app fermée pendant le nettoyage post-installation, le
+  retour « déjà installé » ne nettoyait jamais le cache dl-
+  (des Go perdus à vie). Nettoyage suivi non bloquant aussi
+  sur ce chemin.
+- **SF2 honnête** : réimporter le même pack créait une banque
+  doublon en IndexedDB à chaque fois (id aléatoire) ; les
+  anciennes même packId sont retirées après succès prouvé
+  seulement. Annulation d'import universel après un premier
+  élément installé : le résultat partiel est rendu et dit,
+  avant l'écran prétendait « rien n'a été installé ».
+- **Pause GGUF sans progression** : le verdict pause/réseau
+  n'était consulté qu'aux événements natifs (après un chunk) ;
+  liaison figée/goutte-à-goutte = Pause invisible des minutes,
+  transfert natif sans service. Surveillance bornée 2 s,
+  réarmée à la reprise, annulation + reprise Range comme avant.
+- **Interrupteur auto respecté** : décocher hors file laissait
+  un réveil (timer ~15 min, premier plan, réseau) relancer
+  des Go malgré le choix explicite. Garde `shouldWakeAutoRestart`,
+  timer annulé et deps désactivées à la coupure.
+- **Installation** : retrait de pack sous exclusivité réelle
+  (clés pack+install tenues pendant tout le retrait, avant un
+  simple contrôle puis une attente sans verrou) ; un
+  `onProgress` qui lève pendant extraction/indexation ne tue
+  plus l'installation ; la mesure FLAC vérifie la taille
+  avant de charger le fichier en RAM.
+- **Service Java** : `stopCleanly` borné au startId (START
+  annulé, stop pendant dispatch, timeout, échecs de
+  promotion) — `stopSelf()` sans borne tuait un START plus
+  récent déjà en file et son obligation startForeground ;
+  pause non appliquée annule les époques en file.
+
+### Reculs / limites assumées inf23
+
+- Multi-onglets PC : les verrous d'exclusivité restent par
+  onglet (pas de Web Locks) ; deux onglets ouverts sur l'app
+  peuvent encore se disputer le même cache OPFS. Android
+  (WebView unique) non concerné.
+- Banque SF2/SF3 toujours chargée entière en RAM à l'import
+  (plafond 1,5 Go existant) : le parseur l'exige.
+- Téléchargement manuel : toujours pas de garde Wi-Fi/pause
+  propre (assumé inf22, inchangé).
+
+### Honnêteté inf23
+
+- Prouvé ici : 13 tests inf23 + suite `src/packs` complète,
+  typecheck et eslint des fichiers touchés. Java : aucun JDK
+  dans l'environnement de l'agent — diff relu, aucune API
+  Android nouvelle (`stopSelf(int)` existant), compilation à
+  prouver par le run CI existant (aucun workflow touché).
+- Non prouvé, à valider sur le Xiaomi réel (HyperOS) : écran
+  éteint en plein gros pack (notification avance sans
+  rebascule), Pause notification pendant un transfert GGUF
+  figé, reprise rapide après stop du service, app balayée
+  puis rouverte (cache nettoyé, reprise au pourcentage
+  conservé), optimisation batterie/autostart HyperOS, plafond
+  dataSync 6 h/24 h, quota OPFS réel. Tant que ce test terrain
+  n'est pas fait, l'arrière-plan profond n'est pas déclaré
+  « au niveau ».
