@@ -6,6 +6,7 @@ import { errorFr } from '../../core/util';
 import { CREW } from '../../agents/types';
 import { buildLessons, lessonsEmptyMessage, lessonsToMarkdown } from '../../integration/lessons';
 import { toast, useStore } from '../../state/store';
+import { isEmptyProject } from '../../core/project';
 import { quickAction } from '../../state/session';
 import { saveFile } from '../../platform';
 import { safeName } from '../../state/files';
@@ -38,7 +39,12 @@ export function LessonsPanel() {
         <h3 className="h3" style={{ margin: 0 }}>🎓 Cours de la crew</h3>
         <span className="small muted">
           {lessons.length
-            ? `${lessons.length} leçon(s) tirée(s) du journal réel de ce morceau.`
+            ? (busy || isEmptyProject(project)
+              // Audit inf18 : « journal réel de ce morceau » avant
+              // que le morceau existe. Les leçons viennent du
+              // journal en direct, le dire tel quel.
+              ? `${lessons.length} leçon${lessons.length > 1 ? 's' : ''} tirée${lessons.length > 1 ? 's' : ''} du journal en direct de la crew — le cours complet arrive avec le morceau.`
+              : `${lessons.length} leçon${lessons.length > 1 ? 's' : ''} tirée${lessons.length > 1 ? 's' : ''} du journal réel de ce morceau.`)
             : 'Les agents expliqueront leur travail ici, journal à l’appui.'}
         </span>
         {lessons.length > 0 && (
@@ -46,8 +52,8 @@ export function LessonsPanel() {
             <Btn cls="small" aria-expanded={open} onClick={() => setOpen(!open)}>
               {open ? 'Masquer le cours' : 'Ouvrir le cours'}
             </Btn>
-            <Btn cls="small ghost" onClick={() => void exportCourse()}>
-              Exporter (.md)
+            <Btn cls="small ghost" title="Exporter le cours en fichier texte (.md)" onClick={() => void exportCourse()}>
+              Exporter le cours
             </Btn>
           </>
         )}

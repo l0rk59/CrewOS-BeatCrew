@@ -579,8 +579,8 @@ export function PianoRollView() {
           </span>
           <Btn cls="icon small" onClick={() => move(-snap, 0)} aria-label="Plus tôt" title="Plus tôt (Alt+←)"><Icon name="chevronL" /></Btn>
           <Btn cls="icon small" onClick={() => move(snap, 0)} aria-label="Plus tard" title="Plus tard (Alt+→)"><Icon name="chevronR" /></Btn>
-          <Btn cls="icon small" onClick={() => move(0, 1)} aria-label="Plus aigu" title="Plus aigu (Alt+↑)">▲</Btn>
-          <Btn cls="icon small" onClick={() => move(0, -1)} aria-label="Plus grave" title="Plus grave (Alt+↓)">▼</Btn>
+          <Btn cls="icon small" onClick={() => move(0, 1)} aria-label="Plus aigu" title="Plus aigu (Alt+↑)"><Icon name="chevronU" /></Btn>
+          <Btn cls="icon small" onClick={() => move(0, -1)} aria-label="Plus grave" title="Plus grave (Alt+↓)"><Icon name="chevronD" /></Btn>
           <Btn cls="icon small" onClick={() => resize(-snap)} aria-label="Plus courte" title="Plus courte (Maj + ←)"><Icon name="minus" /></Btn>
           <Btn cls="icon small" onClick={() => resize(snap)} aria-label="Plus longue" title="Plus longue (Maj + →)"><Icon name="plus" /></Btn>
           <label className="row small" style={{ gap: 6 }}>

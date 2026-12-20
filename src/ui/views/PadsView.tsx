@@ -268,7 +268,9 @@ export function PadsView() {
             className={`pad ${lit.has(i) ? 'hit' : ''}`}
             style={{ ['--c' as string]: p?.track.color ?? 'var(--panel3)', opacity: p ? 1 : 0.35 }}
             disabled={!p}
-            aria-label={p ? `${p.label}${KEY_LABELS[i]}, pad ${i + 1}` : `—${KEY_LABELS[i]}, pad vide ${i + 1}`}
+            // inf23 a11y : pas d'aria-label collé (« Open hatA ») —
+            // label-content-name-mismatch axe à 320px folds ouverts.
+            // Le nom vient du contenu visible + précision sr-only.
             onPointerDown={(e) => {
               e.preventDefault();
               (e.currentTarget as HTMLElement).setPointerCapture(e.pointerId);
@@ -290,6 +292,7 @@ export function PadsView() {
             <span className="bar" />
             <b>{p ? `${p.label}${source.startsWith('keys:') && padCents ? ` ${padCents > 0 ? '+' : ''}${padCents}¢` : ''}` : '—'}</b>
             <span>{KEY_LABELS[i]}</span>
+            <span className="sr-only">{p ? `, pad ${i + 1}` : `, pad vide ${i + 1}`}</span>
           </button>
         ))}
       </div></div>

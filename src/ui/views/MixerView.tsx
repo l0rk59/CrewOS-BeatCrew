@@ -406,7 +406,7 @@ function EffectsRackPanel({ track }: { track: Track }) {
                 aria-label={`${locked.has(String(param)) ? 'Déverrouiller' : 'Verrouiller'} ${label} contre les agents`}
                 title="Verrouiller contre les agents"
                 onClick={() => toggleLock(String(param))}
-              >🔒</Chip>
+              ><Icon name={locked.has(String(param)) ? 'lock' : 'unlock'} /></Chip>
               <Chip
                 on={midiLearn === param}
                 aria-label={`MIDI Learn pour ${label}`}
