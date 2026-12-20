@@ -504,7 +504,7 @@ export default function SyncBridge() {
       {report.length > 0 && (
         <section className="panel" aria-label="Rapport d’import">
           <h2>Rapport d’import (fusion sans écrasement silencieux)</h2>
-          <ul className="feed mono">
+          <ul className="feed mono" tabIndex={0}>
             {report.map((line, i) => <li key={i}><div className="feed-item static"><span>{line}</span></div></li>)}
           </ul>
         </section>

@@ -264,7 +264,7 @@ export default function SampleVault() {
                 aria-pressed={s.favorite}
                 onClick={() => dispatch({ type: 'sample/update', id: s.id, patch: { favorite: !s.favorite } })}
               >
-                {s.favorite ? '★' : '☆'}
+                <svg viewBox="0 0 24 24" width={18} height={18} fill={s.favorite ? 'currentColor' : 'none'} stroke="currentColor" strokeWidth={1.8} strokeLinejoin="round" aria-hidden="true"><path d="M12 3.5l2.6 5.3 5.9.9-4.3 4.1 1 5.8-5.2-2.7-5.2 2.7 1-5.8L3.5 9.7l5.9-.9z" /></svg>
               </button>
             </div>
 
